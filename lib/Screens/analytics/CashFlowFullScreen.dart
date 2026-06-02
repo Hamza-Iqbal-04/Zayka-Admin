@@ -5,8 +5,6 @@ import '../../Widgets/CashFlowPanel.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/ExportReportDialog.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../../theme/app_theme_tokens.dart';
 
 class CashFlowFullScreen extends StatefulWidget {
   const CashFlowFullScreen({super.key});
@@ -26,7 +24,6 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
   }
 
   Future<void> _pickCustomDateRange() async {
-    final colors = context.appColors;
     final DateTimeRange? picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
@@ -35,12 +32,11 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
-            colorScheme: Theme.of(context).colorScheme.copyWith(
-                  primary: colors.primary,
-                  onPrimary: colors.onPrimary,
-                  surface: colors.surface,
-                  onSurface: colors.textPrimary,
-                ),
+            colorScheme: const ColorScheme.light(
+              primary: Colors.deepPurple,
+              onPrimary: Colors.white,
+              onSurface: Colors.black,
+            ),
           ),
           child: child!,
         );
@@ -52,7 +48,6 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
   }
 
   Widget _buildDatePresetChip(String label, Duration duration) {
-    final colors = context.appColors;
     final now = DateTime.now();
     final isSelected = _dateRange.start.year == now.subtract(duration).year &&
         _dateRange.start.month == now.subtract(duration).month &&
@@ -69,10 +64,10 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? colors.primary : colors.surface,
+          color: isSelected ? Colors.deepPurple : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? colors.primary : colors.border,
+            color: isSelected ? Colors.deepPurple : Colors.grey.shade300,
             width: 1.5,
           ),
         ),
@@ -80,7 +75,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
           child: Text(
             label,
             style: TextStyle(
-              color: isSelected ? colors.onPrimary : colors.textPrimary,
+              color: isSelected ? Colors.white : Colors.black87,
               fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
             ),
           ),
@@ -96,28 +91,32 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
     final effectiveBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    final colors = context.appColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color cardBg = colors.surface;
-    final Color innerBoxBg = colors.surfaceSubtle;
-    final Color glassBorder = colors.border;
-    final Color appText = colors.textPrimary;
-    final Color appTextVariant = colors.textMuted;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
-    return QoreMobileScaffold(
+    final Color scaffoldBg =
+        isDark ? const Color(0xFF121212) : const Color(0xFFF3F4F6);
+    final Color cardBg = isDark ? const Color(0xFF1E1E2E) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF2A2A3E) : const Color(0xFFF8F8FC);
+    final Color glassBorder = isDark
+        ? Colors.white.withOpacity(0.08)
+        : Colors.black.withOpacity(0.07);
+    final Color appText = isDark ? Colors.white : Colors.black87;
+    final Color appTextVariant = isDark ? Colors.white70 : Colors.black54;
+
+    return Scaffold(
+      backgroundColor: scaffoldBg,
       appBar: AppBar(
-        title: const Text(
-          'Financial Statements',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        backgroundColor: colors.surface,
-        foregroundColor: colors.textPrimary,
-        surfaceTintColor: Colors.transparent,
+        title: const Text('Financial Statements',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: cardBg,
+        foregroundColor: appText,
         elevation: 0,
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 10.0),
-            child: IconButton.filledTonal(
+            padding: const EdgeInsets.only(right: 16.0),
+            child: ElevatedButton.icon(
               onPressed: () {
                 ExportReportDialog.show(
                   context,
@@ -130,12 +129,19 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
                 );
               },
               icon: const Icon(Icons.download_rounded, size: 20),
-              tooltip: 'Export',
+              label: const Text('Export'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.deepPurple,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
           ),
         ],
       ),
-      child: Column(
+      body: Column(
         children: [
           // Filter Bar
           Container(
@@ -315,7 +321,7 @@ class _CashFlowFullScreenState extends State<CashFlowFullScreen> {
                     appTextVariant: appTextVariant,
                     shadows: [
                       BoxShadow(
-                        color: colors.shadow.withValues(alpha: 0.08),
+                        color: Colors.black.withOpacity(0.05),
                         blurRadius: 20,
                         offset: const Offset(0, 10),
                       )

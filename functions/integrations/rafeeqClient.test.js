@@ -41,6 +41,4 @@ test("createRafeeqClient sends Rafeeq auth headers without exposing credentials"
     assert.equal(calls[0].url, `${RAFEEQ_QA_BASE_URL}/api/v1/orders/`);
     assert.equal(calls[0].options.headers.r_client_id, "client-id");
     assert.equal(calls[0].options.headers.r_client_secret, "client-secret");
-    assert.equal(calls[0].options.headers.Authorization, undefined);
-    assert.equal(calls[0].options.headers.authorization, undefined);
 });

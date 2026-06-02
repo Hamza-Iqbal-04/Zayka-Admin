@@ -2,16 +2,12 @@
   "name": "functions",
   "description": "Cloud Functions for Firebase",
   "scripts": {
-    "test": "node --test *.test.js integrations/*.test.js",
     "serve": "firebase emulators:start --only functions",
     "shell": "firebase functions:shell",
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "seed:realistic": "node scripts/reset_and_seed_realistic_test_data.js",
-    "audit:launch": "node scripts/audit_launch_readiness.js",
-    "signoff:launch": "node scripts/launch_signoff_report.js",
-    "repair:launch": "node scripts/repair_launch_readiness.js"
+    "seed:realistic": "node scripts/reset_and_seed_realistic_test_data.js"
   },
   "engines": {
     "node": "20"
@@ -19,15 +15,9 @@
   "main": "index.js",
   "dependencies": {
     "@google-cloud/tasks": "^6.2.1",
-    "exceljs": "^4.4.0",
     "firebase-admin": "^13.7.0",
     "firebase-functions": "^7.1.0",
-    "google-auth-library": "^10.6.2",
-    "luxon": "^3.7.2",
-    "pdfkit": "^0.18.0"
-  },
-  "overrides": {
-    "uuid": "^11.1.1"
+    "luxon": "^3.7.2"
   },
   "devDependencies": {
     "firebase-functions-test": "^3.1.0"

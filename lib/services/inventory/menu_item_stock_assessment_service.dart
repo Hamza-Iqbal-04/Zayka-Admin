@@ -142,30 +142,6 @@ class MenuItemStockAssessmentService {
     return normalizeBranchList(data['dynamicOutOfStockBranches']);
   }
 
-  static List<String> computedLowStockBranches(Map<String, dynamic> data) {
-    return normalizeBranchList(data['computedLowStockBranches']);
-  }
-
-  static bool isComputedLowStockForBranch(
-    Map<String, dynamic> data,
-    String branchId,
-  ) {
-    final cleanBranchId = branchId.trim();
-    if (cleanBranchId.isEmpty) return false;
-    if (computedLowStockBranches(data).contains(cleanBranchId)) return true;
-
-    final availability = data['computedAvailability'];
-    if (availability is Map && availability[cleanBranchId] is Map) {
-      final branchStatus =
-          Map<String, dynamic>.from(availability[cleanBranchId] as Map);
-      final severity =
-          branchStatus['severity']?.toString().trim().toLowerCase();
-      final reason = branchStatus['reason']?.toString().trim().toLowerCase();
-      return severity == 'low' || reason == 'low_stock';
-    }
-    return false;
-  }
-
   static bool isComputedIngredientOutOfStockForBranch(
     Map<String, dynamic> data,
     String branchId,
@@ -173,42 +149,6 @@ class MenuItemStockAssessmentService {
     final cleanBranchId = branchId.trim();
     if (cleanBranchId.isEmpty) return false;
     return computedIngredientOutOfStockBranches(data).contains(cleanBranchId);
-  }
-
-  static bool isComputedUnavailableForBranch(
-    Map<String, dynamic> data,
-    String branchId,
-  ) {
-    final cleanBranchId = branchId.trim();
-    if (cleanBranchId.isEmpty) return false;
-    if (isComputedIngredientOutOfStockForBranch(data, cleanBranchId)) {
-      return true;
-    }
-
-    final unavailableBranches = normalizeBranchList(
-      data['computedUnavailableBranchIds'],
-    );
-    if (unavailableBranches.contains(cleanBranchId)) return true;
-
-    final availability = data['computedAvailability'];
-    if (availability is Map && availability[cleanBranchId] is Map) {
-      final branchStatus =
-          Map<String, dynamic>.from(availability[cleanBranchId] as Map);
-      final isAvailable = branchStatus['isAvailable'];
-      if (isAvailable == false) return true;
-      final severity =
-          branchStatus['severity']?.toString().trim().toLowerCase();
-      final reason = branchStatus['reason']?.toString().trim().toLowerCase();
-      return severity == 'out' ||
-          severity == 'unavailable' ||
-          reason == 'out_of_stock' ||
-          reason == 'ingredient_out_of_stock' ||
-          reason == 'missing_recipe' ||
-          reason == 'missing_ingredient' ||
-          reason == 'invalid_unit_conversion';
-    }
-
-    return false;
   }
 
   static String? computedUnavailableReasonForBranch(
@@ -264,34 +204,22 @@ class MenuItemStockAssessmentService {
     String? updatedBy,
   }) {
     final cleanBranchIds = normalizeBranchList(branchIds);
+    if (cleanBranchIds.isEmpty) return {};
 
-    if (isOutOfStock) {
-      // Turning OOS ON: need valid branch IDs to mark as out of stock.
-      if (cleanBranchIds.isEmpty) return {};
-      return {
-        'manualOutOfStockBranches': FieldValue.arrayUnion(cleanBranchIds),
-        'outOfStockBranches': FieldValue.arrayUnion(cleanBranchIds),
-        'outOfStockOverrideSource': 'manual',
-        'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
-        if (updatedBy?.trim().isNotEmpty == true)
-          'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
-      };
-    } else {
-      // Turning OOS OFF: hard-clear ALL OOS arrays — no branch IDs needed.
-      // arrayRemove only removes exact matches, so previously merged arrays
-      // (manual + computed combined into outOfStockBranches) would survive
-      // a remove and keep the item showing as Out of Stock.
-      return {
-        'manualOutOfStockBranches': <String>[],
-        'outOfStockBranches': <String>[],
-        'computedIngredientOutOfStockBranches': <String>[],
-        'dynamicOutOfStockBranches': <String>[],
-        'outOfStockOverrideSource': 'manual',
-        'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
-        if (updatedBy?.trim().isNotEmpty == true)
-          'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
-      };
-    }
+    final operation = isOutOfStock
+        ? FieldValue.arrayUnion(cleanBranchIds)
+        : FieldValue.arrayRemove(cleanBranchIds);
+
+    return {
+      'manualOutOfStockBranches': operation,
+      // Mirror manual changes into the public effective field. The backend
+      // recomputes this as manual + ingredient-driven out-of-stock branches.
+      'outOfStockBranches': operation,
+      'outOfStockOverrideSource': 'manual',
+      'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
+      if (updatedBy?.trim().isNotEmpty == true)
+        'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
+    };
   }
 
   static Map<String, dynamic> manualOutOfStockCreateFields({
@@ -943,9 +871,8 @@ class MenuItemStockAssessmentService {
 
   String _fallbackBranchId(IngredientModel ingredient) {
     if (ingredient.branchIds.isNotEmpty) return ingredient.branchIds.first;
-    if (ingredient.branchStocks.isNotEmpty) {
+    if (ingredient.branchStocks.isNotEmpty)
       return ingredient.branchStocks.keys.first;
-    }
     if (ingredient.branchMinThresholds.isNotEmpty) {
       return ingredient.branchMinThresholds.keys.first;
     }

@@ -8,7 +8,6 @@ import 'package:http/http.dart' as http;
 import 'dart:convert';
 import '../../utils/responsive_helper.dart';
 import '../../Widgets/AppErrorDialog.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../operations/RestaurantTimingScreen.dart';
 import '../large/BranchManagementScreenLarge.dart';
@@ -92,13 +91,17 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
         }
 
         if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Branches could not load',
-            message:
-                'Refresh this selector. If branches still do not load, contact an admin.',
-            source: 'BranchManagement.multiSelector',
-            error: snapshot.error,
-            compact: true,
+          return Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.red[50],
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.red.shade200),
+            ),
+            child: Text(
+              'Error loading branches: ${snapshot.error}',
+              style: TextStyle(color: Colors.red[700]),
+            ),
           );
         }
 
@@ -385,13 +388,22 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
 
                 if (snapshot.hasError) {
                   return Center(
-                    child: LargeScreenErrorState(
-                      title: 'Branches could not load',
-                      message:
-                          'Refresh Branches. If branch setup still does not load, contact an admin.',
-                      source: 'BranchManagement.branchesStream',
-                      error: snapshot.error,
-                      compact: true,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          size: 64,
+                          color: Colors.red[300],
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Error: ${snapshot.error}',
+                          style:
+                              const TextStyle(color: Colors.red, fontSize: 16),
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
                     ),
                   );
                 }
@@ -2478,14 +2490,14 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
           ],
         ),
         content: const Text(
-          'The branch is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
+          'The branch is closed according to the current schedule.\n\nTo open now, please update the Timings settings.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
             child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
           ),
-          TextButton.icon(
+          ElevatedButton.icon(
             onPressed: () {
               Navigator.pop(dialogContext);
               Navigator.push(
@@ -2496,18 +2508,8 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
             },
             icon: const Icon(Icons.edit_calendar, size: 16),
             label: const Text('Update Timings'),
-          ),
-          ElevatedButton.icon(
-            onPressed: () async {
-              Navigator.pop(dialogContext);
-              await _executeToggle(true, false);
-            },
-            icon: const Icon(Icons.storefront, size: 16),
-            label: const Text('Open Now'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green,
-              foregroundColor: Colors.white,
-            ),
+                backgroundColor: const Color(0xFF8AB4F8)),
           ),
         ],
       ),
@@ -2598,10 +2600,14 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
     setState(() => _isToggling = true);
 
     try {
-      await RestaurantStatusService.setBranchOpenStatus(
-        branchId: widget.branchId,
-        isOpen: newValue,
-      );
+      // Use the centralized helper to build correct update data
+      final updateData = RestaurantStatusService.buildStatusUpdateData(
+          newValue, isScheduleOpen);
+
+      await FirebaseFirestore.instance
+          .collection('Branch')
+          .doc(widget.branchId)
+          .update(updateData);
 
       setState(() => _isOpen = newValue);
 
@@ -2617,10 +2623,7 @@ class _BranchStatusSwitchState extends State<_BranchStatusSwitch> {
     } catch (e) {
       debugPrint('Error toggling branch status: $e');
       if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(RestaurantStatusService.displayError(e)),
-        );
+        showAppErrorDialog(context, e);
       }
     } finally {
       if (mounted) {

@@ -8,8 +8,6 @@ const RAFEEQ_CLIENT_SECRET = defineSecret("RAFEEQ_CLIENT_SECRET");
 const RAFEEQ_QA_BASE_URL = "https://qa-api-pickanddrop.rafeeq.xyz";
 const RAFEEQ_DEFAULT_QA_LOCATION_ID = "24086";
 const DEFAULT_TIMEOUT_MS = 10000;
-const RAFEEQ_HEADER_CLIENT_ID = "r_client_id";
-const RAFEEQ_HEADER_CLIENT_SECRET = "r_client_secret";
 
 class RafeeqApiError extends Error {
     constructor(message, details = {}) {
@@ -169,15 +167,6 @@ function createRafeeqClient(options = {}) {
         });
     }
 
-    function requestHeaders() {
-        return {
-            [RAFEEQ_HEADER_CLIENT_ID]: credentials.clientId,
-            [RAFEEQ_HEADER_CLIENT_SECRET]: credentials.clientSecret,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        };
-    }
-
     async function request(method, path, body = null) {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -187,7 +176,12 @@ function createRafeeqClient(options = {}) {
             const response = await fetchImpl(url, {
                 method,
                 signal: controller.signal,
-                headers: requestHeaders(),
+                headers: {
+                    "r_client_id": credentials.clientId,
+                    "r_client_secret": credentials.clientSecret,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
                 body: body === null || body === undefined ? undefined : JSON.stringify(body),
             });
 

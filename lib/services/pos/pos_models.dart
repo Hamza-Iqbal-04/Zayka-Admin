@@ -1,6 +1,7 @@
 // lib/services/pos/pos_models.dart
 // Data models for the POS system
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Represents a single item in the POS cart
 class PosCartItem {
@@ -138,45 +139,43 @@ class PosPayment {
 
   bool get isSplit => splits.isNotEmpty;
 
+  String get paymentMode => method;
+
   double get remainingFromTendered => _roundMoney(amount - change);
 
-  String get paymentMode {
-    if (itemAssignments != null && itemAssignments!.isNotEmpty) {
-      return 'itemized_split';
-    }
-    if (isSplit || method.trim().toLowerCase() == 'split') {
-      return 'split_bill';
-    }
-    return 'full_bill';
-  }
-
   List<Map<String, dynamic>> toPaymentPartMaps() {
-    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
-    return source.map((payment) => payment._toPaymentPartMap()).toList();
+    if (splits.isEmpty) {
+      return [
+        {
+          'method': method,
+          'label': label,
+          'amount': amount,
+          'change': change,
+          'appliedAmount': appliedAmount,
+          'timestampMs': timestamp.millisecondsSinceEpoch,
+        }
+      ];
+    } else {
+      return splits
+          .map((s) => {
+                'method': s.method,
+                'label': s.label,
+                'amount': s.amount,
+                'change': s.change,
+                'appliedAmount': s.appliedAmount,
+                'timestampMs': s.timestamp.millisecondsSinceEpoch,
+              })
+          .toList();
+    }
   }
-
-  Map<String, dynamic> _toPaymentPartMap() => {
-        'method': method.trim().toLowerCase().isEmpty
-            ? 'cash'
-            : method.trim().toLowerCase(),
-        if (label != null && label!.trim().isNotEmpty) 'label': label!.trim(),
-        'amount': _roundMoney(amount),
-        'change': _roundMoney(change),
-        'appliedAmount': _roundMoney(appliedAmount),
-        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
-        'timestampMs': timestamp.millisecondsSinceEpoch,
-      };
 
   Map<String, dynamic> toMap() => {
         'method': method,
         if (label != null && label!.isNotEmpty) 'label': label,
-        'paymentMode': paymentMode,
         'amount': _roundMoney(amount),
         'change': _roundMoney(change),
         'appliedAmount': _roundMoney(appliedAmount),
-        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
-        'timestampMs': timestamp.millisecondsSinceEpoch,
-        'paymentParts': toPaymentPartMaps(),
+        'timestamp': Timestamp.fromDate(timestamp),
         if (splits.isNotEmpty)
           'payments': splits.map((payment) => payment.toMap()).toList(),
         if (itemAssignments != null && itemAssignments!.isNotEmpty)

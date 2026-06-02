@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../Widgets/BranchFilterService.dart';
-import '../../../Widgets/LargeScreenErrorState.dart';
 import '../../../main.dart';
 import '../../../services/staff/payroll_service.dart';
 import '../../../services/staff/payroll_config_service.dart';
@@ -404,13 +403,13 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         }
         if (snapshot.hasError) {
           debugPrint('🔥 Firestore Index Error (History): ${snapshot.error}');
-          return LargeScreenErrorState(
-            title: 'Payroll history could not load',
-            message:
-                'Refresh this tab. If payroll history still does not load, contact an admin.',
-            source: 'PayrollHistoryTab.runsStream',
-            error: snapshot.error,
-            compact: true,
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text('Error loading history:\n${snapshot.error}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: colors.danger)),
+            ),
           );
         }
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {

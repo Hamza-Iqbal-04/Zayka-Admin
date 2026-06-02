@@ -9,37 +9,31 @@ function debounce(fn, ms) {
 
 const debouncedSyncCart = debounce(_doSyncCart, 600);
 
-function calculateCartTotals() {
+function updateCartUI() {
+    const cart     = window.AppState.cart;
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const countEl  = document.getElementById('cart-count');
+    const fcb      = document.getElementById('floating-cart');
+    const ordBtn   = document.getElementById('view-orders-btn');
+
     let totalItems = 0;
     let totalPrice = 0;
 
-    window.AppState.cart.forEach(item => {
+    cart.forEach(item => {
         totalItems += (item.quantity || 0);
         const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
         totalPrice += ((item.price || 0) + modTotal) * (item.quantity || 0);
     });
 
-    return { totalItems, totalPrice };
-}
-
-function updateCartUI() {
-    const cart     = window.AppState.cart;
-    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
-    const countEl  = document.getElementById('cart-count');
-    const fcb      = document.getElementById('floating-cart');
-    const ordBtn   = document.getElementById('view-orders-btn');
-    const { totalItems, totalPrice } = calculateCartTotals();
-
     // Cart badge animation
     if (totalItems > 0) {
-        countEl.textContent = totalItems > 99 ? window.tNum('+99') : window.tNum(totalItems);
+        countEl.textContent = totalItems > 99 ? '99+' : totalItems;
         countEl.style.display = 'flex';
         countEl.classList.remove('bump');
         void countEl.offsetWidth;
         countEl.classList.add('bump');
-        const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
-        document.getElementById('fcb-count').textContent = `${window.tNum(totalItems)} ${itemLabel}`;
-        document.getElementById('fcb-total').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+        document.getElementById('fcb-count').textContent = `${totalItems} item${totalItems !== 1 ? 's' : ''}`;
+        document.getElementById('fcb-total').textContent = `${currency} ${totalPrice.toFixed(2)}`;
         fcb.style.display = 'flex';
     } else {
         countEl.style.display = 'none';
@@ -54,7 +48,6 @@ function updateCartUI() {
     }
 
     renderCartScreen(currency, totalPrice);
-    renderCheckoutSummary();
 }
 
 function renderCartScreen(currency, totalPrice) {
@@ -79,13 +72,10 @@ function renderCartScreen(currency, totalPrice) {
         const modTotal  = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
         const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
 
-        const itemName  = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
-        const safeName  = escapeHtml(itemName || 'Item');
+        // P3: escape all user-controlled strings
+        const safeName  = escapeHtml(item.name || 'Item');
         const safeNotes = escapeHtml(item.specialInstructions || '');
-        const safeMods  = (item.modifiers || []).map(m => {
-            const mName = window.currentLang === 'ar' && m.name_ar ? m.name_ar : m.name;
-            return `+ ${escapeHtml(mName)}`;
-        }).join(' · ');
+        const safeMods  = (item.modifiers || []).map(m => `+ ${escapeHtml(m.name)}`).join(' · ');
 
         const modsHtml  = safeMods ? `<div class="cart-item-mods">${safeMods}</div>` : '';
         const notesHtml = safeNotes ? `<div class="cart-item-notes">📝 ${safeNotes}</div>` : '';
@@ -96,13 +86,13 @@ function renderCartScreen(currency, totalPrice) {
                     <div class="cart-item-name">${safeName}</div>
                     ${modsHtml}
                     ${notesHtml}
-                    <div class="cart-item-price">${currency} ${window.tNum(itemTotal.toFixed(2))}</div>
+                    <div class="cart-item-price">${currency} ${itemTotal.toFixed(2)}</div>
                 </div>
                 <div class="cart-item-actions">
                     <div class="qty-control" style="padding:2px;">
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
                             onclick="updateCartItemQty(${idx}, -1)" aria-label="Decrease">−</button>
-                        <span class="qty-value" style="width:28px;font-size:14px;">${window.tNum(item.quantity)}</span>
+                        <span class="qty-value" style="width:28px;font-size:14px;">${item.quantity}</span>
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
                             onclick="updateCartItemQty(${idx}, 1)" aria-label="Increase">+</button>
                     </div>
@@ -112,45 +102,7 @@ function renderCartScreen(currency, totalPrice) {
     });
 
     container.innerHTML = html;
-    document.getElementById('cart-subtotal').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
-}
-
-function renderCheckoutSummary() {
-    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
-    const { totalItems, totalPrice } = calculateCartTotals();
-    const summaryLines = document.getElementById('checkout-summary-lines');
-    const subtotalEl = document.getElementById('checkout-subtotal');
-    const countEl = document.getElementById('checkout-item-count');
-    const tableEl = document.getElementById('checkout-table-name');
-
-    if (countEl) {
-        const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
-        countEl.textContent = `${window.tNum(totalItems)} ${itemLabel}`;
-    }
-    if (tableEl) {
-        const session = window.AppState.session || {};
-        tableEl.textContent = window.formatTableName(session.tableName || window.AppState.params.tableId || 'Your table');
-    }
-    if (subtotalEl) {
-        subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
-    }
-    if (!summaryLines) return;
-
-    if (window.AppState.cart.length === 0) {
-        summaryLines.innerHTML = '<div class="checkout-summary-empty">No items in your order.</div>';
-        return;
-    }
-
-    summaryLines.innerHTML = window.AppState.cart.map(item => {
-        const modTotal = (item.modifiers || []).reduce((s, m) => s + (m.price || 0), 0);
-        const itemTotal = ((item.price || 0) + modTotal) * (item.quantity || 0);
-        const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
-        return `
-            <div class="checkout-summary-line">
-                <span>${window.tNum(item.quantity || 0)}x ${escapeHtml(itemName || 'Item')}</span>
-                <strong>${currency} ${window.tNum(itemTotal.toFixed(2))}</strong>
-            </div>`;
-    }).join('');
+    document.getElementById('cart-subtotal').textContent = `${currency} ${totalPrice.toFixed(2)}`;
 }
 
 function updateCartItemQty(index, change) {
@@ -173,11 +125,6 @@ function removeCartItem(index) {
 // Public — called immediately (e.g. after adding item)
 function syncCart() {
     updateCartUI();
-    if (typeof getCurrentScreen === 'function' &&
-        getCurrentScreen() === 'checkout' &&
-        window.AppState.cart.length === 0) {
-        showScreen('cart');
-    }
     debouncedSyncCart();
 }
 
@@ -202,7 +149,7 @@ async function _doSyncCart() {
 
         // If the session was deleted or closed, inform the user
         if (err.code === 'not-found' || err.code === 'permission-denied') {
-            showToast(window.t('expiredQr'), 'error');
+            showToast('Session expired. Please refresh the page.', 'error');
         }
         // Otherwise non-fatal — cart is still in memory and will sync on next attempt
     }

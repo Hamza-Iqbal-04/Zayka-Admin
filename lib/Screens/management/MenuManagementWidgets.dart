@@ -7,8 +7,6 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import 'BranchManagement.dart';
 import '../../Widgets/SafeDropdown.dart';
-import '../../services/core/app_feature_service.dart';
-import '../../services/core/feature_access_matrix.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
@@ -914,21 +912,17 @@ class MenuItemCard extends StatelessWidget {
     final tags = data['tags'] as Map? ?? {};
 
     final userScope = context.read<UserScopeService>();
-    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
-        .menuInventoryIntegration
-        .allowsOperational(context.watch<AppFeatureService>());
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
         userScope.branchIds.any((branchId) =>
             MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
               data,
               branchId,
             ) ||
-            (menuInventoryIntegrationEnabled &&
-                MenuItemStockAssessmentService
-                    .isComputedIngredientOutOfStockForBranch(
-                  data,
-                  branchId,
-                )));
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
 
     return Container(
       decoration: BoxDecoration(
@@ -1351,21 +1345,17 @@ class MenuItemCard extends StatelessWidget {
             : 'Not assigned';
 
     final userScope = context.read<UserScopeService>();
-    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
-        .menuInventoryIntegration
-        .allowsOperational(context.read<AppFeatureService>());
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
         userScope.branchIds.any((branchId) =>
             MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
               data,
               branchId,
             ) ||
-            (menuInventoryIntegrationEnabled &&
-                MenuItemStockAssessmentService
-                    .isComputedIngredientOutOfStockForBranch(
-                  data,
-                  branchId,
-                )));
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
 
     showDialog(
       context: context,
@@ -2019,7 +2009,6 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   late bool _isOutOfStock;
   bool _isAutoOutOfStock = false;
   String? _autoOutOfStockReason;
-  bool _menuInventoryIntegrationEnabled = false;
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -2032,9 +2021,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   final ImageUploadService _imageUploadService = ImageUploadService();
   UploadedImageResult? _uploadedImageResult;
 
-  bool get _effectiveAutoOutOfStock =>
-      _menuInventoryIntegrationEnabled && _isAutoOutOfStock;
-  bool get _effectiveOutOfStock => _isOutOfStock || _effectiveAutoOutOfStock;
+  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
 
   // Preparation time options in 5-minute intervals
   static const List<int> _prepTimeOptions = [
@@ -2118,25 +2105,6 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
       _tags[key] = tagsData[key] ?? false;
     });
 
-    _menuInventoryIntegrationEnabled = FeatureAccessMatrix
-        .menuInventoryIntegration
-        .allowsOperational(context.read<AppFeatureService>());
-    _refreshAutoOutOfStockState();
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final enabled = FeatureAccessMatrix.menuInventoryIntegration
-        .allowsOperational(Provider.of<AppFeatureService>(context));
-    if (_menuInventoryIntegrationEnabled != enabled) {
-      _menuInventoryIntegrationEnabled = enabled;
-      _refreshAutoOutOfStockState();
-    }
-  }
-
-  void _refreshAutoOutOfStockState() {
-    final data = widget.doc?.data() as Map<String, dynamic>? ?? {};
     final userScope = context.read<UserScopeService>();
     final currentBranch = _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
@@ -2144,19 +2112,17 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
           data,
           currentBranch,
         );
-    _isAutoOutOfStock = _menuInventoryIntegrationEnabled &&
-        currentBranch != null &&
+    _isAutoOutOfStock = currentBranch != null &&
         MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
           data,
           currentBranch,
         );
-    _autoOutOfStockReason =
-        _menuInventoryIntegrationEnabled && currentBranch != null
-            ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
-                data,
-                currentBranch,
-              )
-            : null;
+    _autoOutOfStockReason = currentBranch != null
+        ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+            data,
+            currentBranch,
+          )
+        : null;
   }
 
   @override
@@ -3173,14 +3139,14 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _effectiveOutOfStock
-                                  ? (_effectiveAutoOutOfStock
+                                  ? (_isAutoOutOfStock
                                       ? Colors.red[50]
                                       : Colors.orange[50])
                                   : Colors.grey[50],
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
                                 color: _effectiveOutOfStock
-                                    ? (_effectiveAutoOutOfStock
+                                    ? (_isAutoOutOfStock
                                         ? Colors.red
                                         : Colors.orange)
                                     : Colors.grey[300]!,
@@ -3193,7 +3159,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                   Icon(
                                     Icons.inventory_2,
                                     color: _effectiveOutOfStock
-                                        ? (_effectiveAutoOutOfStock
+                                        ? (_isAutoOutOfStock
                                             ? Colors.red
                                             : Colors.orange)
                                         : Colors.grey[600],
@@ -3210,14 +3176,14 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
                                             color: _effectiveOutOfStock
-                                                ? (_effectiveAutoOutOfStock
+                                                ? (_isAutoOutOfStock
                                                     ? Colors.red
                                                     : Colors.orange)
                                                 : Colors.grey[800],
                                           ),
                                         ),
                                         Text(
-                                          _effectiveAutoOutOfStock
+                                          _isAutoOutOfStock
                                               ? (_autoOutOfStockReason
                                                           ?.isNotEmpty ==
                                                       true
@@ -3229,7 +3195,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: _effectiveOutOfStock
-                                                ? (_effectiveAutoOutOfStock
+                                                ? (_isAutoOutOfStock
                                                     ? Colors.red[700]
                                                     : Colors.orange[700])
                                                 : Colors.grey[600],
@@ -3244,7 +3210,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                               ),
                               value: _effectiveOutOfStock,
                               onChanged: (val) {
-                                if (!val && _effectiveAutoOutOfStock) {
+                                if (!val && _isAutoOutOfStock) {
                                   final hadManualOverride = _isOutOfStock;
                                   setState(() => _isOutOfStock = false);
                                   ScaffoldMessenger.of(context).showSnackBar(

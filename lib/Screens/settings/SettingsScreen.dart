@@ -17,8 +17,6 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../analytics/AnalyticsScreen.dart';
 import '../management/BranchManagement.dart';
-import '../mobile/mobile_promotions_hub_screen.dart';
-import '../mobile/mobile_reports_screen.dart';
 import '../promotions/PromoSettingsScreen.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
@@ -26,9 +24,7 @@ import '../large/SettingsScreenLarge.dart'; // ✅ Added
 import '../management/TableManagement.dart';
 import 'IngredientsAndRecipesScreen.dart';
 import 'AggregatorSettingsScreen.dart';
-import 'ThemeSettingsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -69,19 +65,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   PreferredSizeWidget _buildSettingsAppBar() {
     final canPop = Navigator.of(context).canPop();
-    final colors = context.appColors;
     return AppBar(
       elevation: 0,
-      backgroundColor: colors.surface,
-      surfaceTintColor: Colors.transparent,
-      centerTitle: false,
+      backgroundColor: Theme.of(context).appBarTheme.backgroundColor,
+      centerTitle: true,
       automaticallyImplyLeading: false,
       leading: canPop
           ? IconButton(
               onPressed: _handleBackToHome,
               icon: Icon(
                 Icons.arrow_back_rounded,
-                color: colors.primary,
+                color: Theme.of(context).colorScheme.primary,
               ),
               tooltip: 'Back to Home',
             )
@@ -89,14 +83,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       title: Text(
         'Settings',
         style: TextStyle(
-          fontWeight: FontWeight.w900,
-          color: colors.primary,
-          fontSize: 21,
+          fontWeight: FontWeight.bold,
+          color: Theme.of(context).colorScheme.primary,
+          fontSize: 24,
         ),
-      ),
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(1),
-        child: Divider(height: 1, color: colors.border),
       ),
     );
   }
@@ -154,12 +144,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // Show loading while scope is loading/reloading
     if (!userScope.isLoaded) {
       return Scaffold(
-        backgroundColor: context.appColors.pageBackground,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: _buildSettingsAppBar(),
-        body: const QoreMobileAsyncState(
-          title: 'Loading settings',
-          message: 'Preparing your workspace controls.',
-          isLoading: true,
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircularProgressIndicator(
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(height: 16),
+              const Text('Loading...', style: TextStyle(color: Colors.grey)),
+            ],
+          ),
         ),
       );
     }
@@ -169,17 +165,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
       // If we had permission before, show loading instead of Access Denied
       if (_hadPermissionOnInit == true) {
         return Scaffold(
-          backgroundColor: context.appColors.pageBackground,
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           appBar: _buildSettingsAppBar(),
-          body: const QoreMobileAsyncState(
-            title: 'Refreshing settings',
-            message: 'Checking your enabled modules.',
-            isLoading: true,
+          body: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(
+                    color: Theme.of(context).colorScheme.primary),
+                const SizedBox(height: 16),
+                const Text('Refreshing...',
+                    style: TextStyle(color: Colors.grey)),
+              ],
+            ),
           ),
         );
       }
       return Scaffold(
-        backgroundColor: context.appColors.pageBackground,
+        backgroundColor: Colors.grey[50],
         appBar: _buildSettingsAppBar(),
         body: const AccessDeniedWidget(permission: 'manage settings'),
       );
@@ -189,13 +192,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _hadPermissionOnInit = true;
 
     return Scaffold(
-      backgroundColor: context.appColors.pageBackground,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: _buildSettingsAppBar(),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
           child: SingleChildScrollView(
-            padding: qoreMobileScreenPadding,
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -246,10 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         iconColor: Colors.pink,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (context) =>
-                                ResponsiveHelper.isMobile(context)
-                                    ? const MobilePromotionsHubScreen()
-                                    : const PromoSettingsScreen(),
+                            builder: (context) => const PromoSettingsScreen(),
                           ),
                         ),
                       ),
@@ -293,12 +293,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         iconColor: Colors.green,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (context) =>
-                                ResponsiveHelper.isMobile(context)
-                                    ? const MobileReportsScreen(
-                                        kind: MobileReportKind.operations,
-                                      )
-                                    : const AnalyticsScreen(),
+                            builder: (context) => const AnalyticsScreen(),
                           ),
                         ),
                       ),
@@ -345,24 +340,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _buildSectionTitle('App Preferences', Icons.tune_rounded),
                 const SizedBox(height: 12),
                 _buildGroupedSettingsCard([
-                  if (settingEnabled('theme_settings'))
-                    _SettingsItem(
-                      icon: Icons.display_settings_rounded,
-                      title: 'Display & Theme',
-                      subtitle: 'Zoom, text size, and brand color',
-                      iconColor: Theme.of(context).colorScheme.primary,
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (context) => Scaffold(
-                            appBar: AppBar(
-                              title: const Text('Display & Theme'),
-                              centerTitle: true,
-                            ),
-                            body: const ThemeSettingsScreen(),
-                          ),
-                        ),
-                      ),
-                    ),
                   if (settingEnabled('theme_settings'))
                     _SettingsItem(
                       icon: context.watch<DashboardThemeService>().isDarkMode
@@ -435,7 +412,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     UserScopeService userScope,
     AuthService authService,
   ) {
-    final colors = context.appColors;
     final identifier = userScope.userEmail.isNotEmpty
         ? userScope.userEmail
         : userScope.userIdentifier;
@@ -465,8 +441,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     }
 
-    return QoreMobileCard(
+    return Container(
       padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Theme.of(context).dividerColor),
+        boxShadow: [
+          BoxShadow(
+            color:
+                Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isCompact = constraints.maxWidth < 420;
@@ -475,8 +466,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             width: 60,
             height: 60,
             decoration: BoxDecoration(
-              color: colors.primary,
+              gradient: LinearGradient(
+                colors: [
+                  Theme.of(context).colorScheme.primary.withValues(alpha: 0.65),
+                  Theme.of(context).colorScheme.primary,
+                ],
+              ),
               borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.3),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
             ),
             child: Center(
               child: Text(
@@ -515,7 +521,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                  color:
+                      color:
                           _getRoleColor(userScope.role).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(20),
                     ),
@@ -536,13 +542,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     Icon(Icons.store,
                         size: 14,
-                        color: colors.textMuted),
+                        color: Theme.of(context)
+                            .iconTheme
+                            .color
+                            ?.withOpacity(0.6)),
                     const SizedBox(width: 4),
                     Expanded(
                       child: Text(
                         branchText,
                         style: TextStyle(
-                          color: colors.textMuted,
+                          color: Theme.of(context).textTheme.bodySmall?.color,
                           fontSize: 12,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -638,8 +647,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final validItems = items.where((item) => true).toList();
     if (validItems.isEmpty) return const SizedBox.shrink();
 
-    return QoreMobileCard(
-      padding: EdgeInsets.zero,
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
       child: Column(
         children: validItems.asMap().entries.map((entry) {
           final index = entry.key;
@@ -1199,7 +1220,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
               ],
             ),
             content: const Text(
-              'The restaurant is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
+              'The restaurant is closed according to the current schedule.\n\nTo open now, please update your Timings settings.',
             ),
             actions: [
               TextButton(
@@ -1209,7 +1230,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                   style: TextStyle(color: Colors.grey),
                 ),
               ),
-              TextButton.icon(
+              ElevatedButton.icon(
                 onPressed: () {
                   Navigator.pop(dialogContext);
                   Navigator.push(
@@ -1221,17 +1242,9 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
                 },
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
-              ),
-              ElevatedButton.icon(
-                onPressed: () async {
-                  Navigator.pop(dialogContext);
-                  await _executeToggle(true, isScheduleOpen);
-                },
-                icon: const Icon(Icons.storefront, size: 16),
-                label: const Text('Open Now'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green,
-                  foregroundColor: Colors.white,
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
                 ),
               ),
             ],
@@ -1295,10 +1308,16 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
     setState(() => _isToggling = true);
 
     try {
-      await RestaurantStatusService.setBranchOpenStatus(
-        branchId: _selectedBranchId!,
-        isOpen: newStatus,
+      // Use centralized helper to build correct update data
+      final updateData = RestaurantStatusService.buildStatusUpdateData(
+        newStatus,
+        isScheduleOpen,
       );
+
+      await FirebaseFirestore.instance
+          .collection('Branch')
+          .doc(_selectedBranchId)
+          .update(updateData);
 
       setState(() {
         _isOpen = newStatus;
@@ -1322,10 +1341,7 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
     } catch (e) {
       debugPrint('Error toggling status: $e');
       if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(RestaurantStatusService.displayError(e)),
-        );
+        showAppErrorDialog(context, e);
       }
     } finally {
       setState(() => _isToggling = false);

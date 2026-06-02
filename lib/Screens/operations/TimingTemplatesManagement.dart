@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../Widgets/AppErrorDialog.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../Models/timing_template.dart';
 import '../../services/templates/timing_template_service.dart';
-import '../../theme/app_theme_tokens.dart';
 
 class TimingTemplatesManagement extends StatefulWidget {
   const TimingTemplatesManagement({super.key});
@@ -19,61 +17,41 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final colors = context.appColors;
 
-    return QoreMobileScaffold(
+    return Scaffold(
+      backgroundColor: Colors.grey[50],
       appBar: AppBar(
-        title: const Text(
-          'Timing Templates',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        backgroundColor: colors.surface,
-        foregroundColor: colors.textPrimary,
-        surfaceTintColor: Colors.transparent,
+        title: const Text('MANAGE TEMPLATES',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        backgroundColor: Colors.white,
         elevation: 0,
+        foregroundColor: Colors.black87,
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: IconButton.filledTonal(
+            padding: const EdgeInsets.only(right: 16),
+            child: ElevatedButton.icon(
               onPressed: () => _editTemplate(),
-              icon: const Icon(Icons.add_rounded),
-              tooltip: 'Create template',
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('CREATE NEW'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF8AB4F8),
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
             ),
           ),
         ],
       ),
-      child: StreamBuilder<List<TimingTemplate>>(
+      body: StreamBuilder<List<TimingTemplate>>(
         stream: _service.getTemplates(),
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const QoreMobileAsyncState(
-              title: 'Loading templates',
-              message: 'Preparing saved timing patterns.',
-              isLoading: true,
-            );
-          }
-          if (snapshot.hasError) {
-            return QoreMobileAsyncState(
-              title: 'Templates unavailable',
-              message: 'Timing templates could not load right now.',
-              icon: Icons.warning_amber_rounded,
-              onRetry: () => setState(() {}),
-            );
-          }
+          if (!snapshot.hasData)
+            return const Center(child: CircularProgressIndicator());
           final templates = snapshot.data!;
 
-          if (templates.isEmpty) {
-            return QoreMobileAsyncState(
-              title: 'No templates yet',
-              message: 'Create reusable timing patterns for common schedules.',
-              icon: Icons.schedule_rounded,
-              onRetry: () => _editTemplate(),
-            );
-          }
-
           return ListView.separated(
-            padding: qoreMobileContentPadding,
+            padding: const EdgeInsets.all(24),
             itemCount: templates.length,
             separatorBuilder: (_, __) => const SizedBox(height: 16),
             itemBuilder: (context, index) {
@@ -87,7 +65,6 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
   }
 
   Widget _buildTemplateCard(TimingTemplate template, TextTheme textTheme) {
-    final colors = context.appColors;
     IconData icon;
     switch (template.icon) {
       case 'wb_sunny':
@@ -100,19 +77,31 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
         icon = Icons.auto_awesome;
     }
 
-    return QoreMobileCard(
-      padding: const EdgeInsets.all(16),
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.grey[200]!),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.02),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
       child: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: colors.primary.withValues(alpha: 0.12),
+              color: const Color(0xFF8AB4F8).withOpacity(0.1),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: colors.primary),
+            child: Icon(icon, color: const Color(0xFF8AB4F8)),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 24),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -123,9 +112,7 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
                 const SizedBox(height: 4),
                 Text(
                   'Customizable weekly schedule with preset shifts',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colors.textMuted,
-                  ),
+                  style: textTheme.bodySmall?.copyWith(color: Colors.grey),
                 ),
               ],
             ),
@@ -133,11 +120,11 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
           Row(
             children: [
               IconButton(
-                icon: Icon(Icons.edit_outlined, color: colors.primary),
+                icon: const Icon(Icons.edit_outlined, color: Colors.blue),
                 onPressed: () => _editTemplate(template),
               ),
               IconButton(
-                icon: Icon(Icons.delete_outline, color: colors.danger),
+                icon: const Icon(Icons.delete_outline, color: Colors.red),
                 onPressed: () => _confirmDelete(template),
               ),
             ],
@@ -263,109 +250,101 @@ class _TemplateEditDialogState extends State<_TemplateEditDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      backgroundColor: colors.surface,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: 500,
-          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
-        ),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.template == null ? 'CREATE TEMPLATE' : 'EDIT TEMPLATE',
-                style: const TextStyle(
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: 1.2,
-                    fontSize: 12),
+      child: Container(
+        width: 500,
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.template == null ? 'CREATE TEMPLATE' : 'EDIT TEMPLATE',
+              style: const TextStyle(
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.2,
+                  fontSize: 12),
+            ),
+            const SizedBox(height: 24),
+            TextField(
+              controller: _nameController,
+              decoration: const InputDecoration(
+                labelText: 'Template Name',
+                border: OutlineInputBorder(),
               ),
-              const SizedBox(height: 24),
-              TextField(
-                controller: _nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Template Name',
-                  border: OutlineInputBorder(),
+            ),
+            const SizedBox(height: 24),
+            const Text('Select Icon',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _buildIconOption('auto_awesome', Icons.auto_awesome),
+                const SizedBox(width: 12),
+                _buildIconOption('wb_sunny', Icons.wb_sunny),
+                const SizedBox(width: 12),
+                _buildIconOption('ac_unit', Icons.ac_unit),
+              ],
+            ),
+            const SizedBox(height: 32),
+            const Text(
+              'Initial Schedule Note:',
+              style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                  color: Colors.grey),
+            ),
+            const Text(
+              'New templates start with standard 09:00-22:00 hours. You can adjust the schedule in the main screen after applying.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 32),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('CANCEL'),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 24),
-              const Text('Select Icon',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  _buildIconOption('auto_awesome', Icons.auto_awesome),
-                  const SizedBox(width: 12),
-                  _buildIconOption('wb_sunny', Icons.wb_sunny),
-                  const SizedBox(width: 12),
-                  _buildIconOption('ac_unit', Icons.ac_unit),
-                ],
-              ),
-              const SizedBox(height: 32),
-              const Text(
-                'Initial Schedule Note:',
-                style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: Colors.grey),
-              ),
-              const Text(
-                'New templates start with standard 09:00-22:00 hours. You can adjust the schedule in the main screen after applying.',
-                style: TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              const SizedBox(height: 32),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('CANCEL'),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      if (_nameController.text.isNotEmpty) {
+                        Navigator.pop(
+                            context,
+                            TimingTemplate(
+                              id: widget.template?.id ?? '',
+                              name: _nameController.text,
+                              icon: _selectedIcon,
+                              workingHours: _workingHours,
+                              createdAt:
+                                  widget.template?.createdAt ?? DateTime.now(),
+                              updatedAt: DateTime.now(),
+                            ));
+                      }
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF8AB4F8),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                     ),
+                    child: const Text('SAVE TEMPLATE'),
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: () {
-                        if (_nameController.text.isNotEmpty) {
-                          Navigator.pop(
-                              context,
-                              TimingTemplate(
-                                id: widget.template?.id ?? '',
-                                name: _nameController.text,
-                                icon: _selectedIcon,
-                                workingHours: _workingHours,
-                                createdAt: widget.template?.createdAt ??
-                                    DateTime.now(),
-                                updatedAt: DateTime.now(),
-                              ));
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: colors.primary,
-                        foregroundColor: colors.onPrimary,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: const Text('SAVE TEMPLATE'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
 
   Widget _buildIconOption(String value, IconData icon) {
-    final colors = context.appColors;
     final isSelected = _selectedIcon == value;
     return InkWell(
       onTap: () => setState(() => _selectedIcon = value),
@@ -373,16 +352,16 @@ class _TemplateEditDialogState extends State<_TemplateEditDialog> {
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: isSelected
-              ? colors.primary.withValues(alpha: 0.12)
+              ? const Color(0xFF8AB4F8).withOpacity(0.1)
               : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
               color: isSelected
-                  ? colors.primary.withValues(alpha: 0.45)
+                  ? const Color(0xFF8AB4F8).withOpacity(0.5)
                   : Colors.transparent),
         ),
-        child:
-            Icon(icon, color: isSelected ? colors.primary : colors.textMuted),
+        child: Icon(icon,
+            color: isSelected ? const Color(0xFF8AB4F8) : Colors.grey),
       ),
     );
   }

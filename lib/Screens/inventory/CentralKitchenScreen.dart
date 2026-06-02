@@ -6,7 +6,6 @@ import '../../main.dart';
 import '../../services/inventory/central_kitchen_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/screen_action_service.dart';
@@ -480,13 +479,7 @@ class _AllTransfersTab extends StatelessWidget {
       stream: ckService.streamTransfers(branchIds, isSuperAdmin: isSuperAdmin),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Transfers could not load',
-            message:
-                'Refresh this screen. If transfers still do not load, contact an admin.',
-            source: 'CentralKitchenScreen.allTransfers',
-            error: snapshot.error,
-          );
+          return Center(child: Text('Error: ${snapshot.error}'));
         }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());

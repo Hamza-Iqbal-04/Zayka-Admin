@@ -6,7 +6,6 @@ import '../management/MenuManagementWidgets.dart';
 import '../management/PremiumMenuItemCard.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
 import '../../Widgets/AppCachedImage.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import 'DishEditScreenLarge.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../services/core/app_feature_service.dart';
@@ -272,14 +271,7 @@ class _CategoriesList extends StatelessWidget {
       ),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Categories could not load',
-            message:
-                'Refresh this screen. If menu categories still do not load, contact an admin.',
-            source: 'MenuManagementScreenLarge.categories',
-            error: snapshot.error,
-            compact: true,
-          );
+          return Center(child: Text('Error: ${snapshot.error}'));
         }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
@@ -450,14 +442,7 @@ class _MenuItemsGrid extends StatelessWidget {
       ),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Menu items could not load',
-            message:
-                'Refresh this screen. If dishes still do not load, contact an admin.',
-            source: 'MenuManagementScreenLarge.menuItems',
-            error: snapshot.error,
-            compact: true,
-          );
+          return Center(child: Text('Error: ${snapshot.error}'));
         }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());

@@ -10,7 +10,6 @@ const liveOrders = {};         // orderId → latest order data
 // are handled independently without interfering (C1/C7 fix)
 let paymentAnimationTriggered = false;  // set true the moment we start any close flow
 let staffClosedSession = false;         // set true when session.status → 'closed'
-const paidNoticeShownForOrders = new Set();
 
 // ─── Toast ─────────────────────────────────────────────────────────────────────
 function showToast(message, type = 'info', duration = 3500) {
@@ -124,35 +123,34 @@ function startOrderListener(orderId) {
             const prev  = liveOrders[orderId];
             liveOrders[orderId] = data;
 
-            const paymentChangedToPaid = data.paymentStatus === 'paid' &&
-                (!prev || prev.paymentStatus !== 'paid');
-            const statusChanged = prev && prev.status !== data.status;
+            // C2: Only trigger payment animation if ALL non-cancelled orders in the session are paid
+            // This prevents premature closure when there are multiple orders
+            if (!paymentAnimationTriggered &&
+                data.paymentStatus === 'paid' &&
+                (!prev || prev.paymentStatus !== 'paid')) {
 
-            if (paymentChangedToPaid && !paidNoticeShownForOrders.has(orderId)) {
-                paidNoticeShownForOrders.add(orderId);
-                if (!isQrOrderClosedForSession(data)) {
-                    showToast('✅ Payment received. We will keep tracking your order until it is served.', 'success', 4500);
+                const session  = window.AppState.session;
+                const orderIds = (session && session.orderIds) || [];
+                const allPaid  = orderIds.every(id => {
+                    const o = liveOrders[id];
+                    return !o || o.paymentStatus === 'paid' || o.status === 'cancelled';
+                });
+
+                if (allPaid && orderIds.length > 0) {
+                    paymentAnimationTriggered = true;
+                    showPaymentAnimation(() => {
+                        // Close session — anonymous auth is allowed in closeQrSession now
+                        functions.httpsCallable('closeQrSession')({
+                            sessionId: session.id
+                        }).catch(e => console.warn('Auto-close error:', e));
+                        tearDownListeners();
+                        showScreen('closed');
+                    });
                 }
             }
 
-            // Close only when every non-cancelled order is actually session-closed.
-            // Paid-before-served QR dine-in orders must remain trackable.
-            if (!paymentAnimationTriggered &&
-                (paymentChangedToPaid || statusChanged) &&
-                allSessionOrdersClosedForCustomer()) {
-                paymentAnimationTriggered = true;
-                const session = window.AppState.session;
-                showPaymentAnimation(() => {
-                    functions.httpsCallable('closeQrSession')({
-                        sessionId: session.id
-                    }).catch(e => console.warn('Auto-close error:', e));
-                    tearDownListeners();
-                    showScreen('closed');
-                });
-            }
-
             // Status change toast notifications
-            if (statusChanged) {
+            if (prev && prev.status !== data.status) {
                 const statusMessages = {
                     'accepted':  '✅ Order confirmed by the kitchen!',
                     'preparing': '👨‍🍳 Your food is being prepared!',
@@ -178,28 +176,6 @@ function startOrderListener(orderId) {
     orderUnsubscribes.push(unsub);
 }
 
-function isQrOrderClosedForSession(order) {
-    const status = String(order?.status || '').toLowerCase();
-    const orderStatus = String(order?.orderStatus || '').toLowerCase();
-    const paymentStatus = String(order?.paymentStatus || '').toLowerCase();
-    if (['cancelled', 'canceled', 'void', 'voided', 'refunded', 'failed', 'rejected'].includes(status)) {
-        return true;
-    }
-    if (['paid', 'collected', 'settled', 'closed', 'completed', 'delivered'].includes(status) ||
-        ['completed', 'closed', 'collected', 'delivered'].includes(orderStatus)) {
-        return true;
-    }
-    return ['paid', 'collected', 'settled'].includes(paymentStatus) &&
-        ['served', 'completed', 'closed'].includes(status || orderStatus);
-}
-
-function allSessionOrdersClosedForCustomer() {
-    const session = window.AppState.session;
-    const orderIds = (session && session.orderIds) || [];
-    if (!session || orderIds.length === 0) return false;
-    return orderIds.every(id => liveOrders[id] && isQrOrderClosedForSession(liveOrders[id]));
-}
-
 // ─── Payment Animation ────────────────────────────────────────────────────────
 function showPaymentAnimation(onComplete) {
     const overlay = document.getElementById('payment-overlay');
@@ -223,19 +199,19 @@ const STATUS_RANK = {
     served:3, completed:3, cancelled:-1
 };
 const STATUS_LABELS = {
-    pending:   { translationKey:'statusPlaced',    icon:'🕐', color:'#FF9500' },
-    accepted:  { translationKey:'statusConfirmed', icon:'✅', color:'#34C759' },
-    preparing: { translationKey:'statusPreparing', icon:'👨‍🍳', color:'#007AFF' },
-    prepared:  { translationKey:'statusReady',     icon:'🔔', color:'#AF52DE' },
-    served:    { translationKey:'statusServed',    icon:'🍽️', color:'#32ADE6' },
-    completed: { translationKey:'statusServed',    icon:'🍽️', color:'#32ADE6' },
-    cancelled: { translationKey:'statusCancelled', icon:'❌', color:'#FF3B30' },
+    pending:   { label:'Order Placed', icon:'🕐', color:'#FF9500' },
+    accepted:  { label:'Confirmed',    icon:'✅', color:'#34C759' },
+    preparing: { label:'Preparing',    icon:'👨‍🍳', color:'#007AFF' },
+    prepared:  { label:'Ready! 🔔',   icon:'🔔', color:'#AF52DE' },
+    served:    { label:'Served',       icon:'🍽️', color:'#32ADE6' },
+    completed: { label:'Served',       icon:'🍽️', color:'#32ADE6' },
+    cancelled: { label:'Cancelled',    icon:'❌', color:'#FF3B30' },
 };
 
 function renderTrackerOrders() {
     const session  = window.AppState.session;
     const orderIds = (session && session.orderIds) || [];
-    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
+    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
     const el       = document.getElementById('tracker-items');
     if (!el) return;
 
@@ -270,19 +246,10 @@ function renderTrackerOrders() {
 
         const isPaid = order.paymentStatus === 'paid';
         const items  = order.items || [];
-        const isServedOrClosed = ['served', 'completed', 'paid', 'collected', 'closed'].includes(status);
 
-        // Determine which items are "already served/sent" and which are newly added.
-        // Primary signal: isSent === true (set by the backend on append).
-        // Secondary signal: addOnRound — items with an earlier addOnRound than the
-        // latest round are treated as sent, covering cases where isSent may not be
-        // set (e.g., original items placed before the first add-on).
-        const maxAddOnRound = Math.max(0, ...items.map(i => i.addOnRound || 0));
-        const sentItems = items.filter(i =>
-            i.isSent === true ||
-            (maxAddOnRound > 0 && !i.isAddOn && (i.addOnRound || 0) < maxAddOnRound)
-        );
-        const newItems = items.filter(i => !sentItems.includes(i));
+        // Split: isSent = already-sent items (show crossed out), rest = new additions
+        const sentItems = items.filter(i => i.isSent === true);
+        const newItems  = items.filter(i => !i.isSent);
         const showSplit = sentItems.length > 0 && newItems.length > 0;
 
         const renderItemRows = (arr, crossed) => arr.map(item => {
@@ -291,17 +258,15 @@ function renderTrackerOrders() {
             // P3: escape item name to prevent XSS
             const safeName = escapeHtml(item.name || '');
             return `<div class="tracker-item-row"${xStyle}>
-                <span class="tracker-item-qty">${window.tNum(item.quantity)}×</span>
+                <span class="tracker-item-qty">${item.quantity}×</span>
                 <span class="tracker-item-name">${safeName}</span>
-                <span class="tracker-item-price">${currency} ${window.tNum(tot.toFixed(2))}</span>
+                <span class="tracker-item-price">${currency} ${tot.toFixed(2)}</span>
             </div>`;
         }).join('');
 
-        const itemsHtml = isServedOrClosed
-            ? renderItemRows(items, true)
-            : showSplit
+        const itemsHtml = showSplit
             ? `${renderItemRows(sentItems, true)}
-               <div class="addon-divider">${window.t('additionalItems')}</div>
+               <div class="addon-divider">➕ Additional items</div>
                ${renderItemRows(newItems, false)}`
             : renderItemRows(items, false);
 
@@ -309,14 +274,14 @@ function renderTrackerOrders() {
 
         html += `<div class="order-card${status === 'cancelled' ? ' cancelled-card' : ''}">
             <div class="order-card-header">
-                <span class="order-number">${window.t('orderNumPrefix')}${window.tNum(orderNum)}${paidBadge}</span>
+                <span class="order-number">Order #${orderNum}${paidBadge}</span>
                 <span class="order-status-badge" style="background:${info.color}20;color:${info.color};">
-                    ${info.icon} ${window.t(info.translationKey)}
+                    ${info.icon} ${info.label}
                 </span>
             </div>
             <div class="order-card-items">${itemsHtml}</div>
             <div class="order-card-footer">
-                <span class="order-card-total">${currency} ${window.tNum((order.totalAmount || 0).toFixed(2))}</span>
+                <span class="order-card-total">${currency} ${(order.totalAmount || 0).toFixed(2)}</span>
             </div>
         </div>`;
     });
@@ -446,14 +411,9 @@ async function requestService(type) {
         const result = await functions.httpsCallable('createServiceRequest')({
             sessionId: window.AppState.session.id,
             type,
-            message: '',
-            deviceId: localStorage.getItem('qr_device_id') || ''
+            message: ''
         });
         console.log('[QR] createServiceRequest success:', result?.data);
-
-        if (type === 'request_bill') {
-            window.AppState.session.status = 'waiting_payment';
-        }
 
         state.lastSentAt = Date.now();
         showToast(
@@ -482,16 +442,11 @@ async function requestService(type) {
             userMsg = 'Too many requests. Please wait a moment.';
         } else if (code === 'functions/not-found' || code === 'not-found') {
             userMsg = 'Session not found. Please refresh the page.';
-        } else if (code === 'functions/failed-precondition' || code === 'failed-precondition') {
-            userMsg = err?.message || 'This request cannot be sent yet.';
-        } else if (code === 'functions/invalid-argument' || code === 'invalid-argument') {
-            userMsg = 'Please refresh the QR page and try again.';
-        } else if (code === 'functions/unavailable' || code === 'unavailable') {
-            userMsg = 'Could not send the request right now. Please try again.';
         } else if (code === 'functions/unauthenticated' || code === 'unauthenticated') {
             userMsg = 'Authentication error. Please refresh the page.';
-        } else if (err?.message && !/internal/i.test(err.message)) {
-            userMsg = err.message;
+        } else if (err.message) {
+            // Show the actual error message to the user for better debugging
+            userMsg = `Error: ${err.message}`;
         }
         
         showToast(userMsg, 'error', 5000);

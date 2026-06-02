@@ -162,6 +162,62 @@ class RafeeqApiIntegrationConfig {
   }
 }
 
+class SenditIntegrationConfig {
+  final bool autoDispatch;
+  final bool fallback;
+  final Map<String, bool> branchAutoDispatch;
+  final Map<String, bool> branchFallback;
+
+  const SenditIntegrationConfig({
+    required this.autoDispatch,
+    required this.fallback,
+    required this.branchAutoDispatch,
+    required this.branchFallback,
+  });
+
+  factory SenditIntegrationConfig.disabled() {
+    return const SenditIntegrationConfig(
+      autoDispatch: false,
+      fallback: false,
+      branchAutoDispatch: {},
+      branchFallback: {},
+    );
+  }
+
+  factory SenditIntegrationConfig.fromMap(dynamic value) {
+    final data = value is Map ? Map<String, dynamic>.from(value) : {};
+    return SenditIntegrationConfig(
+      autoDispatch: data['autoDispatch'] == true,
+      fallback: data['fallback'] == true,
+      branchAutoDispatch: _boolMap(data['branchAutoDispatch']),
+      branchFallback: _boolMap(data['branchFallback']),
+    );
+  }
+
+  Map<String, dynamic> toFirestore() {
+    return {
+      'autoDispatch': autoDispatch,
+      'fallback': fallback,
+      'branchAutoDispatch': branchAutoDispatch,
+      'branchFallback': branchFallback,
+    };
+  }
+
+  SenditIntegrationConfig copyWith({
+    bool? autoDispatch,
+    bool? fallback,
+    Map<String, bool>? branchAutoDispatch,
+    Map<String, bool>? branchFallback,
+  }) {
+    return SenditIntegrationConfig(
+      autoDispatch: autoDispatch ?? this.autoDispatch,
+      fallback: fallback ?? this.fallback,
+      branchAutoDispatch: branchAutoDispatch ?? this.branchAutoDispatch,
+      branchFallback: branchFallback ?? this.branchFallback,
+    );
+  }
+}
+
 class AggregatorConfig {
   final String id;
   final String name;
@@ -174,6 +230,7 @@ class AggregatorConfig {
   final String riderMode; // aggregator | own
   final Map<String, AggregatorBranchRate> branchRates;
   final RafeeqApiIntegrationConfig? apiIntegration;
+  final SenditIntegrationConfig? senditIntegration;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -189,6 +246,7 @@ class AggregatorConfig {
     required this.riderMode,
     this.branchRates = const {},
     this.apiIntegration,
+    this.senditIntegration,
     this.createdAt,
     this.updatedAt,
   });
@@ -222,6 +280,11 @@ class AggregatorConfig {
           : data['apiIntegration'] is Map
               ? RafeeqApiIntegrationConfig.fromMap(data['apiIntegration'])
               : null,
+      senditIntegration: AggregatorService.normalizeSource(rawSource) == 'sendit'
+          ? SenditIntegrationConfig.fromMap(data['senditIntegration'])
+          : data['senditIntegration'] is Map
+              ? SenditIntegrationConfig.fromMap(data['senditIntegration'])
+              : null,
       createdAt: _date(data['createdAt']),
       updatedAt: _date(data['updatedAt']),
     );
@@ -246,6 +309,9 @@ class AggregatorConfig {
       apiIntegration: AggregatorService.normalizeSource(sourceKey) == 'rafeeq'
           ? RafeeqApiIntegrationConfig.disabled()
           : null,
+      senditIntegration: AggregatorService.normalizeSource(sourceKey) == 'sendit'
+          ? SenditIntegrationConfig.disabled()
+          : null,
     );
   }
 
@@ -268,6 +334,11 @@ class AggregatorConfig {
         'apiIntegration':
             (apiIntegration ?? RafeeqApiIntegrationConfig.disabled())
                 .toFirestore(),
+      if (senditIntegration != null ||
+          AggregatorService.normalizeSource(sourceKey) == 'sendit')
+        'senditIntegration':
+            (senditIntegration ?? SenditIntegrationConfig.disabled())
+                .toFirestore(),
       if (includeCreatedAt) 'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     };
@@ -285,6 +356,7 @@ class AggregatorConfig {
     String? riderMode,
     Map<String, AggregatorBranchRate>? branchRates,
     RafeeqApiIntegrationConfig? apiIntegration,
+    SenditIntegrationConfig? senditIntegration,
   }) {
     return AggregatorConfig(
       id: id ?? this.id,
@@ -298,6 +370,7 @@ class AggregatorConfig {
       riderMode: riderMode ?? this.riderMode,
       branchRates: branchRates ?? this.branchRates,
       apiIntegration: apiIntegration ?? this.apiIntegration,
+      senditIntegration: senditIntegration ?? this.senditIntegration,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -414,6 +487,7 @@ class AggregatorService {
     'talabat': 'Talabat',
     'rafeeq': 'Rafeeq',
     'keeta': 'Keeta',
+    'sendit': 'Sendit',
   };
 
   static const Set<String> _nonAggregatorSources = {
@@ -485,6 +559,8 @@ class AggregatorService {
         'riderMode': riderModeAggregator,
         if (entry.key == 'rafeeq')
           'apiIntegration': RafeeqApiIntegrationConfig.disabled().toFirestore(),
+        if (entry.key == 'sendit')
+          'senditIntegration': SenditIntegrationConfig.disabled().toFirestore(),
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -882,6 +958,18 @@ class AggregatorService {
     );
     return charge.toOrderSnapshotFields();
   }
+}
+
+Map<String, bool> _boolMap(dynamic value) {
+  if (value is! Map) return const {};
+  final parsed = <String, bool>{};
+  value.forEach((key, rawValue) {
+    final mapKey = _string(key);
+    if (mapKey.isNotEmpty) {
+      parsed[mapKey] = rawValue == true;
+    }
+  });
+  return parsed;
 }
 
 String _string(dynamic value) => value?.toString().trim() ?? '';

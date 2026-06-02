@@ -23,7 +23,6 @@ import '../../utils/responsive_helper.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
-import '../../theme/app_theme_tokens.dart';
 
 Map<String, dynamic> _orderDataMap(dynamic value) {
   if (value is Map<String, dynamic>) return value;
@@ -112,12 +111,22 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final colors = context.appColors;
 
     // ✅ Premium Layout Box Config
-    final Color cardBg = colors.surface;
-    final Color glassBorder = colors.border;
-    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color glassBorder = isDark
+        ? const Color(0xFF3C4043).withOpacity(0.15)
+        : Colors.black.withOpacity(0.06);
+    final List<BoxShadow> premiumShadow = [
+      BoxShadow(
+        color: isDark
+            ? Colors.black.withOpacity(0.25)
+            : Colors.black.withOpacity(0.06),
+        blurRadius: 32,
+        spreadRadius: -4,
+        offset: const Offset(0, 12),
+      )
+    ];
 
     return Scaffold(
       backgroundColor:
@@ -135,68 +144,47 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
               const SizedBox(height: 8),
               _buildStatusFilterBar(primary, isDark),
               Expanded(
-                child: Builder(
-                  builder: (context) {
-                    final isCompactTablet = ResponsiveHelper.isCompactWithinLarge(context);
-                    if (isCompactTablet && _selectedOrderDoc != null) {
-                      return _OrderDetailPanel(
-                        key: ValueKey(_selectedOrderId),
-                        order: _selectedOrderDoc!,
-                        userScope: userScope,
-                        aggregatorConfigs: aggregatorConfigs,
-                        onClose: () => setState(() {
-                          _selectedOrderDoc = null;
-                          _selectedOrderId = null;
-                        }),
-                        cardBg: cardBg,
-                        glassBorder: glassBorder,
-                        premiumShadow: premiumShadow,
-                        isDark: isDark,
-                      );
-                    }
-                    return Row(
-                      children: [
-                        // ── Left: Order Table ──
-                        Expanded(
-                          flex: _selectedOrderDoc != null ? 6 : 10,
-                          child: TabBarView(
-                            controller: _tabController,
-                            children: _orderTypeMap.values
-                                .map((t) => _buildOrderTable(
-                                    t,
-                                    userScope,
-                                    branchFilter,
-                                    currentSearchQuery,
-                                    cardBg,
-                                    glassBorder,
-                                    premiumShadow,
-                                    isDark,
-                                    aggregatorConfigs))
-                                .toList(),
-                          ),
+                child: Row(
+                  children: [
+                    // ── Left: Order Table ──
+                    Expanded(
+                      flex: _selectedOrderDoc != null ? 6 : 10,
+                      child: TabBarView(
+                        controller: _tabController,
+                        children: _orderTypeMap.values
+                            .map((t) => _buildOrderTable(
+                                t,
+                                userScope,
+                                branchFilter,
+                                currentSearchQuery,
+                                cardBg,
+                                glassBorder,
+                                premiumShadow,
+                                isDark,
+                                aggregatorConfigs))
+                            .toList(),
+                      ),
+                    ),
+                    // ── Right: Detail Panel ──
+                    if (_selectedOrderDoc != null)
+                      SizedBox(
+                        width: 420,
+                        child: _OrderDetailPanel(
+                          key: ValueKey(_selectedOrderId),
+                          order: _selectedOrderDoc!,
+                          userScope: userScope,
+                          aggregatorConfigs: aggregatorConfigs,
+                          onClose: () => setState(() {
+                            _selectedOrderDoc = null;
+                            _selectedOrderId = null;
+                          }),
+                          cardBg: cardBg,
+                          glassBorder: glassBorder,
+                          premiumShadow: premiumShadow,
+                          isDark: isDark,
                         ),
-                        // ── Right: Detail Panel ──
-                        if (_selectedOrderDoc != null && !isCompactTablet)
-                          SizedBox(
-                            width: 420,
-                            child: _OrderDetailPanel(
-                              key: ValueKey(_selectedOrderId),
-                              order: _selectedOrderDoc!,
-                              userScope: userScope,
-                              aggregatorConfigs: aggregatorConfigs,
-                              onClose: () => setState(() {
-                                _selectedOrderDoc = null;
-                                _selectedOrderId = null;
-                              }),
-                              cardBg: cardBg,
-                              glassBorder: glassBorder,
-                              premiumShadow: premiumShadow,
-                              isDark: isDark,
-                            ),
-                          ),
-                      ],
-                    );
-                  }
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -208,11 +196,11 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
 
   // ─── Order Type Tabs (Premium Pill Style) ───
   Widget _buildOrderTypeTabs(Color primary, bool isDark) {
-    final colors = context.appColors;
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 24),
       decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
+        color:
+            isDark ? Colors.white.withOpacity(0.05) : const Color(0xFFF1F5F9),
         borderRadius: BorderRadius.circular(12),
       ),
       child: TabBar(
@@ -222,7 +210,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
           borderRadius: BorderRadius.circular(10),
         ),
         labelColor: Colors.white,
-        unselectedLabelColor: colors.textSecondary,
+        unselectedLabelColor: isDark ? Colors.white70 : Colors.grey.shade700,
         labelStyle: const TextStyle(
             fontSize: 13, fontWeight: FontWeight.w700, letterSpacing: 0.5),
         unselectedLabelStyle: const TextStyle(
@@ -374,7 +362,9 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 decoration: BoxDecoration(
-                  color: context.appColors.surfaceSubtle,
+                  color: isDark
+                      ? primary.withOpacity(0.05)
+                      : const Color(0xFFF9FAFB),
                   border: Border(bottom: BorderSide(color: glassBorder)),
                 ),
                 child: const Row(
@@ -442,21 +432,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       data,
       configs: aggregatorConfigs,
     );
-    final sourceLabel = OrderSourceUtils.labelForOrder(
-      data,
-      configs: aggregatorConfigs,
-      uppercase: true,
-    );
-    final sourceColor = OrderSourceUtils.colorForOrder(
-      data,
-      configs: aggregatorConfigs,
-    );
-    final sourceIcon = OrderSourceUtils.iconForOrder(
-      data,
-      configs: aggregatorConfigs,
-    );
-    final showSourceBadge =
-        sourceLabel != 'POS' || aggregatorCharge.isAggregator;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
@@ -548,9 +523,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                           aggregatorCharge.displayName,
                           isDark: isDark,
                         ),
-                      ] else if (showSourceBadge) ...[
-                        const SizedBox(height: 5),
-                        _buildSourceBadge(sourceLabel, sourceColor, sourceIcon),
                       ],
                     ],
                   ),
@@ -636,41 +608,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
             Flexible(
               child: Text(
                 'AGGREGATOR · ${label.toUpperCase()}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 0.2,
-                  color: color,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSourceBadge(String label, Color color, IconData icon) {
-    return Tooltip(
-      message: 'Order source: $label',
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 150),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          border: Border.all(color: color.withValues(alpha: 0.32)),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 11, color: color),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -977,12 +914,21 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           await FirebaseStorage.instance.refFromURL(imageUrl).delete();
         } catch (_) {}
       }
-      await OrderService().handleRefundRequest(
-        widget.order.id,
-        approved: approved,
-      );
+      final status = approved ? 'accepted' : 'rejected';
+      final update = <String, dynamic>{
+        'refundRequest.status': status,
+        'refundRequest.adminActionAt': FieldValue.serverTimestamp(),
+        'refundRequest.imageUrl': null,
+      };
+      if (approved) {
+        update['status'] = 'refunded';
+        update['timestamps.refunded'] = FieldValue.serverTimestamp();
+      }
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.order.id)
+          .update(update);
       if (mounted) {
-        final status = approved ? 'accepted' : 'rejected';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text('Refund $status'),
             backgroundColor: approved ? Colors.green : Colors.grey));
@@ -1255,7 +1201,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: context.appColors.surfaceSubtle,
+                          color: widget.isDark
+                              ? const Color(0xFF202124)
+                              : const Color(0xFFF9FAFB),
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(color: widget.glassBorder),
                         ),
@@ -1369,18 +1317,15 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       data,
       configs: widget.aggregatorConfigs,
     );
-    final sourceLabel = OrderSourceUtils.labelForOrder(
-      data,
-      configs: widget.aggregatorConfigs,
-    );
-    final sourceKey = OrderSourceUtils.sourceFromOrder(data);
     final addressText =
         OrderAddressFormatter.fromOrder(data, emptyFallback: 'N/A');
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: context.appColors.surfaceSubtle,
+        color: widget.isDark
+            ? const Color(0xFF202124)
+            : const Color(0xFFF9FAFB), // ✅ Clean inner box
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: widget.glassBorder),
       ),
@@ -1394,13 +1339,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         if (AppConstants.isTakeawayOrder(orderType) && carPlate.isNotEmpty)
           _detailRow(Icons.directions_car, 'Car Plate', carPlate),
         if (aggregatorCharge.isAggregator ||
-            (sourceKey.isNotEmpty && sourceKey != AppConstants.orderSourcePos))
+            (data['source'] != null &&
+                data['source'].toString().toLowerCase() != 'pos'))
           _detailRow(
             Icons.info_outline,
             'Source',
             aggregatorCharge.isAggregator
                 ? aggregatorCharge.displayName
-                : sourceLabel,
+                : data['source'].toString().toUpperCase(),
           ),
         if (aggregatorCharge.isAggregator) ...[
           _detailRow(
@@ -1473,7 +1419,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-                color: context.appColors.surfaceSubtle,
+                color: widget.isDark
+                    ? Colors.white.withOpacity(0.05)
+                    : const Color(0xFFF9FAFB),
                 border: Border.all(color: widget.glassBorder),
                 borderRadius: BorderRadius.circular(12)),
             child: item['imageUrl'] != null
@@ -2030,6 +1978,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
+    final isDark = theme.brightness == Brightness.dark;
 
     // ── SIMPLE QUERY: Only filter by staffType to avoid composite index issues ──
     final query = FirebaseFirestore.instance
@@ -2092,7 +2041,9 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               hintText: 'Search by name or phone...',
               prefixIcon: Icon(Icons.search, size: 18, color: theme.hintColor),
               filled: true,
-              fillColor: context.appColors.surfaceSubtle,
+              fillColor: isDark
+                  ? Colors.white.withOpacity(0.05)
+                  : const Color(0xFFF1F5F9),
               border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
                   borderSide: BorderSide.none),
@@ -2131,10 +2082,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           stream: query.snapshots(),
           builder: (context, snapshot) {
             if (snapshot.hasError) {
-              debugPrint('Orders rider dialog failed: ${snapshot.error}');
-              return _buildErrorState(
-                'Refresh this dialog, then try assigning the order again.',
-              );
+              return _buildErrorState(snapshot.error.toString());
             }
             if (snapshot.connectionState == ConnectionState.waiting) {
               return Center(child: CircularProgressIndicator(color: primary));
@@ -2305,7 +2253,9 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 3),
                       child: Material(
-                        color: context.appColors.surface,
+                        color: isDark
+                            ? Colors.white.withOpacity(0.03)
+                            : Colors.white,
                         borderRadius: BorderRadius.circular(12),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(12),

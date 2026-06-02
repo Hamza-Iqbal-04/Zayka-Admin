@@ -757,7 +757,13 @@ class PrintingService {
       order['orderType'],
       order['type'],
     ], fallback: 'order'));
-    final orderSource = _prettyOrderSource(order);
+    final orderSource = _prettyText(_firstNonEmpty([
+      order['order_source'],
+      order['Order_source'],
+      order['orderSource'],
+      order['source'],
+      order['platform'],
+    ], fallback: 'pos'));
     final paymentMethod = _prettyText(_firstNonEmpty([
       order['paymentMethod'],
       _safeMap(order['payment'])['method'],
@@ -1177,34 +1183,6 @@ class PrintingService {
             ? part
             : '${part[0].toUpperCase()}${part.substring(1).toLowerCase()}')
         .join(' ');
-  }
-
-  static String _prettyOrderSource(Map<String, dynamic> order) {
-    final raw = _firstNonEmpty([
-      order['order_source'],
-      order['Order_source'],
-      order['orderSource'],
-      order['source'],
-      order['platform'],
-    ], fallback: AppConstants.orderSourcePos);
-    final normalized = raw.trim().toLowerCase().replaceAll('-', '_');
-    if (normalized == AppConstants.orderSourcePos || normalized.isEmpty) {
-      return 'POS';
-    }
-    if (normalized == AppConstants.orderSourceWebsite ||
-        normalized == 'web' ||
-        normalized == 'web_app') {
-      return 'Website';
-    }
-    if (normalized == AppConstants.orderSourceApp ||
-        normalized == 'mobile_app' ||
-        normalized == 'customer_app') {
-      return 'App';
-    }
-    if (normalized == AppConstants.orderSourceQr || normalized == 'qr_table') {
-      return 'QR';
-    }
-    return _prettyText(raw);
   }
 
   static String _cleanUserLabel(String value) {

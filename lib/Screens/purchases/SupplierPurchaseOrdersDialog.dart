@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 import '../../services/inventory/purchase_order_service.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -37,10 +36,10 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+                 Column(
+                   crossAxisAlignment: CrossAxisAlignment.start,
+                   children: [
+                     Text(
                       'Purchase Orders: ${supplier['companyName']}',
                       style: const TextStyle(
                         fontSize: 22,
@@ -49,11 +48,10 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    const Text('Transaction history for this supplier',
-                        style: TextStyle(color: Colors.grey)),
-                  ],
-                ),
-                IconButton(
+                    const Text('Transaction history for this supplier', style: TextStyle(color: Colors.grey)),
+                   ],
+                 ),
+                 IconButton(
                   icon: const Icon(Icons.close),
                   onPressed: () => Navigator.pop(context),
                 ),
@@ -68,19 +66,10 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                 ),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(
-                        child: CircularProgressIndicator(
-                            color: Color(0xFF8AB4F8)));
+                    return const Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8)));
                   }
                   if (snapshot.hasError) {
-                    return LargeScreenErrorState(
-                      title: 'Purchase orders could not load',
-                      message:
-                          'Refresh this supplier, then try opening purchase orders again.',
-                      source: 'SupplierPurchaseOrdersDialog.ordersStream',
-                      error: snapshot.error,
-                      compact: true,
-                    );
+                    return Center(child: Text('Error: ${snapshot.error}', style: const TextStyle(color: Colors.red)));
                   }
                   final orders = snapshot.data ?? [];
                   if (orders.isEmpty) {
@@ -88,13 +77,11 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(Icons.receipt_long_outlined,
-                              size: 64, color: Colors.grey.shade300),
+                          Icon(Icons.receipt_long_outlined, size: 64, color: Colors.grey.shade300),
                           const SizedBox(height: 16),
                           Text(
                             'No purchase orders found',
-                            style: TextStyle(
-                                fontSize: 16, color: Colors.grey.shade600),
+                            style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
                           ),
                         ],
                       ),
@@ -129,7 +116,7 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                         ),
                         child: Row(
                           children: [
-                            Container(
+                             Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
                                 color: statusColor.withOpacity(0.1),
@@ -146,21 +133,15 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                                     children: [
                                       Text(
                                         poNumber,
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 16),
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                       ),
                                       const SizedBox(width: 8),
                                       Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 2),
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                         decoration: BoxDecoration(
                                           color: statusColor.withOpacity(0.1),
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                          border: Border.all(
-                                              color:
-                                                  statusColor.withOpacity(0.5)),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: statusColor.withOpacity(0.5)),
                                         ),
                                         child: Text(
                                           status.toUpperCase(),
@@ -175,39 +156,24 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    DateFormat('MMM dd, yyyy • hh:mm a')
-                                        .format(createdAt),
-                                    style: TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.grey.shade600),
+                                    DateFormat('MMM dd, yyyy • hh:mm a').format(createdAt),
+                                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                                   ),
-                                  if (isAllBranches &&
-                                      branchIds.isNotEmpty) ...[
+                                  if (isAllBranches && branchIds.isNotEmpty) ...[
                                     const SizedBox(height: 6),
                                     Wrap(
                                       spacing: 6,
-                                      children: branchIds
-                                          .take(3)
-                                          .map((b) => Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                        horizontal: 6,
-                                                        vertical: 2),
-                                                decoration: BoxDecoration(
-                                                  color:
-                                                      Colors.deepPurple.shade50,
-                                                  borderRadius:
-                                                      BorderRadius.circular(4),
-                                                ),
-                                                child: Text(
-                                                  'Branch $b',
-                                                  style: TextStyle(
-                                                      fontSize: 10,
-                                                      color: Colors
-                                                          .deepPurple.shade700),
-                                                ),
-                                              ))
-                                          .toList(),
+                                      children: branchIds.take(3).map((b) => Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: Colors.deepPurple.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          'Branch $b',
+                                          style: TextStyle(fontSize: 10, color: Colors.deepPurple.shade700),
+                                        ),
+                                      )).toList(),
                                     ),
                                   ],
                                 ],
@@ -218,17 +184,12 @@ class SupplierPurchaseOrdersDialog extends StatelessWidget {
                               children: [
                                 Text(
                                   CurrencyFormatter.format(totalAmount),
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                                      color: Colors.black87),
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.black87),
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
                                   'Total',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.grey.shade500),
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
                                 ),
                               ],
                             ),

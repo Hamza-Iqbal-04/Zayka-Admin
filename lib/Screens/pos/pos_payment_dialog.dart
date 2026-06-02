@@ -10,7 +10,6 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/app_feature_service.dart';
-import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_service.dart';
@@ -79,8 +78,6 @@ class PosPaymentDialog extends StatefulWidget {
 
 class _PosPaymentDialogState extends State<PosPaymentDialog> {
   static const int _minGuestCount = 2;
-  Route<dynamic>? _dialogRoute;
-  CriticalModalLease? _criticalLease;
   static const int _maxGuestCount = 12;
   static const double _currencyEpsilon = 0.001;
 
@@ -132,8 +129,6 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   @override
   void dispose() {
-    _criticalLease?.release();
-    _criticalLease = null;
     for (final c in _guestNameControllers) {
       c.dispose();
     }
@@ -279,39 +274,6 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool _isSuccess = false;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _dialogRoute ??= ModalRoute.of(context);
-    if (!widget.returnPaymentOnly && _criticalLease == null) {
-      try {
-        _criticalLease =
-            context.read<CriticalModalService>().acquire('pos_payment');
-      } catch (e) {
-        debugPrint('⚠️ POS payment critical lock unavailable: $e');
-      }
-    }
-  }
-
-  void _closeDialog<T extends Object?>([T? result]) {
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      try {
-        final navigator = Navigator.maybeOf(context);
-        final route = _dialogRoute;
-        if (navigator == null || route == null) return;
-        if (route.isCurrent && navigator.canPop()) {
-          navigator.pop<T>(result);
-        } else if (route.isActive) {
-          navigator.removeRoute(route, result);
-        }
-      } catch (e) {
-        debugPrint('⚠️ Failed to close POS payment dialog safely: $e');
-      }
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
     final viewport = MediaQuery.sizeOf(context);
     final availableHeight = math.max(360.0, viewport.height - 32);
@@ -319,86 +281,83 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final dialogHeight = math.min(700.0, availableHeight);
     final isCompact = dialogWidth < 760;
 
-    return PopScope(
-      canPop: !_isProcessing && !_isSuccess,
-      child: Dialog(
-        backgroundColor: Colors.transparent,
-        insetPadding: const EdgeInsets.all(16),
-        child: Container(
-          width: dialogWidth,
-          constraints: BoxConstraints(
-            maxHeight: dialogHeight,
-            minHeight: math.min(520.0, availableHeight),
-          ),
-          decoration: BoxDecoration(
-            color: _surface,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: _border),
-            boxShadow: _colors.panelShadow(blur: 30, y: 16),
-          ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              if (isCompact)
-                Column(
-                  children: [
-                    Expanded(child: _buildPaymentInfoPanel(isCompact: true)),
-                    if (_showNumpad)
-                      SizedBox(
-                        height: math.min(300.0, dialogHeight * 0.42),
-                        child: _buildNumpadPanel(isCompact: true),
-                      ),
-                  ],
-                )
-              else
-                Row(
-                  children: [
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(16),
+      child: Container(
+        width: dialogWidth,
+        constraints: BoxConstraints(
+          maxHeight: dialogHeight,
+          minHeight: math.min(520.0, availableHeight),
+        ),
+        decoration: BoxDecoration(
+          color: _surface,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: _border),
+          boxShadow: _colors.panelShadow(blur: 30, y: 16),
+        ),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (isCompact)
+              Column(
+                children: [
+                  Expanded(child: _buildPaymentInfoPanel(isCompact: true)),
+                  if (_showNumpad)
+                    SizedBox(
+                      height: math.min(300.0, dialogHeight * 0.42),
+                      child: _buildNumpadPanel(isCompact: true),
+                    ),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  Expanded(
+                    flex: 6,
+                    child: _buildPaymentInfoPanel(),
+                  ),
+                  if (_showNumpad)
                     Expanded(
-                      flex: 6,
-                      child: _buildPaymentInfoPanel(),
+                      flex: 4,
+                      child: _buildNumpadPanel(),
                     ),
-                    if (_showNumpad)
-                      Expanded(
-                        flex: 4,
-                        child: _buildNumpadPanel(),
-                      ),
-                  ],
-                ),
-              if (_isSuccess)
-                Positioned.fill(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: _surface.withValues(alpha: 0.96),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
-                    child: Center(
-                      child: TweenAnimationBuilder<double>(
-                        tween: Tween(begin: 0.0, end: 1.0),
-                        duration: const Duration(milliseconds: 500),
-                        curve: Curves.elasticOut,
-                        builder: (context, value, child) {
-                          return Transform.scale(
-                            scale: value,
-                            child: Container(
-                              padding: const EdgeInsets.all(32),
-                              decoration: BoxDecoration(
-                                color: _tint(_success, 0.14),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                Icons.check_circle,
-                                color: _success,
-                                size: 100,
-                              ),
+                ],
+              ),
+            if (_isSuccess)
+              Positioned.fill(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: _surface.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Center(
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: const Duration(milliseconds: 500),
+                      curve: Curves.elasticOut,
+                      builder: (context, value, child) {
+                        return Transform.scale(
+                          scale: value,
+                          child: Container(
+                            padding: const EdgeInsets.all(32),
+                            decoration: BoxDecoration(
+                              color: _tint(_success, 0.14),
+                              shape: BoxShape.circle,
                             ),
-                          );
-                        },
-                      ),
+                            child: Icon(
+                              Icons.check_circle,
+                              color: _success,
+                              size: 100,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -572,8 +531,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         ),
         const Spacer(),
         IconButton(
-          onPressed:
-              (_isProcessing || _isSuccess) ? null : () => _closeDialog<void>(),
+          onPressed: () => Navigator.pop(context),
           icon: Icon(Icons.close, color: _textMuted),
         ),
       ],
@@ -998,7 +956,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     if (result != null && mounted) {
       if (widget.returnPaymentOnly) {
-        _closeDialog<PosPayment>(result);
+        Navigator.pop(context, result);
       } else {
         // Trigger the standard success animation and closing logic
         _processPayment(externalPayment: result);
@@ -1921,8 +1879,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         setState(() => _isSuccess = true);
         await Future.delayed(const Duration(milliseconds: 1500));
         if (mounted) {
+          Navigator.pop(context, payment);
           widget.onPaymentComplete(orderId);
-          _closeDialog<PosPayment>(payment);
         }
       }
     } catch (e) {
@@ -2008,7 +1966,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   Future<String?> _submitPayment(PosPayment payment) async {
     if (widget.returnPaymentOnly) {
       if (mounted) {
-        _closeDialog<PosPayment>(payment);
+        Navigator.pop(context, payment);
       }
       return null;
     }

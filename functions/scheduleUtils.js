@@ -405,36 +405,6 @@ function isWithinSlot(now, openStr, closeStr, timezone, dayOffset) {
     }
 }
 
-function slotBoundaryTimes(now, openStr, closeStr, timezone, dayOffset) {
-    const normalizedOpen = normalizeTimeFormat(openStr);
-    const normalizedClose = normalizeTimeFormat(closeStr);
-    if (!normalizedOpen || !normalizedClose) return [];
-
-    try {
-        const baseDate = now.plus({ days: dayOffset });
-        let openTime = DateTime.fromFormat(normalizedOpen, "HH:mm", { zone: timezone })
-            .set({
-                year: baseDate.year,
-                month: baseDate.month,
-                day: baseDate.day,
-            });
-        let closeTime = DateTime.fromFormat(normalizedClose, "HH:mm", { zone: timezone })
-            .set({
-                year: baseDate.year,
-                month: baseDate.month,
-                day: baseDate.day,
-            });
-
-        if (closeTime <= openTime) {
-            closeTime = closeTime.plus({ days: 1 });
-        }
-
-        return [openTime, closeTime];
-    } catch (error) {
-        return [];
-    }
-}
-
 function getHolidayOverride(now, holidayClosures, timezone) {
     const todayKey = now.toISODate();
     const activeHolidays = holidayClosures.filter((holiday) =>
@@ -558,85 +528,6 @@ function evaluateBranchSchedule(data, options = {}) {
     };
 }
 
-function getNextScheduleTransition(data, options = {}) {
-    const timezone = validateTimezone(data?.timezone || "UTC");
-    const schedule = normalizeWorkingHours(data?.workingHours);
-    const holidays = normalizeHolidayClosures(data?.holidayClosures, timezone);
-
-    let now;
-    if (DateTime.isDateTime(options.now)) {
-        now = options.now.setZone(timezone);
-    } else if (options.now instanceof Date) {
-        now = DateTime.fromJSDate(options.now, { zone: timezone });
-    } else {
-        now = DateTime.now().setZone(timezone);
-    }
-
-    if (!schedule.hasScheduleControl && holidays.holidays.length === 0) {
-        return null;
-    }
-
-    const current = evaluateBranchSchedule(data, { now });
-    const candidates = [];
-    const scanDays = Number.isFinite(options.scanDays)
-        ? Math.max(2, Math.min(Math.round(options.scanDays), 60))
-        : 21;
-
-    for (let dayOffset = -1; dayOffset <= scanDays; dayOffset++) {
-        const checkDate = now.plus({ days: dayOffset });
-        const dayName = checkDate.weekdayLong.toLowerCase();
-        const daySchedule = schedule.workingHours[dayName];
-        if (daySchedule?.isOpen === true && Array.isArray(daySchedule.slots)) {
-            for (const slot of daySchedule.slots) {
-                candidates.push(...slotBoundaryTimes(now, slot.open, slot.close, timezone, dayOffset));
-            }
-        }
-    }
-
-    for (const holiday of holidays.holidays) {
-        const startDate = DateTime.fromISO(holiday.dateKey, { zone: timezone }).startOf("day");
-        const endDate = DateTime.fromISO(holiday.endDateKey || holiday.dateKey, { zone: timezone }).startOf("day");
-        if (startDate.isValid) candidates.push(startDate);
-        if (endDate.isValid) candidates.push(endDate.plus({ days: 1 }));
-
-        if (Array.isArray(holiday.slots)) {
-            let date = startDate;
-            let guard = 0;
-            while (date.isValid && date <= endDate && guard < 90) {
-                const dayOffset = Math.round(date.diff(now.startOf("day"), "days").days);
-                for (const slot of holiday.slots) {
-                    candidates.push(...slotBoundaryTimes(now, slot.open, slot.close, timezone, dayOffset));
-                }
-                date = date.plus({ days: 1 });
-                guard++;
-            }
-        }
-    }
-
-    const uniqueCandidates = [...new Map(
-        candidates
-            .filter((candidate) => candidate?.isValid && candidate > now.plus({ seconds: 2 }))
-            .map((candidate) => [candidate.toMillis(), candidate])
-    ).values()].sort((left, right) => left.toMillis() - right.toMillis());
-
-    for (const candidate of uniqueCandidates) {
-        const after = candidate.plus({ seconds: 1 });
-        const evaluationAfter = evaluateBranchSchedule(data, { now: after });
-        if (evaluationAfter.isScheduledOpen !== current.isScheduledOpen) {
-            return {
-                at: candidate,
-                scheduledOpen: evaluationAfter.isScheduledOpen,
-                reason: evaluationAfter.isScheduledOpen
-                    ? evaluationAfter.openReason
-                    : evaluationAfter.closedReason,
-                timezone,
-            };
-        }
-    }
-
-    return null;
-}
-
 module.exports = {
     ORDERED_DAYS,
     normalizeTimeFormat,
@@ -645,6 +536,5 @@ module.exports = {
     normalizeWorkingHours,
     normalizeHolidayClosures,
     evaluateBranchSchedule,
-    getNextScheduleTransition,
     calculateSlotDurationMinutes,
 };

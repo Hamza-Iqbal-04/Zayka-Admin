@@ -225,16 +225,6 @@ class AppErrorDialog {
     if (normalized.contains('null check operator used on a null value')) {
       return 'This screen could not refresh safely. Please reload or try again.';
     }
-    if (normalized.contains('assertion failed') ||
-        normalized.contains('file:///') ||
-        normalized.contains('package:') ||
-        normalized.contains('setstate() or markneedsbuild') ||
-        normalized.contains('looking up a deactivated widget') ||
-        normalized.contains('context.select') ||
-        normalized.contains('provider-') ||
-        normalized.contains('stack trace')) {
-      return 'This screen could not refresh safely. Please reload or try again.';
-    }
     if (normalized.contains('already has a completed attendance record')) {
       return 'This staff member already clocked out for this attendance date. To change the time or status, open Attendance and regularize the existing record.';
     }

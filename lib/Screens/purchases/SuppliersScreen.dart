@@ -264,7 +264,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     final currentSearchQuery = searchService.query.trim().toLowerCase();
     final supplierStream =
         _getSupplierStream(poService, branchIds, streamIsActive);
-    final isPhone = MediaQuery.sizeOf(context).width < 600;
 
     // Handle AppBar actions
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -285,12 +284,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         children: [
           Expanded(
             child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                isPhone ? 16 : 32,
-                isPhone ? 16 : 32,
-                isPhone ? 16 : 32,
-                isPhone ? 28 : 32,
-              ),
+              padding: const EdgeInsets.all(32.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -309,10 +303,8 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                                   color: Color(0xFF4A148C)));
                         }
                         if (snapshot.hasError) {
-                          debugPrint(
-                              'Suppliers stream failed: ${snapshot.error}');
                           return _buildEmptyState(
-                              'Suppliers could not load. Refresh this screen and try again.',
+                              'Error loading suppliers: ${snapshot.error}',
                               theme);
                         }
 

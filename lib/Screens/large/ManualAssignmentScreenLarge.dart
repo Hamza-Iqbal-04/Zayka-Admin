@@ -8,7 +8,6 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CancellationDialog.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -18,8 +17,8 @@ import '../../utils/currency_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
-import '../../services/pos/pos_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/app_feature_service.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Date Preset Enum
@@ -133,13 +132,23 @@ class _ManualAssignmentScreenLargeState
         stream: ordersStream,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return LargeScreenErrorState(
-              title: 'Unable to load assignments',
-              message:
-                  'Refresh this screen. If assignments still do not load, contact an admin.',
-              source: 'ManualAssignmentScreenLarge.ordersStream',
-              error: snapshot.error,
-              icon: Icons.assignment_late_outlined,
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.error_outline_rounded,
+                      size: 48, color: colors.danger.withValues(alpha: 0.55)),
+                  const SizedBox(height: 16),
+                  Text('Unable to load assignments',
+                      style: TextStyle(
+                          color: colors.textPrimary,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 8),
+                  Text('${snapshot.error}',
+                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
+                ],
+              ),
             );
           }
 
@@ -1269,7 +1278,59 @@ class _AssignmentDetailPane extends StatefulWidget {
 
 class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
   bool _isCancelling = false;
+  bool _isDispatchingSendit = false;
   String? _assigningRiderId;
+
+  Future<void> _handleSenditDispatch() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Dispatch via Sendit?'),
+        content: const Text('This will route this order to the Sendit driver fleet for auto-assignment.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo),
+            child: const Text('Dispatch'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() => _isDispatchingSendit = true);
+
+    try {
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.orderId)
+          .update({
+        'deliveryProvider': 'sendit',
+        'assignmentNotes': 'Manually dispatched via Sendit',
+      });
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Order dispatched via Sendit successfully'),
+          backgroundColor: Colors.indigo,
+        ),
+      );
+      widget.onClose();
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(
+        context,
+        Exception('Failed to dispatch order: $e'),
+      );
+    } finally {
+      if (mounted) setState(() => _isDispatchingSendit = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1296,15 +1357,10 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
           final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
 
           if (snapshot.hasError) {
-            LargeScreenErrorState.logTechnical(
-              'ManualAssignmentScreenLarge.orderDetailStream',
-              snapshot.error,
-            );
             return _StateCard(
               icon: Icons.error_outline_rounded,
               title: 'Unable to open order details',
-              subtitle:
-                  'Refresh the assignment panel, then open this order again.',
+              subtitle: '${snapshot.error}',
               color: colors.danger,
               actionLabel: 'Close',
               onAction: widget.onClose,
@@ -1413,6 +1469,28 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                         ],
                       ),
                     ),
+                    if (context.watch<AppFeatureService>().isSubFeatureEnabled('delivery', 'sendit_integration')) ...[
+                      ElevatedButton.icon(
+                        onPressed: _isDispatchingSendit ? null : _handleSenditDispatch,
+                        icon: _isDispatchingSendit
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            : const Icon(Icons.alt_route_rounded, size: 18),
+                        label: Text(_isDispatchingSendit ? 'Dispatching...' : 'Dispatch via Sendit'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.indigo,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
                     OutlinedButton.icon(
                       onPressed: _isCancelling ? null : _handleCancelOrder,
                       icon: _isCancelling
@@ -1584,19 +1662,15 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
     setState(() => _isCancelling = true);
 
     try {
-      final data = widget.initialOrderDoc.data();
-      final branchIds = (data['branchIds'] as List?)
-              ?.map((value) => value.toString())
-              .where((value) => value.trim().isNotEmpty)
-              .toList() ??
-          widget.userScope.branchIds;
-      await PosService().cancelOrder(
-        orderId: widget.orderId,
-        userScope: widget.userScope,
-        branchIds: branchIds,
-        reason: reason.trim(),
-        source: 'manual_assignment',
-      );
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.orderId)
+          .update({
+        'status': 'cancelled',
+        'cancellationReason': reason.trim(),
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelledBy': 'Admin Integration',
+      });
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2007,15 +2081,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
             stream: query.snapshots(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
-                LargeScreenErrorState.logTechnical(
-                  'ManualAssignmentScreenLarge.riderFeed',
-                  snapshot.error,
-                );
                 return _StateCard(
                   icon: Icons.error_outline_rounded,
                   title: 'Rider feed unavailable',
-                  subtitle:
-                      'Refresh this panel. If riders still do not load, contact an admin.',
+                  subtitle: '${snapshot.error}',
                   color: colors.danger,
                 );
               }

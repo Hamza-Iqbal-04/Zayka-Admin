@@ -9,14 +9,12 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_app_check/firebase_app_check.dart'; // ✅ App Check for security
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'Screens/core/ConnectionUtils.dart';
 import 'Screens/core/MainScreen.dart';
 import 'Screens/core/SplashScreen.dart';
 import 'Widgets/Authorization.dart';
 import 'Widgets/AppErrorDialog.dart';
-import 'Widgets/QoreLoadingScreen.dart';
 import 'Widgets/RestaurantStatusService.dart';
 import 'Widgets/notification.dart';
 import 'Widgets/QrServiceRequestNotificationService.dart';
@@ -54,11 +52,9 @@ import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
 import 'services/core/app_feature_service.dart';
-import 'services/core/critical_modal_service.dart';
 import 'services/core/workspace_bootstrap_error.dart';
 import 'services/firestore_index_logger.dart';
 import 'theme/app_theme_tokens.dart';
-import 'utils/responsive_helper.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -214,19 +210,7 @@ void main() async {
       // ✅ Initialize Firebase App Check for security
       try {
         debugPrint('🚀 [DIAGNOSTIC] Initializing Firebase App Check...');
-        if (kIsWeb) {
-          const webRecaptchaKey =
-              String.fromEnvironment('FIREBASE_APPCHECK_RECAPTCHA_KEY');
-          if (webRecaptchaKey.trim().isNotEmpty) {
-            await FirebaseAppCheck.instance.activate(
-              webProvider: ReCaptchaV3Provider(webRecaptchaKey.trim()),
-            );
-            debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized for Web');
-          } else {
-            debugPrint(
-                'ℹ️ [DIAGNOSTIC] App Check Web monitor skipped: pass --dart-define=FIREBASE_APPCHECK_RECAPTCHA_KEY=...');
-          }
-        } else {
+        if (!kIsWeb) {
           await FirebaseAppCheck.instance.activate(
             androidProvider: kDebugMode
                 ? AndroidProvider.debug
@@ -235,6 +219,9 @@ void main() async {
                 kDebugMode ? AppleProvider.debug : AppleProvider.appAttest,
           );
           debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized');
+        } else {
+          debugPrint(
+              'ℹ️ [DIAGNOSTIC] App Check skipped for Web (needs ReCaptcha configuration)');
         }
       } catch (e) {
         debugPrint('⚠️ [DIAGNOSTIC] App Check not configured: $e');
@@ -255,9 +242,6 @@ void main() async {
           operation: 'FlutterError',
           stackTrace: errorDetails.stack,
         );
-        if (!kIsWeb) {
-          FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
-        }
         debugPrint(
             '🔴 [DIAGNOSTIC] Flutter Error: ${errorDetails.exceptionAsString()}');
         AppErrorDialog.showGlobal(
@@ -312,20 +296,14 @@ void main() async {
         operation: 'Unhandled async error',
         stackTrace: stackTrace,
       );
-      if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(
-          error,
-          stackTrace,
-          fatal: true,
-          reason: 'Unhandled async error',
-        );
-      }
       debugPrint('🔴 Unhandled Error: $error');
       debugPrint('Stack trace: $stackTrace');
       AppErrorDialog.showGlobal(
         error,
         stackTrace: stackTrace,
       );
+      // In production, send to Crashlytics:
+      // FirebaseCrashlytics.instance.recordError(error, stackTrace, fatal: true);
     },
   );
 }
@@ -415,9 +393,6 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<OrderNotificationService>(
           create: (_) => OrderNotificationService(),
-        ),
-        ChangeNotifierProvider<CriticalModalService>(
-          create: (_) => CriticalModalService(),
         ),
         ChangeNotifierProvider<QrServiceRequestNotificationService>(
           create: (_) => QrServiceRequestNotificationService(),
@@ -899,13 +874,7 @@ class MyApp extends StatelessWidget {
             ),
           ),
           builder: (context, child) {
-            final appChild = child ?? const SizedBox.shrink();
-            return AppDisplayScaler(
-              uiScale: themeService.uiScale,
-              textScale: themeService.textScale,
-              autoScale: themeService.isAutoDisplayScale,
-              child: OfflineBanner(child: appChild),
-            );
+            return OfflineBanner(child: child!);
           },
           home: const SplashScreen(),
           debugShowCheckedModeBanner: false,
@@ -970,7 +939,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     final notificationService = context.read<OrderNotificationService>();
     final qrNotificationService =
         context.read<QrServiceRequestNotificationService>();
-    final criticalModalService = context.read<CriticalModalService>();
     final appNotificationService = context.read<AppNotificationService>();
     final appFeatureService = context.read<AppFeatureService>();
     final statusService = context.read<RestaurantStatusService>();
@@ -1021,7 +989,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
             scopeService,
             navigatorKey,
             featureService: appFeatureService,
-            criticalModalService: criticalModalService,
           );
         } catch (e) {
           debugPrint('⚠️ Order notification initialization skipped: $e');
@@ -1034,7 +1001,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
             scopeService,
             navigatorKey,
             featureService: appFeatureService,
-            criticalModalService: criticalModalService,
           );
         } catch (e) {
           debugPrint('⚠️ QR request notification initialization skipped: $e');
@@ -1443,10 +1409,17 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
         return _buildScopeLoadError(scopeService);
       }
 
-      return const QoreLoadingScreen(
-        title: 'Qore Admin',
-        message: 'Preparing your workspace',
-        status: 'Verifying credentials',
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text("Verifying credentials..."),
+            ],
+          ),
+        ),
       );
     }
 

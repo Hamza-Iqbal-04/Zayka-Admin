@@ -994,7 +994,8 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       case 'reserved':
         return colors.warning;
       case 'dirty':
-        return const Color(0xFF8B5E34);
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        return isDark ? Colors.brown[300]! : const Color(0xFF8B5E34);
       default:
         return colors.success;
     }

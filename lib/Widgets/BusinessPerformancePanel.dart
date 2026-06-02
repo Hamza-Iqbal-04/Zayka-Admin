@@ -278,36 +278,27 @@ class BusinessPerformancePanel extends StatelessWidget {
                 const SizedBox(height: 14),
               ],
               if (showSalesStats && isMobile)
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final available = constraints.maxWidth;
-                    final cardWidth = available >= 360
-                        ? ((available - 12) / 2).floorToDouble()
-                        : available;
-                    return Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      children: [
-                        _buildStatCard(
-                            'Avg Order',
-                            CurrencyFormatter.format(avgOrderValue),
-                            Icons.receipt_long,
-                            Colors.blue),
-                        _buildStatCard(
-                            'Cancel Rate',
-                            '${cancelRate.toStringAsFixed(1)}%',
-                            Icons.cancel_outlined,
-                            Colors.red),
-                        _buildStatCard('Peak Hour', '$peakHour:00',
-                            Icons.access_time, Colors.orange),
-                      ]
-                          .map((card) => SizedBox(
-                                width: cardWidth,
-                                child: card,
-                              ))
-                          .toList(),
-                    );
-                  },
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _buildStatCard(
+                        'Avg Order',
+                        CurrencyFormatter.format(avgOrderValue),
+                        Icons.receipt_long,
+                        Colors.blue),
+                    _buildStatCard(
+                        'Cancel Rate',
+                        '${cancelRate.toStringAsFixed(1)}%',
+                        Icons.cancel_outlined,
+                        Colors.red),
+                    _buildStatCard('Peak Hour', '$peakHour:00',
+                        Icons.access_time, Colors.orange),
+                  ]
+                      .map((c) => SizedBox(
+                          width: (MediaQuery.of(context).size.width - 60) / 2,
+                          child: c))
+                      .toList(),
                 )
               else if (showSalesStats)
                 Row(
@@ -440,176 +431,89 @@ class BusinessPerformancePanel extends StatelessWidget {
               ),
               const SizedBox(height: 12),
             ],
-            if (isMobile)
-              Column(
-                children: [
-                  if (showInventoryAlerts)
-                    Container(
-                      width: double.infinity,
-                      padding: EdgeInsets.all(isMobile ? 12 : 16),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.05),
-                        borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: accent.withValues(alpha: 0.2)),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.inventory_2,
-                              color: accent, size: isMobile ? 24 : 32),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Inventory Alerts',
-                                    style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
-                                        color: accent)),
-                                const SizedBox(height: 4),
-                                Text(
-                                    '$outStock Out of Stock • $lowStock Low Stock',
-                                    style: TextStyle(
-                                        fontSize: isMobile ? 13 : 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: textColor)),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+            Row(
+              children: [
+                if (showInventoryAlerts)
+                  Expanded(
+                    child: Container(
+                    padding: EdgeInsets.all(isMobile ? 12 : 16),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.05),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: accent.withValues(alpha: 0.2)),
                     ),
-                  if (showInventoryAlerts && showMarginStats)
-                    const SizedBox(height: 12),
-                  if (showMarginStats)
-                    Container(
-                      width: double.infinity,
-                      padding: EdgeInsets.all(isMobile ? 12 : 16),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withOpacity(0.05),
-                        borderRadius: BorderRadius.circular(12),
-                        border:
-                            Border.all(color: Colors.green.withOpacity(0.2)),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.trending_up,
-                              color: Colors.green, size: isMobile ? 24 : 32),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('Gross Margin (Today)',
-                                    style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.green)),
-                                const SizedBox(height: 4),
-                                Text(
-                                  marginData.hasData
-                                      ? '${marginData.grossMarginPct.toStringAsFixed(1)}%'
-                                      : 'N/A',
+                    child: Row(
+                      children: [
+                        Icon(Icons.inventory_2,
+                            color: accent, size: isMobile ? 24 : 32),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Inventory Alerts',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: accent)),
+                              const SizedBox(height: 4),
+                              Text(
+                                  '$outStock Out of Stock • $lowStock Low Stock',
                                   style: TextStyle(
                                       fontSize: isMobile ? 13 : 15,
                                       fontWeight: FontWeight.w600,
-                                      color: textColor),
-                                ),
-                              ],
-                            ),
+                                      color: textColor)),
+                            ],
                           ),
-                        ],
-                      ),
-                    ),
-                ],
-              )
-            else
-              Row(
-                children: [
-                  if (showInventoryAlerts)
-                    Expanded(
-                      child: Container(
-                        padding: EdgeInsets.all(isMobile ? 12 : 16),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.05),
-                          borderRadius: BorderRadius.circular(12),
-                          border:
-                              Border.all(color: accent.withValues(alpha: 0.2)),
                         ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.inventory_2,
-                                color: accent, size: isMobile ? 24 : 32),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('Inventory Alerts',
-                                      style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: accent)),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                      '$outStock Out of Stock • $lowStock Low Stock',
-                                      style: TextStyle(
-                                          fontSize: isMobile ? 13 : 15,
-                                          fontWeight: FontWeight.w600,
-                                          color: textColor)),
-                                ],
+                      ],
+                    ),
+                    ),
+                  ),
+                if (showInventoryAlerts && showMarginStats)
+                  const SizedBox(width: 16),
+                if (showMarginStats)
+                  Expanded(
+                    child: Container(
+                    padding: EdgeInsets.all(isMobile ? 12 : 16),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.green.withOpacity(0.2)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.trending_up,
+                            color: Colors.green, size: isMobile ? 24 : 32),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Gross Margin (Today)',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.green)),
+                              const SizedBox(height: 4),
+                              Text(
+                                marginData.hasData
+                                    ? '${marginData.grossMarginPct.toStringAsFixed(1)}%'
+                                    : 'N/A',
+                                style: TextStyle(
+                                    fontSize: isMobile ? 13 : 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: textColor),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                  if (showInventoryAlerts && showMarginStats)
-                    const SizedBox(width: 16),
-                  if (showMarginStats)
-                    Expanded(
-                      child: Container(
-                        padding: EdgeInsets.all(isMobile ? 12 : 16),
-                        decoration: BoxDecoration(
-                          color: Colors.green.withOpacity(0.05),
-                          borderRadius: BorderRadius.circular(12),
-                          border:
-                              Border.all(color: Colors.green.withOpacity(0.2)),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.trending_up,
-                                color: Colors.green, size: isMobile ? 24 : 32),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('Gross Margin (Today)',
-                                      style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.green)),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    marginData.hasData
-                                        ? '${marginData.grossMarginPct.toStringAsFixed(1)}%'
-                                        : 'N/A',
-                                    style: TextStyle(
-                                        fontSize: isMobile ? 13 : 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: textColor),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
-                ],
-              ),
+                  ),
+              ],
+            ),
             if (showMarginStats && marginData.hasData) ...[
               const SizedBox(height: 12),
               Container(

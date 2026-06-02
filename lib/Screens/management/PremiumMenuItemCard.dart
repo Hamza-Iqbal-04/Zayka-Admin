@@ -3,8 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/AppCachedImage.dart';
-import '../../services/core/app_feature_service.dart';
-import '../../services/core/feature_access_matrix.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -44,21 +42,17 @@ class PremiumMenuItemCard extends StatelessWidget {
     final tags = data['tags'] as Map? ?? {};
 
     final userScope = context.read<UserScopeService>();
-    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
-        .menuInventoryIntegration
-        .allowsOperational(context.watch<AppFeatureService>());
     final isOutOfStock = userScope.branchIds.isNotEmpty &&
         userScope.branchIds.any((branchId) =>
             MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
               data,
               branchId,
             ) ||
-            (menuInventoryIntegrationEnabled &&
-                MenuItemStockAssessmentService
-                    .isComputedIngredientOutOfStockForBranch(
-                  data,
-                  branchId,
-                )));
+            MenuItemStockAssessmentService
+                .isComputedIngredientOutOfStockForBranch(
+              data,
+              branchId,
+            ));
     // Combine variant/tag count for a clean summary
     final int variantCount = variants.length;
     final int tagCount = tags.entries.where((e) => e.value == true).length;

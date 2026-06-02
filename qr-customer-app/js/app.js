@@ -2,15 +2,11 @@
 // Robust: better screen routing, session expiry handling, visibility listener
 
 // ─── Screen Management ────────────────────────────────────────────────────────
-const SCREEN_IDS = ['loading','error','landing','menu','cart','checkout','tracker','closed'];
+const SCREEN_IDS = ['loading','error','landing','menu','cart','tracker','closed'];
 const screens = {};
 SCREEN_IDS.forEach(id => { screens[id] = document.getElementById(`${id}-screen`); });
 
 function showScreen(screenId) {
-    if (screenId === 'checkout' && window.AppState.cart.length === 0) {
-        showToast(window.t('emptyCartWarning'), 'warning');
-        screenId = 'cart';
-    }
     SCREEN_IDS.forEach(id => {
         const el = screens[id];
         if (el) el.style.display = 'none';
@@ -20,9 +16,6 @@ function showScreen(screenId) {
         target.style.display = 'flex';
         // Use scrollTop instead of window.scrollTo to avoid iOS PWA jank (M2)
         target.scrollTop = 0;
-        if (screenId === 'checkout') {
-            renderCheckoutSummary();
-        }
     }
 }
 
@@ -98,69 +91,8 @@ async function _init() {
         branchIds = [branchId];
         window.AppState.params = { token, tableId, branchIds };
     } else if (!token || !tableId || !branchId) {
-        showError(window.t('invalidQr'));
+        showError('Invalid QR Code. Please scan the code on your table again.');
         return;
-    }
-
-    // ─── OPTIMISTIC UI LOAD ───
-    // Instantly load the menu from Firestore while the backend securely validates the session.
-    // This completely hides any Cloud Function "cold start" delay (which can take 15s).
-    let isOptimisticLoadComplete = false;
-    let realTableName = tableId;
-
-    if (!isLocal && branchId) {
-        try {
-            const appFeaturesDoc = await db.collection('config').doc('app_features').get();
-            const hasInventory = appFeaturesDoc.exists && appFeaturesDoc.data().inventory && appFeaturesDoc.data().inventory.stock_management === true;
-            
-            let menuQuery = db.collection('menu_items').where('branchIds', 'array-contains', branchId);
-            if (hasInventory) {
-                menuQuery = menuQuery.where('isAvailable', '==', true);
-            }
-
-            const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
-                db.collection('Branch').doc(branchId).get(),
-                db.collection('menu_categories').get(),
-                menuQuery.get()
-            ]);
-            
-            if (branchDoc.exists) {
-                const bData = branchDoc.data();
-                const tablesMap = bData.Tables || bData.tables || {};
-                if (tablesMap[tableId] && (tablesMap[tableId].name || tablesMap[tableId].tableName)) {
-                    realTableName = tablesMap[tableId].name || tablesMap[tableId].tableName;
-                }
-
-                window.AppState.branchInfo = {
-                    name: bData.BranchName || bData.name || 'Restaurant',
-                    currency: bData.currency || 'QAR',
-                    tableName: realTableName
-                };
-                
-                window.AppState.menu = {
-                    categories: categoriesSnap.docs.map(d => ({ id: d.id, ...d.data() })),
-                    items: itemsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
-                };
-
-                const name = window.AppState.branchInfo.name;
-                document.getElementById('restaurant-name').textContent = name;
-                document.getElementById('menu-restaurant-name').textContent = name;
-                document.getElementById('table-badge').textContent = window.formatTableName(realTableName);
-                document.getElementById('menu-table-name').textContent = window.formatTableName(realTableName);
-
-                renderCategories();
-                renderMenu();
-                
-                if (sessionStorage.getItem('hasStartedOrdering')) {
-                    showScreen('menu');
-                } else {
-                    showScreen('landing');
-                }
-                isOptimisticLoadComplete = true;
-            }
-        } catch (err) {
-            console.warn("[QR] Optimistic UI load failed. Falling back to server.", err);
-        }
     }
 
     // 3. Validate QR + create/join session
@@ -183,13 +115,13 @@ async function _init() {
     } catch (err) {
         const code = err.code || '';
         if (code === 'functions/permission-denied') {
-            showError(window.t('expiredQr'));
+            showError('This QR code has expired or been revoked. Please ask your server for a new one.');
         } else if (code === 'functions/not-found') {
-            showError(window.t('deactivatedQr'));
+            showError('This QR code is no longer active. Please ask your server for assistance.');
         } else if (code === 'functions/failed-precondition') {
-            showError(err.message || window.t('restaurantClosed'));
+            showError(err.message || 'The restaurant is currently closed.');
         } else {
-            showError(window.t('couldNotConnect'));
+            showError('Could not connect to the restaurant. Please check your connection and try again.');
         }
         return; // stop — error screen is already shown
     }
@@ -206,12 +138,9 @@ async function _init() {
 
     // 5. Fill static UI strings
     const name = data.branchInfo.name || 'Restaurant';
-    const displayTableName = (realTableName !== tableId) ? realTableName : (data.session.tableName || tableId);
-
     document.getElementById('restaurant-name').textContent      = name;
     document.getElementById('menu-restaurant-name').textContent = name;
-    document.getElementById('table-badge').textContent          = window.formatTableName(displayTableName);
-    document.getElementById('menu-table-name').textContent      = window.formatTableName(displayTableName);
+    document.getElementById('table-badge').textContent          = data.session.tableName || tableId;
     hydrateCustomerContactForm(data.session.customer);
 
     // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
@@ -219,15 +148,13 @@ async function _init() {
         startSessionListener(data.sessionId);
     }
 
-    // 7. Render menu (in case server has updated items or optimistic load failed)
+    // 7. Render menu
     renderCategories();
     renderMenu();
     updateCartUI();
 
     // 8. Decide initial screen — handle all session states
     const sessionStatus = data.session.status;
-    const hasStarted = sessionStorage.getItem('hasStartedOrdering');
-
     if (sessionStatus === 'closed') {
         showScreen('closed');
     } else if (sessionStatus === 'waiting_payment') {
@@ -238,7 +165,7 @@ async function _init() {
     } else if (data.session.orderIds && data.session.orderIds.length > 0) {
         renderTrackerOrders();
         showScreen('tracker');
-    } else if (sessionStatus === 'open' || !hasStarted) {
+    } else if (sessionStatus === 'open') {
         showScreen('landing');
     } else {
         showScreen('menu');
@@ -314,8 +241,8 @@ function getMockDevData(tableId, branchId) {
                 { id: 'cat2', name: 'Beverages', sortOrder: 2 }
             ],
             items: [
-                { id: 'item1', name: 'Classic Burger', price: 45.00, categoryId: 'cat1', description: 'Juicy beef patty with cheese and lettuce', isNonVeg: true, tags: 'Spicy' },
-                { id: 'item2', name: 'Fresh Lime Soda', price: 15.00, categoryId: 'cat2', description: 'Refreshing lime and soda water', isVeg: true, tags: ['Healthy'] }
+                { id: 'item1', name: 'Classic Burger', price: 45.00, categoryId: 'cat1', description: 'Juicy beef patty with cheese and lettuce' },
+                { id: 'item2', name: 'Fresh Lime Soda', price: 15.00, categoryId: 'cat2', description: 'Refreshing lime and soda water' }
             ]
         }
     };
@@ -325,17 +252,6 @@ function getMockDevData(tableId, branchId) {
 document.getElementById('start-ordering-btn').addEventListener('click', async () => {
     const btn = document.getElementById('start-ordering-btn');
     btn.disabled = true;
-
-    // If the user clicks very fast, the optimistic UI might be showing while the
-    // backend session is still being created (cold start). Wait for it silently.
-    if (!window.AppState.session || !window.AppState.session.id) {
-        const originalText = btn.innerHTML;
-        btn.innerHTML = '<span style="opacity:0.7">Connecting to table...</span>';
-        while (!window.AppState.session || !window.AppState.session.id) {
-            await new Promise(r => setTimeout(r, 200));
-        }
-        btn.innerHTML = originalText;
-    }
 
     const count = parseInt(document.getElementById('guest-count').textContent) || 1;
     try {
@@ -349,23 +265,16 @@ document.getElementById('start-ordering-btn').addEventListener('click', async ()
     } finally {
         btn.disabled = false;
     }
-    sessionStorage.setItem('hasStartedOrdering', 'true');
     showScreen('menu');
 });
 
 document.getElementById('guest-plus').addEventListener('click', () => {
     const el = document.getElementById('guest-count');
-    const currentVal = parseInt(el.getAttribute('data-guests') || el.textContent) || 1;
-    const newVal = Math.min(20, currentVal + 1);
-    el.setAttribute('data-guests', newVal);
-    el.textContent = window.tNum(newVal);
+    el.textContent = Math.min(20, parseInt(el.textContent) + 1);
 });
 document.getElementById('guest-minus').addEventListener('click', () => {
     const el = document.getElementById('guest-count');
-    const currentVal = parseInt(el.getAttribute('data-guests') || el.textContent) || 1;
-    const newVal = Math.max(1, currentVal - 1);
-    el.setAttribute('data-guests', newVal);
-    el.textContent = window.tNum(newVal);
+    el.textContent = Math.max(1, parseInt(el.textContent) - 1);
 });
 
 // ─── Navigation ───────────────────────────────────────────────────────────────
@@ -373,14 +282,6 @@ document.getElementById('view-cart-btn').addEventListener('click',  () => showSc
 document.getElementById('fcb-view-cart').addEventListener('click',  () => showScreen('cart'));
 document.getElementById('cart-back-btn').addEventListener('click',  () => showScreen('menu'));
 document.getElementById('cart-browse-btn').addEventListener('click',() => showScreen('menu'));
-document.getElementById('checkout-continue-btn').addEventListener('click', () => {
-    if (window.AppState.cart.length === 0) {
-        showToast(window.t('emptyCartWarning'), 'warning');
-        return;
-    }
-    showScreen('checkout');
-});
-document.getElementById('checkout-back-btn').addEventListener('click', () => showScreen('cart'));
 
 document.getElementById('order-more-btn').addEventListener('click', () => {
     // Don't clear cart — user may have items in it already

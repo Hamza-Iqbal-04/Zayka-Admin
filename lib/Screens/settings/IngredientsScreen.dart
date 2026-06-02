@@ -8,7 +8,6 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/IngredientFormSheet.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../utils/currency_formatter.dart';
@@ -64,13 +63,7 @@ class _IngredientsScreenState extends State<IngredientsScreen> {
                       );
                     }
                     if (snapshot.hasError) {
-                      LargeScreenErrorState.logTechnical(
-                        'IngredientsScreen.ingredientsStream',
-                        snapshot.error,
-                      );
-                      return _buildError(
-                        'Refresh Ingredients. If the list still does not load, contact an admin.',
-                      );
+                      return _buildError(snapshot.error.toString());
                     }
                     final all = snapshot.data ?? [];
                     final filtered = _filter(all);

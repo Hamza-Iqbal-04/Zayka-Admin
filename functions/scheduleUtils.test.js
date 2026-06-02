@@ -6,7 +6,6 @@ const {
     normalizeTimeFormat,
     validateTimezone,
     evaluateBranchSchedule,
-    getNextScheduleTransition,
 } = require("./scheduleUtils");
 
 test("normalizeTimeFormat normalizes shorthand time values", () => {
@@ -101,43 +100,4 @@ test("evaluateBranchSchedule uses holiday hour slots when provided", () => {
     assert.match(openResult.openReason, /Holiday Hours/);
     assert.equal(closedResult.isScheduledOpen, false);
     assert.match(closedResult.closedReason, /Outside Holiday Hours/);
-});
-
-test("getNextScheduleTransition finds same-day close boundary", () => {
-    const timezone = "Asia/Kolkata";
-    const now = DateTime.fromISO("2026-04-07T12:00:00", { zone: timezone });
-    const currentDay = now.weekdayLong.toLowerCase();
-
-    const result = getNextScheduleTransition({
-        timezone,
-        workingHours: {
-            [currentDay]: {
-                isOpen: true,
-                slots: [{ open: "09:00", close: "22:00" }],
-            },
-        },
-    }, { now });
-
-    assert.equal(result.scheduledOpen, false);
-    assert.equal(result.at.toFormat("HH:mm"), "22:00");
-});
-
-test("getNextScheduleTransition handles overnight close boundary", () => {
-    const timezone = "Asia/Kolkata";
-    const now = DateTime.fromISO("2026-04-07T23:00:00", { zone: timezone });
-    const currentDay = now.weekdayLong.toLowerCase();
-
-    const result = getNextScheduleTransition({
-        timezone,
-        workingHours: {
-            [currentDay]: {
-                isOpen: true,
-                slots: [{ open: "22:00", close: "02:00" }],
-            },
-        },
-    }, { now });
-
-    assert.equal(result.scheduledOpen, false);
-    assert.equal(result.at.toISODate(), "2026-04-08");
-    assert.equal(result.at.toFormat("HH:mm"), "02:00");
 });

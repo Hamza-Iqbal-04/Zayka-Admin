@@ -272,11 +272,6 @@ class PurchaseOrderService {
       'createdById': userId,
       'createdBy': userName,
     };
-    final payableFields = _paymentTermFieldsForPo(createdData);
-    if (payableFields.isNotEmpty) {
-      await doc.set(payableFields, SetOptions(merge: true));
-      createdData.addAll(payableFields);
-    }
     if (_shouldSyncPayable(createdData)) {
       await _syncPurchaseOrderPayable(
         poId: doc.id,
@@ -367,18 +362,13 @@ class PurchaseOrderService {
           'totalAmount': group.totalAmount,
         });
 
-        final poData = <String, dynamic>{
+        tx.set(poRef, {
           'poNumber': poNumber,
           'supplierId': group.supplierId,
           'supplierName': group.supplierName,
           'lineItems': group.lines,
           'totalAmount': group.totalAmount,
           'status': 'submitted',
-          ..._paymentTermFieldsForPo({
-            ...data,
-            'paymentTerms': group.paymentTerms,
-            'orderDate': now,
-          }),
           'isPurchaseRequest': false,
           'sourceRequestId': id,
           'sourceRequestNumber':
@@ -408,21 +398,7 @@ class PurchaseOrderService {
               'timestamp': now,
             }
           ],
-        };
-        tx.set(poRef, poData);
-        await _syncPurchaseOrderPayableInTransaction(
-          tx: tx,
-          poId: poRef.id,
-          po: poData,
-          branchIds: branchIds,
-          dueDate: _timestampToDate(poData['orderDate']) ?? DateTime.now(),
-          userId: userId,
-          userName: userName,
-          notes: (poData['notes'] ?? '').toString(),
-          lines: _lineItemsFromPo(poData),
-          now: now,
-          existingExpense: null,
-        );
+        });
       }
 
       tx.update(ref, {
@@ -506,16 +482,11 @@ class PurchaseOrderService {
       );
       final supplierId = approvedLine['supplierId'].toString();
       final supplierName = approvedLine['supplierName'].toString();
-      final supplierTerms =
-          suppliersById[supplierId]?.paymentTerms.trim().isNotEmpty == true
-              ? suppliersById[supplierId]!.paymentTerms
-              : (requestData['paymentTerms'] ?? 'Net 30').toString();
       final group = groups.putIfAbsent(
         supplierId,
         () => _ApprovalSupplierGroup(
           supplierId: supplierId,
           supplierName: supplierName,
-          paymentTerms: supplierTerms,
         ),
       );
       group.lines.add(approvedLine);
@@ -569,17 +540,12 @@ class PurchaseOrderService {
       );
       final supplierId = approvedLine['supplierId'].toString();
       final supplierName = approvedLine['supplierName'].toString();
-      final supplierTerms =
-          suppliersById[supplierId]?.paymentTerms.trim().isNotEmpty == true
-              ? suppliersById[supplierId]!.paymentTerms
-              : (requestData['paymentTerms'] ?? 'Net 30').toString();
       groups
           .putIfAbsent(
             supplierId,
             () => _ApprovalSupplierGroup(
               supplierId: supplierId,
               supplierName: supplierName,
-              paymentTerms: supplierTerms,
             ),
           )
           .lines
@@ -812,11 +778,6 @@ class PurchaseOrderService {
     final updatedSnap = await _poCol.doc(id).get();
     if (updatedSnap.exists) {
       final data = updatedSnap.data()!;
-      final payableFields = _paymentTermFieldsForPo(data);
-      if (payableFields.isNotEmpty) {
-        await _poCol.doc(id).set(payableFields, SetOptions(merge: true));
-        data.addAll(payableFields);
-      }
       if (_shouldSyncPayable(data)) {
         await _syncPurchaseOrderPayable(
           poId: id,
@@ -929,7 +890,6 @@ class PurchaseOrderService {
     required bool fullReceipt,
     String? notes,
     Map<String, dynamic>? supplierRating,
-    String? receiptOperationId,
   }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
@@ -947,28 +907,18 @@ class PurchaseOrderService {
           'fullReceipt': fullReceipt,
           'notes': notes,
           'supplierRating': supplierRating,
-          'receiptOperationId': receiptOperationId,
         },
       );
       return;
     }
     final operationTime = DateTime.now();
     final operationTs = Timestamp.fromDate(operationTime);
-    final operationId = (receiptOperationId ?? '').trim().isNotEmpty
-        ? receiptOperationId!.trim()
-        : 'po_receive_${poId}_${operationTime.millisecondsSinceEpoch}';
     await _db.runTransaction((tx) async {
       final recordedBy = userName ?? userId ?? 'system';
       final poRef = _poCol.doc(poId);
       final poSnap = await tx.get(poRef);
       if (!poSnap.exists) throw Exception('Purchase order not found');
       final po = poSnap.data()!;
-      final status = (po['status'] ?? '').toString().toLowerCase();
-      if (status != 'submitted' && status != 'partial') {
-        throw Exception(
-          'This purchase order is no longer receivable. Refresh and try again.',
-        );
-      }
       final branchIds = _normalizeBranchIds(
         (po['branchIds'] as List? ?? []).map((id) => id.toString()),
       );
@@ -1004,12 +954,9 @@ class PurchaseOrderService {
         receivedByName: userName,
         createdAt: operationTs,
         createdAtMs: operationTime.millisecondsSinceEpoch,
-        receiptOperationId: operationId,
       );
       DocumentReference<Map<String, dynamic>>? supplierRefForRating;
       DocumentSnapshot<Map<String, dynamic>>? supplierSnapForRating;
-      DocumentReference<Map<String, dynamic>>? ratingRef;
-      DocumentSnapshot<Map<String, dynamic>>? ratingSnap;
       if (ratingSnapshot != null) {
         final supplierId = (ratingSnapshot['supplierId'] ?? '').toString();
         supplierRefForRating = _suppliersCol.doc(supplierId);
@@ -1019,14 +966,9 @@ class PurchaseOrderService {
             'Supplier was not found, so the vendor rating could not be saved.',
           );
         }
-        ratingRef = _db
-            .collection(AppConstants.collectionSupplierRatings)
-            .doc('${poId}_${_safeDocSegment(operationId)}');
-        ratingSnap = await tx.get(ratingRef);
       }
 
       double receiptExpenseTotal = 0.0;
-      double totalReceivedDelta = 0.0;
       final receiptExpenseLines = <Map<String, dynamic>>[];
       final normalizedRows = <Map<String, dynamic>>[];
       final ingredientRefs =
@@ -1074,7 +1016,6 @@ class PurchaseOrderService {
         }
         final deltaQty = receivedQty - previousReceived;
         if (deltaQty <= 0.0001) continue;
-        totalReceivedDelta += deltaQty;
 
         final ingRef = _ingredientsCol.doc(ingredientId);
         final ingSnap = ingredientSnaps[ingredientId];
@@ -1125,8 +1066,7 @@ class PurchaseOrderService {
             sourceId: poId,
             expiryDate: expiryDate,
             shelfLifeDaysSnapshot: shelfLifeDays > 0 ? shelfLifeDays : null,
-            batchId:
-                'po_${poId}_${_safeDocSegment(operationId)}_${rowIndex}_$ingredientId',
+            batchId: 'po_${poId}_${rowIndex}_$ingredientId',
           );
           batchAllocations = mutation.allocations;
           updates['branchExpiryBatches.$targetBranch'] = mutation.batches;
@@ -1144,8 +1084,7 @@ class PurchaseOrderService {
           'ingredientId': ingredientId,
           'ingredientName': (row['ingredientName'] ?? '').toString(),
           'movementType': 'receiving',
-          'operationId':
-              '${_safeDocSegment(operationId)}_${rowIndex}_$ingredientId',
+          'operationId': 'po_receive_${poId}_${rowIndex}_$ingredientId',
           'sourceType': 'purchase_order',
           'sourceScreen': 'procurement_receiving',
           'quantity': stockDeltaQty,
@@ -1174,12 +1113,6 @@ class PurchaseOrderService {
             'lineTotal': lineCost,
           });
         }
-      }
-
-      if (totalReceivedDelta <= 0.0001) {
-        throw Exception(
-          'No new received quantity was entered. Increase at least one line before confirming receipt.',
-        );
       }
 
       if (_shouldSyncPayable({
@@ -1231,9 +1164,10 @@ class PurchaseOrderService {
 
       if (ratingSnapshot != null &&
           supplierRefForRating != null &&
-          supplierSnapForRating != null &&
-          ratingRef != null &&
-          ratingSnap?.exists != true) {
+          supplierSnapForRating != null) {
+        final ratingRef = _db
+            .collection(AppConstants.collectionSupplierRatings)
+            .doc('${poId}_${operationTime.millisecondsSinceEpoch}');
         tx.set(ratingRef, ratingSnapshot);
         tx.set(
           supplierRefForRating,
@@ -1310,14 +1244,7 @@ class PurchaseOrderService {
     });
     final isFullyPaid = paidTotal + 0.0001 >= amount;
     final balanceDue = amount - paidTotal;
-    final paymentFields = _paymentTermFieldsForPo(
-      po,
-      existingExpense: existing,
-      fallbackAnchorDate: dueDate,
-    );
-    final dueAt = paymentFields['paymentDueDate'] is Timestamp
-        ? paymentFields['paymentDueDate'] as Timestamp
-        : Timestamp.fromDate(dueDate);
+    final dueAt = Timestamp.fromDate(dueDate);
     final poStatus = (po['status'] ?? '').toString();
     final isReceiptSync = poStatus == 'received' || poStatus == 'partial';
 
@@ -1335,7 +1262,6 @@ class PurchaseOrderService {
         'status': isFullyPaid ? 'completed' : 'active',
         'startDate': existing?['startDate'] ?? dueAt,
         'nextDueDate': isFullyPaid ? null : dueAt,
-        ...paymentFields,
         'branchIds': normalizedBranchIds,
         'createdBy': existing?['createdBy'] ?? userId ?? '',
         'createdByName': existing?['createdByName'] ?? userName ?? 'System',
@@ -1361,16 +1287,6 @@ class PurchaseOrderService {
         'paidAmount': paidTotal,
         'balanceDue': balanceDue > 0 ? balanceDue : 0,
         'syncedAt': now,
-      },
-      SetOptions(merge: true),
-    );
-    tx.set(
-      _poCol.doc(poId),
-      {
-        ...paymentFields,
-        'linkedExpenseId': expenseRef.id,
-        'expenseSynced': true,
-        'expenseSyncedAt': now,
       },
       SetOptions(merge: true),
     );
@@ -1400,13 +1316,7 @@ class PurchaseOrderService {
 
   bool _shouldSyncPayable(Map<String, dynamic> po) {
     final status = (po['status'] ?? '').toString().toLowerCase();
-    final isRequest = po['isPurchaseRequest'] == true ||
-        status.startsWith('request_') ||
-        (po['requestStatus'] ?? '').toString().isNotEmpty;
-    if (isRequest) return false;
-    return status == 'submitted' ||
-        status == 'approved' ||
-        status == 'partial' ||
+    return status == 'partial' ||
         status == 'received' ||
         status == 'closed' ||
         status == 'completed';
@@ -1464,97 +1374,7 @@ class PurchaseOrderService {
   DateTime? _timestampToDate(dynamic value) {
     if (value is Timestamp) return value.toDate();
     if (value is DateTime) return value;
-    if (value is String) return DateTime.tryParse(value);
     return null;
-  }
-
-  Map<String, dynamic> _paymentTermFieldsForPo(
-    Map<String, dynamic> po, {
-    Map<String, dynamic>? existingExpense,
-    DateTime? fallbackAnchorDate,
-  }) {
-    final paymentTerms = _cleanPaymentTerms(
-      po['paymentTerms'] ??
-          existingExpense?['paymentTerms'] ??
-          po['supplierPaymentTerms'] ??
-          'Net 30',
-    );
-    if (paymentTerms.isEmpty) return const {};
-
-    final parsed = _parsePaymentTerms(paymentTerms);
-    final existingTerm = _cleanPaymentTerms(existingExpense?['paymentTerms']);
-    final existingDueDate = _timestampToDate(
-      existingExpense?['paymentDueDate'] ?? existingExpense?['nextDueDate'],
-    );
-    if (existingDueDate != null && existingTerm == parsed.label) {
-      return {
-        'paymentTerms': parsed.label,
-        'paymentTermType': parsed.type,
-        'paymentTermDays': parsed.days,
-        'paymentDueDate': Timestamp.fromDate(existingDueDate),
-        'dueDate': Timestamp.fromDate(existingDueDate),
-      };
-    }
-
-    final explicitDueDate = _timestampToDate(po['paymentDueDate']);
-    final anchor = _timestampToDate(po['orderDate']) ??
-        _timestampToDate(po['createdAt']) ??
-        fallbackAnchorDate ??
-        DateTime.now();
-    final dueDate = parsed.type == 'custom' && explicitDueDate != null
-        ? explicitDueDate
-        : DateTime(anchor.year, anchor.month, anchor.day)
-            .add(Duration(days: parsed.days));
-
-    return {
-      'paymentTerms': parsed.label,
-      'paymentTermType': parsed.type,
-      'paymentTermDays': parsed.days,
-      'paymentDueDate': Timestamp.fromDate(dueDate),
-      'dueDate': Timestamp.fromDate(dueDate),
-    };
-  }
-
-  static String _cleanPaymentTerms(dynamic value) {
-    final term = (value ?? '').toString().trim();
-    if (term.isEmpty) return '';
-    return term.replaceAll(RegExp(r'\s+'), ' ');
-  }
-
-  static _PaymentTermInfo _parsePaymentTerms(String raw) {
-    final term = _cleanPaymentTerms(raw);
-    final lower = term.toLowerCase();
-    if (lower.contains('prepaid') || lower.contains('advance')) {
-      return _PaymentTermInfo(label: term, type: 'prepaid', days: 0);
-    }
-    if (lower == 'cod' ||
-        lower.contains('cash on delivery') ||
-        lower.contains('due on receipt') ||
-        lower.contains('immediate')) {
-      return _PaymentTermInfo(label: term, type: 'due_on_receipt', days: 0);
-    }
-    final netMatch = RegExp(r'net\s*[- ]?(\d{1,3})').firstMatch(lower);
-    if (netMatch != null) {
-      final days = int.tryParse(netMatch.group(1) ?? '') ?? 30;
-      return _PaymentTermInfo(
-        label: 'Net $days',
-        type: 'net',
-        days: days.clamp(0, 365).toInt(),
-      );
-    }
-    final daysMatch = RegExp(r'(\d{1,3})\s*day').firstMatch(lower);
-    if (daysMatch != null) {
-      final days = int.tryParse(daysMatch.group(1) ?? '') ?? 30;
-      return _PaymentTermInfo(
-        label: term,
-        type: 'net',
-        days: days.clamp(0, 365).toInt(),
-      );
-    }
-    if (DateTime.tryParse(term) != null) {
-      return _PaymentTermInfo(label: term, type: 'custom', days: 0);
-    }
-    return _PaymentTermInfo(label: term, type: 'custom', days: 30);
   }
 
   static List<String> _normalizeBranchIds(Iterable<String> branchIds) {
@@ -1600,7 +1420,6 @@ class PurchaseOrderService {
     required String? receivedByName,
     required Timestamp createdAt,
     required int createdAtMs,
-    required String receiptOperationId,
   }) {
     if (supplierRating == null || supplierRating.isEmpty) return null;
 
@@ -1636,10 +1455,8 @@ class PurchaseOrderService {
       'supplierId': supplierId,
       'supplierName': supplierName,
       'purchaseOrderId': poId,
-      'poId': poId,
       'poNumber': (po['poNumber'] ?? '').toString(),
       'branchIds': branchIds,
-      'receiptOperationId': receiptOperationId,
       'etaRating': etaRating,
       'qualityRating': qualityRating,
       'overallRating': overallRating,
@@ -1957,13 +1774,11 @@ class _ApprovalPlan {
 class _ApprovalSupplierGroup {
   final String supplierId;
   final String supplierName;
-  final String paymentTerms;
   final List<Map<String, dynamic>> lines = [];
 
   _ApprovalSupplierGroup({
     required this.supplierId,
     required this.supplierName,
-    required this.paymentTerms,
   });
 
   double get totalAmount => lines.fold<double>(
@@ -1974,16 +1789,4 @@ class _ApprovalSupplierGroup {
           return total + (double.tryParse(raw?.toString() ?? '') ?? 0.0);
         },
       );
-}
-
-class _PaymentTermInfo {
-  final String label;
-  final String type;
-  final int days;
-
-  const _PaymentTermInfo({
-    required this.label,
-    required this.type,
-    required this.days,
-  });
 }

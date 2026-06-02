@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../../theme/app_theme_tokens.dart';
 import 'IngredientsScreen.dart';
 import 'RecipesScreen.dart';
 
@@ -11,52 +9,61 @@ class IngredientsAndRecipesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.appColors;
     return DefaultTabController(
       length: 2,
-      child: Builder(
-        builder: (context) {
-          final controller = DefaultTabController.of(context);
-          return QoreMobileScaffold(
-            appBar: AppBar(
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              backgroundColor: colors.surface,
-              foregroundColor: colors.textPrimary,
-              title: const Text(
-                'Ingredients & Recipes',
-                style: TextStyle(fontWeight: FontWeight.w800),
+      child: Scaffold(
+        backgroundColor: Colors.grey[50],
+        appBar: AppBar(
+          elevation: 0,
+          backgroundColor: Colors.white,
+          centerTitle: true,
+          title: Text(
+            'Ingredients & Recipes',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).colorScheme.primary,
+              fontSize: 22,
+            ),
+          ),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(52),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              decoration: BoxDecoration(
+                color: Colors.grey[100],
+                borderRadius: BorderRadius.circular(25),
+              ),
+              child: TabBar(
+                indicator: BoxDecoration(
+                  color: Theme.of(context).colorScheme.primary,
+                  borderRadius: BorderRadius.circular(25),
+                ),
+                indicatorSize: TabBarIndicatorSize.tab,
+                labelColor: Colors.white,
+                unselectedLabelColor: Theme.of(context).colorScheme.primary,
+                labelStyle:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                dividerColor: Colors.transparent,
+                tabs: const [
+                  Tab(
+                    icon: Icon(Icons.blender_outlined, size: 18),
+                    text: 'Ingredients',
+                  ),
+                  Tab(
+                    icon: Icon(Icons.menu_book_outlined, size: 18),
+                    text: 'Recipes',
+                  ),
+                ],
               ),
             ),
-            child: Column(
-              children: [
-                QoreMobileTabBar(
-                  controller: controller,
-                  isScrollable: false,
-                  margin: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  tabs: const [
-                    Tab(
-                      icon: Icon(Icons.blender_outlined, size: 18),
-                      text: 'Ingredients',
-                    ),
-                    Tab(
-                      icon: Icon(Icons.menu_book_outlined, size: 18),
-                      text: 'Recipes',
-                    ),
-                  ],
-                ),
-                const Expanded(
-                  child: TabBarView(
-                    children: [
-                      IngredientsScreen(),
-                      RecipesScreen(),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+          ),
+        ),
+        body: const TabBarView(
+          children: [
+            IngredientsScreen(),
+            RecipesScreen(),
+          ],
+        ),
       ),
     );
   }

@@ -8,88 +8,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'AppErrorDialog.dart';
 import '../constants.dart';
-import '../services/aggregators/aggregator_service.dart';
-
-/// Centralized source display logic for POS, Orders, KDS-adjacent cards, and
-/// exports. Orders arrive with several legacy fields, so every UI should read
-/// them through this helper instead of checking only `source`.
-class OrderSourceUtils {
-  static const Set<String> _posSources = {'', 'pos'};
-  static const Set<String> _appSources = {'app', 'mobile_app', 'customer_app'};
-  static const Set<String> _webSources = {'web', 'website', 'web_app'};
-
-  static String sourceFromOrder(Map<String, dynamic> data) {
-    final source = AggregatorService.sourceFromOrder(data);
-    if (source.isNotEmpty) return source;
-    return AggregatorService.normalizeSource(data['orderSource']);
-  }
-
-  static String labelForOrder(
-    Map<String, dynamic> data, {
-    List<AggregatorConfig> configs = const [],
-    bool uppercase = false,
-  }) {
-    final source = sourceFromOrder(data);
-    String label;
-    if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
-      label = AggregatorService.displayNameForSource(
-        source,
-        configs: configs,
-        orderData: data,
-      );
-    } else if (source == AppConstants.orderSourceQr || source == 'qr') {
-      label = 'QR';
-    } else if (_posSources.contains(source)) {
-      label = 'POS';
-    } else if (_appSources.contains(source)) {
-      label = 'App';
-    } else if (_webSources.contains(source)) {
-      label = 'Website';
-    } else if (source == 'whatsapp') {
-      label = 'WhatsApp';
-    } else {
-      label = AggregatorService.displayNameForSource(source);
-    }
-    return uppercase ? label.toUpperCase() : label;
-  }
-
-  static IconData iconForOrder(
-    Map<String, dynamic> data, {
-    List<AggregatorConfig> configs = const [],
-  }) {
-    final source = sourceFromOrder(data);
-    if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
-      return Icons.delivery_dining_rounded;
-    }
-    if (source == AppConstants.orderSourceQr || source == 'qr') {
-      return Icons.qr_code_2_rounded;
-    }
-    if (_webSources.contains(source)) return Icons.language_rounded;
-    if (source == 'whatsapp') return Icons.message_rounded;
-    if (_posSources.contains(source)) return Icons.point_of_sale_rounded;
-    return Icons.phone_android_rounded;
-  }
-
-  static Color colorForOrder(
-    Map<String, dynamic> data, {
-    List<AggregatorConfig> configs = const [],
-  }) {
-    final source = sourceFromOrder(data);
-    if (source == 'snoonu') return const Color(0xFF00C853);
-    if (source == 'talabat') return const Color(0xFFFF6F00);
-    if (source == 'rafeeq') return const Color(0xFFE91E63);
-    if (source == 'keeta') return const Color(0xFF4CAF50);
-    if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
-      return const Color(0xFF0F9D58);
-    }
-    if (_webSources.contains(source)) return const Color(0xFF2563EB);
-    if (source == 'whatsapp') return const Color(0xFF25D366);
-    if (source == AppConstants.orderSourceQr || source == 'qr') {
-      return Colors.purple;
-    }
-    return const Color(0xFF8AB4F8);
-  }
-}
 
 /// Centralized status color and display logic
 class StatusUtils {
@@ -260,17 +178,12 @@ class OrderDetailRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6.0),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            icon,
-            size: fontSize + 2,
-            color: theme.colorScheme.primary,
-          ),
+          Icon(icon, size: fontSize + 2, color: Colors.deepPurple.shade400),
           const SizedBox(width: 12),
           Expanded(
             flex: 2,
@@ -279,7 +192,6 @@ class OrderDetailRow extends StatelessWidget {
               style: TextStyle(
                 fontSize: fontSize,
                 fontWeight: FontWeight.w500,
-                color: theme.textTheme.bodyMedium?.color,
               ),
             ),
           ),
@@ -289,7 +201,7 @@ class OrderDetailRow extends StatelessWidget {
               value,
               style: TextStyle(
                 fontSize: fontSize,
-                color: theme.textTheme.bodyLarge?.color,
+                color: Colors.black87,
               ),
             ),
           ),
@@ -312,7 +224,6 @@ class OrderItemRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final String name = item['name']?.toString() ?? 'Unnamed Item';
     final int qty = (item['quantity'] as num? ?? 1).toInt();
     final double price = (item['price'] as num? ?? 0.0).toDouble();
@@ -337,7 +248,7 @@ class OrderItemRow extends StatelessWidget {
                     style: TextStyle(
                       fontSize: fontSize,
                       fontWeight: FontWeight.normal,
-                      color: theme.textTheme.bodySmall?.color,
+                      color: Colors.black54,
                     ),
                   ),
                 ],
@@ -351,7 +262,7 @@ class OrderItemRow extends StatelessWidget {
               textAlign: TextAlign.right,
               style: TextStyle(
                 fontSize: fontSize,
-                color: theme.textTheme.bodyLarge?.color,
+                color: Colors.black,
               ),
             ),
           ),
@@ -376,7 +287,6 @@ class OrderSummaryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Row(
@@ -387,9 +297,7 @@ class OrderSummaryRow extends StatelessWidget {
             style: TextStyle(
               fontSize: isTotal ? 16 : 14,
               fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-              color: isTotal
-                  ? theme.textTheme.bodyLarge?.color
-                  : theme.textTheme.bodyMedium?.color,
+              color: isTotal ? Colors.black : Colors.grey[800],
             ),
           ),
           Text(
@@ -397,9 +305,7 @@ class OrderSummaryRow extends StatelessWidget {
             style: TextStyle(
               fontSize: isTotal ? 16 : 14,
               fontWeight: isTotal ? FontWeight.bold : FontWeight.normal,
-              color: isTotal
-                  ? theme.textTheme.bodyLarge?.color
-                  : theme.textTheme.bodyMedium?.color,
+              color: isTotal ? Colors.black : Colors.grey[800],
             ),
           ),
         ],

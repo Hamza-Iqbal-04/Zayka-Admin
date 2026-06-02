@@ -17,19 +17,14 @@ function clearContactValidation() {
     ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.remove('contact-invalid');
-        const msgEl = document.getElementById(`${id}-error`);
-        if (msgEl) msgEl.textContent = '';
     });
 }
 
 function invalidContactField(id, message) {
     const el = document.getElementById(id);
-    const msgEl = document.getElementById(`${id}-error`);
     if (el) {
         el.classList.add('contact-invalid');
-        if (msgEl) msgEl.textContent = message;
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        el.focus({ preventScroll: true });
+        el.focus({ preventScroll: false });
     }
     showToast(message, 'warning', 4500);
     return null;
@@ -68,11 +63,7 @@ function collectCustomerContact() {
 ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
-        el.addEventListener('input', () => {
-            el.classList.remove('contact-invalid');
-            const msgEl = document.getElementById(`${id}-error`);
-            if (msgEl) msgEl.textContent = '';
-        });
+        el.addEventListener('input', () => el.classList.remove('contact-invalid'));
     }
 });
 
@@ -85,7 +76,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     }
 
     if (window.AppState.cart.length === 0) {
-        showToast(window.t('emptyCartWarning'), 'warning');
+        showToast('Your cart is empty!', 'warning');
         return;
     }
 
@@ -97,7 +88,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
 
     // Guard: check session is still valid
     if (!window.AppState.session?.id) {
-        showToast(window.t('expiredQr'), 'error');
+        showToast('Session expired. Please refresh the page.', 'error');
         return;
     }
 
@@ -154,25 +145,8 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
             window.AppState.cart = [];
             updateCartUI();
-            
-            const overlay = document.getElementById('order-placed-overlay');
-            if (overlay) {
-                overlay.style.display = 'flex';
-                overlay.classList.add('anim-in');
-                setTimeout(() => {
-                    overlay.classList.remove('anim-in');
-                    overlay.classList.add('anim-out');
-                    setTimeout(() => {
-                        overlay.style.display = 'none';
-                        overlay.classList.remove('anim-out');
-                        showScreen('tracker');
-                        renderTrackerOrders();
-                    }, 400);
-                }, 2500);
-            } else {
-                showScreen('tracker');
-                renderTrackerOrders();
-            }
+            showScreen('tracker');
+            renderTrackerOrders();
             return;
         }
 
@@ -206,31 +180,9 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             : successText;
         showToast(appendedMsg, 'success', 4000);
 
-        const overlay = document.getElementById('order-placed-overlay');
-        if (overlay) {
-            const titleEl = document.getElementById('order-placed-title');
-            if (titleEl && result.data?.appended) {
-                titleEl.textContent = window.currentLang === 'ar' ? 'تم تحديث الطلب!' : 'Order Updated!';
-            } else if (titleEl) {
-                titleEl.textContent = window.t('orderPlaced');
-            }
-
-            overlay.style.display = 'flex';
-            overlay.classList.add('anim-in');
-            setTimeout(() => {
-                overlay.classList.remove('anim-in');
-                overlay.classList.add('anim-out');
-                setTimeout(() => {
-                    overlay.style.display = 'none';
-                    overlay.classList.remove('anim-out');
-                    showScreen('tracker');
-                    renderTrackerOrders();
-                }, 400);
-            }, 2500);
-        } else {
-            showScreen('tracker');
-            renderTrackerOrders();
-        }
+        // Navigate to tracker — Session listener will pick up the new orderId automatically
+        showScreen('tracker');
+        renderTrackerOrders();
 
     } catch (err) {
         console.error('Order submission failed:', err);
@@ -254,6 +206,6 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     } finally {
         _isSubmitting = false;
         btn.disabled = false;
-        btn.textContent = window.t('submitOrder');
+        btn.textContent = 'Place Order';
     }
 });

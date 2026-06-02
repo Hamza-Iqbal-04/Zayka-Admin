@@ -63,7 +63,11 @@ window.i18n = {
         kcal: "kcal",
         statusConfirmed: "Confirmed",
         statusCancelled: "Cancelled",
-        additionalItems: "➕ Additional items"
+        additionalItems: "➕ Additional items",
+        cartUpdatedTitle: "Cart Updated",
+        cartUpdatedText: "Another guest updated the table cart.",
+        mergeRefresh: "Merge & Refresh",
+        keepMine: "Keep Mine"
     },
     ar: {
         paymentReceived: "تم استلام الدفع",
@@ -127,7 +131,11 @@ window.i18n = {
         kcal: "سعرة حرارية",
         statusConfirmed: "تم التأكيد",
         statusCancelled: "ملغي",
-        additionalItems: "➕ عناصر إضافية"
+        additionalItems: "➕ عناصر إضافية",
+        cartUpdatedTitle: "تم تحديث السلة",
+        cartUpdatedText: "قام ضيف آخر بتحديث سلة الطاولة.",
+        mergeRefresh: "دمج وتحديث",
+        keepMine: "الاحتفاظ بطلبي"
     }
 };
 

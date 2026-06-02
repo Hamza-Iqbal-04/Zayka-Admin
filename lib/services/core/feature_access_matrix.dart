@@ -92,18 +92,6 @@ class FeatureAccessMatrix {
       const FeatureKey('finance', 'payroll').allowsRaw(features) &&
       const FeatureKey('human_resources', 'attendance').allowsRaw(features);
 
-  static bool _menuInventoryIntegration(AppFeatureService features) =>
-      features.isSubFeatureEnabled('settings', 'menu_management') &&
-      features.isSubFeatureEnabled('inventory', 'stock_management') &&
-      features.isSubFeatureEnabled('supply_chain', 'ingredients') &&
-      features.isSubFeatureEnabled('supply_chain', 'recipes');
-
-  static bool _menuInventoryIntegrationRaw(Map<String, dynamic> features) =>
-      const FeatureKey('settings', 'menu_management').allowsRaw(features) &&
-      const FeatureKey('inventory', 'stock_management').allowsRaw(features) &&
-      const FeatureKey('supply_chain', 'ingredients').allowsRaw(features) &&
-      const FeatureKey('supply_chain', 'recipes').allowsRaw(features);
-
   static bool _inventoryWorkspace(AppFeatureService features) {
     if (!features.isEnabled('inventory')) return false;
     return features.isSubFeatureEnabled('inventory', 'stock_management') ||
@@ -151,13 +139,6 @@ class FeatureAccessMatrix {
     label: 'Unknown report section',
     customAllows: (_) => false,
     customAllowsRaw: (_) => false,
-  );
-
-  static final FeatureAccessRequirement menuInventoryIntegration =
-      FeatureAccessRequirement(
-    label: 'Recipe-Based Stock Control',
-    customAllows: _menuInventoryIntegration,
-    customAllowsRaw: _menuInventoryIntegrationRaw,
   );
 
   static final FeatureAccessRequirement unknownStaffPermission =
@@ -313,8 +294,6 @@ class FeatureAccessMatrix {
       'stocktake' ||
       'audit' ||
       'inventory_audit' ||
-      'inventory_diagnostics' ||
-      'pos_inventory_diagnostics' ||
       'actual_vs_theoretical' ||
       'global_stock' ||
       'global_stock_visibility' ||
@@ -424,9 +403,7 @@ class FeatureAccessMatrix {
         normalized == 'stock_management' ||
         normalized == 'stock_overview' ||
         normalized == 'stock_list' ||
-        normalized == 'quick_stock_in' ||
-        normalized == 'inventory_diagnostics' ||
-        normalized == 'pos_inventory_diagnostics') {
+        normalized == 'quick_stock_in') {
       return const FeatureAccessRequirement(
         label: 'Stock Management',
         anyOf: [FeatureKey('inventory', 'stock_management')],
@@ -498,11 +475,6 @@ class FeatureAccessMatrix {
         label: 'Recipes',
         anyOf: [FeatureKey('supply_chain', 'recipes')],
       );
-    }
-    if (normalized == 'menu_inventory_integration' ||
-        normalized == 'recipe_stock_control' ||
-        normalized == 'recipe_based_stock_control') {
-      return menuInventoryIntegration;
     }
     if (normalized == 'ai_reorder') {
       return const FeatureAccessRequirement(

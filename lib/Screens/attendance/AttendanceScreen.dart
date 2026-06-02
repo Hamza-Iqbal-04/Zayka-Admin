@@ -10,6 +10,7 @@ import '../../Widgets/TimeUtils.dart';
 import '../../main.dart';
 import '../../services/staff/staff_service.dart';
 import '../../services/staff/attendance_config_service.dart';
+import '../../utils/responsive_helper.dart';
 import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
 import 'dart:typed_data';
@@ -17,7 +18,6 @@ import '../../Widgets/ExportReportDialog.dart';
 import '../../services/staff/payroll_config_service.dart';
 import '../../services/staff/leave_management_service.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATUS DEFINITIONS
@@ -332,6 +332,10 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Header (Hidden on Desktop because MainScreen has its own AppBar) ──
+          if (!ResponsiveHelper.isLargeWorkspace(context))
+            _buildHeader(context, primaryColor, userScope, isDark),
+
           // ── Pending Alert Banner ─────────────────────────────────────────
           _PendingBanner(
             pendingStream: _pendingBannerStream!,
@@ -340,19 +344,35 @@ class _AttendanceScreenState extends State<AttendanceScreen>
             onViewPending: () => _safeAnimateToTab(0),
           ),
 
-          QoreMobileTabBar(
-            controller: _tabs,
-            isScrollable: true,
-            margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            tabs: const [
-              Tab(text: 'Today'),
-              Tab(text: 'History'),
-              Tab(text: 'Leaves'),
-              Tab(text: 'Settings'),
-            ],
+          // ── Tab Bar ──────────────────────────────────────────────────────
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 32),
+            decoration: BoxDecoration(
+              color: colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: TabBar(
+              controller: _tabs,
+              indicator: BoxDecoration(
+                color: primaryColor,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              indicatorSize: TabBarIndicatorSize.tab,
+              labelColor: Colors.white,
+              unselectedLabelColor: colors.textMuted,
+              labelStyle: const TextStyle(
+                  fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0),
+              dividerColor: Colors.transparent,
+              tabs: const [
+                Tab(text: 'TODAY'),
+                Tab(text: 'HISTORY'),
+                Tab(text: 'LEAVES'),
+                Tab(text: 'SETTINGS'),
+              ],
+            ),
           ),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 24),
 
           // ── Tab Views ────────────────────────────────────────────────────
           Expanded(

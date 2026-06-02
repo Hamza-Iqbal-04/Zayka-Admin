@@ -2075,7 +2075,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         debugPrint('⚠️ SplitBill: onPaymentComplete callback failed: $e');
       }
     } catch (e) {
-      final errorMessage = PosService.displayPaymentError(e);
+      final errorMessage = PosService.displayError(e);
       if (mounted) {
         // Since we didn't pop if it threw BEFORE navContext capture, we use the original context
         ScaffoldMessenger.of(context).showSnackBar(

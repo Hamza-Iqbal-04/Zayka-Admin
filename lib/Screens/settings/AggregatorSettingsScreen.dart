@@ -9,6 +9,7 @@ import '../../services/aggregators/aggregator_service.dart';
 import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
+import '../../services/core/app_feature_service.dart';
 
 class AggregatorSettingsScreen extends StatefulWidget {
   const AggregatorSettingsScreen({super.key});
@@ -48,13 +49,18 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     final userScope = context.watch<UserScopeService>();
+    final hasSendit = context.watch<AppFeatureService>().isSubFeatureEnabled('delivery', 'sendit_integration');
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: StreamBuilder<List<AggregatorConfig>>(
         stream: _service.streamConfigs(),
         builder: (context, snapshot) {
-          final aggregators = snapshot.data ?? const <AggregatorConfig>[];
+          final allAggregators = snapshot.data ?? const <AggregatorConfig>[];
+          final aggregators = allAggregators.where((a) {
+            if (a.sourceKey == 'sendit') return hasSendit;
+            return true;
+          }).toList();
           final activeCount = aggregators.where((a) => a.isActive).length;
           final avgCommission = activeCount == 0
               ? 0.0
@@ -485,6 +491,19 @@ class _AggregatorCard extends StatelessWidget {
                             ? Colors.teal
                             : Colors.blueGrey,
                       ),
+                    if (config.sourceKey == 'sendit')
+                      _InfoChip(
+                        icon: Icons.alt_route_rounded,
+                        text: config.senditIntegration?.autoDispatch == true
+                            ? 'Sendit Auto-Dispatch'
+                            : config.senditIntegration?.fallback == true
+                                ? 'Sendit Fallback'
+                                : 'Sendit Dispatch Off',
+                        color: config.senditIntegration?.autoDispatch == true ||
+                                config.senditIntegration?.fallback == true
+                            ? Colors.indigo
+                            : Colors.blueGrey,
+                      ),
                   ],
                 ),
               ],
@@ -615,12 +634,19 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
   late bool _rafeeqApiEnabled;
   late String _rafeeqEnvironment;
   late String _rafeeqDispatchMode;
+  late bool _senditAutoDispatch;
+  late bool _senditFallback;
+  late Map<String, bool> _senditBranchAutoDispatch;
+  late Map<String, bool> _senditBranchFallback;
   bool _isSaving = false;
   bool _isTestingRafeeq = false;
   bool _sourceManuallyEdited = false;
 
   bool get _isRafeeqSource =>
       AggregatorService.normalizeSource(_sourceController.text) == 'rafeeq';
+
+  bool get _isSenditSource =>
+      AggregatorService.normalizeSource(_sourceController.text) == 'sendit';
 
   @override
   void initState() {
@@ -657,6 +683,11 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         TextEditingController(text: rafeqApi.vehicleChoice.toString());
     _isActive = initial?.isActive ?? true;
     _riderMode = initial?.riderMode ?? AggregatorService.riderModeAggregator;
+    final senditApi = initial?.senditIntegration ?? SenditIntegrationConfig.disabled();
+    _senditAutoDispatch = senditApi.autoDispatch;
+    _senditFallback = senditApi.fallback;
+    _senditBranchAutoDispatch = Map.from(senditApi.branchAutoDispatch);
+    _senditBranchFallback = Map.from(senditApi.branchFallback);
     _branchRateStates = {
       for (final branch in widget.branchOptions)
         branch.id: _BranchRateEditState(
@@ -888,6 +919,10 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                 if (_isRafeeqSource) ...[
                   const SizedBox(height: 16),
                   _buildRafeeqIntegrationSection(theme),
+                ],
+                if (_isSenditSource) ...[
+                  const SizedBox(height: 16),
+                  _buildSenditIntegrationSection(theme),
                 ],
                 const SizedBox(height: 14),
                 SwitchListTile(
@@ -1401,6 +1436,14 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                   1,
             )
           : null;
+      final senditIntegration = _isSenditSource
+          ? SenditIntegrationConfig(
+              autoDispatch: _senditAutoDispatch,
+              fallback: _senditFallback,
+              branchAutoDispatch: _senditBranchAutoDispatch,
+              branchFallback: _senditBranchFallback,
+            )
+          : null;
       final config = AggregatorConfig(
         id: initial?.id ?? '',
         name: _nameController.text.trim(),
@@ -1413,6 +1456,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         riderMode: AggregatorService.normalizeRiderMode(_riderMode),
         branchRates: branchRates,
         apiIntegration: apiIntegration,
+        senditIntegration: senditIntegration,
         createdAt: initial?.createdAt,
         updatedAt: initial?.updatedAt,
       );
@@ -1455,6 +1499,116 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     } finally {
       if (mounted) setState(() => _isTestingRafeeq = false);
     }
+  }
+
+  Widget _buildSenditIntegrationSection(ThemeData theme) {
+    final primary = theme.colorScheme.primary;
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ExpansionTile(
+        initiallyExpanded: _senditAutoDispatch || _senditFallback,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        leading: Icon(Icons.alt_route_rounded, color: primary),
+        title: const Text(
+          'Sendit Fleet Integration',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: const Text(
+          'Configure automatic dispatch and fallback settings for the Sendit driver aggregator.',
+        ),
+        children: [
+          SwitchListTile(
+            value: _senditAutoDispatch,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable Auto-Dispatch'),
+            subtitle: const Text(
+              'Automatically route accepted orders from website or bot directly to Sendit drivers.',
+            ),
+            onChanged: (value) => setState(() => _senditAutoDispatch = value),
+          ),
+          SwitchListTile(
+            value: _senditFallback,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable Fallback Dispatch'),
+            subtitle: const Text(
+              'Route orders to Sendit if own fleet drivers are offline or busy.',
+            ),
+            onChanged: (value) => setState(() => _senditFallback = value),
+          ),
+          if (widget.branchOptions.isNotEmpty) ...[
+            const Divider(),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Branch-specific Dispatch rules',
+                style: TextStyle(
+                  color: theme.textTheme.titleSmall?.color,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            for (final branch in widget.branchOptions)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surface.withOpacity(0.4),
+                  border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      branch.name,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Auto-Dispatch', style: TextStyle(fontSize: 12)),
+                            value: _senditBranchAutoDispatch[branch.id] ?? false,
+                            onChanged: (val) {
+                              setState(() {
+                                _senditBranchAutoDispatch[branch.id] = val == true;
+                              });
+                            },
+                          ),
+                        ),
+                        Expanded(
+                          child: CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Fallback', style: TextStyle(fontSize: 12)),
+                            value: _senditBranchFallback[branch.id] ?? false,
+                            onChanged: (val) {
+                              setState(() {
+                                _senditBranchFallback[branch.id] = val == true;
+                              });
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
   }
 }
 

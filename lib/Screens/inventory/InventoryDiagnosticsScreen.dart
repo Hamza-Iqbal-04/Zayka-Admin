@@ -1,10 +1,13 @@
-import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../constants.dart';
 import '../../main.dart';
+import '../../services/inventory/inventory_service.dart';
+import '../../services/pos/offline_pos_sync_service.dart';
 
 class InventoryDiagnosticsScreen extends StatefulWidget {
   const InventoryDiagnosticsScreen({super.key});
@@ -16,8 +19,9 @@ class InventoryDiagnosticsScreen extends StatefulWidget {
 
 class _InventoryDiagnosticsScreenState
     extends State<InventoryDiagnosticsScreen> {
-  final FirebaseFunctions _functions =
-      FirebaseFunctions.instanceFor(region: 'us-central1');
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final InventoryService _inventoryService = InventoryService();
+  final OfflinePosSyncService _offlinePosSyncService = OfflinePosSyncService();
   late Future<_InventoryDiagnosticsData> _future;
   late Future<_PosOperationalDiagnosticsData> _posFuture;
   final Set<String> _repairing = <String>{};
@@ -30,19 +34,86 @@ class _InventoryDiagnosticsScreenState
     _posFuture = _loadPos();
   }
 
+  @override
+  void dispose() {
+    _offlinePosSyncService.dispose();
+    super.dispose();
+  }
+
   Future<_InventoryDiagnosticsData> _load() async {
     final branchFilter = context.read<BranchFilterService>();
     final userScope = context.read<UserScopeService>();
     final branchId =
         branchFilter.effectiveSelectedBranchId(userScope.branchIds);
-    final result =
-        await _functions.httpsCallable('posInventoryDiagnostics').call({
-      if (branchId != null) 'branchId': branchId,
-      'limit': 75,
-    });
-    return _InventoryDiagnosticsData.fromMap(
-      Map<String, dynamic>.from(result.data as Map),
-    );
+    final allowedBranches =
+        branchId == null ? userScope.branchIds.toSet() : <String>{branchId};
+    final snap =
+        await _db.collectionGroup('inventoryOperations').limit(150).get();
+    final rows = <_InventoryOperationRow>[];
+    final summary = <String, int>{
+      'queued': 0,
+      'reserved': 0,
+      'failed': 0,
+      'applied_with_warnings': 0,
+      'staleReservations': 0,
+      'repairable': 0,
+    };
+
+    for (final doc in snap.docs) {
+      final data = doc.data();
+      final branches = _stringList(data['branchIds']);
+      if (branches.isNotEmpty &&
+          allowedBranches.isNotEmpty &&
+          !branches.any(allowedBranches.contains)) {
+        continue;
+      }
+      final status = data['status']?.toString() ??
+          (data['applied'] == true ? 'applied' : 'queued');
+      final reservationStatus = data['reservationStatus']?.toString() ?? '';
+      final warnings = _stringList(data['warnings']);
+      final stale = reservationStatus == 'reserved' &&
+          _ageMs(data['reservationAppliedAt'] ?? data['updatedAt']) >
+              const Duration(hours: 1).inMilliseconds;
+      final repairable =
+          status == 'failed' || stale || data['retryable'] == true;
+      if (summary.containsKey(status)) {
+        summary[status] = summary[status]! + 1;
+      }
+      if (reservationStatus == 'reserved') {
+        summary['reserved'] = summary['reserved']! + 1;
+      }
+      if (warnings.isNotEmpty) {
+        summary['applied_with_warnings'] =
+            summary['applied_with_warnings']! + 1;
+      }
+      if (stale) {
+        summary['staleReservations'] = summary['staleReservations']! + 1;
+      }
+      if (repairable) summary['repairable'] = summary['repairable']! + 1;
+      if (status == 'applied' && warnings.isEmpty && !stale) continue;
+
+      rows.add(_InventoryOperationRow.fromMap({
+        'path': doc.reference.path,
+        'orderId': data['orderId']?.toString() ??
+            doc.reference.parent.parent?.id ??
+            '',
+        'branchIds': branches,
+        'batchKey': data['batchKey']?.toString() ?? doc.id,
+        'status': status,
+        'reservationStatus': reservationStatus,
+        'retryable': data['retryable'] != false,
+        'stale': stale,
+        'repairable': repairable,
+        'movementCount': (data['movementIds'] is List)
+            ? (data['movementIds'] as List).length
+            : data['movementCount'] ?? 0,
+        'warnings': warnings,
+        'errorMessage': data['errorMessage']?.toString() ?? '',
+        'lineIds': _stringList(data['lineIds']),
+      }));
+      if (rows.length >= 75) break;
+    }
+    return _InventoryDiagnosticsData(summary: summary, items: rows);
   }
 
   Future<_PosOperationalDiagnosticsData> _loadPos() async {
@@ -50,14 +121,79 @@ class _InventoryDiagnosticsScreenState
     final userScope = context.read<UserScopeService>();
     final branchId =
         branchFilter.effectiveSelectedBranchId(userScope.branchIds);
-    final result =
-        await _functions.httpsCallable('posOperationalDiagnostics').call({
-      if (branchId != null) 'branchId': branchId,
-      'limit': 75,
-    });
-    return _PosOperationalDiagnosticsData.fromMap(
-      Map<String, dynamic>.from(result.data as Map),
-    );
+    final allowedBranches =
+        branchId == null ? userScope.branchIds.toSet() : <String>{branchId};
+    final rows = <_PosOperationalRow>[];
+    final summary = <String, int>{
+      'queued': 0,
+      'reserved': 0,
+      'failed': 0,
+      'applied_with_warnings': 0,
+      'staleReservations': 0,
+      'repairable': 0,
+    };
+
+    final operations = await _db
+        .collection('pos_client_operations')
+        .where('syncStatus', whereIn: ['pending', 'failed', 'conflict'])
+        .limit(75)
+        .get();
+    for (final doc in operations.docs) {
+      final data = doc.data();
+      final branches = _stringList(data['branchIds']);
+      if (branches.isNotEmpty &&
+          allowedBranches.isNotEmpty &&
+          !branches.any(allowedBranches.contains)) {
+        continue;
+      }
+      final status = data['syncStatus']?.toString() ?? 'pending';
+      summary[status == 'pending' ? 'queued' : 'failed'] =
+          (summary[status == 'pending' ? 'queued' : 'failed'] ?? 0) + 1;
+      summary['repairable'] = summary['repairable']! + 1;
+      final orderIds = _stringList(data['orderIds']);
+      rows.add(_PosOperationalRow.fromMap({
+        'type': status == 'conflict' ? 'pos_sync_conflict' : 'pos_sync_pending',
+        'severity': status == 'pending' ? 'info' : 'warning',
+        'message':
+            '${data['type'] ?? 'POS operation'} is ${status}. ${data['conflictReason'] ?? data['lastError'] ?? ''}',
+        'branchId': branches.isEmpty ? '' : branches.first,
+        'orderId': orderIds.isEmpty ? '' : orderIds.first,
+        'repairAction': 'sync_pos_operation',
+        'repairable': true,
+      }));
+    }
+
+    final orderSnap = await _db
+        .collection(AppConstants.collectionOrders)
+        .where('offlineSyncStatus',
+            whereIn: ['pending_upload', 'failed', 'conflict'])
+        .limit(75)
+        .get();
+    for (final doc in orderSnap.docs) {
+      final data = doc.data();
+      final branches = _stringList(data['branchIds']);
+      if (branches.isNotEmpty &&
+          allowedBranches.isNotEmpty &&
+          !branches.any(allowedBranches.contains)) {
+        continue;
+      }
+      summary['queued'] = summary['queued']! + 1;
+      summary['repairable'] = summary['repairable']! + 1;
+      rows.add(_PosOperationalRow.fromMap({
+        'type': 'offline_order_pending',
+        'severity':
+            data['offlineSyncStatus'] == 'conflict' ? 'warning' : 'info',
+        'message': 'Order ${doc.id} is waiting for offline POS reconciliation.',
+        'branchId': branches.isEmpty ? '' : branches.first,
+        'tableId': data['tableId']?.toString() ?? '',
+        'tableName': data['tableName']?.toString() ?? '',
+        'orderId': doc.id,
+        'repairAction': 'sync_pos_operation',
+        'repairable': true,
+      }));
+    }
+
+    return _PosOperationalDiagnosticsData(summary: summary, items: rows);
   }
 
   void _refresh() {
@@ -73,14 +209,16 @@ class _InventoryDiagnosticsScreenState
     if (_repairingPos.contains(key)) return;
     setState(() => _repairingPos.add(key));
     try {
-      await _functions.httpsCallable('posRepairOperationalState').call({
-        'action': row.repairAction,
-        'branchId': row.branchId,
-        if (row.tableId.isNotEmpty) 'tableId': row.tableId,
-        if (row.tableName.isNotEmpty) 'tableName': row.tableName,
-        if (row.sessionId.isNotEmpty) 'sessionId': row.sessionId,
-        if (row.orderId.isNotEmpty) 'orderId': row.orderId,
-      });
+      final userScope = context.read<UserScopeService>();
+      final branchIds = row.branchId.isNotEmpty
+          ? <String>[row.branchId]
+          : userScope.branchIds;
+      await _offlinePosSyncService.reconcilePendingOrders(
+        branchIds: branchIds,
+        performedBy: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.displayName,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('POS state rechecked.')),
@@ -108,12 +246,14 @@ class _InventoryDiagnosticsScreenState
 
     setState(() => _repairing.add(row.path));
     try {
-      await _functions.httpsCallable('posReconcileOrderInventory').call({
-        'orderId': row.orderId,
-        'branchId': branchId,
-        if (row.batchKey.isNotEmpty) 'batchKey': row.batchKey,
-        if (row.lineIds.isNotEmpty) 'lineIds': row.lineIds,
-      });
+      final userScope = context.read<UserScopeService>();
+      await _inventoryService.deductForOrder(
+        orderId: row.orderId,
+        branchIds: <String>[branchId],
+        recordedBy: userScope.userEmail.isNotEmpty
+            ? userScope.userEmail
+            : userScope.displayName,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Inventory operation rechecked.')),
@@ -131,11 +271,33 @@ class _InventoryDiagnosticsScreenState
   }
 
   String _friendlyError(Object error) {
-    if (error is FirebaseFunctionsException) {
-      final message = error.message?.trim();
-      if (message != null && message.isNotEmpty) return message;
+    final message = error.toString().trim();
+    return message.isEmpty
+        ? 'Inventory diagnostics could not complete. Please retry.'
+        : message;
+  }
+
+  List<String> _stringList(dynamic value) {
+    if (value is Iterable) {
+      return value
+          .map((entry) => entry.toString().trim())
+          .where((entry) => entry.isNotEmpty)
+          .toSet()
+          .toList(growable: false);
     }
-    return 'Inventory diagnostics could not complete. Please retry.';
+    final clean = value?.toString().trim() ?? '';
+    return clean.isEmpty ? const <String>[] : <String>[clean];
+  }
+
+  int _ageMs(dynamic value) {
+    DateTime? date;
+    if (value is Timestamp) date = value.toDate();
+    if (value is DateTime) date = value;
+    if (value is num && value > 0) {
+      date = DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    }
+    if (date == null) return 0;
+    return DateTime.now().difference(date).inMilliseconds;
   }
 
   @override
@@ -707,22 +869,6 @@ class _InventoryDiagnosticsData {
   factory _InventoryDiagnosticsData.empty() {
     return const _InventoryDiagnosticsData(summary: {}, items: []);
   }
-
-  factory _InventoryDiagnosticsData.fromMap(Map<String, dynamic> map) {
-    return _InventoryDiagnosticsData(
-      summary: (map['summary'] as Map? ?? const {}).map(
-        (key, value) => MapEntry(
-          key.toString(),
-          value is num ? value.toInt() : int.tryParse(value.toString()) ?? 0,
-        ),
-      ),
-      items: (map['items'] as List? ?? const [])
-          .whereType<Map>()
-          .map((item) =>
-              _InventoryOperationRow.fromMap(Map<String, dynamic>.from(item)))
-          .toList(),
-    );
-  }
 }
 
 class _PosOperationalDiagnosticsData {
@@ -736,22 +882,6 @@ class _PosOperationalDiagnosticsData {
 
   factory _PosOperationalDiagnosticsData.empty() {
     return const _PosOperationalDiagnosticsData(summary: {}, items: []);
-  }
-
-  factory _PosOperationalDiagnosticsData.fromMap(Map<String, dynamic> map) {
-    return _PosOperationalDiagnosticsData(
-      summary: (map['summary'] as Map? ?? const {}).map(
-        (key, value) => MapEntry(
-          key.toString(),
-          value is num ? value.toInt() : int.tryParse(value.toString()) ?? 0,
-        ),
-      ),
-      items: (map['items'] as List? ?? const [])
-          .whereType<Map>()
-          .map((item) =>
-              _PosOperationalRow.fromMap(Map<String, dynamic>.from(item)))
-          .toList(),
-    );
   }
 }
 

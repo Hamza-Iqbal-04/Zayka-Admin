@@ -89,43 +89,6 @@ class ExportReportService {
     }
   }
 
-  static String _reportSourceLabel(Map<String, dynamic> order) {
-    final raw = (order['source'] ??
-            order['Order_source'] ??
-            order['order_source'] ??
-            order['orderSource'] ??
-            'app')
-        .toString()
-        .trim()
-        .toLowerCase()
-        .replaceAll('-', '_')
-        .replaceAll(' ', '_');
-    switch (raw) {
-      case '':
-      case 'pos':
-        return 'POS';
-      case 'web':
-      case 'website':
-      case 'web_app':
-        return 'Website';
-      case 'app':
-      case 'mobile_app':
-      case 'customer_app':
-        return 'App';
-      case 'qr':
-      case 'qr_table':
-        return 'QR';
-      case 'whatsapp':
-        return 'WhatsApp';
-      default:
-        return raw
-            .split('_')
-            .where((part) => part.isNotEmpty)
-            .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
-            .join(' ');
-    }
-  }
-
   // ─── Data Fetching ──────────────────────────────────────────
   static Future<List<Map<String, dynamic>>> _fetchOrders(
     DateTimeRange dateRange,
@@ -495,7 +458,10 @@ class ExportReportService {
     for (final order in orders) {
       final amount = (order['totalAmount'] as num?)?.toDouble() ?? 0;
       final status = order['status']?.toString() ?? '';
-      final source = _reportSourceLabel(order);
+      final source = (order['source']?.toString() ??
+              order['Order_source']?.toString() ??
+              'app')
+          .toUpperCase();
       final branchList = order['branchIds'] as List<dynamic>? ?? [];
       final branch =
           branchList.isNotEmpty ? branchList.first.toString() : 'Unknown';
@@ -909,7 +875,9 @@ class ExportReportService {
             '${e.key + 1}',
             date,
             o['customerName'] ?? 'Guest',
-            _reportSourceLabel(o),
+            (o['source'] ?? o['Order_source'] ?? 'App')
+                .toString()
+                .toUpperCase(),
             '$items',
             'QAR ${amount.toStringAsFixed(2)}',
             (o['status'] ?? '-').toString(),
@@ -1568,7 +1536,8 @@ class ExportReportService {
         ordersSheet.appendRow([
           xl.TextCellValue(date),
           xl.TextCellValue(order['customerName']?.toString() ?? 'Guest'),
-          xl.TextCellValue(_reportSourceLabel(order)),
+          xl.TextCellValue(
+              (order['source'] ?? order['Order_source'] ?? 'App').toString()),
           xl.TextCellValue(order['Order_type']?.toString() ?? 'delivery'),
           xl.IntCellValue((order['items'] as List?)?.length ?? 0),
           xl.DoubleCellValue((order['totalAmount'] as num?)?.toDouble() ?? 0),

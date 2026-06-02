@@ -13,7 +13,6 @@ import 'package:excel/excel.dart' as excel_lib;
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CashFlowPanel.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart'; // UserScopeService
 import '../../constants.dart';
 import '../../services/analytics/profit_loss_service.dart';
@@ -104,12 +103,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         stream: ordersQuery.snapshots(),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return LargeScreenErrorState(
-              title: 'Report data could not load',
-              message:
-                  'Refresh Reports or choose a shorter date range. If it keeps failing, contact an admin.',
-              source: 'AnalyticsScreenLarge.ordersStream',
-              error: snapshot.error,
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(32),
+                child: Text(
+                  'Unable to load report data. ${snapshot.error}',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: colors.danger, fontSize: 14),
+                ),
+              ),
             );
           }
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -421,8 +423,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         // to prevent overflow issues.
         final maxWidth = constraints.maxWidth.isFinite
             ? constraints.maxWidth
-            : (MediaQuery.sizeOf(context).width - 64)
-                .clamp(240.0, double.infinity);
+            : (MediaQuery.sizeOf(context).width - 64).clamp(240.0, double.infinity);
         var columns = (maxWidth / minItemWidth).floor();
         if (columns < 1) columns = 1;
         if (columns > children.length) columns = children.length;
@@ -2992,13 +2993,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 );
               }
               if (snap.hasError) {
-                return LargeScreenErrorState(
-                  title: 'Payroll report could not load',
-                  message:
-                      'Refresh this report. If payroll data still does not load, contact an admin.',
-                  source: 'AnalyticsScreenLarge.payrollReport',
-                  error: snap.error,
-                  compact: true,
+                return Padding(
+                  padding: const EdgeInsets.all(48),
+                  child: Center(
+                      child: Text('Error: ${snap.error}',
+                          style: const TextStyle(color: Colors.red))),
                 );
               }
               final hr = snap.data!;

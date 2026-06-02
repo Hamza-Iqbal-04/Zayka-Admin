@@ -16,7 +16,6 @@ import '../../Widgets/SafeDropdown.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
-import '../../services/inventory/menu_item_stock_assessment_service.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
@@ -240,13 +239,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   Future<void> _updateProperty(String field, dynamic value) async {
     if (_selectedPromoId == null) return;
     final collection = _collectionForSelectedCategory();
-    final proposedData = Map<String, dynamic>.from(_selectedPromoData)
-      ..[field] = value;
-    final comboBlock = await _comboAvailabilityBlockReason(proposedData);
-    if (comboBlock != null) {
-      _showSnack(comboBlock, isError: true);
-      return;
-    }
 
     if (mounted) setState(() => _isSaving = true);
     try {
@@ -268,62 +260,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
-  }
-
-  Future<String?> _comboAvailabilityBlockReason(
-    Map<String, dynamic> proposedData,
-  ) async {
-    if (_selectedCategory != 'combos') return null;
-    final isActive = proposedData['isActive'] != false;
-    if (!isActive) return null;
-    final itemIds = _stringList(proposedData['itemIds']);
-    if (itemIds.isEmpty) return null;
-
-    final branchIds = _stringList(proposedData['branchIds']).isNotEmpty
-        ? _stringList(proposedData['branchIds'])
-        : _editingBranchIds;
-    final menuInventoryEnabled = FeatureAccessMatrix.menuInventoryIntegration
-        .allowsOperational(context.read<AppFeatureService>());
-
-    final docs = await Future.wait(itemIds.take(30).map(
-          (id) => FirebaseFirestore.instance
-              .collection(AppConstants.collectionMenuItems)
-              .doc(id)
-              .get(),
-        ));
-
-    for (final doc in docs) {
-      if (!doc.exists) {
-        return 'This combo includes a menu item that no longer exists. Remove it before activating the combo.';
-      }
-      final data = doc.data() ?? <String, dynamic>{};
-      final name = (data['name'] ?? doc.id).toString();
-      if (data['isAvailable'] == false) {
-        return '"$name" is disabled, so this combo cannot be active.';
-      }
-      for (final branchId in branchIds) {
-        if (MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-          data,
-          branchId,
-        )) {
-          return '"$name" is manually out of stock for one selected branch.';
-        }
-        if (menuInventoryEnabled &&
-            MenuItemStockAssessmentService.isComputedUnavailableForBranch(
-              data,
-              branchId,
-            )) {
-          final reason =
-              MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
-                    data,
-                    branchId,
-                  ) ??
-                  'ingredient stock is unavailable';
-          return '"$name" is out of stock ($reason), so this combo cannot be active.';
-        }
-      }
-    }
-    return null;
   }
 
   void _updateKPIStreams(List<String> filterBranchIds) {
@@ -2959,15 +2895,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               } else {
                 updates['branchIds'] = _editingBranchIds;
               }
-            }
-
-            final proposedData = Map<String, dynamic>.from(_selectedPromoData)
-              ..addAll(updates);
-            final comboBlock =
-                await _comboAvailabilityBlockReason(proposedData);
-            if (comboBlock != null) {
-              _showSnack(comboBlock, isError: true);
-              return;
             }
 
             if (mounted) setState(() => _isSaving = true);

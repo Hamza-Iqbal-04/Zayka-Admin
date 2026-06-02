@@ -3,14 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../Widgets/BranchFilterSelector.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
-import '../../services/core/app_feature_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
-import '../../services/core/feature_access_matrix.dart';
-import '../../theme/app_theme_tokens.dart';
 
 // -----------------------------------------------------------------------------
 // STAFF MANAGEMENT SCREEN
@@ -146,45 +143,59 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
   Widget _buildMobileLayout(BuildContext context, UserScopeService userScope,
       BranchFilterService branchFilter) {
-    final colors = context.appColors;
-    final body = ColoredBox(
-      color: colors.pageBackground,
+    final body = Container(
+      color: Colors.grey[50],
       child: Column(
         children: [
           if (widget.embedded)
-            Column(
-              children: [
-                QoreMobileActionBar(
-                  actions: [
-                    FilledButton.icon(
-                      onPressed: () => _showAddStaffDialog(userScope.userEmail),
-                      icon: const Icon(Icons.person_add_alt_1_rounded),
-                      label: const Text('Add Staff'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      if (userScope.isSuperAdmin &&
+                          userScope.branchIds.length > 1) ...[
+                        const Expanded(child: BranchFilterSelector()),
+                        const SizedBox(width: 12),
+                      ],
+                      IconButton(
+                        tooltip: 'Add New Staff',
+                        icon: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child:
+                              const Icon(Icons.add, color: Color(0xFF8AB4F8)),
+                        ),
+                        onPressed: () =>
+                            _showAddStaffDialog(userScope.userEmail),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    decoration: InputDecoration(
+                      hintText: 'Search staff by name, email or role...',
+                      prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 0),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: Colors.grey.shade300)),
+                      enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: Colors.grey.shade300)),
                     ),
-                    const SizedBox(width: 8),
-                    QoreMobileFilterChip(
-                      label: 'Active',
-                      selected: !_showInactive,
-                      icon: Icons.check_circle_outline_rounded,
-                      color: Colors.green,
-                      onSelected: (_) => setState(() => _showInactive = false),
-                    ),
-                    const SizedBox(width: 8),
-                    QoreMobileFilterChip(
-                      label: 'Inactive',
-                      selected: _showInactive,
-                      icon: Icons.block_rounded,
-                      color: Colors.orange,
-                      onSelected: (_) => setState(() => _showInactive = true),
-                    ),
-                  ],
-                ),
-                QoreMobileSearchField(
-                  hintText: 'Search staff by name, email or role...',
-                  onChanged: (v) =>
-                      setState(() => _searchQuery = v.toLowerCase()),
-                ),
-              ],
+                    onChanged: (v) =>
+                        setState(() => _searchQuery = v.toLowerCase()),
+                  ),
+                ],
+              ),
             ),
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
@@ -201,11 +212,11 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                 }
 
                 if (snapshot.hasError) {
-                  return const _MobileStateBody(
+                  return _MobileStateBody(
                     icon: Icons.error_outline,
                     title: 'Unable to load staff',
                     message:
-                        'Staff data could not be refreshed right now. Please retry in a moment.',
+                        'An error occurred while loading staff data.\n${snapshot.error}',
                   );
                 }
 
@@ -259,11 +270,11 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                     // 2. Staff List (Filtered)
                     if (staffMembers.isEmpty)
                       const SliverFillRemaining(
-                        child: QoreMobileAsyncState(
-                          title: 'No staff found',
-                          message:
-                              'Try a different search or branch selection.',
-                          icon: Icons.group_off_outlined,
+                        child: Center(
+                          child: Text(
+                            'No staff members found matching filter',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                          ),
                         ),
                       )
                     else
@@ -311,18 +322,18 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       return body;
     }
 
-    return QoreMobileScaffold(
-      backgroundColor: colors.pageBackground,
+    return Scaffold(
+      backgroundColor: Colors.grey[50],
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: colors.surface,
-        surfaceTintColor: Colors.transparent,
+        backgroundColor: Colors.white,
         centerTitle: !(userScope.branchIds.length > 1),
-        iconTheme: IconThemeData(color: colors.primary),
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Manage Staff',
           style: TextStyle(
             fontWeight: FontWeight.bold,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
@@ -334,10 +345,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
               icon: Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.12),
+                  color: const Color(0xFF8AB4F8).withOpacity(0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.add, color: colors.primary),
+                child: const Icon(Icons.add, color: Color(0xFF8AB4F8)),
               ),
               onPressed: () => _showAddStaffDialog(userScope.userEmail),
             ),
@@ -373,19 +384,28 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                   spacing: 8.0,
                   runSpacing: 8.0,
                   children: [
-                    QoreMobileFilterChip(
-                      label: 'Active',
+                    FilterChip(
+                      label: const Text('Active'),
                       selected: !_showInactive,
-                      icon: Icons.check_circle_outline_rounded,
-                      color: Colors.green,
                       onSelected: (_) => setState(() => _showInactive = false),
+                      selectedColor: Colors.green.shade50,
+                      checkmarkColor: Colors.green,
+                      labelStyle: TextStyle(
+                          color: !_showInactive
+                              ? Colors.green.shade800
+                              : Colors.grey,
+                          fontWeight: FontWeight.w600),
                     ),
-                    QoreMobileFilterChip(
-                      label: 'Inactive',
+                    FilterChip(
+                      label: const Text('Show Inactive'),
                       selected: _showInactive,
-                      icon: Icons.block_rounded,
-                      color: Colors.orange,
                       onSelected: (_) => setState(() => _showInactive = true),
+                      selectedColor: Colors.red.shade50,
+                      checkmarkColor: Colors.red,
+                      labelStyle: TextStyle(
+                          color:
+                              _showInactive ? Colors.red.shade800 : Colors.grey,
+                          fontWeight: FontWeight.w600),
                     ),
                   ],
                 ),
@@ -394,7 +414,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           ),
         ),
       ),
-      child: body,
+      body: body,
     );
   }
 
@@ -407,23 +427,22 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   Widget _wrapWithScaffold({required Widget body}) {
     if (widget.embedded) return body;
 
-    final colors = context.appColors;
-    return QoreMobileScaffold(
-      backgroundColor: colors.pageBackground,
+    return Scaffold(
+      backgroundColor: Colors.grey[50],
       appBar: AppBar(
         elevation: 0,
-        backgroundColor: colors.surface,
-        surfaceTintColor: Colors.transparent,
-        iconTheme: IconThemeData(color: colors.primary),
+        backgroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Color(0xFF8AB4F8)),
         title: const Text(
           'Manage Staff',
           style: TextStyle(
             fontWeight: FontWeight.bold,
+            color: Color(0xFF8AB4F8),
             fontSize: 24,
           ),
         ),
       ),
-      child: body,
+      body: body,
     );
   }
 
@@ -606,11 +625,50 @@ class _MobileStateBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return QoreMobileAsyncState(
-      icon: icon,
-      title: title,
-      message: message,
-      isLoading: showLoader,
+    final theme = Theme.of(context);
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8AB4F8).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Icon(icon, color: const Color(0xFF8AB4F8), size: 32),
+              ),
+              const SizedBox(height: 20),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.hintColor,
+                  height: 1.45,
+                ),
+              ),
+              if (showLoader) ...[
+                const SizedBox(height: 20),
+                const CircularProgressIndicator(color: Color(0xFF8AB4F8)),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -643,15 +701,27 @@ class _StaffCardState extends State<_StaffCard> {
     final bool isActive = widget.data['isActive'] ?? false;
     final num salary = widget.data['salary'] ?? 0;
     final List<dynamic> branchIds = widget.data['branchIds'] ?? [];
-    final colors = context.appColors;
-    final features = context.watch<AppFeatureService>();
-    final salaryVisible = FeatureAccessMatrix.forTab(AppTab.payroll)
-        .allows(features, isDevAdmin: false);
 
-    return QoreMobileCard(
+    return Container(
       margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        color: widget.isSelf
+            ? const Color(0xFF8AB4F8).withOpacity(0.03)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: widget.isSelf
+            ? Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3))
+            : null,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
       child: Padding(
-        padding: EdgeInsets.zero,
+        padding: const EdgeInsets.all(20),
         child: Column(
           children: [
             Row(
@@ -661,16 +731,15 @@ class _StaffCardState extends State<_StaffCard> {
                   height: 50,
                   decoration: BoxDecoration(
                     color: widget.isSelf
-                        ? colors.primary
-                        : colors.primary.withValues(alpha: 0.12),
+                        ? const Color(0xFF8AB4F8)
+                        : Colors.grey[300],
                     borderRadius: BorderRadius.circular(15),
                   ),
                   child: Center(
                     child: Text(
                       name.isNotEmpty ? name[0].toUpperCase() : '?',
                       style: TextStyle(
-                        color:
-                            widget.isSelf ? colors.onPrimary : colors.primary,
+                        color: widget.isSelf ? Colors.white : Colors.grey[700],
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
                       ),
@@ -687,10 +756,9 @@ class _StaffCardState extends State<_StaffCard> {
                           Flexible(
                             child: Text(
                               name,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
-                                color: colors.textPrimary,
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -701,7 +769,7 @@ class _StaffCardState extends State<_StaffCard> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: colors.primary,
+                                color: const Color(0xFF8AB4F8),
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: const Text(
@@ -718,26 +786,25 @@ class _StaffCardState extends State<_StaffCard> {
                       const SizedBox(height: 4),
                       Text(
                         email,
-                        style: TextStyle(color: colors.textMuted, fontSize: 13),
+                        style: TextStyle(color: Colors.grey[600], fontSize: 13),
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
                 ),
-                IconButton.filledTonal(
-                  icon: const Icon(Icons.edit_outlined),
+                IconButton(
+                  icon:
+                      const Icon(Icons.edit_outlined, color: Color(0xFF8AB4F8)),
                   onPressed: widget.onEdit,
                 ),
               ],
             ),
             const SizedBox(height: 16),
-            // Salary is payroll-sensitive and follows the active tier exactly.
+            // ✅ Component 6: salary only visible to superadmin
             Builder(builder: (context) {
               final isSuperAdmin =
                   context.read<UserScopeService>().isSuperAdmin;
-              if (!isSuperAdmin || !salaryVisible || salary <= 0) {
-                return const SizedBox.shrink();
-              }
+              if (!isSuperAdmin || salary <= 0) return const SizedBox.shrink();
               return Column(
                 children: [
                   InkWell(
@@ -754,13 +821,11 @@ class _StaffCardState extends State<_StaffCard> {
                           const SizedBox(width: 8),
                           Text('Base Salary: ',
                               style: TextStyle(
-                                  fontSize: 12, color: colors.textMuted)),
+                                  fontSize: 12, color: Colors.grey[700])),
                           Text(
                             _showSalary ? '$salary QAR' : '•••• QAR',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 13,
-                                color: colors.textPrimary),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w800, fontSize: 13),
                           ),
                           const SizedBox(width: 8),
                           Icon(
@@ -777,7 +842,7 @@ class _StaffCardState extends State<_StaffCard> {
                 ],
               );
             }),
-            Divider(color: colors.border),
+            const Divider(),
             const SizedBox(height: 8),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -996,27 +1061,12 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final features = context.watch<AppFeatureService>();
-    final payrollEnabled = FeatureAccessMatrix.forTab(AppTab.payroll)
-        .allows(features, isDevAdmin: false);
-    final allowedPermissionKeys = _permissions.keys
-        .where((key) => FeatureAccessMatrix.canAssignStaffPermission(
-              features,
-              key,
-              isDevAdmin: false,
-            ))
-        .toSet();
-    final dialogWidth =
-        (MediaQuery.sizeOf(context).width - 32).clamp(280.0, 600.0);
-    final dialogHeight =
-        (MediaQuery.sizeOf(context).height * 0.78).clamp(360.0, 620.0);
-
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Text(widget.isEditing ? 'Edit Staff Member' : 'Add New Staff'),
       content: Container(
-        width: dialogWidth,
-        constraints: BoxConstraints(maxHeight: dialogHeight),
+        width: 600,
+        constraints: const BoxConstraints(maxHeight: 600), // Limit height
         child: SingleChildScrollView(
           child: Form(
             key: _formKey,
@@ -1028,28 +1078,35 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 _buildSectionHeader('Basic Information', Icons.person),
                 const SizedBox(height: 16),
 
-                _responsiveFields(
-                  [
-                    TextFormField(
-                      controller: _nameController,
-                      decoration:
-                          _buildInputDecoration('Full Name', Icons.badge),
-                      validator: (v) => v!.isEmpty ? 'Name is required' : null,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _nameController,
+                        decoration:
+                            _buildInputDecoration('Full Name', Icons.badge),
+                        validator: (v) =>
+                            v!.isEmpty ? 'Name is required' : null,
+                      ),
                     ),
-                    TextFormField(
-                      controller: _emailController,
-                      decoration:
-                          _buildInputDecoration('Email Address', Icons.email),
-                      enabled: !widget.isEditing, // Cannot change email
-                      validator: (v) {
-                        if (v == null || v.isEmpty) {
-                          return 'Email is required';
-                        }
-                        if (!_emailRegex.hasMatch(v)) {
-                          return 'Invalid email format';
-                        }
-                        return null;
-                      },
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _emailController,
+                        decoration:
+                            _buildInputDecoration('Email Address', Icons.email),
+                        enabled: !widget.isEditing, // Cannot change email
+                        validator: (v) {
+                          if (v == null || v.isEmpty) {
+                            return 'Email is required';
+                          }
+                          if (!_emailRegex.hasMatch(v)) {
+                            return 'Invalid email format';
+                          }
+                          return null;
+                        },
+                      ),
                     ),
                   ],
                 ),
@@ -1075,30 +1132,34 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     'Identity & Compensation', Icons.credit_card),
                 const SizedBox(height: 16),
 
-                _responsiveFields(
-                  [
-                    TextFormField(
-                      controller: _qidController,
-                      decoration:
-                          _buildInputDecoration('QID', Icons.credit_card),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _qidController,
+                        decoration:
+                            _buildInputDecoration('QID', Icons.credit_card),
+                      ),
                     ),
-                    TextFormField(
-                      controller: _passportController,
-                      decoration:
-                          _buildInputDecoration('Passport Number', Icons.book),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _passportController,
+                        decoration: _buildInputDecoration(
+                            'Passport Number', Icons.book),
+                      ),
                     ),
                   ],
                 ),
-                if (payrollEnabled) ...[
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _salaryController,
-                    decoration:
-                        _buildInputDecoration('Salary (QAR)', Icons.payments),
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                  ),
-                ],
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _salaryController,
+                  decoration:
+                      _buildInputDecoration('Salary (QAR)', Icons.payments),
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                ),
 
                 const SizedBox(height: 24),
                 _buildSectionHeader('Role & Access', Icons.security),
@@ -1148,19 +1209,38 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                   const SizedBox(height: 24),
                   _buildSectionHeader('Driver Details', Icons.directions_car),
                   const SizedBox(height: 16),
-                  _responsiveFields(
-                    [
-                      TextFormField(
-                        controller: _licenseController,
-                        decoration: _buildInputDecoration(
-                            'License Number', Icons.directions_car),
-                        validator: (v) =>
-                            v!.isEmpty ? 'Required for drivers' : null,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _licenseController,
+                          decoration: _buildInputDecoration(
+                              'License Number', Icons.directions_car),
+                          validator: (v) =>
+                              v!.isEmpty ? 'Required for drivers' : null,
+                        ),
                       ),
-                      DropdownButtonFormField<String>(
-                        value: SafeDropdown.value(
-                          _vehicleType,
-                          SafeDropdown.uniqueItems(
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: SafeDropdown.value(
+                            _vehicleType,
+                            SafeDropdown.uniqueItems(
+                              const <DropdownMenuItem<String>>[
+                                DropdownMenuItem(
+                                    value: 'car', child: Text('Car')),
+                                DropdownMenuItem(
+                                    value: 'bike', child: Text('Bike')),
+                                DropdownMenuItem(
+                                    value: 'van', child: Text('Van')),
+                              ],
+                            ),
+                            fallback: 'bike',
+                          ),
+                          decoration: _buildInputDecoration(
+                              'Vehicle Type', Icons.local_shipping),
+                          items: SafeDropdown.uniqueItems(
                             const <DropdownMenuItem<String>>[
                               DropdownMenuItem(
                                   value: 'car', child: Text('Car')),
@@ -1170,19 +1250,8 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                                   value: 'van', child: Text('Van')),
                             ],
                           ),
-                          fallback: 'bike',
+                          onChanged: (v) => setState(() => _vehicleType = v!),
                         ),
-                        decoration: _buildInputDecoration(
-                            'Vehicle Type', Icons.local_shipping),
-                        items: SafeDropdown.uniqueItems(
-                          const <DropdownMenuItem<String>>[
-                            DropdownMenuItem(value: 'car', child: Text('Car')),
-                            DropdownMenuItem(
-                                value: 'bike', child: Text('Bike')),
-                            DropdownMenuItem(value: 'van', child: Text('Van')),
-                          ],
-                        ),
-                        onChanged: (v) => setState(() => _vehicleType = v!),
                       ),
                     ],
                   ),
@@ -1271,32 +1340,20 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                               color: Color(0xFF8AB4F8))),
                     ],
                   ),
-                  children: [
-                    if (allowedPermissionKeys.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Text(
-                          'No optional permissions are enabled for this tier.',
-                        ),
-                      )
-                    else
-                      ...allowedPermissionKeys.map((key) {
-                        return CheckboxListTile(
-                          title: Text(key
-                              .replaceAll('can', '')
-                              .replaceAll(RegExp(r'(?=[A-Z])'), ' ')),
-                          value: _permissions[key],
-                          activeColor: Theme.of(context).colorScheme.primary,
-                          dense: true,
-                          onChanged: widget.isSelf
-                              ? null
-                              : (val) {
-                                  setState(
-                                      () => _permissions[key] = val ?? false);
-                                },
-                        );
-                      }),
-                  ],
+                  children: _permissions.keys.map((key) {
+                    return CheckboxListTile(
+                      title: Text(key.replaceAll('can', '').replaceAll(
+                          RegExp(r'(?=[A-Z])'), ' ')), // e.g., "Manage Orders"
+                      value: _permissions[key],
+                      activeColor: Theme.of(context).colorScheme.primary,
+                      dense: true,
+                      onChanged: widget.isSelf
+                          ? null
+                          : (val) {
+                              setState(() => _permissions[key] = val ?? false);
+                            },
+                    );
+                  }).toList(),
                 ),
               ],
             ),
@@ -1325,28 +1382,18 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     _vehiclePlateController.text.trim();
               }
 
-              final sanitizedPermissions = <String, bool>{
-                for (final key in _permissions.keys)
-                  key: allowedPermissionKeys.contains(key)
-                      ? (_permissions[key] ?? false)
-                      : false,
-              };
-              final preservedSalary = widget.currentData?['salary'];
-
               widget.onSave({
                 'name': _nameController.text.trim(),
                 'email': _emailController.text.trim().toLowerCase(),
                 'phone': _phoneController.text.trim(),
                 'qid': _qidController.text.trim(),
                 'passportNumber': _passportController.text.trim(),
-                'salary': payrollEnabled
-                    ? (double.tryParse(_salaryController.text.trim()) ?? 0)
-                    : (widget.isEditing ? (preservedSalary ?? 0) : 0),
+                'salary': double.tryParse(_salaryController.text.trim()) ?? 0,
                 'role': _selectedRole,
                 'roleFields': roleFields,
                 'isActive': _isActive,
                 'branchIds': _selectedBranches,
-                'permissions': sanitizedPermissions,
+                'permissions': _permissions,
               });
               Navigator.pop(context);
             }
@@ -1361,68 +1408,39 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
     );
   }
 
-  Widget _responsiveFields(List<Widget> fields) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final stack = constraints.maxWidth < 460;
-        if (stack) {
-          return Column(
-            children: [
-              for (var i = 0; i < fields.length; i++) ...[
-                fields[i],
-                if (i != fields.length - 1) const SizedBox(height: 12),
-              ],
-            ],
-          );
-        }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (var i = 0; i < fields.length; i++) ...[
-              Expanded(child: fields[i]),
-              if (i != fields.length - 1) const SizedBox(width: 16),
-            ],
-          ],
-        );
-      },
-    );
-  }
-
   Widget _buildSectionHeader(String title, IconData icon) {
-    final colors = context.appColors;
     return Row(
       children: [
-        Icon(icon, size: 18, color: colors.primary),
+        Icon(icon, size: 18, color: const Color(0xFF8AB4F8)),
         const SizedBox(width: 8),
         Text(title,
-            style: TextStyle(
+            style: const TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
-                color: colors.primary)),
-        Expanded(child: Divider(indent: 12, color: colors.border)),
+                color: Color(0xFF8AB4F8))),
+        const Expanded(child: Divider(indent: 12, color: Color(0xFF8AB4F8))),
       ],
     );
   }
 
   InputDecoration _buildInputDecoration(String label, IconData icon) {
-    final colors = context.appColors;
     return InputDecoration(
       labelText: label,
-      prefixIcon: Icon(icon, size: 20, color: colors.textMuted),
+      prefixIcon: Icon(icon, size: 20, color: Colors.grey[600]),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.border),
+        borderSide: BorderSide(color: Colors.grey[300]!),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.border),
+        borderSide: BorderSide(color: Colors.grey[300]!),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colors.primary, width: 2),
+        borderSide: const BorderSide(color: Color(0xFF8AB4F8), width: 2),
       ),
       filled: true,
-      fillColor: colors.surfaceSubtle,
+      fillColor: Colors.grey[50],
       isDense: true,
     );
   }

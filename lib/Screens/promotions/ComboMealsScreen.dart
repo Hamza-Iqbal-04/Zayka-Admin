@@ -7,10 +7,8 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/BranchSelectorDialog.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../large/promotions_screen_large.dart';
 import '../../utils/currency_formatter.dart';
-import '../../theme/app_theme_tokens.dart';
 
 class ComboMealsScreen extends StatelessWidget {
   const ComboMealsScreen({super.key});
@@ -33,24 +31,36 @@ class ComboMealsScreen extends StatelessWidget {
       query = query.where('branchIds', arrayContainsAny: effectiveBranchIds);
     }
 
-    final colors = context.appColors;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
 
-    return QoreMobileScaffold(
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         elevation: 0,
-        surfaceTintColor: Colors.transparent,
-        backgroundColor: colors.surface,
-        foregroundColor: colors.textPrimary,
-        title: const Text(
-          'Combo Deals',
-          style: TextStyle(fontWeight: FontWeight.w800),
+        backgroundColor: colorScheme.surface,
+        centerTitle: true,
+        iconTheme: IconThemeData(color: colorScheme.primary),
+        title: Text(
+          'Manage Combo Deals',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            color: colorScheme.primary,
+            fontSize: 24,
+          ),
         ),
         actions: [
           Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: IconButton.filledTonal(
-              icon: const Icon(Icons.add_rounded),
-              tooltip: 'Add combo deal',
+            padding: const EdgeInsets.only(right: 12),
+            child: IconButton(
+              icon: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.add, color: colorScheme.primary),
+              ),
               onPressed: () {
                 Navigator.push(
                   context,
@@ -63,22 +73,39 @@ class ComboMealsScreen extends StatelessWidget {
           ),
         ],
       ),
-      child: StreamBuilder(
+      body: StreamBuilder(
         stream: query.snapshots(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const QoreMobileAsyncState(
-              title: 'Loading combo deals',
-              message: 'Preparing bundled offers.',
-              isLoading: true,
-            );
+            return const Center(child: CircularProgressIndicator());
           }
 
           if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return const QoreMobileAsyncState(
-              title: 'No combo deals found',
-              message: 'Create your first bundle to boost sales.',
-              icon: Icons.fastfood_outlined,
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.fastfood_outlined,
+                    size: 80,
+                    color: theme.hintColor,
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'No combo meals found',
+                    style: TextStyle(
+                      fontSize: 18,
+                      color: theme.textTheme.bodyLarge?.color,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Create your first combo deal to boost sales',
+                    style: TextStyle(fontSize: 14, color: theme.hintColor),
+                  ),
+                ],
+              ),
             );
           }
 
@@ -103,7 +130,7 @@ class ComboMealsScreen extends StatelessWidget {
           }
 
           return ListView.builder(
-            padding: qoreMobileScreenPadding,
+            padding: const EdgeInsets.all(20),
             itemCount: docs.length,
             itemBuilder: (context, index) {
               final doc = docs[index];

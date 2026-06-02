@@ -6,7 +6,6 @@ import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
@@ -30,7 +29,6 @@ import 'QuickStockInScreen.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
-import 'InventoryDiagnosticsScreen.dart';
 import 'components/expired_stock_review_panel.dart';
 import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
@@ -42,8 +40,6 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../../theme/app_theme_tokens.dart';
 
 String? _firstInventoryBranch(Iterable<String> branchIds) {
   for (final id in branchIds) {
@@ -140,11 +136,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       routeKey: 'inventory_audit',
       label: 'Audit',
       icon: Icons.analytics_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'inventory_diagnostics',
-      label: 'Diagnostics',
-      icon: Icons.health_and_safety_outlined,
     ),
     _InventoryTabSpec(
       routeKey: 'menu_categories',
@@ -572,31 +563,35 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       }
     });
 
-    final isMobile = ResponsiveHelper.isMobile(context);
-
-    return ColoredBox(
-      color: context.appColors.pageBackground,
-      child: visibleTabs.isEmpty
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: visibleTabs.isEmpty
           ? _buildFeatureUnavailableState(
               'Inventory is not enabled for this tier.',
             )
           : Column(
               children: [
-                if (isMobile)
-                  QoreMobileTabBar(
+                // ─── Tab Bar ───
+                Container(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xFF303134)
+                      : Colors.white,
+                  child: TabBar(
                     controller: _tabController,
-                    isScrollable: true,
-                    margin: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                    isScrollable: visibleTabs.length > 7,
+                    labelColor: Theme.of(context).colorScheme.primary,
+                    unselectedLabelColor: Colors.grey,
+                    indicatorColor: Theme.of(context).colorScheme.primary,
                     tabs: List.generate(
                       visibleTabs.length,
                       (i) => Tab(
-                        icon: Icon(visibleTabs[i].icon, size: 18),
+                        icon: Icon(visibleTabs[i].icon, size: 20),
                         text: visibleTabs[i].label,
                       ),
                     ),
-                  )
-                else
-                  _buildLargeInventorySwitcher(visibleTabs),
+                  ),
+                ),
+                // ─── Tab Content ───────────────────────────────────────────
                 Expanded(
                   child: TabBarView(
                     controller: _tabController,
@@ -615,88 +610,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                 ),
               ],
             ),
-    );
-  }
-
-  Widget _buildLargeInventorySwitcher(List<_InventoryTabSpec> tabs) {
-    final colors = context.appColors;
-    final theme = Theme.of(context);
-    final selectedIndex = tabs.isEmpty
-        ? 0
-        : _tabController.index.clamp(0, tabs.length - 1).toInt();
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colors.border),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        child: Row(
-          children: List.generate(tabs.length, (i) {
-            final tab = tabs[i];
-            final selected = selectedIndex == i;
-            final foreground = selected ? Colors.white : colors.textSecondary;
-            final background = selected ? colors.primary : Colors.transparent;
-
-            return Padding(
-              padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 8),
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => _tabController.animateTo(i),
-                  borderRadius: BorderRadius.circular(14),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    constraints: const BoxConstraints(minHeight: 46),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 11,
-                    ),
-                    decoration: BoxDecoration(
-                      color: background,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: selected
-                            ? colors.primary
-                            : colors.border.withValues(alpha: 0.8),
-                      ),
-                      boxShadow:
-                          selected ? colors.panelShadow(blur: 12, y: 4) : null,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(tab.icon, size: 18, color: foreground),
-                        const SizedBox(width: 8),
-                        Text(
-                          tab.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.outfit(
-                            fontSize: 14,
-                            fontWeight:
-                                selected ? FontWeight.w800 : FontWeight.w700,
-                            color: foreground,
-                            letterSpacing: 0,
-                            textStyle: theme.textTheme.labelLarge,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }),
-        ),
-      ),
     );
   }
 
@@ -726,8 +639,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         return const WasteDashboardScreen();
       case 'inventory_audit':
         return const ActualVsTheoreticalScreen();
-      case 'inventory_diagnostics':
-        return const InventoryDiagnosticsScreen();
       case 'menu_categories':
         return _CategoriesManagementTab(searchQuery: currentSearchQuery);
       case 'menu_items':
@@ -2387,13 +2298,11 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                 );
               }
               if (snapshot.hasError) {
-                return LargeScreenErrorState(
-                  title: 'Categories could not load',
-                  message:
-                      'Refresh Inventory. If categories still do not load, contact an admin.',
-                  source: 'InventoryDashboardScreen.menuCategories',
-                  error: snapshot.error,
-                  compact: true,
+                return Center(
+                  child: Text(
+                    'Unable to load categories: ${snapshot.error}',
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 );
               }
               final docs = snapshot.data?.docs ?? [];
@@ -2854,13 +2763,11 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                 );
               }
               if (snapshot.hasError) {
-                return LargeScreenErrorState(
-                  title: 'Menu items could not load',
-                  message:
-                      'Refresh Inventory. If menu items still do not load, contact an admin.',
-                  source: 'InventoryDashboardScreen.menuItems',
-                  error: snapshot.error,
-                  compact: true,
+                return Center(
+                  child: Text(
+                    'Unable to load menu items: ${snapshot.error}',
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 );
               }
               final docs = snapshot.data?.docs ?? [];
@@ -3045,27 +2952,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                               .any((branchId) => branches.contains(branchId));
                         }
 
-                        // Only use ingredient-computed OOS if the menu inventory
-                        // integration feature is enabled for this tier. On basic tiers
-                        // (stock_management disabled), stale computed fields should be
-                        // ignored so only manual OOS overrides are respected.
-                        final menuInvEnabled = FeatureAccessMatrix
-                            .menuInventoryIntegration
-                            .allowsOperational(
-                                context.read<AppFeatureService>());
-
                         final isManuallyOut =
                             appliesToVisibleBranch(manualOutBranches) ||
                                 (manualOutBranches.isEmpty &&
                                     data['outOfStockOverrideSource'] ==
                                         'manual' &&
                                     appliesToVisibleBranch(legacyOutBranches));
-                        final isIngredientOut = menuInvEnabled &&
-                            (appliesToVisibleBranch(computedOutBranches) ||
+                        final isIngredientOut =
+                            appliesToVisibleBranch(computedOutBranches) ||
                                 (computedOutBranches.isEmpty &&
                                     data['outOfStockOverrideSource'] !=
                                         'manual' &&
-                                    appliesToVisibleBranch(legacyOutBranches)));
+                                    appliesToVisibleBranch(legacyOutBranches));
                         final isOutOfStock =
                             isActive && (isManuallyOut || isIngredientOut);
                         final statusLabel = !isActive
@@ -3089,18 +2987,12 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                           child: Material(
                             color: Colors.transparent,
                             child: InkWell(
-                              onTap: () => Future.microtask(
-                                () {
-                                  if (context.mounted) {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            DishEditScreenLarge(doc: item),
-                                      ),
-                                    );
-                                  }
-                                },
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      DishEditScreenLarge(doc: item),
+                                ),
                               ),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(

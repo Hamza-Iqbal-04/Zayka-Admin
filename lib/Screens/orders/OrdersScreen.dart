@@ -7,7 +7,6 @@ import 'package:firebase_storage/firebase_storage.dart';
 
 import '../../Widgets/OrderService.dart';
 import '../../Widgets/AppErrorDialog.dart';
-import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../../Widgets/AutoAssignmentTracker.dart';
@@ -23,8 +22,6 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../../theme/app_theme_tokens.dart';
 
 // Service for handling cross-screen order selection/highlighting
 class OrderSelectionService {
@@ -243,21 +240,30 @@ class _OrdersScreenState extends State<OrdersScreen>
       );
     }
 
-    return ColoredBox(
-      color: context.appColors.pageBackground,
-      child: Column(
-        children: [
-          _buildOrderTypeTabs(),
-          _buildEnhancedStatusFilterBar(),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: _orderTypeMap.values.map((orderTypeKey) {
-                return _buildOrdersList(orderTypeKey);
-              }).toList(),
-            ),
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final bool showBranchSelector = userScope.branchIds.length > 1;
+
+    return Scaffold(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1200),
+          child: Column(
+            children: [
+              _buildOrderTypeTabs(),
+              _buildEnhancedStatusFilterBar(),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: _orderTypeMap.values.map((orderTypeKey) {
+                    return _buildOrdersList(orderTypeKey);
+                  }).toList(),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -344,48 +350,67 @@ class _OrdersScreenState extends State<OrdersScreen>
   }
 
   Widget _buildOrderTypeTabs() {
-    return QoreMobileTabBar(
-      controller: _tabController,
-      isScrollable: true,
-      margin: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-      tabs: _orderTypeMap.keys.map((tabName) {
-        return Tab(text: tabName);
-      }).toList(),
+    return Container(
+      color: Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF303134)
+          : Colors.white,
+      child: TabBar(
+        controller: _tabController,
+        indicatorSize: TabBarIndicatorSize.tab,
+        indicatorColor: Theme.of(context).colorScheme.primary,
+        labelColor: Theme.of(context).colorScheme.primary,
+        unselectedLabelColor: Theme.of(context).unselectedWidgetColor,
+        labelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+        tabs: _orderTypeMap.keys.map((tabName) {
+          return Tab(text: tabName);
+        }).toList(),
+      ),
     );
   }
 
   Widget _buildEnhancedStatusFilterBar() {
-    final colors = context.appColors;
-    return QoreMobileCard(
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      padding: EdgeInsets.zero,
+    return Container(
+      margin: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.1),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
             child: Row(
               children: [
                 Container(
-                  width: 34,
-                  height: 34,
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: colors.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
+                    color:
+                        Theme.of(context).colorScheme.primary.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
                     Icons.filter_list_rounded,
-                    color: colors.primary,
-                    size: 19,
+                    color: Theme.of(context).colorScheme.primary,
+                    size: 20,
                   ),
                 ),
-                const SizedBox(width: 10),
-                Text(
+                const SizedBox(width: 12),
+                const Text(
                   'Filter by Status',
                   style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    color: colors.textPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
               ],
@@ -393,7 +418,7 @@ class _OrdersScreenState extends State<OrdersScreen>
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
             child: Row(
               children: [
                 _buildEnhancedStatusChip('All', 'all', Icons.apps_rounded),
@@ -462,10 +487,30 @@ class _OrdersScreenState extends State<OrdersScreen>
 
     return Container(
       margin: const EdgeInsets.only(right: 12),
-      child: QoreMobileFilterChip(
-        label: label,
-        icon: icon,
-        color: chipColor,
+      child: FilterChip(
+        showCheckmark: false,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: const VisualDensity(horizontal: -1, vertical: -2),
+        avatar: CircleAvatar(
+          radius: 12,
+          backgroundColor: isSelected
+              ? Colors.white.withOpacity(0.2)
+              : chipColor.withOpacity(0.12),
+          child: Icon(
+            icon,
+            size: 14,
+            color: isSelected ? Colors.white : chipColor,
+          ),
+        ),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 8),
+        label: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? Colors.white : chipColor,
+            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+            fontSize: 12,
+          ),
+        ),
         selected: isSelected,
         onSelected: (selected) {
           setState(() {
@@ -474,6 +519,18 @@ class _OrdersScreenState extends State<OrdersScreen>
                 widget.initialOrderId != null || _orderToScrollTo != null;
           });
         },
+        selectedColor: chipColor,
+        backgroundColor: chipColor.withOpacity(0.1),
+        elevation: isSelected ? 4 : 1,
+        shadowColor: chipColor.withOpacity(0.3),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(25),
+          side: BorderSide(
+            color: isSelected ? chipColor : chipColor.withOpacity(0.3),
+            width: 1.5,
+          ),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
     );
   }
@@ -499,7 +556,7 @@ class _OrdersScreenState extends State<OrdersScreen>
         // Small delay to show refresh indicator
         await Future.delayed(const Duration(milliseconds: 300));
       },
-      color: context.appColors.primary,
+      color: const Color(0xFF8AB4F8),
       // ✅ FIX: Use getOrdersStreamMerged to handle both branchId and branchIds fields
       child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
         stream: _orderService.getOrdersStreamMerged(
@@ -510,22 +567,46 @@ class _OrdersScreenState extends State<OrdersScreen>
         ),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const QoreMobileAsyncState(
-              title: 'Loading orders',
-              message: 'Fetching the latest branch orders.',
-              icon: Icons.receipt_long_outlined,
-              isLoading: true,
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const CircularProgressIndicator(
+                    valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
+                  ),
+                  const SizedBox(height: 16),
+                  Text('Loading orders...',
+                      style: TextStyle(
+                          color: Theme.of(context).textTheme.bodySmall?.color)),
+                ],
+              ),
             );
           }
 
           if (snapshot.hasError) {
             // ✅ IMPROVED: User-friendly error display
             debugPrint('❌ OrdersScreen StreamBuilder error: ${snapshot.error}');
-            return QoreMobileAsyncState(
-              title: 'Unable to load orders',
-              message: 'Pull down to refresh, or check branch access.',
-              icon: Icons.error_outline_rounded,
-              onRetry: () => setState(() {}),
+            return Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Unable to load orders',
+                    style: TextStyle(
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                        fontSize: 18),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Pull down to refresh',
+                    style: TextStyle(
+                        color: Theme.of(context).textTheme.bodySmall?.color,
+                        fontSize: 14),
+                  ),
+                ],
+              ),
             );
           }
 
@@ -557,10 +638,32 @@ class _OrdersScreenState extends State<OrdersScreen>
                 SizedBox(
                   height: MediaQuery.of(context).size.height * 0.5,
                   child: Center(
-                    child: const QoreMobileAsyncState(
-                      title: 'No orders found',
-                      message: 'Pull down to refresh.',
-                      icon: Icons.receipt_long_outlined,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.receipt_long_outlined,
+                            size: 64,
+                            color: Theme.of(context)
+                                .iconTheme
+                                .color
+                                ?.withOpacity(0.3)),
+                        const SizedBox(height: 16),
+                        Text('No orders found.',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color,
+                                fontSize: 18)),
+                        const SizedBox(height: 8),
+                        Text('Pull down to refresh.',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.color,
+                                fontSize: 14)),
+                      ],
                     ),
                   ),
                 ),
@@ -604,8 +707,7 @@ class _OrdersScreenState extends State<OrdersScreen>
             controller: _scrollController,
             physics:
                 const AlwaysScrollableScrollPhysics(), // ✅ Enable pull-down even with items
-            padding:
-                const EdgeInsets.fromLTRB(16, 10, 16, qoreMobileNavHeight + 24),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             itemCount: docs.length,
             separatorBuilder: (_, __) => const SizedBox(height: 16),
             itemBuilder: (context, index) {
@@ -742,13 +844,24 @@ class _OrderCardState extends State<_OrderCard> {
         }
       }
 
-      await OrderService().handleRefundRequest(
-        widget.order.id,
-        approved: approved,
-      );
+      final refundStatus = approved ? 'accepted' : 'rejected';
+      final Map<String, dynamic> updateData = {
+        'refundRequest.status': refundStatus,
+        'refundRequest.adminActionAt': FieldValue.serverTimestamp(),
+        'refundRequest.imageUrl': null,
+      };
+
+      if (approved) {
+        updateData['status'] = 'refunded';
+        updateData['timestamps.refunded'] = FieldValue.serverTimestamp();
+      }
+
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.order.id)
+          .update(updateData);
 
       if (mounted) {
-        final refundStatus = approved ? 'accepted' : 'rejected';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Refund request $refundStatus'),
@@ -1442,11 +1555,23 @@ class _OrderCardState extends State<_OrderCard> {
               final reason = result['reason'];
 
               if (type == 'exchange') {
-                await OrderService().processExchange(
-                  widget.order.id,
-                  reason?.toString() ?? '',
-                  'Admin',
-                );
+                // For exchange, we need to mark it as exchange first so revenue isn't lost
+                // We do this direct update to avoid changing the method signature of onStatusChange everywhere
+                await FirebaseFirestore.instance
+                    .collection(AppConstants.collectionOrders)
+                    .doc(widget.order.id)
+                    .update({
+                  'isExchange': true,
+                  'exchangeDetails': {
+                    'reason': reason,
+                    'timestamp': FieldValue.serverTimestamp(),
+                    // 'adminId': ... (could add user email if available in this context)
+                  }
+                });
+
+                widget.onStatusChange(widget.order.id,
+                    AppConstants.statusPreparing, // Reset to Preparing
+                    reason: "Exchange: $reason");
               } else {
                 // Refund
                 widget.onStatusChange(
@@ -2259,16 +2384,15 @@ class _OrderCardState extends State<_OrderCard> {
                             OrderAddressFormatter.fromOrder(data,
                                 emptyFallback: 'N/A')),
                         if (aggregatorCharge.isAggregator ||
-                            (OrderSourceUtils.sourceFromOrder(data)
-                                    .isNotEmpty &&
-                                OrderSourceUtils.sourceFromOrder(data) !=
-                                    AppConstants.orderSourcePos))
+                            (data['source'] != null &&
+                                data['source'].toString().toLowerCase() !=
+                                    'pos'))
                           _buildDetailRow(
                             Icons.info_outline,
                             'Source:',
                             aggregatorCharge.isAggregator
                                 ? aggregatorCharge.displayName
-                                : OrderSourceUtils.labelForOrder(data),
+                                : data['source'].toString().toUpperCase(),
                           ),
                         if (aggregatorCharge.isAggregator) ...[
                           _buildDetailRow(
@@ -2409,10 +2533,21 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
       }
 
       final status = approved ? 'accepted' : 'rejected';
-      await OrderService().handleRefundRequest(
-        widget.order.id,
-        approved: approved,
-      );
+      final updateData = {
+        'refundRequest.status': status,
+        'refundRequest.adminActionAt': FieldValue.serverTimestamp(),
+        'refundRequest.imageUrl': null,
+      };
+
+      if (approved) {
+        updateData['status'] = 'refunded';
+        updateData['timestamps.refunded'] = FieldValue.serverTimestamp();
+      }
+
+      await FirebaseFirestore.instance
+          .collection('Orders')
+          .doc(widget.order.id)
+          .update(updateData);
 
       if (mounted) {
         Navigator.pop(context);
@@ -3363,15 +3498,14 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
                           OrderAddressFormatter.fromOrder(data,
                               emptyFallback: 'N/A')),
                       if (aggregatorCharge.isAggregator ||
-                          (OrderSourceUtils.sourceFromOrder(data).isNotEmpty &&
-                              OrderSourceUtils.sourceFromOrder(data) !=
-                                  AppConstants.orderSourcePos))
+                          (data['source'] != null &&
+                              data['source'].toString().toLowerCase() != 'pos'))
                         _buildDetailRow(
                           Icons.info_outline,
                           'Source:',
                           aggregatorCharge.isAggregator
                               ? aggregatorCharge.displayName
-                              : OrderSourceUtils.labelForOrder(data),
+                              : data['source'].toString().toUpperCase(),
                         ),
                       if (aggregatorCharge.isAggregator) ...[
                         _buildDetailRow(
@@ -3624,13 +3758,14 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
               return Center(child: CircularProgressIndicator(color: primary));
             }
             if (snapshot.hasError) {
-              return LargeScreenErrorState(
-                title: 'Riders could not load',
-                message:
-                    'Refresh this dialog, then try assigning the order again.',
-                source: 'OrdersScreen.riderDialog',
-                error: snapshot.error,
-                compact: true,
+              return Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
+                  const SizedBox(height: 12),
+                  Text('Error: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red, fontSize: 13)),
+                ]),
               );
             }
 

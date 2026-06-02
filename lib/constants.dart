@@ -186,8 +186,6 @@ class AppConstants {
   // Order Source (for KDS/Analytics differentiation)
   static const String orderSourcePos = 'pos';
   static const String orderSourceQr = 'qr_table';
-  static const String orderSourceApp = 'app';
-  static const String orderSourceWebsite = 'website';
 
   /// Normalize order type for consistent comparison
   /// Handles variations like 'dine-in', 'dine_in', 'DineIn', 'Dine In', etc.

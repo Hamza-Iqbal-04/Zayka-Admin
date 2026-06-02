@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../../Widgets/BranchFilterService.dart';
-import '../../../Widgets/LargeScreenErrorState.dart';
 import '../../../services/inventory/purchase_order_service.dart';
 import '../../../Models/inventory/purchase_order.dart';
 import '../../../main.dart';
@@ -79,13 +78,12 @@ class _SupplierPurchaseOrdersListState
           );
         }
         if (snapshot.hasError) {
-          return LargeScreenErrorState(
-            title: 'Order history could not load',
-            message:
-                'Refresh this supplier history. If it keeps failing, contact an admin.',
-            source: 'SupplierPurchaseOrdersList.ordersStream',
-            error: snapshot.error,
-            compact: true,
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Text('Error loading history: ${snapshot.error}',
+                  style: TextStyle(color: colors.danger, fontSize: 12)),
+            ),
           );
         }
         final orders = snapshot.data ?? [];

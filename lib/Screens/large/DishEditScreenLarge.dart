@@ -17,9 +17,6 @@ import '../../services/ingredients/recipe_service.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../services/ingredients/ingredient_service.dart';
-import '../../services/ingredients/recipe_validation_service.dart';
-import '../../services/core/app_feature_service.dart';
-import '../../services/core/feature_access_matrix.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/upload/image_upload_service.dart';
@@ -86,11 +83,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   DateTime? _discountExpiryDate;
   bool _isLoading = false;
 
-  bool _menuInventoryIntegrationEnabled = false;
-  bool _menuInventoryLookupsStarted = false;
-  bool get _effectiveAutoOutOfStock =>
-      _menuInventoryIntegrationEnabled && _isAutoOutOfStock;
-  bool get _effectiveOutOfStock => _isOutOfStock || _effectiveAutoOutOfStock;
+  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
 
   static const List<int> _prepTimeOptions = [
     5,
@@ -235,13 +228,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _recipeService = RecipeService();
     _inventoryService = InventoryService();
     _stockAssessmentService = MenuItemStockAssessmentService();
-    _menuInventoryIntegrationEnabled = FeatureAccessMatrix
-        .menuInventoryIntegration
-        .allowsOperational(context.read<AppFeatureService>());
-    if (!_menuInventoryIntegrationEnabled) {
-      _loadingIngredients = false;
-      _loadingRecipes = false;
-    }
+
+    _loadIngredients();
 
     _nameController = TextEditingController(text: data['name'] ?? '');
     _nameArController = TextEditingController(text: data['name_ar'] ?? '');
@@ -290,23 +278,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final filterService = context.read<BranchFilterService>();
     final currentBranch = filterService.selectedBranchId ??
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
-    // Check out-of-stock status across ALL branches this item belongs to,
-    // not just the currently filtered branch. This ensures the toggle correctly
-    // reflects the true state when multiple branches are involved.
-    final itemBranchIds = List<String>.from(data['branchIds'] ?? []);
-    _isOutOfStock = itemBranchIds.isNotEmpty
-        ? itemBranchIds.any((bid) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              bid,
-            ))
-        : (currentBranch.isNotEmpty &&
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              currentBranch,
-            ));
-    _isAutoOutOfStock = _menuInventoryIntegrationEnabled &&
-        currentBranch.isNotEmpty &&
+    _isOutOfStock = currentBranch.isNotEmpty &&
+        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
+          data,
+          currentBranch,
+        );
+    _isAutoOutOfStock = currentBranch.isNotEmpty &&
         MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
           data,
           currentBranch,
@@ -321,90 +298,19 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     // Load existing recipe link
     _linkedRecipeId = data['recipeId'] as String?;
 
-    if (_menuInventoryIntegrationEnabled) {
-      _ensureMenuInventoryLookupsStarted();
-    }
-
-    // Defer heavy data loads until after the first frame to prevent Flutter web
-    // rendering errors ("Cannot hit test a render box that has never been laid out").
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _fetchWeeklySales();
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final enabled = FeatureAccessMatrix.menuInventoryIntegration
-        .allowsOperational(Provider.of<AppFeatureService>(context));
-    if (_menuInventoryIntegrationEnabled == enabled) {
-      if (enabled) _ensureMenuInventoryLookupsStarted();
-      return;
-    }
-    _menuInventoryIntegrationEnabled = enabled;
-    if (enabled) {
-      _refreshAutoOutOfStockState();
-      _ensureMenuInventoryLookupsStarted();
-    } else {
-      _stopMenuInventoryLookups();
-    }
-  }
-
-  void _refreshAutoOutOfStockState() {
-    final userScope = context.read<UserScopeService>();
-    final filterService = context.read<BranchFilterService>();
-    final currentBranch = filterService.selectedBranchId ??
-        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
-    _isAutoOutOfStock = _menuInventoryIntegrationEnabled &&
-        currentBranch.isNotEmpty &&
-        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
-          _originalData,
-          currentBranch,
-        );
-    _autoOutOfStockReason =
-        _menuInventoryIntegrationEnabled && currentBranch.isNotEmpty
-            ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
-                _originalData,
-                currentBranch,
-              )
-            : null;
-  }
-
-  void _ensureMenuInventoryLookupsStarted() {
-    if (!_menuInventoryIntegrationEnabled || _menuInventoryLookupsStarted) {
-      return;
-    }
-    _menuInventoryLookupsStarted = true;
-    _loadingIngredients = true;
-    _loadingRecipes = true;
-    _loadIngredients();
+    // Fetch all recipes async for the picker
+    // NOTE: We avoid .orderBy('name') to prevent needing a composite Firestore index.
+    // Sort client-side instead.
     _fetchAllRecipes();
-    final recipeId = _linkedRecipeId;
-    if (recipeId != null && recipeId.trim().isNotEmpty) {
-      _loadLinkedRecipeDetails(recipeId);
-    }
-  }
 
-  void _stopMenuInventoryLookups() {
-    _menuInventoryLookupsStarted = false;
-    _ingredientStreamSub?.cancel();
-    _ingredientStreamSub = null;
-    _allIngredients = [];
-    _allRecipes = [];
-    _ingredientLines = [];
-    _instructions = [''];
-    _linkedRecipeName = null;
-    _foodCostPct = 0.0;
-    _linkedAllergens = [];
-    _liveRecipeCost = 0.0;
-    _isAutoOutOfStock = false;
-    _autoOutOfStockReason = null;
-    _loadingIngredients = false;
-    _loadingRecipes = false;
+    if (_linkedRecipeId != null) {
+      _loadLinkedRecipeDetails(_linkedRecipeId!);
+    }
+
+    _fetchWeeklySales();
   }
 
   Future<void> _loadIngredients() async {
-    if (!_menuInventoryIntegrationEnabled) return;
     final userScope = context.read<UserScopeService>();
     final branchIds = userScope.branchIds;
 
@@ -413,7 +319,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _ingredientStreamSub = _inventoryService
         .streamIngredients(branchIds, isSuperAdmin: userScope.isSuperAdmin)
         .listen((snap) {
-      if (!_menuInventoryIntegrationEnabled) return;
       if (mounted) {
         setState(() {
           _allIngredients = snap;
@@ -425,7 +330,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   Future<void> _fetchAllRecipes() async {
-    if (!_menuInventoryIntegrationEnabled) return;
     try {
       final snap = await FirebaseFirestore.instance
           .collection('recipes')
@@ -450,17 +354,14 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       });
     } catch (e) {
       debugPrint('Error fetching recipes for picker: $e');
-      if (mounted && _menuInventoryIntegrationEnabled) {
-        setState(() => _loadingRecipes = false);
-      }
+      if (mounted) setState(() => _loadingRecipes = false);
     }
   }
 
   Future<void> _loadLinkedRecipeDetails(String recipeId) async {
-    if (!_menuInventoryIntegrationEnabled) return;
     try {
       final recipe = await _recipeService.getRecipe(recipeId);
-      if (recipe != null && mounted && _menuInventoryIntegrationEnabled) {
+      if (recipe != null && mounted) {
         setState(() {
           _ingredientLines = List.from(recipe.ingredients);
           _instructions = recipe.instructions.isNotEmpty
@@ -475,7 +376,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   void _recalcLiveRecipeCost() {
-    if (!_menuInventoryIntegrationEnabled || !mounted) return;
     double cost = 0.0;
     for (final line in _ingredientLines) {
       if (line.ingredientId.isEmpty) continue;
@@ -546,11 +446,25 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   String? _validateRecipeLinesForSave() {
-    if (!_menuInventoryIntegrationEnabled) return null;
-    return RecipeValidationService.validateForStockControl(
-      lines: _ingredientLines,
-      availableIngredients: _allIngredients,
-    );
+    for (final line in _ingredientLines) {
+      if (line.ingredientId.trim().isEmpty && line.quantity <= 0) continue;
+      if (line.ingredientId.trim().isEmpty) {
+        return 'Please select an ingredient for every recipe row, or remove the empty row.';
+      }
+      if (line.quantity <= 0) {
+        return 'Please enter a quantity greater than 0 for ${line.ingredientName.isNotEmpty ? line.ingredientName : 'each ingredient'}.';
+      }
+      final ingredient = _ingredientForLine(line);
+      if (ingredient == null) {
+        return '${line.ingredientName.isNotEmpty ? line.ingredientName : 'One ingredient'} is no longer available in inventory. Please reselect it.';
+      }
+      final recipeUnit =
+          line.unit.trim().isNotEmpty ? line.unit.trim() : ingredient.unit;
+      if (!_canConvertRecipeUnit(recipeUnit, ingredient.unit)) {
+        return '${ingredient.name} is stocked in ${ingredient.unit}. $recipeUnit cannot be converted to ${ingredient.unit}. Mass and volume units cannot be mixed unless the ingredient is created with the matching stock unit.';
+      }
+    }
+    return null;
   }
 
   List<RecipeIngredientLine> _normalizedRecipeLinesForSave() {
@@ -649,9 +563,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
     final oldPrepTime =
         (_originalData['preparationTime'] as num?)?.toInt() ?? 15;
-    if (_menuInventoryIntegrationEnabled && _preparationTime != oldPrepTime) {
-      changes.add('Preparation Time');
-    }
+    if (_preparationTime != oldPrepTime) changes.add('Preparation Time');
 
     if (_estimatedTimeController.text.trim() !=
         _getStringFromDynamic(_originalData['EstimatedTime'], '25-35')) {
@@ -667,8 +579,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final oldCalories = (_originalData['calories'] as num?)?.toInt();
     if (newCalories != oldCalories) changes.add('Calories');
 
-    if (_menuInventoryIntegrationEnabled &&
-        _linkedRecipeId != _originalData['recipeId']) {
+    if (_linkedRecipeId != _originalData['recipeId']) {
       changes.add('Linked Recipe');
     }
 
@@ -711,9 +622,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       return;
     }
 
-    final canSave = _menuInventoryIntegrationEnabled
-        ? await _confirmInventoryBeforeSave(branchIdsToSave)
-        : true;
+    final canSave = await _confirmInventoryBeforeSave(branchIdsToSave);
     if (!canSave || !mounted) {
       return;
     }
@@ -758,17 +667,13 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           ? Timestamp.fromDate(_discountExpiryDate!)
           : null,
       'lastUpdated': FieldValue.serverTimestamp(),
+      'recipeId': _linkedRecipeId,
+      'prepTimeMinutes': _preparationTime,
+      'allergenWarnings': _linkedAllergens,
+      'foodCostPercentage': _ingredientLines.isNotEmpty ? _foodCostPct : null,
+      // ✅ Store dish cost so dashboard & analytics can use it without recipe join
+      'dishCost': _ingredientLines.isNotEmpty ? _liveRecipeCost : null,
     };
-    if (_menuInventoryIntegrationEnabled) {
-      data.addAll({
-        'recipeId': _linkedRecipeId,
-        'prepTimeMinutes': _preparationTime,
-        'allergenWarnings': _linkedAllergens,
-        'foodCostPercentage': _ingredientLines.isNotEmpty ? _foodCostPct : null,
-        // ✅ Store dish cost so dashboard & analytics can use it without recipe join
-        'dishCost': _ingredientLines.isNotEmpty ? _liveRecipeCost : null,
-      });
-    }
     _applyImageFields(data);
 
     try {
@@ -777,9 +682,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       // â”€â”€ Handle Recipe saving/updating â”€â”€
       String? finalRecipeId = _linkedRecipeId;
-      if (_menuInventoryIntegrationEnabled &&
-          (_ingredientLines.isNotEmpty ||
-              _instructions.any((s) => s.trim().isNotEmpty))) {
+      if (_ingredientLines.isNotEmpty ||
+          _instructions.any((s) => s.trim().isNotEmpty)) {
         final cleanInstructions =
             _instructions.where((s) => s.trim().isNotEmpty).toList();
         final cleanIngredients = _normalizedRecipeLinesForSave();
@@ -834,37 +738,28 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         }
       }
 
-      if (_menuInventoryIntegrationEnabled) {
-        data['recipeId'] = finalRecipeId;
-      }
+      // Update data with finalRecipeId and possibly updated costs/allergens
+      data['recipeId'] = finalRecipeId;
+      // Re-fetch allergens from recipe service if needed, or use local state
+      // The recipe service updateRecipe/addRecipe already infers allergens
+      // For now, we'll stick to the current data map.
 
       final changedFields = _isEdit ? _getChangedFields() : ['Created'];
 
       if (_isEdit) {
-        // Use the item's own branchIds (not the user's filter scope) so that
-        // toggling out-of-stock OFF correctly clears ALL branches the item
-        // belongs to, not just the currently selected filter branch.
-        final branchIdsForStock = _selectedBranchIds.isNotEmpty
-            ? _selectedBranchIds
-            : branchIdsToSave;
+        final filterService = context.read<BranchFilterService>();
+        final List<String> currentContextBranches =
+            filterService.selectedBranchId != null
+                ? [filterService.selectedBranchId!]
+                : userScope.branchIds;
 
-        // When turning OOS OFF we always write the clear, even if branchIds is
-        // empty — the hard-empty-array write doesn't depend on branch IDs.
-        // When turning OOS ON we need at least one branch to mark as out of stock.
-        if (!_isOutOfStock || branchIdsForStock.isNotEmpty) {
-          final oosData = MenuItemStockAssessmentService.manualOutOfStockUpdate(
-            branchIds: branchIdsForStock.isNotEmpty
-                ? branchIdsForStock
-                : ['_placeholder_'],
+        if (currentContextBranches.isNotEmpty) {
+          data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
+            branchIds: currentContextBranches,
             isOutOfStock: _isOutOfStock,
             updatedBy: userScope.userIdentifier,
-          );
-          debugPrint('[OOS-SAVE] isOutOfStock=$_isOutOfStock branchIds=$branchIdsForStock oosData=$oosData');
-          data.addAll(oosData);
-        } else {
-          debugPrint('[OOS-SAVE] SKIPPED — isOutOfStock=$_isOutOfStock branchIds=$branchIdsForStock');
+          ));
         }
-        debugPrint('[OOS-SAVE] final data keys: ${data.keys.toList()}');
         await db.collection('menu_items').doc(docId).update(data);
       } else {
         data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
@@ -916,7 +811,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   Future<bool> _confirmInventoryBeforeSave(List<String> branchIdsToSave) async {
-    if (!_menuInventoryIntegrationEnabled) return true;
     final itemName = _nameController.text.trim().isNotEmpty
         ? _nameController.text.trim()
         : 'This dish';
@@ -1361,10 +1255,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                           child: Column(
                             children: [
                               _buildBasicDetailsCard(),
-                              if (_menuInventoryIntegrationEnabled) ...[
-                                const SizedBox(height: 20),
-                                _buildRecipeLinkCard(),
-                              ],
+                              const SizedBox(height: 20),
+                              _buildRecipeLinkCard(),
                               const SizedBox(height: 20),
                               _buildVariantsCard(),
                               const SizedBox(height: 20),
@@ -2025,11 +1917,10 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   Widget _buildAvailabilityCard(String branchContext) {
     final effectiveOut = _effectiveOutOfStock;
-    final effectiveAutoOut = _effectiveAutoOutOfStock;
-    final outColor = effectiveAutoOut ? Colors.red : Colors.orange;
-    final outSubtitle = effectiveAutoOut && _isOutOfStock
+    final outColor = _isAutoOutOfStock ? Colors.red : Colors.orange;
+    final outSubtitle = _isAutoOutOfStock && _isOutOfStock
         ? 'Manual override is on, and ingredients are also out for $branchContext'
-        : effectiveAutoOut
+        : _isAutoOutOfStock
             ? (_autoOutOfStockReason?.isNotEmpty == true
                 ? 'Auto: $_autoOutOfStockReason'
                 : 'Auto: ingredient stock is blocking this dish')
@@ -2092,7 +1983,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               ),
               value: effectiveOut,
               onChanged: (val) {
-                if (!val && effectiveAutoOut) {
+                if (!val && _isAutoOutOfStock) {
                   final hadManualOverride = _isOutOfStock;
                   setState(() => _isOutOfStock = false);
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -2805,7 +2696,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   }
 
   Future<void> _showRecipePickerDialog() async {
-    if (!_menuInventoryIntegrationEnabled) return;
     String localSearch = '';
     bool localLoading = _loadingRecipes;
 
@@ -2988,7 +2878,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   /// Creates a new recipe inline from DishEditScreen, auto-naming it
   /// after the current dish and auto-linking it.
   Future<void> _createNewRecipeInline() async {
-    if (!_menuInventoryIntegrationEnabled) return;
     final userScope = context.read<UserScopeService>();
     final branchIds = userScope.branchIds;
     final dishName = _nameController.text.trim();
@@ -3057,14 +2946,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_menuInventoryIntegrationEnabled) ...[
-            _buildCostSummaryCard(),
-            const SizedBox(height: 20),
-            _buildAllergenProfileCard(),
-            const SizedBox(height: 20),
-            _buildInventoryForecastCard(),
-            const SizedBox(height: 20),
-          ],
+          _buildCostSummaryCard(),
+          const SizedBox(height: 20),
+          _buildAllergenProfileCard(),
+          const SizedBox(height: 20),
+          _buildInventoryForecastCard(),
+          const SizedBox(height: 20),
           _buildWeeklySalesCard(),
         ],
       ),

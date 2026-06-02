@@ -1457,6 +1457,11 @@ class AppFeatureService extends ChangeNotifier {
           label: 'Manual Assignment',
           description: 'Manual rider assignment queue.',
         ),
+        AppFeatureSubFeature(
+          key: 'sendit_integration',
+          label: 'Sendit Aggregator Integration',
+          description: 'Allow restaurant owners to access and configure the Sendit fleet aggregator settings.',
+        ),
       ],
     ),
     AppFeatureModule(

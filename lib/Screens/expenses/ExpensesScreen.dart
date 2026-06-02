@@ -18,7 +18,6 @@ import '../../services/core/screen_action_service.dart';
 import '../../services/core/global_search_service.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,
@@ -183,10 +182,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
 
     if (branchIds.isEmpty) {
-      return const QoreMobileAsyncState(
-        title: 'No branch scope available',
-        message: 'Assign a branch or select one branch to manage expenses.',
-        icon: Icons.account_tree_outlined,
+      return const Scaffold(
+        body: Center(child: Text('No branches available.')),
       );
     }
 
@@ -203,25 +200,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting &&
                 !snapshot.hasData) {
-              if (!isDesktop) {
-                return const QoreMobileAsyncState(
-                  title: 'Loading expenses',
-                  message: 'Fetching branch expense records.',
-                  icon: Icons.account_balance_wallet_outlined,
-                  isLoading: true,
-                );
-              }
               return _buildSkeletonLoader(theme, isDark, isDesktop);
             }
             if (snapshot.hasError) {
-              if (!isDesktop) {
-                return QoreMobileAsyncState(
-                  title: 'Expenses unavailable',
-                  message: 'Could not refresh expenses right now.',
-                  icon: Icons.warning_amber_rounded,
-                  onRetry: () => setState(() {}),
-                );
-              }
               return _buildErrorState(theme, snapshot.error);
             }
 
@@ -404,21 +385,42 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
+                  // 1. Header (Hidden on Desktop because MainScreen has its own AppBar)
                   if (!isDesktop)
                     SliverToBoxAdapter(
-                      child: QoreMobileActionBar(
-                        actions: [
-                          FilledButton.icon(
-                            onPressed: _showAddExpenseForm,
-                            icon: const Icon(Icons.add_rounded),
-                            label: const Text('Add Expense'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _selectDateRange,
-                            icon: const Icon(Icons.date_range_rounded),
-                            label: Text(rangeLabel),
-                          ),
-                        ],
+                      child: Container(
+                        padding: EdgeInsets.fromLTRB(
+                            isDesktop ? 24 : 16, 40, isDesktop ? 24 : 16, 24),
+                        // ✅ Removed the old flat white background/border. Keep it clean.
+                        child: isDesktop
+                            ? Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  _buildHeaderTitle(isDark),
+                                  _buildHeaderActions(
+                                      filteredList,
+                                      _dateRange,
+                                      branchFilter,
+                                      branchIds,
+                                      isDark,
+                                      isDesktop),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildHeaderTitle(isDark),
+                                  const SizedBox(height: 16),
+                                  _buildHeaderActions(
+                                      filteredList,
+                                      _dateRange,
+                                      branchFilter,
+                                      branchIds,
+                                      isDark,
+                                      isDesktop),
+                                ],
+                              ),
                       ),
                     ),
 
