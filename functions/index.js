@@ -25,6 +25,12 @@ const {
     RafeeqPayloadValidationError,
     buildRafeeqOrderPayload,
 } = require("./integrations/rafeeqMapper");
+const { OAuth2Client } = require("google-auth-library");
+
+// OAuth2 client used to verify OIDC tokens from Sendit Driver Cloud Functions.
+// Admin has sendit-service-account.json, so we know the expected SA email.
+const _senditOAuthClient = new OAuth2Client();
+const SENDIT_SA_EMAIL = 'firebase-adminsdk-fbsvc@senditdrivers.iam.gserviceaccount.com';
 
 // --- GLOBAL OPTIONS (Fix for regional Cloud Run CPU quota during deployments) ---
 // Concurrency remains 80 per instance, so two instances still gives healthy burst capacity
@@ -2659,112 +2665,58 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     return markOrderForManualAssignment(orderId, 'Sendit DB connection failed');
                 }
 
-                logger.log(`🚀 [${orderId}] Routing order to Sendit aggregator workflow`);
+                logger.log(`🚀 [${orderId}] Routing order to Sendit dispatch — writing dispatch_requests`);
 
-                // 1. Sync deliveryProvider to 'sendit' and reset status to 'preparing' if it was needs_rider_assignment
+                // ── STEP A: Ensure deliveryProvider and status are correct in Admin ────
                 if (afterData.deliveryProvider !== 'sendit' || afterData.status === 'needs_rider_assignment') {
                     await db.collection('Orders').doc(orderId).update({
                         deliveryProvider: 'sendit',
                         status: 'preparing',
-                        _cloudFunctionUpdate: true
+                        _cloudFunctionUpdate: true,
                     });
                 }
 
-                // 2. Copy/sync order details to Project B's Orders collection
-                const senditOrderData = {
-                    ...afterData,
-                    status: 'preparing',
-                    deliveryProvider: 'sendit',
-                    _sourceProjectId: GCP_PROJECT_ID, // lets Project B sync status back to us
-                };
-                delete senditOrderData._cloudFunctionUpdate;
-                await dbSendit.collection('Orders').doc(orderId).set(senditOrderData, { merge: true });
-
-                // 3. Find next available Sendit rider
-                const nextRider = await findNextSenditRider(null, orderId, targetBranchId);
-
-                if (!nextRider) {
-                    logger.warn(`[${orderId}] [Sendit] No riders available in Sendit database. Starting search retry workflow.`);
-
-                    await dbSendit.collection('rider_assignments').doc(orderId).set({
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: 'RETRY_SEARCH',
-                        status: 'searching',
-                        triedRiders: [],
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        retryCount: 0,
-                        notificationSent: false,
-                    });
-
-                    // Schedule retry task in Project A
-                    await createAssignmentTask(orderId, 'RETRY_SEARCH', 5);
-                    return null;
+                // ── STEP B: Fetch branch details for pickup information ───────────────
+                let pickupInfo = { name: '', address: '', location: null };
+                try {
+                    const branchDoc = await db.collection('Branch').doc(targetBranchId).get();
+                    if (branchDoc.exists) {
+                        const bd = branchDoc.data();
+                        pickupInfo = {
+                            name:     bd.name     || bd.branchName || '',
+                            address:  bd.address  || '',
+                            location: bd.location || null,
+                        };
+                    }
+                } catch (branchErr) {
+                    logger.warn(`[${orderId}] Could not fetch branch data: ${branchErr.message}`);
                 }
 
-                logger.log(`[${orderId}] [Sendit] Found nearest rider: ${nextRider.riderId} (distance: ${nextRider.distance?.toFixed(2) || 'N/A'}km)`);
+                // ── STEP C: Write dispatch_requests/{orderId} in Sendit DB ───────────
+                // Sendit functions will pick this up via onDocumentCreated and handle
+                // all driver selection, locking, retries, and timeouts autonomously.
+                await dbSendit.collection('dispatch_requests').doc(orderId).set({
+                    orderId,
+                    sourceProjectId: GCP_PROJECT_ID,
+                    branchId:        targetBranchId,
+                    pickup: pickupInfo,
+                    dropoff: {
+                        customerName:  afterData.customerName  || afterData.name  || '',
+                        customerPhone: afterData.customerPhone || afterData.phone || '',
+                        address:       afterData.deliveryAddress || afterData.address || '',
+                        location:      afterData.deliveryLocation || afterData.location || null,
+                    },
+                    orderSummary: afterData.orderSummary || afterData.items || '',
+                    status:      'requested',
+                    riderId:     null,
+                    riderName:   null,
+                    triedRiders: [],
+                    failureReason: null,
+                    createdAt:   FieldValue.serverTimestamp(),
+                    updatedAt:   FieldValue.serverTimestamp(),
+                }, { merge: false });
 
-                // 4. Lock Sendit rider and create assignment doc in Project B
-                const transactionResult = await dbSendit.runTransaction(async (transaction) => {
-                    const riderRef = dbSendit.collection('staff').doc(nextRider.riderId);
-                    const assignRefSendit = dbSendit.collection('rider_assignments').doc(orderId);
-
-                    const riderDoc = await transaction.get(riderRef);
-                    if (!riderDoc.exists) {
-                        return { success: false, reason: 'Rider deleted' };
-                    }
-
-                    const riderData = riderDoc.data();
-                    if (riderData.isAvailable !== true || riderData.status !== 'online') {
-                        return { success: false, reason: `isAvailable=${riderData.isAvailable}, status=${riderData.status}` };
-                    }
-                    if (riderData.currentOfferOrderId && riderData.currentOfferOrderId !== orderId) {
-                        return { success: false, reason: `already evaluating offer: ${riderData.currentOfferOrderId}` };
-                    }
-
-                    const assignmentData = {
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: nextRider.riderId,
-                        status: 'pending',
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        expiresAt: new Date(Date.now() + ASSIGNMENT_TIMEOUT_SECONDS * 1000),
-                        triedRiders: [nextRider.riderId],
-                        notificationSent: false,
-                        retryCount: 0,
-                    };
-
-                    transaction.set(assignRefSendit, assignmentData);
-                    transaction.update(riderRef, {
-                        'isAvailable': false,
-                        'currentOfferOrderId': orderId
-                    });
-
-                    return { success: true, riderId: nextRider.riderId };
-                });
-
-                if (!transactionResult.success) {
-                    logger.warn(`[${orderId}] [Sendit] Rider ${nextRider.riderId} unavailable: ${transactionResult.reason}. Retrying...`);
-                    await dbSendit.collection('rider_assignments').doc(orderId).set({
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: 'RETRY_SEARCH',
-                        status: 'searching',
-                        triedRiders: [nextRider.riderId],
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        retryCount: 0,
-                        notificationSent: false,
-                    });
-                    await createAssignmentTask(orderId, 'RETRY_SEARCH', 2);
-                    return null;
-                }
-
-                // Schedule timeout task in Project A
-                await createAssignmentTask(orderId, transactionResult.riderId, ASSIGNMENT_TIMEOUT_SECONDS);
-                logger.log(`[${orderId}] [Sendit] Auto-assignment workflow started. Rider ${transactionResult.riderId} locked.`);
+                logger.log(`✅ [${orderId}] dispatch_requests written — Sendit will handle driver selection`);
                 return null;
             }
 
@@ -3016,6 +2968,24 @@ exports.handleOrderCancellation = onDocumentUpdated(
 
             if (Object.keys(updates).length > 0) {
                 await event.data.after.ref.update(updates);
+            }
+
+            // ── Cancel any in-flight Sendit dispatch for this order ──────────────────
+            if (afterData.deliveryProvider === 'sendit' && dbSendit) {
+                try {
+                    const dispatchSnap = await dbSendit.collection('dispatch_requests').doc(orderId).get();
+                    if (dispatchSnap.exists && !['delivered', 'cancelled', 'failed'].includes(dispatchSnap.data().status)) {
+                        await dbSendit.collection('dispatch_requests').doc(orderId).update({
+                            status:        'cancelled',
+                            cancelledAt:   FieldValue.serverTimestamp(),
+                            cancelReason:  `Admin order ${afterStatus}`,
+                            updatedAt:     FieldValue.serverTimestamp(),
+                        });
+                        logger.log(`[${orderId}] ✅ Sendit dispatch_request cancelled (order became ${afterStatus})`);
+                    }
+                } catch (senditCancelErr) {
+                    logger.warn(`[${orderId}] Could not cancel Sendit dispatch_request: ${senditCancelErr.message}`);
+                }
             }
 
             return null;
@@ -3873,16 +3843,12 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         // ============================================================
         const triedCount = (assignData.triedRiders || []).length;
         if (triedCount >= MAX_TRIED_RIDERS) {
-            logger.warn(`[${sanitizedOrderId}] 🚫 MAX RIDERS LIMIT (${triedCount}/${MAX_TRIED_RIDERS}). Checking Sendit fallback before manual.`);
+            logger.warn(`[${sanitizedOrderId}] ⚠️ MAX RIDERS LIMIT (${triedCount}/${MAX_TRIED_RIDERS}). Moving to manual assignment.`);
+            // DEPRECATED (2024-refactor): Sendit fallback is no longer triggered here.
+            // Sendit dispatch is now initiated at order prep time via dispatch_requests.
+            // Own-fleet exhaustion goes straight to manual assignment.
             await unlockRider(assignData.riderId, sanitizedOrderId);
-            // ✅ FIX: Try Sendit fallback BEFORE going to manual assignment
-            if (await triggerSenditFallback(sanitizedOrderId, orderData)) {
-                await assignRef.delete(); // Clean up own-fleet assignment
-                logger.log(`[${sanitizedOrderId}] ✅ Handed off to Sendit after exhausting own-fleet riders.`);
-                return res.status(200).json({ message: 'Max Riders Tried - Fallback to Sendit' });
-            }
-            logger.warn(`[${sanitizedOrderId}] 🚫 Sendit fallback not available. Moving to manual assignment.`);
-            await markOrderForManualAssignment(sanitizedOrderId, `Max ${MAX_TRIED_RIDERS} riders tried - moving to manual`);
+            await markOrderForManualAssignment(sanitizedOrderId, `Max ${MAX_TRIED_RIDERS} own-fleet riders tried - moving to manual`);
             await assignRef.delete();
             return res.status(200).json({ message: 'Max Riders Tried - Manual Assignment' });
         }
@@ -3959,10 +3925,8 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                     logger.log(`[${sanitizedOrderId}] Still no riders. Rescheduling check...`);
                     return res.status(200).json({ message: 'Still Searching - Rescheduled' });
                 } else {
-                    // Check Sendit Fallback
-                    if (await triggerSenditFallback(sanitizedOrderId, orderDoc.data())) {
-                        return res.status(200).json({ message: 'Fallback to Sendit Aggregator' });
-                    }
+                    // DEPRECATED (2024-refactor): Sendit fallback removed from this path.
+                    // Sendit dispatch is now initiated at order prep time via dispatch_requests.
 
                     // Retries exhausted
                     logger.warn(`[${sanitizedOrderId}] Max search retries reached. Moving to manual.`);
@@ -4003,13 +3967,9 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         );
 
         if (!nextRider) {
-            // Check Sendit Fallback (second chance — when findNextRider truly has no more riders)
-            logger.log(`[${sanitizedOrderId}] No more own-fleet riders found. Checking Sendit fallback...`);
-            if (await triggerSenditFallback(sanitizedOrderId, orderData)) {
-                await assignRef.delete(); // Clean up own-fleet assignment
-                logger.log(`[${sanitizedOrderId}] ✅ Handed off to Sendit after exhausting own-fleet riders.`);
-                return res.status(200).json({ message: 'Fallback to Sendit Aggregator' });
-            }
+            // DEPRECATED (2024-refactor): Sendit fallback removed from this path.
+            // Sendit dispatch is now initiated at order prep time via dispatch_requests.
+            logger.log(`[${sanitizedOrderId}] No more own-fleet riders found. Moving to manual assignment.`);
 
             // No more riders - move to manual assignment
             logger.warn(`[${sanitizedOrderId}] No more riders available and Sendit fallback unavailable. Moving to manual assignment.`);
@@ -4507,6 +4467,12 @@ async function markOrderForManualAssignment(orderId, reason, riderToUnlock = nul
     }
 }
 
+/**
+ * @deprecated DEPRECATED — 2024 Sendit dispatch refactor.
+ * Driver selection is now handled entirely by Sendit Driver functions (startSenditDispatch).
+ * This function is kept only to avoid breaking any in-flight orders during migration.
+ * Safe to delete after Phase 4 deploy is confirmed stable.
+ */
 async function findNextSenditRider(assignmentData, orderId, branchId) {
     const triedRiders = assignmentData ? assignmentData.triedRiders : [];
     logger.log(`[${orderId}] [Sendit] findNextSenditRider called. BranchId: ${branchId}, Already tried: ${JSON.stringify(triedRiders)}`);
@@ -4591,6 +4557,11 @@ async function findNextSenditRider(assignmentData, orderId, branchId) {
     }
 }
 
+/**
+ * @deprecated DEPRECATED — 2024 Sendit dispatch refactor.
+ * Rider unlocking is now handled by Sendit Driver functions.
+ * Safe to delete after Phase 4 deploy is confirmed stable.
+ */
 async function unlockSenditRider(riderId, orderId) {
     if (!riderId || riderId === 'RETRY_SEARCH') return;
     try {
@@ -4605,6 +4576,12 @@ async function unlockSenditRider(riderId, orderId) {
     }
 }
 
+/**
+ * @deprecated DEPRECATED — 2024 Sendit dispatch refactor.
+ * Sendit fallback is no longer triggered from processAssignmentTask.
+ * Sendit dispatch is initiated at order prep time via dispatch_requests/{orderId}.
+ * Safe to delete after Phase 4 deploy is confirmed stable.
+ */
 async function triggerSenditFallback(orderId, orderData) {
     try {
         // Gate: aggregators/sendit must exist and be active (no feature flag dependency)
@@ -7697,3 +7674,118 @@ exports.qrSessionTimeoutCheck = onSchedule(
         }
     }
 );
+
+// =============================================================================
+// SENDIT DISPATCH STATUS SYNC
+// =============================================================================
+// Called by Sendit Driver Cloud Functions whenever dispatch_requests status
+// changes (accepted, pickedUp, delivered, failed, cancelled).
+// Auth: Sendit's Cloud Function attaches its own Google-signed OIDC token.
+//       We verify the token email matches the known Sendit SA email.
+// =============================================================================
+exports.syncSenditDispatchStatus = onRequest(
+    { region: GCP_LOCATION },
+    async (req, res) => {
+        // ── 1. Only accept POST ──────────────────────────────────────────────────
+        if (req.method !== 'POST') {
+            return res.status(405).json({ error: 'Method Not Allowed' });
+        }
+
+        // ── 2. Verify Sendit OIDC token ──────────────────────────────────────────
+        // Sendit Functions call this endpoint with their Google-signed OIDC token.
+        // The audience is this function's URL — standard Cloud-to-Cloud auth.
+        const authHeader = req.headers['authorization'] || '';
+        if (!authHeader.startsWith('Bearer ')) {
+            logger.warn('[syncSenditDispatchStatus] Missing or malformed Authorization header');
+            return res.status(401).json({ error: 'Unauthorized' });
+        }
+        const idToken = authHeader.slice(7);
+        try {
+            const ticket = await _senditOAuthClient.verifyIdToken({
+                idToken,
+                audience: `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/syncSenditDispatchStatus`,
+            });
+            const payload = ticket.getPayload();
+            if (payload.email !== SENDIT_SA_EMAIL || !payload.email_verified) {
+                logger.warn(`[syncSenditDispatchStatus] Token email mismatch: ${payload.email}`);
+                return res.status(403).json({ error: 'Forbidden — unexpected caller identity' });
+            }
+        } catch (authErr) {
+            logger.error('[syncSenditDispatchStatus] Token verification failed:', authErr.message);
+            return res.status(401).json({ error: 'Unauthorized — invalid token' });
+        }
+
+        // ── 3. Validate body ─────────────────────────────────────────────────────
+        const { orderId, status, riderId, riderName, reason } = req.body || {};
+        if (!orderId || typeof orderId !== 'string') {
+            return res.status(400).json({ error: 'Missing or invalid orderId' });
+        }
+        if (!status || typeof status !== 'string') {
+            return res.status(400).json({ error: 'Missing or invalid status' });
+        }
+
+        // ── 4. Map Sendit status → Admin order status ────────────────────────────
+        const SENDIT_STATUS_MAP = {
+            accepted:  STATUS.RIDER_ASSIGNED,
+            pickedUp:  STATUS.PICKED_UP,
+            delivered: STATUS.DELIVERED,
+            failed:    STATUS.NEEDS_ASSIGNMENT,
+            cancelled: STATUS.NEEDS_ASSIGNMENT,
+        };
+        const adminStatus = SENDIT_STATUS_MAP[status];
+        if (!adminStatus) {
+            logger.warn(`[syncSenditDispatchStatus][${orderId}] Unknown Sendit status: ${status}`);
+            return res.status(400).json({ error: `Unknown Sendit status: ${status}` });
+        }
+
+        // ── 5. Load and guard the Admin order ────────────────────────────────────
+        const orderRef = db.collection('Orders').doc(orderId);
+        let orderDoc;
+        try {
+            orderDoc = await orderRef.get();
+        } catch (fetchErr) {
+            logger.error(`[syncSenditDispatchStatus][${orderId}] Failed to fetch order:`, fetchErr.message);
+            return res.status(500).json({ error: 'Failed to fetch order' });
+        }
+        if (!orderDoc.exists) {
+            logger.warn(`[syncSenditDispatchStatus][${orderId}] Order not found`);
+            return res.status(404).json({ error: 'Order not found' });
+        }
+        const orderData = orderDoc.data();
+
+        // Don't regress a terminal order (e.g. don't set delivered → needs_rider_assignment)
+        if (isTerminalStatus(orderData.status) && status !== 'cancelled') {
+            logger.log(`[syncSenditDispatchStatus][${orderId}] Order already terminal (${orderData.status}) — ignoring ${status}`);
+            return res.status(200).json({ skipped: true, reason: 'Order already terminal' });
+        }
+
+        // ── 6. Build update payload ──────────────────────────────────────────────
+        const updates = {
+            status:               adminStatus,
+            _cloudFunctionUpdate: true,
+            'sendit.lastSyncedStatus': status,
+            'sendit.syncedAt':         FieldValue.serverTimestamp(),
+        };
+        if (riderId)   updates['riderId']        = riderId;
+        if (riderName) updates['riderName']       = riderName;
+        if (reason)    updates['assignmentNotes'] = reason;
+
+        // On acceptance, also stamp the riderAssigned timestamp and clear assign markers
+        if (status === 'accepted') {
+            updates['timestamps.riderAssigned'] = FieldValue.serverTimestamp();
+            updates['autoAssignStarted']        = FieldValue.delete();
+        }
+
+        // ── 7. Write to Admin Orders ─────────────────────────────────────────────
+        try {
+            await orderRef.update(updates);
+            logger.log(`[syncSenditDispatchStatus][${orderId}] Synced: Sendit '${status}' → Admin '${adminStatus}'`);
+        } catch (writeErr) {
+            logger.error(`[syncSenditDispatchStatus][${orderId}] Write failed:`, writeErr.message);
+            return res.status(500).json({ error: 'Failed to update order' });
+        }
+
+        return res.status(200).json({ success: true, adminStatus });
+    }
+);
+
