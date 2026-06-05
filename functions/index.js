@@ -2668,9 +2668,10 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                 logger.log(`🚀 [${orderId}] Routing order to Sendit dispatch — writing dispatch_requests`);
 
                 // ── STEP A: Ensure deliveryProvider and status are correct in Admin ────
-                if (afterData.deliveryProvider !== 'sendit' || afterData.status === 'needs_rider_assignment') {
+                if (afterData.deliveryProvider !== 'sendit' || afterData.aggregator !== 'sendit' || afterData.status === 'needs_rider_assignment') {
                     await db.collection('Orders').doc(orderId).update({
                         deliveryProvider: 'sendit',
+                        aggregator: 'sendit',
                         status: 'preparing',
                         _cloudFunctionUpdate: true,
                     });
