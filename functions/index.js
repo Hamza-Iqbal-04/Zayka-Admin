@@ -2682,10 +2682,14 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     const branchDoc = await db.collection('Branch').doc(targetBranchId).get();
                     if (branchDoc.exists) {
                         const bd = branchDoc.data();
+                        // Branch geo can live in bd.location (top-level) OR bd.address.geolocation
+                        const branchGeo = bd.location
+                            || (bd.address && bd.address.geolocation)
+                            || null;
                         pickupInfo = {
                             name:     bd.name     || bd.branchName || '',
                             address:  bd.address  || '',
-                            location: bd.location || null,
+                            location: branchGeo,
                         };
                     }
                 } catch (branchErr) {
@@ -2707,6 +2711,8 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                         location:      afterData.deliveryLocation || afterData.location || null,
                     },
                     orderSummary: afterData.orderSummary || afterData.items || '',
+                    paymentType:  afterData.paymentType || afterData.paymentMode || afterData.paymentMethod || 'cash',
+                    totalAmount:  afterData.totalAmount || afterData.grandTotal || afterData.amount || 0.0,
                     status:      'requested',
                     riderId:     null,
                     riderName:   null,
