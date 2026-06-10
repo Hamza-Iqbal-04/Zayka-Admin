@@ -95,14 +95,28 @@ class WasteService {
         .trim();
   }
 
+  // FIX H20: optional server-side date filter so the dashboard only
+  // fetches the documents it actually needs instead of pulling 400
+  // entries and filtering them on the client.
   Stream<List<Map<String, dynamic>>> streamWasteEntries(
     List<String> branchIds, {
     int limit = 300,
     bool isSuperAdmin = false,
+    DateTime? startDate,
+    DateTime? endDate,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
+    Query<Map<String, dynamic>> baseQuery = _wasteCol;
+    if (startDate != null) {
+      baseQuery = baseQuery.where('wasteDate',
+          isGreaterThanOrEqualTo: Timestamp.fromDate(startDate));
+    }
+    if (endDate != null) {
+      baseQuery = baseQuery.where('wasteDate',
+          isLessThanOrEqualTo: Timestamp.fromDate(endDate));
+    }
     return InventoryBranchQueryHelper.streamBranchDocs(
-      baseQuery: _wasteCol,
+      baseQuery: baseQuery,
       branchIds: branchIds,
       isSuperAdmin: isSuperAdmin,
     ).map((docs) {
@@ -505,7 +519,7 @@ class WasteService {
       'branchId': cleanBranchId,
       'batchId': cleanBatchId,
       'action': cleanAction,
-      if (expiryDate != null) 'expiryDate': Timestamp.fromDate(expiryDate),
+      if (expiryDate != null) 'expiryDate': expiryDate.toIso8601String(),
       if (quantity != null && quantity > 0) 'quantity': quantity,
       'recordedBy': recordedBy.trim(),
       if (recordedByName?.trim().isNotEmpty ?? false)

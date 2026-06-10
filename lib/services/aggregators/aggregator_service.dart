@@ -224,6 +224,7 @@ class AggregatorConfig {
   final String sourceKey;
   final bool isActive;
   final bool isBuiltIn;
+  final String logoUrl;
   final double commissionPercent;
   final double commissionPerOrder;
   final double riderRatePerDelivery;
@@ -240,6 +241,7 @@ class AggregatorConfig {
     required this.sourceKey,
     required this.isActive,
     required this.isBuiltIn,
+    this.logoUrl = '',
     required this.commissionPercent,
     required this.commissionPerOrder,
     required this.riderRatePerDelivery,
@@ -269,6 +271,9 @@ class AggregatorConfig {
       sourceKey: AggregatorService.normalizeSource(rawSource),
       isActive: data['isActive'] != false,
       isBuiltIn: data['isBuiltIn'] == true,
+      logoUrl: _string(data['logoUrl']).isNotEmpty
+          ? _string(data['logoUrl'])
+          : _string(data['logoURL']),
       commissionPercent: _clampMoney(data['commissionPercent'], max: 100),
       commissionPerOrder: _clampMoney(data['commissionPerOrder']),
       riderRatePerDelivery: _clampMoney(data['riderRatePerDelivery']),
@@ -301,6 +306,7 @@ class AggregatorConfig {
       sourceKey: AggregatorService.normalizeSource(sourceKey),
       isActive: true,
       isBuiltIn: true,
+      logoUrl: '',
       commissionPercent: 0,
       commissionPerOrder: 0,
       riderRatePerDelivery: 0,
@@ -321,6 +327,7 @@ class AggregatorConfig {
       'sourceKey': AggregatorService.normalizeSource(sourceKey),
       'isActive': isActive,
       'isBuiltIn': isBuiltIn,
+      'logoUrl': logoUrl.trim(),
       'commissionPercent': commissionPercent.clamp(0, 100),
       'commissionPerOrder': commissionPerOrder < 0 ? 0 : commissionPerOrder,
       'riderRatePerDelivery':
@@ -350,6 +357,7 @@ class AggregatorConfig {
     String? sourceKey,
     bool? isActive,
     bool? isBuiltIn,
+    String? logoUrl,
     double? commissionPercent,
     double? commissionPerOrder,
     double? riderRatePerDelivery,
@@ -364,6 +372,7 @@ class AggregatorConfig {
       sourceKey: sourceKey ?? this.sourceKey,
       isActive: isActive ?? this.isActive,
       isBuiltIn: isBuiltIn ?? this.isBuiltIn,
+      logoUrl: logoUrl ?? this.logoUrl,
       commissionPercent: commissionPercent ?? this.commissionPercent,
       commissionPerOrder: commissionPerOrder ?? this.commissionPerOrder,
       riderRatePerDelivery: riderRatePerDelivery ?? this.riderRatePerDelivery,

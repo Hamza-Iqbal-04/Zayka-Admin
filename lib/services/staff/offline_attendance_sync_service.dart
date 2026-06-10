@@ -210,7 +210,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           scheduledStart: _optionalStr(payload['scheduledStart']),
           scheduledEnd: _optionalStr(payload['scheduledEnd']),
           shiftId: _optionalStr(payload['shiftId']),
-          overrideClockInTime: _date(payload['clockInAt']),
+          overrideClockInTime: _dateTamperProof(payload['clockInAt']),
         );
         await _markAttendanceSynced(_str(payload['attendanceDocId']));
         return;
@@ -225,7 +225,7 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         await StaffService().clockOut(
           _str(payload['attendanceDocId']),
           notes: _optionalStr(payload['notes']),
-          overrideClockOutTime: _date(payload['clockOutAt']),
+          overrideClockOutTime: _dateTamperProof(payload['clockOutAt']),
         );
         await _markAttendanceSynced(_str(payload['attendanceDocId']));
         return;
@@ -350,6 +350,18 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     }
     return ConnectionUtils.isOfflineError(error) ||
         error.toString().toLowerCase().contains('network');
+  }
+
+  /// Extracts and validates offline device timestamps, clamping them if the clock has been tampered with to show a future time.
+  DateTime _dateTamperProof(dynamic value) {
+    final clientTime = _date(value);
+    final serverTime = DateTime.now();
+    // Allow up to 5 minutes of client clock drift (latency/transit delay), clamp to server sync time if set in future
+    if (clientTime.isAfter(serverTime.add(const Duration(minutes: 5)))) {
+      debugPrint('⚠️ [OfflineSync-Security] Tampered client timestamp detected: $clientTime. Clamping to server sync time: $serverTime.');
+      return serverTime;
+    }
+    return clientTime;
   }
 
   @override

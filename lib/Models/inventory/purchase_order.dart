@@ -99,6 +99,11 @@ class PurchaseOrder {
   final DateTime orderDate;
   final DateTime? expectedDeliveryDate;
   final DateTime? receivedDate;
+  final String paymentTerms;
+  final String paymentTermType;
+  final int paymentTermDays;
+  final DateTime? paymentDueDate;
+  final String linkedExpenseId;
   final List<PurchaseOrderLineItem> lineItems;
   final double totalAmount;
   final String notes;
@@ -126,6 +131,11 @@ class PurchaseOrder {
     required this.orderDate,
     this.expectedDeliveryDate,
     this.receivedDate,
+    this.paymentTerms = 'Net 30',
+    this.paymentTermType = 'net',
+    this.paymentTermDays = 30,
+    this.paymentDueDate,
+    this.linkedExpenseId = '',
     required this.lineItems,
     required this.totalAmount,
     this.notes = '',
@@ -158,6 +168,12 @@ class PurchaseOrder {
       expectedDeliveryDate:
           (map['expectedDeliveryDate'] as Timestamp?)?.toDate(),
       receivedDate: (map['receivedDate'] as Timestamp?)?.toDate(),
+      paymentTerms: (map['paymentTerms'] ?? 'Net 30').toString(),
+      paymentTermType: (map['paymentTermType'] ?? 'net').toString(),
+      paymentTermDays: _intValue(map['paymentTermDays'], 30),
+      paymentDueDate: _dateValue(
+          map['paymentDueDate'] ?? map['dueDate'] ?? map['nextDueDate']),
+      linkedExpenseId: (map['linkedExpenseId'] ?? '').toString(),
       lineItems: (map['lineItems'] as List? ?? [])
           .map((item) =>
               PurchaseOrderLineItem.fromMap(Map<String, dynamic>.from(item)))
@@ -194,6 +210,12 @@ class PurchaseOrder {
           : null,
       'receivedDate':
           receivedDate != null ? Timestamp.fromDate(receivedDate!) : null,
+      'paymentTerms': paymentTerms,
+      'paymentTermType': paymentTermType,
+      'paymentTermDays': paymentTermDays,
+      if (paymentDueDate != null)
+        'paymentDueDate': Timestamp.fromDate(paymentDueDate!),
+      if (linkedExpenseId.isNotEmpty) 'linkedExpenseId': linkedExpenseId,
       'lineItems': lineItems.map((i) => i.toMap()).toList(),
       'totalAmount': totalAmount,
       'notes': notes,
@@ -246,4 +268,17 @@ class PurchaseOrder {
   bool get isEditable =>
       status == 'draft' || status == 'submitted' || isPendingRequest;
   bool get isReceivable => status == 'submitted' || status == 'partial';
+
+  static DateTime? _dateValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  static int _intValue(dynamic value, int fallback) {
+    if (value is num && value.isFinite) return value.toInt();
+    if (value is String) return int.tryParse(value.trim()) ?? fallback;
+    return fallback;
+  }
 }

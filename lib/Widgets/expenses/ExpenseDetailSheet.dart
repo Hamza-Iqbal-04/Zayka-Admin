@@ -7,7 +7,11 @@ import '../../utils/responsive_helper.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/Permissions.dart';
+import '../../main.dart';
+import '../../services/core/app_feature_service.dart';
 import '../../services/core/dashboard_theme_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/expenses/expense_export_service.dart';
 import '../../services/expenses/expense_service.dart';
 
@@ -28,8 +32,18 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
   String _capitalize(String value) =>
       value.isNotEmpty ? '${value[0].toUpperCase()}${value.substring(1)}' : '';
 
+  String _friendlyExpenseError(Object error) {
+    final text = error.toString().replaceFirst('Exception: ', '').trim();
+    if (text.isEmpty) return 'Could not update this expense. Please try again.';
+    if (text.contains('permission-denied') || text.contains('PERMISSION')) {
+      return 'You do not have permission to update this expense.';
+    }
+    return text;
+  }
+
   Future<void> _confirmDelete(BuildContext context) async {
     final isDark = context.read<DashboardThemeService>().isDarkMode;
+    final userScope = context.read<UserScopeService>();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -95,7 +109,13 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
 
     setState(() => _isDeleting = true);
     try {
-      await context.read<ExpenseService>().deleteExpense(widget.expense.id);
+      await context.read<ExpenseService>().deleteExpense(
+            widget.expense.id,
+            deletedBy: userScope.userIdentifier,
+            deletedByName: userScope.userEmail.isNotEmpty
+                ? userScope.userEmail
+                : userScope.userIdentifier,
+          );
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -117,7 +137,89 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     } catch (e) {
       if (mounted) {
         setState(() => _isDeleting = false);
-        showAppErrorDialog(context, Exception('Error deleting: $e'));
+        showAppErrorDialog(context, Exception(_friendlyExpenseError(e)));
+      }
+    }
+  }
+
+  Future<void> _confirmVoid(BuildContext context) async {
+    final reasonController = TextEditingController();
+    final userScope = context.read<UserScopeService>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.block, color: Colors.orange, size: 22),
+            SizedBox(width: 10),
+            Text('Void Expense'),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This preserves payment history and removes the expense from active reports.',
+              style: TextStyle(color: Theme.of(ctx).hintColor),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonController,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Reason',
+                hintText: 'e.g. Duplicate entry, supplier credit, correction',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.block, size: 18),
+            label: const Text('Void'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orange,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+    final reason = reasonController.text;
+    reasonController.dispose();
+
+    if (confirmed != true || !mounted) return;
+    setState(() => _isDeleting = true);
+    try {
+      await context.read<ExpenseService>().voidExpense(
+            widget.expense.id,
+            reason: reason,
+            voidedBy: userScope.userIdentifier,
+            voidedByName: userScope.userEmail.isNotEmpty
+                ? userScope.userEmail
+                : userScope.userIdentifier,
+          );
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('"${widget.expense.title}" voided.'),
+            backgroundColor: Colors.orange.shade700,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isDeleting = false);
+        showAppErrorDialog(context, Exception(_friendlyExpenseError(e)));
       }
     }
   }
@@ -201,6 +303,12 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
+    final policy = ExpenseMutationPolicy.fromExpense(expense);
+    final features = context.watch<AppFeatureService>();
+    final canOpenPoSource = FeatureAccessMatrix.forTab(AppTab.purchases)
+        .allowsOperational(features);
+    final canOpenPayrollSource = FeatureAccessMatrix.forTab(AppTab.payroll)
+        .allowsOperational(features);
 
     return PopScope(
         canPop: !_isDeleting,
@@ -266,6 +374,17 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                   child: ListView(
                     padding: const EdgeInsets.all(24),
                     children: [
+                      if (policy.isSourceLinked ||
+                          policy.isCancelledOrVoided ||
+                          policy.isManagerReviewRequired) ...[
+                        _buildPolicyNotice(
+                          context,
+                          policy,
+                          canOpenPoSource: canOpenPoSource,
+                          canOpenPayrollSource: canOpenPayrollSource,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       // Meta Grid
                       Container(
                         padding: const EdgeInsets.all(16),
@@ -562,23 +681,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                         ),
                       ),
                       const SizedBox(width: 12),
-                      // Delete Button
-                      OutlinedButton.icon(
-                        onPressed:
-                            _isDeleting ? null : () => _confirmDelete(context),
-                        icon: _isDeleting
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Colors.red))
-                            : const Icon(Icons.delete_outline, size: 18),
-                        label: Text(_isDeleting ? 'Deleting...' : 'Delete'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.red,
-                          side: BorderSide(color: Colors.red.withOpacity(0.5)),
-                        ),
-                      ),
+                      _buildDestructiveAction(context, policy),
                     ],
                   ),
                 ),
@@ -586,6 +689,125 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
             ),
           ),
         ));
+  }
+
+  Widget _buildPolicyNotice(
+    BuildContext context,
+    ExpenseMutationPolicy policy, {
+    required bool canOpenPoSource,
+    required bool canOpenPayrollSource,
+  }) {
+    final theme = Theme.of(context);
+    final isProtectedSource = policy.isSourceLinked;
+    final color = policy.isManagerReviewRequired
+        ? Colors.orange
+        : (policy.isCancelledOrVoided ? Colors.grey : const Color(0xFF8AB4F8));
+    var message = policy.isManagerReviewRequired
+        ? 'This linked payable has recorded payments and needs manager review before reversal.'
+        : policy.isCancelledOrVoided
+            ? 'This expense is kept for audit history and cannot be changed.'
+            : policy.protectedActionLabel;
+    if (policy.sourceType == ExpenseSourceType.purchaseOrder &&
+        !canOpenPoSource) {
+      message =
+          'This is a purchase-order payable. Procurement is not enabled for this tier, so source actions are hidden.';
+    }
+    if (policy.sourceType == ExpenseSourceType.payroll && !canOpenPayrollSource) {
+      message =
+          'This is a payroll payable. Payroll is not enabled for this tier, so source actions are hidden.';
+    }
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withOpacity(0.28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isProtectedSource ? Icons.lock_outline : Icons.info_outline,
+            color: color,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  policy.sourceLabel,
+                  style: TextStyle(
+                    color: theme.textTheme.bodyLarge?.color,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  message,
+                  style: TextStyle(
+                    color: theme.textTheme.bodyMedium?.color?.withOpacity(0.75),
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDestructiveAction(
+    BuildContext context,
+    ExpenseMutationPolicy policy,
+  ) {
+    if (policy.canHardDelete) {
+      return OutlinedButton.icon(
+        onPressed: _isDeleting ? null : () => _confirmDelete(context),
+        icon: _isDeleting
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.red))
+            : const Icon(Icons.delete_outline, size: 18),
+        label: Text(_isDeleting ? 'Deleting...' : 'Delete'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.red,
+          side: BorderSide(color: Colors.red.withOpacity(0.5)),
+        ),
+      );
+    }
+    if (policy.canVoidFromExpenses) {
+      return OutlinedButton.icon(
+        onPressed: _isDeleting ? null : () => _confirmVoid(context),
+        icon: _isDeleting
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.orange))
+            : const Icon(Icons.block, size: 18),
+        label: Text(_isDeleting ? 'Voiding...' : 'Void'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.orange.shade700,
+          side: BorderSide(color: Colors.orange.withOpacity(0.6)),
+        ),
+      );
+    }
+    return Tooltip(
+      message: policy.isSourceLinked
+          ? policy.protectedActionLabel
+          : 'This record is retained for audit history.',
+      child: OutlinedButton.icon(
+        onPressed: null,
+        icon: const Icon(Icons.lock_outline, size: 18),
+        label: Text(policy.destructiveActionLabel),
+      ),
+    );
   }
 
   Widget _buildMetaItem(BuildContext context, String label, String value,

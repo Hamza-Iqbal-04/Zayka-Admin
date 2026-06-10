@@ -18,6 +18,8 @@ import '../../services/core/screen_action_service.dart';
 import '../../services/core/global_search_service.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/large_kpi_card.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 
 enum ExpenseSortOption {
   dateAddedDesc,
@@ -182,8 +184,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
 
     if (branchIds.isEmpty) {
-      return const Scaffold(
-        body: Center(child: Text('No branches available.')),
+      return const QoreMobileAsyncState(
+        title: 'No branch scope available',
+        message: 'Assign a branch or select one branch to manage expenses.',
+        icon: Icons.account_tree_outlined,
       );
     }
 
@@ -200,9 +204,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting &&
                 !snapshot.hasData) {
+              if (!isDesktop) {
+                return const QoreMobileAsyncState(
+                  title: 'Loading expenses',
+                  message: 'Fetching branch expense records.',
+                  icon: Icons.account_balance_wallet_outlined,
+                  isLoading: true,
+                );
+              }
               return _buildSkeletonLoader(theme, isDark, isDesktop);
             }
             if (snapshot.hasError) {
+              if (!isDesktop) {
+                return QoreMobileAsyncState(
+                  title: 'Expenses unavailable',
+                  message: 'Could not refresh expenses right now.',
+                  icon: Icons.warning_amber_rounded,
+                  onRetry: () => setState(() {}),
+                );
+              }
               return _buildErrorState(theme, snapshot.error);
             }
 
@@ -237,6 +257,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 !dt.isBefore(rangeStart) && !dt.isAfter(rangeEnd);
 
             for (final e in allExpenses) {
+              if (ExpenseService.isCancelledOrVoided(e)) continue;
+              final policy = ExpenseMutationPolicy.fromExpense(e);
               final proration = ExpenseService.prorationFactorForBranches(
                   e.branchIds, branchIds);
               double amountToCount = 0;
@@ -270,7 +292,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     (spentPerCategory[e.category.name] ?? 0) + amountToCount;
               }
 
-              if (e.status == ExpenseStatus.active && e.nextDueDate != null) {
+              if (e.status == ExpenseStatus.active &&
+                  !policy.isManagerReviewRequired &&
+                  e.nextDueDate != null) {
                 if (e.nextDueDate!.isBefore(dueThreshold)) {
                   dueSoonCount++;
                 }
@@ -288,6 +312,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 !dt.isBefore(prevStart) && !dt.isAfter(prevEnd);
 
             for (final e in allExpenses) {
+              if (ExpenseService.isCancelledOrVoided(e)) continue;
               final proration = ExpenseService.prorationFactorForBranches(
                   e.branchIds, branchIds);
               if (e.paymentHistory.isNotEmpty) {
@@ -308,6 +333,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               trendText =
                   '${trendIsUp ? '▲' : '▼'} ${pct.abs().toStringAsFixed(1)}% vs prev';
             }
+            final normalizedTrendText =
+                trendText?.replaceFirst('▲', '+').replaceFirst('▼', '-');
 
             // Apply UI Filters to list
             final filteredList = allExpenses.where((e) {
@@ -385,42 +412,21 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  // 1. Header (Hidden on Desktop because MainScreen has its own AppBar)
                   if (!isDesktop)
                     SliverToBoxAdapter(
-                      child: Container(
-                        padding: EdgeInsets.fromLTRB(
-                            isDesktop ? 24 : 16, 40, isDesktop ? 24 : 16, 24),
-                        // ✅ Removed the old flat white background/border. Keep it clean.
-                        child: isDesktop
-                            ? Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  _buildHeaderTitle(isDark),
-                                  _buildHeaderActions(
-                                      filteredList,
-                                      _dateRange,
-                                      branchFilter,
-                                      branchIds,
-                                      isDark,
-                                      isDesktop),
-                                ],
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _buildHeaderTitle(isDark),
-                                  const SizedBox(height: 16),
-                                  _buildHeaderActions(
-                                      filteredList,
-                                      _dateRange,
-                                      branchFilter,
-                                      branchIds,
-                                      isDark,
-                                      isDesktop),
-                                ],
-                              ),
+                      child: QoreMobileActionBar(
+                        actions: [
+                          FilledButton.icon(
+                            onPressed: _showAddExpenseForm,
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Add Expense'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _selectDateRange,
+                            icon: const Icon(Icons.date_range_rounded),
+                            label: Text(rangeLabel),
+                          ),
+                        ],
                       ),
                     ),
 
@@ -429,67 +435,63 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                           isDesktop ? 24 : 16, 8, isDesktop ? 24 : 16, 24),
-                      child: LayoutBuilder(builder: (context, constraints) {
-                        final cardWidth = _responsiveTileWidth(
-                          constraints.maxWidth,
-                          minTileWidth: 260,
-                          maxColumns: 4,
-                          spacing: 16,
-                        );
-                        return Wrap(
-                          spacing: 16,
-                          runSpacing: 16,
-                          children: [
-                            _buildSummaryCard(
-                              title: 'Total · $rangeLabel',
+                      child: LayoutBuilder(builder: (context, _) {
+                        final totalProgress = totalInRange <= 0 ? 0.08 : 1.0;
+                        final recurringProgress = totalInRange <= 0
+                            ? 0.08
+                            : (recurringInRange / totalInRange)
+                                .clamp(0.08, 1.0)
+                                .toDouble();
+                        final oneTimeProgress = totalInRange <= 0
+                            ? 0.08
+                            : (oneTimeInRange / totalInRange)
+                                .clamp(0.08, 1.0)
+                                .toDouble();
+                        return LargeKpiGrid(
+                          metrics: [
+                            LargeKpiMetric(
+                              label: 'Total · $rangeLabel',
                               value: CurrencyFormatter.format(totalInRange),
-                              width: cardWidth,
+                              trend: normalizedTrendText ?? rangeLabel,
                               icon: Icons.account_balance_wallet_outlined,
                               color: colors.info,
-                              trendText: trendText,
-                              trendIsUp: trendIsUp,
-                              isDark: isDark,
-                              cardBg: cardBg,
-                              glassBorder: glassBorder,
-                              premiumShadow: premiumShadow,
+                              progress: totalProgress,
                             ),
-                            _buildSummaryCard(
-                              title: 'Recurring · $rangeLabel',
+                            LargeKpiMetric(
+                              label: 'Recurring · $rangeLabel',
                               value: CurrencyFormatter.format(recurringInRange),
-                              width: cardWidth,
+                              trend: rangeLabel,
                               icon: Icons.sync,
                               color: colors.primary,
-                              isDark: isDark,
-                              cardBg: cardBg,
-                              glassBorder: glassBorder,
-                              premiumShadow: premiumShadow,
+                              progress: recurringProgress,
                             ),
-                            _buildSummaryCard(
-                              title: 'One-Time · $rangeLabel',
+                            LargeKpiMetric(
+                              label: 'One-Time · $rangeLabel',
                               value: CurrencyFormatter.format(oneTimeInRange),
-                              width: cardWidth,
+                              trend: rangeLabel,
                               icon: Icons.payments_outlined,
                               color: colors.success,
-                              isDark: isDark,
-                              cardBg: cardBg,
-                              glassBorder: glassBorder,
-                              premiumShadow: premiumShadow,
+                              progress: oneTimeProgress,
                             ),
-                            _buildSummaryCard(
-                              title: 'Due Soon',
+                            LargeKpiMetric(
+                              label: 'Due Soon',
                               value: '$dueSoonCount',
-                              width: cardWidth,
-                              icon: Icons.notification_important_outlined,
+                              trend:
+                                  dueSoonCount > 0 ? 'Action needed' : 'Clear',
+                              icon: dueSoonCount > 0
+                                  ? Icons.notification_important_outlined
+                                  : Icons.check_circle_outline_rounded,
                               color: dueSoonCount > 0
                                   ? colors.danger
                                   : colors.success,
-                              isDark: isDark,
-                              isAlert: dueSoonCount > 0,
-                              cardBg: cardBg,
-                              glassBorder: glassBorder,
-                              premiumShadow: premiumShadow,
+                              progress: dueSoonCount > 0 ? 1 : 0.08,
                             ),
                           ],
+                          cardBg: cardBg,
+                          glassBorder: glassBorder,
+                          premiumShadow: premiumShadow,
+                          appTextVariant: colors.textMuted,
+                          appText: colors.textPrimary,
                         );
                       }),
                     ),
@@ -997,12 +999,15 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   Widget _buildExpenseCard(ExpenseModel expense, bool isDark, Color cardBg,
       Color glassBorder, List<BoxShadow> premiumShadow) {
     final colors = context.appColors;
+    final policy = ExpenseMutationPolicy.fromExpense(expense);
     bool isOverdue = false;
     bool isDueSoon = false;
     final now = DateTime.now();
 
     final DateTime checkDate = expense.nextDueDate ?? expense.startDate;
-    if (expense.status == ExpenseStatus.active) {
+    if (expense.status == ExpenseStatus.active &&
+        !policy.isCancelledOrVoided &&
+        !policy.isManagerReviewRequired) {
       if (checkDate.isBefore(DateTime(now.year, now.month, now.day))) {
         isOverdue = true;
       } else if (checkDate.isBefore(now.add(const Duration(days: 3)))) {
@@ -1015,6 +1020,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       statusColor = colors.danger;
     } else if (isDueSoon) {
       statusColor = colors.warning;
+    } else if (policy.isManagerReviewRequired) {
+      statusColor = colors.warning;
+    } else if (policy.isCancelledOrVoided) {
+      statusColor = colors.textMuted;
     } else if (expense.status == ExpenseStatus.completed) {
       statusColor = colors.success;
     } else if (expense.status == ExpenseStatus.active) {
@@ -1030,7 +1039,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       child: Text(
         isOverdue
             ? 'OVERDUE'
-            : (isDueSoon ? 'DUE SOON' : expense.status.name.toUpperCase()),
+            : (isDueSoon
+                ? 'DUE SOON'
+                : (policy.isManagerReviewRequired
+                    ? 'REVIEW'
+                    : (policy.isCancelledOrVoided
+                        ? 'VOIDED'
+                        : expense.status.name.toUpperCase()))),
         style: TextStyle(
             color: statusColor,
             fontSize: 10,
@@ -1090,7 +1105,34 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          statusBadge,
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              statusBadge,
+              if (policy.isSourceLinked)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: colors.primary.withValues(alpha: 0.14),
+                    ),
+                  ),
+                  child: Text(
+                    policy.sourceLabel.toUpperCase(),
+                    style: TextStyle(
+                      color: colors.primary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ],
       );
     }
@@ -1108,7 +1150,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 fontSize: 20),
           ),
           const SizedBox(height: 6),
-          if (expense.status == ExpenseStatus.active)
+          if (expense.status == ExpenseStatus.active &&
+              !policy.isCancelledOrVoided)
             Text(
               'Due ${DateFormat('MMM dd').format(checkDate)}',
               style: TextStyle(
@@ -1122,7 +1165,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               'Paid ${DateFormat('MMM dd').format(expense.lastPaidDate!)}',
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
-          if (expense.status == ExpenseStatus.active) ...[
+          if (ExpenseService.canRecordPayment(expense)) ...[
             const SizedBox(height: 12),
             SizedBox(
               height: 32,
@@ -1228,97 +1271,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       default:
         return Icons.receipt_long_outlined;
     }
-  }
-
-  // ─── NEW PREMIUM UI HELPERS ──────────────────────────────────────────────
-
-  // ✅ Clean, white, elevated Metric Card style
-  Widget _buildSummaryCard({
-    required String title,
-    required String value,
-    required double width,
-    required IconData icon,
-    required Color color,
-    required bool isDark,
-    required Color cardBg,
-    required Color glassBorder,
-    required List<BoxShadow> premiumShadow,
-    bool isAlert = false,
-    String? trendText,
-    bool trendIsUp = true,
-  }) {
-    final colors = context.appColors;
-    return Container(
-      width: width,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: isAlert
-              ? colors.danger.withValues(alpha: 0.26)
-              : color.withValues(alpha: 0.18),
-          width: 1,
-        ),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                title.toUpperCase(),
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                  color: colors.textMuted,
-                ),
-              ),
-              if (isAlert)
-                Icon(Icons.error_outline, color: colors.danger, size: 20)
-              else
-                Icon(icon,
-                    color: color.withValues(alpha: isDark ? 0.85 : 0.7),
-                    size: 20),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 32,
-              fontWeight: FontWeight.w900,
-              color: colors.textPrimary,
-              letterSpacing: 0,
-            ),
-          ),
-          if (trendText != null) ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Icon(
-                  trendIsUp ? Icons.trending_up : Icons.trending_down,
-                  size: 14,
-                  color: trendIsUp ? colors.danger : colors.success,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  trendText,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: trendIsUp ? colors.danger : colors.success,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
   }
 
   // ✅ Clean, full-width Premium Chart Card

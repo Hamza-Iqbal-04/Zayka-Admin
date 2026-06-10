@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../core/app_feature_service.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import 'payroll_config_service.dart';
@@ -430,8 +431,12 @@ class PayrollService {
       List<Map<String, dynamic>> records) {
     return records.map((record) {
       final branchIds = _payrollBranchIdsFromValue(record['branchIds']);
+      final dateStr = record['date']?.toString() ?? '';
+      if (dateStr.isEmpty) {
+        debugPrint('⚠️ [Payroll] Drop corrupt attendance record: missing date field. Record: $record');
+      }
       return {
-        'date': record['date']?.toString() ?? '',
+        'date': dateStr,
         'status': record['status']?.toString() ?? '',
         'totalHoursWorked': _payrollDoubleFromValue(record['totalHoursWorked']),
         'lateMinutes': _payrollIntFromValue(record['lateMinutes']),
@@ -485,29 +490,50 @@ class PayrollService {
   }) async {
     if (staffId.trim().isEmpty) return currentSalary;
     try {
-      final snap = await _db
-          .collection('staff_compensation_history')
-          .where('staffId', isEqualTo: staffId)
-          .limit(250)
-          .get();
-      Map<String, dynamic>? latest;
-      DateTime? latestAt;
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        final effectiveAt = _nullableDateFromValue(data['effective_at']) ??
-            _nullableDateFromValue(data['created_at']);
-        if (effectiveAt == null || effectiveAt.isAfter(periodEnd)) continue;
-        if (latestAt == null || effectiveAt.isAfter(latestAt)) {
-          latest = data;
-          latestAt = effectiveAt;
+      try {
+        final snap = await _db
+            .collection('staff_compensation_history')
+            .where('staffId', isEqualTo: staffId)
+            .where('effective_at', isLessThanOrEqualTo: Timestamp.fromDate(periodEnd))
+            .orderBy('effective_at', descending: true)
+            .limit(1)
+            .get();
+        if (snap.docs.isNotEmpty) {
+          final snapshot = snap.docs.first.data();
+          if (snapshot.containsKey('salary') || snapshot.containsKey('monthlySalary')) {
+            return _doubleFromValue(snapshot['salary'] ?? snapshot['monthlySalary']);
+          }
         }
-      }
-      final snapshot = latest;
-      if (snapshot != null &&
-          (snapshot.containsKey('salary') ||
-              snapshot.containsKey('monthlySalary'))) {
-        return _doubleFromValue(
-            snapshot['salary'] ?? snapshot['monthlySalary']);
+      } on FirebaseException catch (fe) {
+        if (fe.code == 'failed-precondition' || fe.message?.contains('index') == true) {
+          debugPrint('⚠️ [Payroll] Index missing for staff_compensation_history, falling back to full scan');
+          final snap = await _db
+              .collection('staff_compensation_history')
+              .where('staffId', isEqualTo: staffId)
+              .limit(500)
+              .get();
+          Map<String, dynamic>? latest;
+          DateTime? latestAt;
+          for (final doc in snap.docs) {
+            final data = doc.data();
+            final effectiveAt = _nullableDateFromValue(data['effective_at']) ??
+                _nullableDateFromValue(data['created_at']);
+            if (effectiveAt == null || effectiveAt.isAfter(periodEnd)) continue;
+            if (latestAt == null || effectiveAt.isAfter(latestAt)) {
+              latest = data;
+              latestAt = effectiveAt;
+            }
+          }
+          final snapshot = latest;
+          if (snapshot != null &&
+              (snapshot.containsKey('salary') ||
+                  snapshot.containsKey('monthlySalary'))) {
+            return _doubleFromValue(
+                snapshot['salary'] ?? snapshot['monthlySalary']);
+          }
+        } else {
+          rethrow;
+        }
       }
     } catch (e) {
       debugPrint('⚠️ [Payroll] salary history fallback for $staffId: $e');
@@ -562,6 +588,14 @@ class PayrollService {
       periodEnd: periodEnd,
     );
 
+    final shiftSnap = await _db
+        .collection('shifts')
+        .where('staffId', isEqualTo: staffId)
+        .get();
+    final staffShifts = shiftSnap.docs
+        .map((d) => d.data())
+        .toList();
+
     return _compute(
       staffId: staffId,
       staffName: staffName,
@@ -573,6 +607,7 @@ class PayrollService {
       year: year,
       config: staffConfig,
       branchIds: staffBranchIds,
+      shifts: staffShifts,
     );
   }
 
@@ -643,6 +678,32 @@ class PayrollService {
       (byStaff[sid] ??= []).add(data);
     }
 
+    // Fetch shifts for the branch(es) chunk by chunk to be efficient and avoid arrayContainsAny limits
+    List<QueryDocumentSnapshot> allShiftDocs = [];
+    if (normalizedBranchIds.isEmpty) {
+      final snap = await _db.collection('shifts').get();
+      allShiftDocs = snap.docs;
+    } else {
+      for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+        final chunk = normalizedBranchIds.sublist(
+            i, (i + 10).clamp(0, normalizedBranchIds.length));
+        final snap = await _db
+            .collection('shifts')
+            .where('branchIds', arrayContainsAny: chunk)
+            .get();
+        final existing = allShiftDocs.map((d) => d.id).toSet();
+        allShiftDocs.addAll(snap.docs.where((d) => !existing.contains(d.id)));
+      }
+    }
+
+    final Map<String, List<Map<String, dynamic>>> shiftsByStaff = {};
+    for (final doc in allShiftDocs) {
+      final data = doc.data() as Map<String, dynamic>;
+      final sid = data['staffId'] as String? ?? '';
+      if (sid.isEmpty) continue;
+      (shiftsByStaff[sid] ??= []).add(data);
+    }
+
     final Map<String, DocumentSnapshot> staffDocsById = {
       for (final doc in allStaffDocs) doc.id: doc,
     };
@@ -690,6 +751,7 @@ class PayrollService {
         year: year,
         config: staffConfig,
         branchIds: payrollBranchIds,
+        shifts: shiftsByStaff[sid] ?? const [],
       ));
     }
     summaries.sort((a, b) => a.staffName.compareTo(b.staffName));
@@ -704,6 +766,7 @@ class PayrollService {
     required List<String> branchIds,
     required PayrollConfigService config,
     String? existingRunId,
+    bool forceRegenerate = false,
   }) async {
     await ConnectionUtils.requireOnline(action: 'save payroll runs');
     await _assertPayrollExpenseCreationEnabled();
@@ -728,97 +791,103 @@ class PayrollService {
         summaries.fold<double>(0, (a, s) => a + s.overtimePay);
     final periodStr = DateFormat('MMMM yyyy').format(DateTime(year, month));
 
-    final batch = _db.batch();
     final runDocId = existingRunId?.trim().isNotEmpty == true
         ? existingRunId!.trim()
         : buildPayrollRunId(
             month: month, year: year, branchIds: normalizedBranchIds);
     final docRef = _db.collection('payroll_runs').doc(runDocId);
-    final existingRun = await docRef.get();
-    final existingRunData = existingRun.data();
-    if (existingRun.exists) {
-      throw Exception(
-          'This payroll period is already approved and locked. Add an adjustment instead of regenerating the run.');
-    }
-    final existingAdjustments =
-        _parseAdjustments(existingRunData?['adjustments']);
-    final adjustedTotalNetPay =
-        _adjustedTotalNetPay(totalNetPay, existingAdjustments);
-    final linkedExpenseId =
-        (existingRunData?['linkedExpenseId'] as String?)?.trim().isNotEmpty ==
-                true
-            ? (existingRunData!['linkedExpenseId'] as String).trim()
-            : 'payroll_$runDocId';
-    final expenseRef = _db.collection('expenses').doc(linkedExpenseId);
+    
     final payrollPeriodEnd = _payrollPeriodEnd(month, year);
     final defaultConfigSnapshot = (await resolveConfigForPeriod(
       config: config,
       periodEnd: payrollPeriodEnd,
-    ))
-        .toMap();
+    )).toMap();
     final configSnapshotsByBranch = <String, dynamic>{};
     for (final branchId in normalizedBranchIds) {
       configSnapshotsByBranch[branchId] = (await resolveConfigForPeriod(
         config: config,
         branchId: branchId,
         periodEnd: payrollPeriodEnd,
-      ))
-          .toMap();
+      )).toMap();
     }
 
-    final runData = <String, dynamic>{
-      'month': month,
-      'year': year,
-      'branchIds': normalizedBranchIds,
-      'scopeKey': scopeKey,
-      'runBy': runBy,
-      'runAt': FieldValue.serverTimestamp(),
-      'staffCount': summaries.length,
-      'totalNetPay': totalNetPay,
-      'adjustedTotalNetPay': adjustedTotalNetPay,
-      'totalGrossPay': totalGrossPay,
-      'totalDeductions': totalDeductions,
-      'totalBasePay': totalBasePay,
-      'totalAllowancePay': totalAllowancePay,
-      'totalOvertimePay': totalOvertimePay,
-      'summaries': summaries.map((s) => s.toMap()).toList(),
-      'status': 'approved',
-      'configSnapshot': defaultConfigSnapshot,
-      'configSnapshotsByBranch': configSnapshotsByBranch,
-      'linkedExpenseId': linkedExpenseId,
-      'updatedAt': FieldValue.serverTimestamp(),
-    };
-    if (!existingRun.exists) {
-      runData['createdAt'] = FieldValue.serverTimestamp();
-    }
+    final runAtTime = DateTime.now();
 
-    final expenseData = _buildLinkedPayrollExpenseData(
-      title: 'Payroll Run - $periodStr',
-      runId: runDocId,
-      runBy: runBy,
-      amount: adjustedTotalNetPay,
-      baseAmount: totalNetPay,
-      grossAmount: totalGrossPay,
-      deductionsAmount: totalDeductions,
-      basePayAmount: totalBasePay,
-      allowanceAmount: totalAllowancePay,
-      overtimeAmount: totalOvertimePay,
-      staffCount: summaries.length,
-      branchIds: normalizedBranchIds,
-      payrollPeriodEnd: payrollPeriodEnd,
-      month: month,
-      year: year,
-      scopeKey: scopeKey,
-      isNew: !existingRun.exists,
-    );
+    await _db.runTransaction((transaction) async {
+      final existingRun = await transaction.get(docRef);
+      final existingRunData = existingRun.data();
+      if (existingRun.exists && !forceRegenerate) {
+        throw Exception(
+            'This payroll period is already approved and locked. Add an adjustment instead of regenerating the run.');
+      }
+      final existingAdjustments =
+          _parseAdjustments(existingRunData?['adjustments']);
+      final adjustedTotalNetPay =
+          _adjustedTotalNetPay(totalNetPay, existingAdjustments);
+      final linkedExpenseId =
+          (existingRunData?['linkedExpenseId'] as String?)?.trim().isNotEmpty ==
+                  true
+              ? (existingRunData!['linkedExpenseId'] as String).trim()
+              : 'payroll_$runDocId';
+      final expenseRef = _db.collection('expenses').doc(linkedExpenseId);
 
-    batch.set(docRef, runData, SetOptions(merge: true));
-    batch.set(expenseRef, expenseData, SetOptions(merge: true));
+      final runData = <String, dynamic>{
+        'month': month,
+        'year': year,
+        'branchIds': normalizedBranchIds,
+        'scopeKey': scopeKey,
+        'runBy': runBy,
+        'runAt': FieldValue.serverTimestamp(),
+        'staffCount': summaries.length,
+        'totalNetPay': totalNetPay,
+        'adjustedTotalNetPay': adjustedTotalNetPay,
+        'totalGrossPay': totalGrossPay,
+        'totalDeductions': totalDeductions,
+        'totalBasePay': totalBasePay,
+        'totalAllowancePay': totalAllowancePay,
+        'totalOvertimePay': totalOvertimePay,
+        'summaries': summaries.map((s) {
+          final map = s.toMap();
+          map['computedAt'] = Timestamp.fromDate(runAtTime);
+          return map;
+        }).toList(),
+        'status': 'approved',
+        'configSnapshot': defaultConfigSnapshot,
+        'configSnapshotsByBranch': configSnapshotsByBranch,
+        'linkedExpenseId': linkedExpenseId,
+        'updatedAt': FieldValue.serverTimestamp(),
+      };
+      if (!existingRun.exists) {
+        runData['createdAt'] = FieldValue.serverTimestamp();
+      }
 
-    await batch.commit();
+      final expenseData = _buildLinkedPayrollExpenseData(
+        title: 'Payroll Run - $periodStr',
+        runId: runDocId,
+        runBy: runBy,
+        amount: adjustedTotalNetPay,
+        baseAmount: totalNetPay,
+        grossAmount: totalGrossPay,
+        deductionsAmount: totalDeductions,
+        basePayAmount: totalBasePay,
+        allowanceAmount: totalAllowancePay,
+        overtimeAmount: totalOvertimePay,
+        staffCount: summaries.length,
+        branchIds: normalizedBranchIds,
+        payrollPeriodEnd: payrollPeriodEnd,
+        month: month,
+        year: year,
+        scopeKey: scopeKey,
+        isNew: !existingRun.exists,
+      );
+
+      transaction.set(docRef, runData, SetOptions(merge: true));
+      transaction.set(expenseRef, expenseData, SetOptions(merge: true));
+    });
+
     debugPrint(
-        '✅ [Payroll] Run saved: ${docRef.id} (${summaries.length} staff)');
-    return docRef.id;
+        '✅ [Payroll] Run saved via transaction: $runDocId (${summaries.length} staff)');
+    return runDocId;
   }
 
   Future<void> addAdjustment({
@@ -851,7 +920,9 @@ class PayrollService {
             (rawStaffAdj is List ? rawStaffAdj : [])
                 .map((e) => Map<String, dynamic>.from(e as Map)));
 
+        final String adjustmentId = _db.collection('payroll_runs').doc().id;
         list.add({
+          'id': adjustmentId,
           'type': type,
           'label': label,
           'amount': amount,
@@ -891,9 +962,9 @@ class PayrollService {
         if (expSnap != null && expSnap.exists && expRef != null) {
           final expData = expSnap.data() as Map<String, dynamic>? ?? {};
           final payments = expData['paymentHistory'] as List? ?? const [];
-          final paidAmount = payments.fold<double>(0.0, (sum, raw) {
-            if (raw is! Map) return sum;
-            return sum + _doubleFromValue(raw['amount']);
+          final paidAmount = payments.fold<double>(0.0, (runningSum, raw) {
+            if (raw is! Map) return runningSum;
+            return runningSum + _doubleFromValue(raw['amount']);
           });
           final balanceDue = (adjustedTotal - paidAmount)
               .clamp(0.0, double.infinity)
@@ -946,13 +1017,22 @@ class PayrollService {
             (rawStaffAdj is List ? rawStaffAdj : [])
                 .map((e) => Map<String, dynamic>.from(e as Map)));
 
+        final matchId = adjustment['id'];
         final matchType = adjustment['type'];
         final matchLabel = adjustment['label'];
         final matchAmt = (adjustment['amount'] as num?)?.toDouble();
-        list.removeWhere((a) =>
-            a['type'] == matchType &&
-            a['label'] == matchLabel &&
-            (a['amount'] as num?)?.toDouble() == matchAmt);
+        
+        if (matchId != null && matchId.toString().isNotEmpty) {
+          list.removeWhere((a) => a['id'] == matchId);
+        } else {
+          int firstMatchIndex = list.indexWhere((a) =>
+              a['type'] == matchType &&
+              a['label'] == matchLabel &&
+              (a['amount'] as num?)?.toDouble() == matchAmt);
+          if (firstMatchIndex != -1) {
+            list.removeAt(firstMatchIndex);
+          }
+        }
 
         final newAdjMap = Map<String, dynamic>.from(adjMap);
         newAdjMap[staffId] = list;
@@ -986,9 +1066,9 @@ class PayrollService {
         if (expSnap != null && expSnap.exists && expRef != null) {
           final expData = expSnap.data() as Map<String, dynamic>? ?? {};
           final payments = expData['paymentHistory'] as List? ?? const [];
-          final paidAmount = payments.fold<double>(0.0, (sum, raw) {
-            if (raw is! Map) return sum;
-            return sum + _doubleFromValue(raw['amount']);
+          final paidAmount = payments.fold<double>(0.0, (runningSum, raw) {
+            if (raw is! Map) return runningSum;
+            return runningSum + _doubleFromValue(raw['amount']);
           });
           final balanceDue = (adjustedTotal - paidAmount)
               .clamp(0.0, double.infinity)
@@ -1075,15 +1155,55 @@ class PayrollService {
   Future<void> deletePayrollRun(String runId) async {
     await ConnectionUtils.requireOnline(action: 'delete payroll runs');
     final docRef = _db.collection('payroll_runs').doc(runId);
-    final docSnap = await docRef.get();
-    if (!docSnap.exists) return;
-    final batch = _db.batch();
-    batch.delete(docRef);
-    final linkedExpenseId = docSnap.data()?['linkedExpenseId'] as String?;
-    if (linkedExpenseId != null && linkedExpenseId.isNotEmpty) {
-      batch.delete(_db.collection('expenses').doc(linkedExpenseId));
-    }
-    await batch.commit();
+    await _db.runTransaction((transaction) async {
+      final docSnap = await transaction.get(docRef);
+      if (!docSnap.exists) return;
+      final data = docSnap.data() ?? const <String, dynamic>{};
+      final linkedExpenseId =
+          (data['linkedExpenseId'] as String?)?.trim().isNotEmpty == true
+              ? (data['linkedExpenseId'] as String).trim()
+              : 'payroll_$runId';
+      final expenseRef = _db.collection('expenses').doc(linkedExpenseId);
+      final expenseSnap = await transaction.get(expenseRef);
+
+      transaction.delete(docRef);
+
+      if (!expenseSnap.exists) return;
+      final expenseData = expenseSnap.data() ?? const <String, dynamic>{};
+      final paymentHistory = expenseData['paymentHistory'] as List? ?? const [];
+      final paidTotal = paymentHistory.fold<double>(0.0, (sum, raw) {
+        if (raw is! Map) return sum;
+        return sum + _payrollDoubleFromValue(raw['amount']);
+      });
+      if (paidTotal > 0.01) {
+        transaction.set(expenseRef, {
+          'payableStatus': 'manager_review_required',
+          'sourceCancellationStatus': 'manager_review_required',
+          'sourceCancellationReason':
+              'Payroll run was deleted after payments were recorded.',
+          'sourceCancelledAt': FieldValue.serverTimestamp(),
+          'sourceCancelledBy': '',
+          'sourceCancelledByName': '',
+          'paidAmount': paidTotal,
+          'balanceDue': (_payrollDoubleFromValue(expenseData['amount']) -
+                  paidTotal)
+              .clamp(0.0, double.infinity)
+              .toDouble(),
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        return;
+      }
+      transaction.set(expenseRef, {
+        'status': 'cancelled',
+        'payableStatus': 'cancelled',
+        'balanceDue': 0.0,
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelledBy': '',
+        'cancelledByName': '',
+        'voidReason': 'Payroll run was deleted.',
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    });
   }
 
   Stream<QuerySnapshot> getPayrollRunsStream(
@@ -1287,6 +1407,7 @@ class PayrollService {
     required int year,
     required PayrollConfigData config,
     List<String> branchIds = const [],
+    List<Map<String, dynamic>> shifts = const [],
   }) {
     final workingDays =
         config.workingDaysPerMonth > 0 ? config.workingDaysPerMonth : 26;
@@ -1301,9 +1422,61 @@ class PayrollService {
         totalOvertimeMinutes = 0,
         totalEarlyLeaveMinutes = 0;
 
+    final mutableRecords = List<Map<String, dynamic>>.from(records);
+    final Set<String> recordedDates = records
+        .map((r) => (r['date'] as String? ?? '').trim())
+        .where((d) => d.isNotEmpty)
+        .toSet();
+
+    // Group work shifts by weekday for quick lookup
+    final workShiftsByWeekday = <int, Map<String, dynamic>>{};
+    for (final s in shifts) {
+      if (s['isOff'] == false) {
+        final dow = (s['dayOfWeek'] as num?)?.toInt();
+        if (dow != null) {
+          workShiftsByWeekday[dow] = s;
+        }
+      }
+    }
+    final hasAnyWorkShifts = workShiftsByWeekday.isNotEmpty;
+
+    if (hasAnyWorkShifts) {
+      final now = TimeUtils.nowQatar();
+      final totalDaysInMonth = DateTime(year, month + 1, 0).day;
+      final int maxDayToCheck;
+      if (year == now.year && month == now.month) {
+        maxDayToCheck = now.day;
+      } else if (year < now.year || (year == now.year && month < now.month)) {
+        maxDayToCheck = totalDaysInMonth;
+      } else {
+        maxDayToCheck = 0;
+      }
+
+      for (int day = 1; day <= maxDayToCheck; day++) {
+        final date = DateTime(year, month, day);
+        final dateStr =
+            '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+        if (!recordedDates.contains(dateStr)) {
+          final hasShift = workShiftsByWeekday.containsKey(date.weekday);
+          if (hasShift) {
+            mutableRecords.add({
+              'date': dateStr,
+              'status': 'absent',
+              'totalHoursWorked': 0.0,
+              'lateMinutes': 0,
+              'overtimeMinutes': 0,
+              'earlyLeaveMinutes': 0,
+              'note': 'Scheduled work day with no attendance or leave record.',
+              'branchIds': branchIds,
+            });
+          }
+        }
+      }
+    }
+
     // Group records by date to handle multiple clock-ins on the same day safely
     final Map<String, List<Map<String, dynamic>>> recordsByDate = {};
-    for (final r in records) {
+    for (final r in mutableRecords) {
       final date = r['date'] as String? ?? 'unknown';
       recordsByDate.putIfAbsent(date, () => []).add(r);
     }
@@ -1336,6 +1509,12 @@ class PayrollService {
           bestStatus = status;
         }
       }
+
+      // Safeguard daily sums against duplicate record glitches or split shifts
+      dayHours = dayHours.clamp(0.0, 16.0);
+      dayLate = dayLate.clamp(0, 480);
+      dayOvertime = dayOvertime.clamp(0, 480);
+      dayEarly = dayEarly.clamp(0, 480);
 
       totalHoursWorked += dayHours;
       totalLateMinutes += dayLate;
@@ -1388,8 +1567,9 @@ class PayrollService {
     final allowanceProrationFactor =
         workingDays > 0 ? (presentDays / workingDays).clamp(0.0, 1.0) : 1.0;
 
-    final absentDeduction =
-        config.absentDeductionEnabled ? absentDays * dailyRate : 0.0;
+    final unexcusedAbsentDays = (absentDays - unpaidLeaveDays).clamp(0, absentDays);
+    final absentDeduction = (unpaidLeaveDays * dailyRate) +
+        (config.absentDeductionEnabled ? unexcusedAbsentDays * dailyRate : 0.0);
 
     double partialDeduction = 0.0;
     if (config.earlyLeaveDeductionEnabled) {
@@ -1477,7 +1657,7 @@ class PayrollService {
       monthlyHousingAllowance: config.housingAllowance,
       monthlyTransportAllowance: config.transportAllowance,
       allowanceProrationFactor: allowanceProrationFactor,
-      attendanceSnapshot: _buildAttendanceSnapshot(records),
+      attendanceSnapshot: _buildAttendanceSnapshot(mutableRecords),
       currency: config.currency,
       branchIds: branchIds,
       month: month,
@@ -1499,6 +1679,7 @@ class PayrollService {
     required int year,
     required PayrollConfigData config,
     List<String> branchIds = const [],
+    List<Map<String, dynamic>> shifts = const [],
   }) {
     return _compute(
       staffId: staffId,
@@ -1511,6 +1692,7 @@ class PayrollService {
       year: year,
       config: config,
       branchIds: branchIds,
+      shifts: shifts,
     );
   }
 

@@ -7,21 +7,28 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../../../Widgets/BranchFilterService.dart';
+import '../../../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../../../Widgets/CancellationDialog.dart';
 import '../../../../Widgets/RafeeqDeliveryStatusCard.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import 'components/kds_constants.dart';
 import 'components/kds_utils.dart';
+import 'components/StaleOrdersPanel.dart';
+import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../Widgets/PrintingService.dart';
+import '../../utils/responsive_helper.dart';
+import '../core/ConnectionUtils.dart';
 
 // KDS Tab definition
 enum _KdsTab { all, toCook, ready, recall }
@@ -30,6 +37,9 @@ const String _kdsRejectPendingAction = '__kds_reject_pending__';
 const String _kdsCancelOrderAction = '__kds_cancel_order__';
 const String _kdsApproveCancellationAction = '__kds_approve_cancellation__';
 const String _kdsRejectCancellationAction = '__kds_reject_cancellation__';
+/// Directly cancels a stale order from KDS without prompting for a reason.
+/// Only shown on orders that are 24 h+ old (critically stale).
+const String _kdsForceStaleCancel = '__kds_force_stale_cancel__';
 
 class KitchenDisplayScreen extends StatefulWidget {
   const KitchenDisplayScreen({super.key});
@@ -40,8 +50,10 @@ class KitchenDisplayScreen extends StatefulWidget {
 
 class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     with WidgetsBindingObserver {
+  static const String _kdsSoundPreferenceKey = 'kds_sound_enabled';
   final AudioPlayer _audioPlayer = AudioPlayer();
   Timer? _refreshTimer;
+  DateTime _kdsNow = TimeUtils.nowQatar();
   int _previousOrderCount = -1;
   bool _isAudioEnabled = true;
   String _dateRange = 'today';
@@ -49,6 +61,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   final Set<String> _processedOrderIds = {};
   final Set<String> _alertedOrderIds = {};
   final Set<String> _autoAcceptingOrderIds = {};
+  /// Guards against double-tapping Force Cancel on a stale order before the
+  /// first write has a chance to complete and remove the card.
+  final Set<String> _staleCancellingOrderIds = {};
+  /// Current number of concurrent auto-accept writes in flight.
+  /// Capped at [_maxConcurrentAutoAccepts] to prevent thundering-herd on reconnect.
+  int _autoAcceptInFlight = 0;
+  static const int _maxConcurrentAutoAccepts = 3;
+  int _dismissedStaleCount = 0;
 
   // Active top tab
   _KdsTab _activeTab = _KdsTab.toCook;
@@ -66,25 +86,83 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   // appear as "new". This flag seeds the tracking sets silently on first load.
   bool _isInitialStreamLoad = true;
 
+  DateTime _lastStreamBuiltAt = DateTime.now();
+  bool? _wasOnline;
+  ConnectivityService? _connectivityService;
+  Timer? _retryTimer;
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestToCookDocs = [];
+  Timer? _autoAcceptTimer;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) {
-        if (mounted) setState(() {});
-      },
-    );
+    _loadSoundPreference();
+    _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() => _kdsNow = TimeUtils.nowQatar());
+    });
+    _autoAcceptTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (mounted && _latestToCookDocs.isNotEmpty) {
+        final activeToCookDocs = _latestToCookDocs
+            .where((doc) =>
+                PosService.getOrderStatus(doc.data()) !=
+                AppConstants.statusCancelled)
+            .toList();
+        _autoAcceptDueOrders(activeToCookDocs);
+      }
+    });
+  }
+
+  Future<void> _loadSoundPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() =>
+          _isAudioEnabled = prefs.getBool(_kdsSoundPreferenceKey) ?? true);
+    } catch (_) {}
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    
+    // Subscribe to ConnectivityService
+    final nextConnectivityService = Provider.of<ConnectivityService>(context);
+    if (_connectivityService != nextConnectivityService) {
+      _connectivityService?.removeListener(_onConnectivityChanged);
+      _connectivityService = nextConnectivityService;
+      _connectivityService?.addListener(_onConnectivityChanged);
+    }
+    _wasOnline ??= _connectivityService?.isOnline;
+
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     _ensureStreamTarget(userScope, branchFilter);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      setState(() {
+        _ensureStreamTarget(userScope, branchFilter, force: true, clearTracking: false);
+      });
+    }
+  }
+
+  void _onConnectivityChanged() {
+    if (!mounted) return;
+    final isOnline = _connectivityService?.isOnline ?? true;
+    if (_wasOnline != null && !_wasOnline! && isOnline) {
+      final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      setState(() {
+        _ensureStreamTarget(userScope, branchFilter, force: true, clearTracking: false);
+      });
+    }
+    _wasOnline = isOnline;
   }
 
   /// Checks whether the Firestore stream needs to be recreated.
@@ -92,7 +170,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   /// triggers because it only swaps cached stream references when the target
   /// branch/date key has actually changed.
   void _ensureStreamTarget(
-      UserScopeService userScope, BranchFilterService branchFilter) {
+    UserScopeService userScope,
+    BranchFilterService branchFilter, {
+    bool force = false,
+    bool clearTracking = true,
+  }) {
     final branchIds = _effectiveKitchenBranchIds(userScope, branchFilter);
     if (branchIds.isEmpty) {
       _ordersStream = null;
@@ -101,22 +183,43 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _alertedOrderIds.clear();
       _autoAcceptingOrderIds.clear();
       _processingOrders.clear();
+      _latestToCookDocs.clear();
       _previousOrderCount = -1;
       return;
     }
 
     final cacheKey = '${branchIds.join(',')}_$_dateRange';
-    if (cacheKey != _lastCacheKey) {
+    final now = DateTime.now();
+    final isPeriodicRebuild = _ordersStream != null &&
+        now.difference(_lastStreamBuiltAt).inMinutes >= 5;
+
+    // Save the previous cache key BEFORE overwriting it so the tracking-set
+    // clear condition below can compare correctly.
+    final previousCacheKey = _lastCacheKey;
+
+    if (cacheKey != previousCacheKey || force || isPeriodicRebuild) {
+      _retryTimer?.cancel();
       _lastCacheKey = cacheKey;
       _ordersStream = _buildOrdersStream(branchIds);
-      _processedOrderIds.clear();
-      _alertedOrderIds.clear();
-      _autoAcceptingOrderIds.clear();
-      _processingOrders.clear();
-      _previousOrderCount = -1;
-      _isInitialStreamLoad = true; // H1 FIX: Next snapshot seeds silently
+      _lastStreamBuiltAt = now;
+
+      // Only wipe tracking state when the query itself changed (branch/date
+      // switch) or the caller explicitly requested a full reset. Periodic
+      // self-healing rebuilds should preserve tracking state so that already-
+      // processed orders don't trigger sounds/auto-accepts again.
+      final queryChanged = cacheKey != previousCacheKey;
+      if (queryChanged || (force && clearTracking)) {
+        _processedOrderIds.clear();
+        _alertedOrderIds.clear();
+        _autoAcceptingOrderIds.clear();
+        _processingOrders.clear();
+        _latestToCookDocs.clear();
+        _previousOrderCount = -1;
+        _isInitialStreamLoad = true; // H1 FIX: Next snapshot seeds silently
+      }
     }
   }
+
 
   List<String> _effectiveKitchenBranchIds(
     UserScopeService userScope,
@@ -171,16 +274,50 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _connectivityService?.removeListener(_onConnectivityChanged);
     _audioPlayer.dispose();
     _refreshTimer?.cancel();
+    _retryTimer?.cancel();
+    _autoAcceptTimer?.cancel();
     super.dispose();
   }
 
-  void _playNewOrderSound() async {
-    if (!_isAudioEnabled) return;
+  Future<bool> _playNewOrderSound({bool force = false}) async {
+    if (!_isAudioEnabled && !force) return false;
     try {
+      await _audioPlayer.stop();
       await _audioPlayer.play(AssetSource('notification.mp3'));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _toggleKdsSound() async {
+    final next = !_isAudioEnabled;
+    setState(() => _isAudioEnabled = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kdsSoundPreferenceKey, next);
     } catch (_) {}
+    if (!mounted) return;
+    if (next) {
+      final played = await _playNewOrderSound(force: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(played
+            ? 'KDS sound enabled.'
+            : 'KDS sound is enabled. Tap again if your browser blocks audio.'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('KDS sound muted.'),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 1),
+      ));
+    }
   }
 
   /// Find table IDs that appear more than once (add-on scenario → pink border)
@@ -202,7 +339,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final cancelledAt = KdsData.dateTime(data['cancelledAt']) ??
         KdsData.dateTime(data['timestamp']);
     if (cancelledAt == null) return true;
-    return TimeUtils.nowQatar().difference(cancelledAt).inMinutes < 10;
+    return _kdsNow.difference(cancelledAt).inMinutes < 10;
   }
 
   void _handleSnapshotEffects(
@@ -221,6 +358,19 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _isInitialStreamLoad = false;
       _processedOrderIds.addAll(currentIds);
       _previousOrderCount = allDocs.length;
+
+      // Seed _alertedOrderIds with ALL already-stale orders so that
+      // reconnect/date-change does not replay alert sounds for old tickets.
+      for (final doc in allDocs) {
+        final elapsed = KdsData.elapsedMinutes(
+          doc.data()['timestamp'],
+          now: _kdsNow,
+        );
+        if (elapsed >= KDSConfig.delayedAlertMinutes) {
+          _alertedOrderIds.add(doc.id);
+        }
+      }
+
       // Still run auto-accept for pending orders — those are time-critical
       final activeToCookDocs = toCookDocs
           .where((doc) =>
@@ -256,10 +406,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final signature = allDocs.map((doc) {
       final data = doc.data();
       final status = data['status']?.toString() ?? '';
-      final updated = data['lastUpdated'] ?? data['updatedAt'];
+      final updated =
+          data['lastUpdated'] ?? data['lastUpdatedAt'] ?? data['updatedAt'];
       final updatedMs = KdsData.dateTime(updated)?.millisecondsSinceEpoch ??
           (updated is Timestamp ? updated.millisecondsSinceEpoch : 0);
-      return '${doc.id}:$status:$updatedMs';
+      final items = KdsData.mapList(data['items'] ?? data['orderItems']);
+      final addOnRevision = data['addOnRevision']?.toString() ?? '';
+      final addOnRound = data['addOnRound']?.toString() ?? '';
+      return '${doc.id}:$status:$updatedMs:${items.length}:$addOnRevision:$addOnRound';
     }).join('|');
     if (signature == _lastSnapshotEffectSignature || _snapshotEffectsQueued) {
       return;
@@ -289,7 +443,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       final posService = context.read<PosService>();
       final userScope = context.read<UserScopeService>();
       for (final doc in dueDocs) {
-        if (!mounted) continue;
+        if (!mounted) break;
+
+        // ── Concurrency rate-limit ─────────────────────────────────────────
+        // Cap at _maxConcurrentAutoAccepts parallel Firestore writes to avoid
+        // a thundering-herd of batch writes when KDS reconnects after downtime
+        // and many orders have expired auto-accept deadlines simultaneously.
+        if (_autoAcceptInFlight >= _maxConcurrentAutoAccepts) {
+          // Re-queue this doc: remove from in-progress so it will be retried
+          // on the next timer tick (every 2 s).
+          _autoAcceptingOrderIds.remove(doc.id);
+          continue;
+        }
+
+        _autoAcceptInFlight++;
         try {
           await posService.acceptKitchenPendingOrder(
             orderId: doc.id,
@@ -299,6 +466,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         } catch (e) {
           debugPrint('KDS: auto-accept failed for ${doc.id}: $e');
         } finally {
+          _autoAcceptInFlight = (_autoAcceptInFlight - 1).clamp(0, 999);
           _autoAcceptingOrderIds.remove(doc.id);
         }
       }
@@ -313,77 +481,72 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     final userScope = context.watch<UserScopeService>();
     final effectiveBranchIds =
         _effectiveKitchenBranchIds(userScope, branchFilter);
+    final selectorHint = ResponsiveHelper.isMobile(context)
+        ? 'Select a branch from the KDS branch selector above.'
+        : 'Select a specific branch from the top App Bar.';
 
     if (effectiveBranchIds.isEmpty) {
       return Scaffold(
         backgroundColor: colors.pageBackground,
-        body: Center(
-          child: Container(
-            width: 480,
-            padding: const EdgeInsets.all(40),
-            decoration: BoxDecoration(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: colors.border),
-              boxShadow: colors.panelShadow(blur: 20, y: 10),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(24),
+        body: Column(
+          children: [
+            _buildKitchenBranchBar(userScope),
+            Expanded(
+              child: Center(
+                child: Container(
+                  width: 480,
+                  padding: const EdgeInsets.all(40),
                   decoration: BoxDecoration(
-                    color: Colors.orange.withValues(alpha: 0.1),
-                    shape: BoxShape.circle,
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: colors.border),
+                    boxShadow: colors.panelShadow(blur: 20, y: 10),
                   ),
-                  child:
-                      const Icon(Icons.kitchen, size: 56, color: Colors.orange),
-                ),
-                const SizedBox(height: 32),
-                Text(
-                  'Branch Selection Required',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: colors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Kitchen Display operations must be tied to a specific location to display correct orders.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color: colors.textSecondary, fontSize: 16, height: 1.4),
-                ),
-                const SizedBox(height: 32),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                  decoration: BoxDecoration(
-                    color: colors.primary.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                        color: colors.primary.withValues(alpha: 0.18)),
-                  ),
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.arrow_upward, color: colors.primary, size: 28),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Text(
-                          'Please select a specific branch from the dropdown in the top App Bar.',
-                          style: TextStyle(
-                              color: colors.primary,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 15),
+                      Container(
+                        padding: const EdgeInsets.all(24),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.withValues(alpha: 0.1),
+                          shape: BoxShape.circle,
                         ),
+                        child: const Icon(Icons.kitchen,
+                            size: 56, color: Colors.orange),
+                      ),
+                      const SizedBox(height: 32),
+                      Text(
+                        'Branch Selection Required',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: colors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Kitchen Display operations must be tied to a specific location to display correct orders.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 16,
+                            height: 1.4),
+                      ),
+                      const SizedBox(height: 32),
+                      Text(
+                        selectorHint,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: colors.primary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14),
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       );
     }
@@ -394,118 +557,176 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
     return Scaffold(
       backgroundColor: colors.pageBackground,
-      body: _ordersStream == null
-          ? Center(child: CircularProgressIndicator(color: colors.primary))
-          : StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-              stream: _ordersStream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return _buildStreamError(snapshot.error);
-                }
-                if (snapshot.connectionState == ConnectionState.waiting &&
-                    !snapshot.hasData) {
-                  return Center(
-                    child: CircularProgressIndicator(color: colors.primary),
-                  );
-                }
-
-                final allDocs = snapshot.data ?? const [];
-
-                // Bucket orders
-                final toCookDocs = allDocs.where((d) {
-                  final data = d.data();
-                  final os = PosService.getOrderStatus(data);
-                  if (os == AppConstants.statusCancelled) {
-                    return _shouldShowCancelledTicket(data);
-                  }
-                  if (os == AppConstants.statusPending ||
-                      os == AppConstants.statusPreparing ||
-                      data['status'] == AppConstants.statusPending ||
-                      data['status'] == AppConstants.statusNeedsAssignment) {
-                    return true;
-                  }
-                  return false;
-                }).toList();
-
-                final readyDocs = allDocs
-                    .where((d) =>
-                        PosService.getOrderStatus(d.data()) ==
-                        AppConstants.statusPrepared)
-                    .toList();
-
-                final servedDocs = allDocs
-                    .where((d) =>
-                        PosService.getOrderStatus(d.data()) ==
-                        AppConstants.statusServed)
-                    .toList();
-
-                final duplicateTableIds = _findDuplicateTableIds(allDocs);
-                _queueSnapshotEffects(allDocs, toCookDocs);
-
-                // Which docs to show
-                List<QueryDocumentSnapshot<Map<String, dynamic>>> visibleDocs;
-                switch (_activeTab) {
-                  case _KdsTab.toCook:
-                    visibleDocs = toCookDocs;
-                    break;
-                  case _KdsTab.ready:
-                    visibleDocs = readyDocs;
-                    break;
-                  case _KdsTab.recall:
-                    visibleDocs = servedDocs;
-                    break;
-                  case _KdsTab.all:
-                    visibleDocs = allDocs.where((d) {
-                      final data = d.data();
-                      final os = PosService.getOrderStatus(data);
-
-                      if (os == AppConstants.statusServed) return false;
-                      if (os == AppConstants.statusCancelled) {
-                        return _shouldShowCancelledTicket(data);
+      body: Column(
+        children: [
+          _buildKitchenBranchBar(userScope),
+          Expanded(
+            child: _ordersStream == null
+                ? Center(
+                    child: CircularProgressIndicator(color: colors.primary))
+                : StreamBuilder<
+                    List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+                    stream: _ordersStream,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError) {
+                        return _buildStreamError(snapshot.error);
                       }
-                      return os != 'completed';
-                    }).toList();
-                    break;
-                }
+                      if (snapshot.connectionState == ConnectionState.waiting &&
+                          !snapshot.hasData) {
+                        return Center(
+                          child:
+                              CircularProgressIndicator(color: colors.primary),
+                        );
+                      }
 
-                // Sort: oldest first (most urgent → top-left)
-                visibleDocs.sort((a, b) {
-                  final ta =
-                      KdsData.dateTime(a.data()['timestamp']) ?? DateTime.now();
-                  final tb =
-                      KdsData.dateTime(b.data()['timestamp']) ?? DateTime.now();
-                  return ta.compareTo(tb);
-                });
+                      final allDocs = snapshot.data ?? const [];
 
-                return Column(
-                  children: [
-                    _buildHeader(
-                      toCookCount: toCookDocs.length,
-                      readyCount: readyDocs.length,
-                      totalCount: allDocs.length,
-                    ),
-                    Expanded(
-                      child: _activeTab == _KdsTab.recall
-                          ? _buildRecallGrid(servedDocs)
-                          : _isListView
-                              ? _buildListView(
-                                  visibleDocs,
-                                  _activeTab,
-                                  duplicateTableIds,
-                                )
-                              : _buildMainGrid(
-                                  visibleDocs,
-                                  duplicateTableIds,
-                                ),
-                    ),
-                  ],
-                );
-              },
-            ),
+                      // Bucket orders
+                      final toCookDocs = allDocs.where((d) {
+                        final data = d.data();
+                        final os = PosService.getOrderStatus(data);
+                        if (os == AppConstants.statusCancelled) {
+                          return _shouldShowCancelledTicket(data);
+                        }
+                        if (os == AppConstants.statusPending ||
+                            os == AppConstants.statusPreparing ||
+                            data['status'] == AppConstants.statusPending ||
+                            data['status'] ==
+                                AppConstants.statusNeedsAssignment) {
+                          return true;
+                        }
+                        return false;
+                      }).toList();
+
+                      _latestToCookDocs = toCookDocs;
+
+                      final readyDocs = allDocs
+                          .where((d) =>
+                              PosService.getOrderStatus(d.data()) ==
+                              AppConstants.statusPrepared)
+                          .toList();
+
+                      final servedDocs = allDocs
+                          .where((d) =>
+                              PosService.getOrderStatus(d.data()) ==
+                              AppConstants.statusServed)
+                          .toList();
+
+                      final duplicateTableIds = _findDuplicateTableIds(allDocs);
+                      _queueSnapshotEffects(allDocs, toCookDocs);
+
+                      // Which docs to show
+                      List<QueryDocumentSnapshot<Map<String, dynamic>>>
+                          visibleDocs;
+                      switch (_activeTab) {
+                        case _KdsTab.toCook:
+                          visibleDocs = toCookDocs;
+                          break;
+                        case _KdsTab.ready:
+                          visibleDocs = readyDocs;
+                          break;
+                        case _KdsTab.recall:
+                          visibleDocs = servedDocs;
+                          break;
+                        case _KdsTab.all:
+                          visibleDocs = allDocs.where((d) {
+                            final data = d.data();
+                            final os = PosService.getOrderStatus(data);
+
+                            if (os == AppConstants.statusServed) return false;
+                            if (os == AppConstants.statusCancelled) {
+                              return _shouldShowCancelledTicket(data);
+                            }
+                            return os != 'completed';
+                          }).toList();
+                          break;
+                      }
+
+                      // Sort: oldest first (most urgent → top-left)
+                      visibleDocs.sort((a, b) {
+                        final ta = KdsData.dateTime(a.data()['timestamp']) ??
+                            DateTime.now();
+                        final tb = KdsData.dateTime(b.data()['timestamp']) ??
+                            DateTime.now();
+                        return ta.compareTo(tb);
+                      });
+
+                      final staleBannerDocs = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(hours: 4))).toList();
+                      final staleBannerCount = staleBannerDocs.length;
+                      if (staleBannerCount == 0) {
+                        _dismissedStaleCount = 0;
+                      }
+
+                      return Column(
+                        children: [
+                          _buildHeader(
+                            toCookCount: toCookDocs.length,
+                            readyCount: readyDocs.length,
+                            totalCount: allDocs.length,
+                            allDocs: allDocs,
+                            branchIds: effectiveBranchIds,
+                          ),
+                          if (staleBannerCount > 0 && staleBannerCount != _dismissedStaleCount)
+                            _buildStaleAlertBanner(context, allDocs, staleBannerCount, effectiveBranchIds),
+                          Expanded(
+                            child: _activeTab == _KdsTab.recall
+                                ? _buildRecallGrid(servedDocs)
+                                : _isListView
+                                    ? _buildListView(
+                                        visibleDocs,
+                                        _activeTab,
+                                        duplicateTableIds,
+                                      )
+                                    : _buildMainGrid(
+                                        visibleDocs,
+                                        duplicateTableIds,
+                                      ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKitchenBranchBar(UserScopeService userScope) {
+    if (!ResponsiveHelper.isMobile(context) ||
+        userScope.branchIds.length <= 1) {
+      return const SizedBox.shrink();
+    }
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
+      child: const Row(
+        children: [
+          QoreMobileBranchSelector(allowAllBranches: false),
+        ],
+      ),
     );
   }
 
   Widget _buildStreamError(Object? error) {
+    if (_retryTimer == null || !_retryTimer!.isActive) {
+      _retryTimer = Timer(const Duration(seconds: 10), () {
+        if (!mounted) return;
+        final branchFilter =
+            Provider.of<BranchFilterService>(context, listen: false);
+        final userScope =
+            Provider.of<UserScopeService>(context, listen: false);
+        setState(() {
+          _ensureStreamTarget(userScope, branchFilter, force: true, clearTracking: false);
+        });
+      });
+    }
+
     final colors = context.appColors;
     return Center(
       child: Container(
@@ -551,6 +772,15 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Retry Stream'),
             ),
+            const SizedBox(height: 12),
+            Text(
+              'Attempting auto-reconnect every 10 seconds...',
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.textMuted,
+                fontStyle: FontStyle.italic,
+              ),
+            ),
           ],
         ),
       ),
@@ -564,9 +794,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     required int toCookCount,
     required int readyCount,
     required int totalCount,
+    required List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
+    required List<String> branchIds,
   }) {
     final colors = context.appColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final staleCount = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(minutes: 30))).length;
 
     return Container(
       height: 52,
@@ -595,6 +829,52 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 countColor: colors.info),
             if (compact) const SizedBox(width: 16) else const Spacer(),
             _buildRecallButton(),
+            Tooltip(
+              message: 'Review and resolve stale orders',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () {
+                  showStaleOrdersPanel(
+                    context,
+                    activeOrders: allDocs,
+                    branchIds: branchIds,
+                  );
+                },
+                child: Container(
+                  height: 32,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: staleCount > 0
+                        ? Colors.amber.withValues(alpha: isDark ? 0.12 : 0.15)
+                        : (isDark ? Colors.white.withValues(alpha: 0.1) : colors.surfaceSubtle),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: staleCount > 0 ? Colors.amber.withValues(alpha: 0.3) : colors.border,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 16,
+                        color: staleCount > 0 ? Colors.amber : colors.textSecondary,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Stale ($staleCount)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: staleCount > 0 ? (isDark ? Colors.amber[300] : Colors.amber[800]) : colors.textSecondary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
             Tooltip(
               message:
                   _isListView ? 'Switch to Grid View' : 'Switch to List View',
@@ -633,17 +913,17 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               ),
             ),
             _buildDateDropdown(),
+            _buildConnectivityStatusIndicator(),
+            _buildManualRefreshButton(),
             IconButton(
               icon: Icon(
                 _isAudioEnabled ? Icons.volume_up : Icons.volume_off,
                 size: 18,
                 color: _isAudioEnabled ? colors.primary : colors.textMuted,
               ),
-              onPressed: () =>
-                  setState(() => _isAudioEnabled = !_isAudioEnabled),
-              tooltip: 'Sound',
+              onPressed: _toggleKdsSound,
+              tooltip: _isAudioEnabled ? 'Mute sound' : 'Enable sound',
             ),
-            _buildCloseButton(),
             const SizedBox(width: 4),
           ];
 
@@ -659,6 +939,75 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildStaleAlertBanner(
+    BuildContext context,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
+    int staleCount,
+    List<String> branchIds,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.amber.withValues(alpha: isDark ? 0.12 : 0.15),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 20),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              '$staleCount order(s) need attention (stale >4h)',
+              style: GoogleFonts.outfit(
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+                color: isDark ? Colors.amber[300] : Colors.amber[800],
+              ),
+            ),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              showStaleOrdersPanel(
+                context,
+                activeOrders: allDocs,
+                branchIds: branchIds,
+              );
+            },
+            icon: const Icon(Icons.arrow_forward_rounded, size: 14),
+            label: Text(
+              'Resolve Now',
+              style: GoogleFonts.outfit(
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.amber,
+              foregroundColor: Colors.black,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              elevation: 0,
+            ),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            constraints: const BoxConstraints(),
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.close, color: Colors.amber, size: 18),
+            onPressed: () {
+              setState(() {
+                _dismissedStaleCount = staleCount;
+              });
+            },
+          ),
+        ],
       ),
     );
   }
@@ -804,34 +1153,67 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
-  Widget _buildCloseButton() {
-    final colors = context.appColors;
+  Widget _buildConnectivityStatusIndicator() {
+    final connectivity = context.watch<ConnectivityService>();
+    final isOnline = connectivity.isOnline;
+
     return Tooltip(
-      message: 'Close KDS',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: () => Navigator.of(context).maybePop(),
-        child: Container(
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: colors.surfaceSubtle,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: colors.border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Close',
-                  style: TextStyle(
-                      fontSize: 13,
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.w500)),
-              const SizedBox(width: 6),
-              Icon(Icons.logout, size: 16, color: colors.textPrimary),
-            ],
+      message: isOnline ? 'Connected to internet' : 'Disconnected from internet (Offline)',
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: isOnline 
+              ? Colors.green.withValues(alpha: 0.1) 
+              : Colors.red.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isOnline ? Colors.green.withValues(alpha: 0.3) : Colors.red.withValues(alpha: 0.3),
           ),
         ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _BlinkingDot(color: isOnline ? Colors.green : Colors.red),
+            const SizedBox(width: 4),
+            Text(
+              isOnline ? 'Online' : 'Offline',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: isOnline ? Colors.green : Colors.red,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildManualRefreshButton() {
+    final colors = context.appColors;
+    return Tooltip(
+      message: 'Force refresh KDS orders',
+      child: IconButton(
+        icon: Icon(Icons.refresh_rounded, size: 18, color: colors.textSecondary),
+        onPressed: () {
+          final branchFilter =
+              Provider.of<BranchFilterService>(context, listen: false);
+          final userScope =
+              Provider.of<UserScopeService>(context, listen: false);
+          setState(() {
+            _lastCacheKey = '';
+            _ensureStreamTarget(userScope, branchFilter, force: true, clearTracking: true);
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('KDS connection hard refreshed.'),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 1),
+              backgroundColor: colors.primary,
+            ),
+          );
+        },
       ),
     );
   }
@@ -882,7 +1264,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: 1.0, // Force square KDS tickets
+            childAspectRatio:
+                0.78, // C3 FIX: Taller cards to prevent overflow on large orders
           ),
           itemCount: docs.length,
           itemBuilder: (context, index) {
@@ -896,9 +1279,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 orderDoc: doc,
                 isDuplicate: isDuplicate,
                 isProcessing: _processingOrders[doc.id] ?? false,
-                onStatusUpdate: (newStatus) => _updateOrderStatus(
-                    doc.id, newStatus,
-                    orderData: doc.data()),
+                now: _kdsNow,
+                onStatusUpdate: (newStatus) async {
+                  await _updateOrderStatus(doc.id, newStatus,
+                      orderData: doc.data());
+                },
                 onTap: () => _showDetailDialog(doc),
               ),
             );
@@ -1058,10 +1443,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                             orderDoc: doc,
                             isDuplicate: isDup,
                             isProcessing: _processingOrders[doc.id] ?? false,
+                            now: _kdsNow,
                             isGrid:
                                 false, // Fix RenderFlex: let the card shrink-wrap its items
-                            onStatusUpdate: (s) => _updateOrderStatus(doc.id, s,
-                                orderData: doc.data()),
+                            onStatusUpdate: (s) async {
+                              await _updateOrderStatus(doc.id, s,
+                                  orderData: doc.data());
+                            },
                             onTap: () => _showDetailDialog(doc),
                           ),
                         ),
@@ -1133,7 +1521,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 crossAxisCount: cols,
                 crossAxisSpacing: 10,
                 mainAxisSpacing: 10,
-                childAspectRatio: 1.0, // Square tickets
+                childAspectRatio:
+                    0.78, // C3 FIX: Taller cards to prevent overflow
               ),
               itemCount: sortedDocs.length,
               itemBuilder: (context, index) {
@@ -1144,9 +1533,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                     orderDoc: doc,
                     isDuplicate: false,
                     isProcessing: _processingOrders[doc.id] ?? false,
-                    onStatusUpdate: (newStatus) => _updateOrderStatus(
-                        doc.id, newStatus,
-                        orderData: doc.data()),
+                    now: _kdsNow,
+                    onStatusUpdate: (newStatus) async {
+                      await _updateOrderStatus(doc.id, newStatus,
+                          orderData: doc.data());
+                    },
                     onTap: () => _showDetailDialog(doc),
                     isRecall: true,
                   ),
@@ -1179,21 +1570,59 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 ),
               ),
               Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-                  child: OdooKdsCard(
-                    key: ValueKey('detail_${doc.id}'),
-                    orderDoc: doc,
-                    isDuplicate: false,
-                    isProcessing: _processingOrders[doc.id] ?? false,
-                    onStatusUpdate: (newStatus) {
-                      _updateOrderStatus(doc.id, newStatus,
-                          orderData: doc.data());
-                      Navigator.of(ctx).pop();
-                    },
-                    onTap: () {},
-                    isGrid: false,
-                  ),
+                child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                  stream: doc.reference.snapshots(),
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'Order details could not refresh. Close and reopen the ticket.',
+                          style: TextStyle(color: colors.textSecondary),
+                        ),
+                      );
+                    }
+                    final liveDoc = snapshot.data;
+                    if (liveDoc == null) {
+                      return const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: CircularProgressIndicator(),
+                        ),
+                      );
+                    }
+                    if (!liveDoc.exists) {
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          'This order is no longer available.',
+                          style: TextStyle(color: colors.textSecondary),
+                        ),
+                      );
+                    }
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+                      child: OdooKdsCard(
+                        key: ValueKey('detail_${doc.id}'),
+                        orderDoc: liveDoc,
+                        isDuplicate: false,
+                        isProcessing: _processingOrders[doc.id] ?? false,
+                        now: _kdsNow,
+                        onStatusUpdate: (newStatus) async {
+                          final didUpdate = await _updateOrderStatus(
+                            doc.id,
+                            newStatus,
+                            orderData: liveDoc.data() ?? doc.data(),
+                          );
+                          if (didUpdate && ctx.mounted) {
+                            Navigator.of(ctx).pop();
+                          }
+                        },
+                        onTap: () {},
+                        isGrid: false,
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -1206,7 +1635,10 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   void _checkDelayedAlerts(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
     for (final doc in docs) {
-      final elapsed = KdsData.elapsedMinutes(doc.data()['timestamp']);
+      final elapsed = KdsData.elapsedMinutes(
+        doc.data()['timestamp'],
+        now: _kdsNow,
+      );
       if (elapsed >= KDSConfig.delayedAlertMinutes &&
           !_alertedOrderIds.contains(doc.id)) {
         _alertedOrderIds.add(doc.id);
@@ -1231,39 +1663,82 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     );
   }
 
-  Future<void> _updateOrderStatus(
+  Future<bool> _updateOrderStatus(
     String orderId,
     String newStatus, {
     Map<String, dynamic>? orderData,
   }) async {
-    if (_processingOrders[orderId] == true) return;
+    if (_processingOrders[orderId] == true) return false;
     setState(() => _processingOrders[orderId] = true);
+
+    // Capture context-dependent services synchronously before any await.
+    final posService = context.read<PosService>();
+    final userScope = context.read<UserScopeService>();
+
+    // ── Extra idempotency guard for Force Cancel ───────────────────────────
+    // _processingOrders is set after setState, but _staleCancellingOrderIds is
+    // set immediately — prevents a rapid double-tap from firing two writes.
+    if (newStatus == _kdsForceStaleCancel) {
+      if (_staleCancellingOrderIds.contains(orderId)) return false;
+      _staleCancellingOrderIds.add(orderId);
+    }
+
     try {
-      final posService = context.read<PosService>();
-      final userScope = context.read<UserScopeService>();
+      // Allow mutating the action to redirect stale-cancel into normal cancel.
+      var effectiveStatus = newStatus;
       String? reason;
-      if (newStatus == _kdsRejectPendingAction ||
-          newStatus == _kdsCancelOrderAction) {
+
+      if (effectiveStatus == _kdsForceStaleCancel) {
+        // Stale order: skip the reason dialog; use a hardcoded audit reason.
+        // This is only shown after a 24 h+ age check in the card UI.
+
+        // ── Terminal state early-exit ──────────────────────────────────────
+        // If the order was already cancelled or completed by another device
+        // between the card rendering and this tap, skip the write entirely
+        // rather than letting it fail through transitionKdsOrder.
+        final currentStage = PosService.getOrderStatus(orderData ?? {});
+        if (currentStage == AppConstants.statusCancelled ||
+            currentStage == 'completed') {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Order was already resolved on another device.'),
+              backgroundColor: Colors.green,
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 2),
+            ));
+          }
+          return true;
+        }
+
+        effectiveStatus = _kdsCancelOrderAction;
+        reason = 'Stale order force-cancelled from KDS';
+      } else if (effectiveStatus == _kdsRejectPendingAction ||
+          effectiveStatus == _kdsCancelOrderAction) {
         final canCancelDirectly = PosService.canApproveCancellation(userScope);
         reason = await _promptKitchenCancellationReason(
           title: canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
           confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
         );
-        if (!mounted) return;
-        if (reason == null || reason.trim().isEmpty) return;
-      } else if (newStatus == _kdsRejectCancellationAction) {
+        if (!mounted) return false;
+        if (reason == null || reason.trim().isEmpty) {
+          return false;
+        }
+      } else if (effectiveStatus == _kdsRejectCancellationAction) {
         reason = await _promptKitchenCancellationReason(
           title: 'Reject Cancellation Request?',
           confirmText: 'Reject Request',
         );
-        if (!mounted) return;
-        if (reason == null || reason.trim().isEmpty) return;
+        if (!mounted) return false;
+        if (reason == null || reason.trim().isEmpty) {
+          return false;
+        }
       }
 
       final successMessage = await posService.transitionKdsOrder(
         orderId: orderId,
-        action: newStatus,
+        action: effectiveStatus,
         reason: reason?.trim(),
+        userScope: userScope,
       );
 
       debugPrint('KDS: Updated $orderId -> $newStatus');
@@ -1273,7 +1748,8 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           content: Text(successMessage),
           backgroundColor: (newStatus == _kdsRejectPendingAction ||
                   newStatus == _kdsCancelOrderAction ||
-                  newStatus == _kdsApproveCancellationAction)
+                  newStatus == _kdsApproveCancellationAction ||
+                  newStatus == _kdsForceStaleCancel)
               ? Colors.red.shade700
               : newStatus == _kdsRejectCancellationAction
                   ? Colors.orange.shade700
@@ -1282,12 +1758,16 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           duration: const Duration(seconds: 1),
         ));
       }
+      return true;
     } catch (e) {
       if (mounted) {
         showAppErrorDialog(context, Exception(PosService.displayKdsError(e)));
       }
+      return false;
     } finally {
       if (mounted) setState(() => _processingOrders.remove(orderId));
+      // Release the Force Cancel guard so a retry is possible if the write failed.
+      _staleCancellingOrderIds.remove(orderId);
     }
   }
 }
@@ -1298,12 +1778,13 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 enum _KdsCardStatus { toCook, ready, completed, cancelled }
 
 class OdooKdsCard extends StatefulWidget {
-  final QueryDocumentSnapshot<Map<String, dynamic>> orderDoc;
+  final DocumentSnapshot<Map<String, dynamic>> orderDoc;
   final bool isDuplicate; // Pink border for same-table add-on
   final bool isProcessing;
   final bool isRecall;
   final bool isGrid;
-  final ValueChanged<String> onStatusUpdate;
+  final DateTime now;
+  final Future<void> Function(String status) onStatusUpdate;
   final VoidCallback onTap;
 
   const OdooKdsCard({
@@ -1313,6 +1794,7 @@ class OdooKdsCard extends StatefulWidget {
     required this.isProcessing,
     required this.onStatusUpdate,
     required this.onTap,
+    required this.now,
     this.isRecall = false,
     this.isGrid = true,
   });
@@ -1326,29 +1808,38 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   final Set<int> _bumpedItems = {};
   final Set<String> _bumpedLineIds = {};
   final Set<String> _syncingItems = {};
-  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _data = widget.orderDoc.data();
+    _data = widget.orderDoc.data() ?? <String, dynamic>{};
     _loadBumpedItems();
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) setState(() {});
-    });
   }
 
   @override
   void didUpdateWidget(OdooKdsCard old) {
     super.didUpdateWidget(old);
-    _data = widget.orderDoc.data();
-    if (widget.orderDoc.id != old.orderDoc.id) _loadBumpedItems();
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
+    final previousData = _data;
+    _data = widget.orderDoc.data() ?? <String, dynamic>{};
+    final itemsChanged =
+        previousData['items'].toString() != _data['items'].toString() ||
+            previousData['orderItems'].toString() !=
+                _data['orderItems'].toString() ||
+            previousData['addOnRound'].toString() !=
+                _data['addOnRound'].toString() ||
+            previousData['addOnRevision'].toString() !=
+                _data['addOnRevision'].toString() ||
+            previousData['hasActiveAddOns'].toString() !=
+                _data['hasActiveAddOns'].toString();
+    final completedChanged = previousData['completedItems'].toString() !=
+            _data['completedItems'].toString() ||
+        previousData['completedItemLineIds'].toString() !=
+            _data['completedItemLineIds'].toString();
+    if (widget.orderDoc.id != old.orderDoc.id ||
+        completedChanged ||
+        itemsChanged) {
+      _loadBumpedItems();
+    }
   }
 
   void _loadBumpedItems() {
@@ -1363,6 +1854,20 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     for (final id in completedLineIds) {
       final clean = id.toString().trim();
       if (clean.isNotEmpty) _bumpedLineIds.add(clean);
+    }
+
+    // Scan individual items for completion status (robustness sync)
+    final itemsList = KdsData.mapList(_data['items'] ?? _data['orderItems']);
+    for (int i = 0; i < itemsList.length; i++) {
+      final item = itemsList[i];
+      final isItemCompleted = item['kdsCompleted'] == true || item['completed'] == true;
+      if (isItemCompleted) {
+        _bumpedItems.add(i);
+        final lineId = _lineIdForItem(item);
+        if (lineId != null && lineId.isNotEmpty) {
+          _bumpedLineIds.add(lineId);
+        }
+      }
     }
   }
 
@@ -1384,6 +1889,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   bool _isItemBumped(int index, Map<String, dynamic> item) {
+    if (item['kdsCompleted'] == true || item['completed'] == true) return true;
     final lineId = _lineIdForItem(item);
     if (lineId != null) return _bumpedLineIds.contains(lineId);
     return _bumpedItems.contains(index);
@@ -1406,11 +1912,13 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     });
 
     try {
+      final userScope = context.read<UserScopeService>();
       await context.read<PosService>().updateKdsItemStatus(
             orderId: widget.orderDoc.id,
             itemIndex: index,
             lineId: lineId,
             completed: !wasBumped,
+            userScope: userScope,
           );
     } catch (e) {
       // Revert on failure
@@ -1441,9 +1949,9 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
     int elapsed;
     if (widget.isRecall && KdsData.dateTime(_data['servedAt']) != null) {
-      elapsed = KdsData.elapsedMinutes(_data['servedAt']);
+      elapsed = KdsData.elapsedMinutes(_data['servedAt'], now: widget.now);
     } else {
-      elapsed = KdsData.elapsedMinutes(_data['timestamp']);
+      elapsed = KdsData.elapsedMinutes(_data['timestamp'], now: widget.now);
     }
 
     // Order metadata
@@ -1507,12 +2015,12 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     } else if (isOfflineQueued) {
       borderColor = Colors.amber.shade700;
       borderWidth = 2.5;
-    } else if (isNew) {
-      borderColor = const Color(0xFF2196F3); // Blue — New order
-      borderWidth = 2.5; // Slightly thicker to stand out
     } else if (widget.isDuplicate || hasActiveAddOns) {
       borderColor = const Color(0xFFE91E8C); // Magenta/Pink — add-on
       borderWidth = 2.5;
+    } else if (isNew) {
+      borderColor = const Color(0xFF2196F3); // Blue — New order
+      borderWidth = 2.5; // Slightly thicker to stand out
     } else {
       borderColor = colors.border;
       borderWidth = 1;
@@ -1528,13 +2036,13 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       headerBg = isDark
           ? Colors.amber.withValues(alpha: 0.18)
           : const Color(0xFFFFF7E0);
-    } else if (isNew) {
-      headerBg =
-          isDark ? Colors.blue.withValues(alpha: 0.2) : const Color(0xFFE3F2FD);
     } else if (widget.isDuplicate || hasActiveAddOns) {
       headerBg = isDark
           ? const Color(0xFFE91E8C).withValues(alpha: 0.2)
           : const Color(0xFFFCE4F0);
+    } else if (isNew) {
+      headerBg =
+          isDark ? Colors.blue.withValues(alpha: 0.2) : const Color(0xFFE3F2FD);
     } else if (isFresh) {
       headerBg = isDark
           ? Colors.green.withValues(alpha: 0.2)
@@ -1745,6 +2253,39 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     );
   }
 
+  /// Whether the order is stale (active but ≥4 h of inactivity). Uses the
+  /// most recent of all known activity timestamps — not just creation time.
+  /// Excludes paid orders to prevent showing Force Cancel on paid tickets.
+  bool get _isStaleOrder {
+    return PosService.isStaleOrderData(
+      _data,
+      now: widget.now.toUtc(),
+    );
+  }
+
+  bool get _isCriticallyStaleOrder {
+    return PosService.isCriticallyStaleOrderData(
+      _data,
+      now: widget.now.toUtc(),
+    );
+  }
+
+  String _staleAgeLabel() {
+    // Use the same multi-timestamp basis as _isStaleOrder for consistency.
+    final elapsed = PosService.staleElapsedMinutes(
+      _data,
+      now: widget.now.toUtc(),
+    );
+    if (elapsed >= 1440) {
+      final days = elapsed ~/ 1440;
+      final hours = (elapsed % 1440) ~/ 60;
+      return hours > 0 ? '${days}d ${hours}h' : '${days}d';
+    }
+    final hours = elapsed ~/ 60;
+    final minutes = elapsed % 60;
+    return minutes > 0 ? '${hours}h ${minutes}m' : '${hours}h';
+  }
+
   Widget _buildHeaderBadges({
     required bool isNew,
     required bool isOfflineQueued,
@@ -1866,6 +2407,52 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                         fontWeight: FontWeight.w600)),
               ],
             ),
+            // STALE ORDER BADGE — shown for active orders older than 4 hours.
+            // Critical (24h+) badge blinks to demand attention.
+            if (_isStaleOrder) ...[
+              const SizedBox(width: 4),
+              Container(
+                margin: const EdgeInsets.only(right: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: _isCriticallyStaleOrder
+                      ? Colors.red.withValues(alpha: 0.18)
+                      : Colors.deepOrange.withValues(alpha: 0.15),
+                  border: Border.all(
+                    color: _isCriticallyStaleOrder
+                        ? Colors.red
+                        : Colors.deepOrange,
+                    width: 1.5,
+                  ),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 10,
+                      color: _isCriticallyStaleOrder
+                          ? Colors.red
+                          : Colors.deepOrange,
+                    ),
+                    const SizedBox(width: 3),
+                    Text(
+                      'STALE ${_staleAgeLabel()}',
+                      style: TextStyle(
+                        color: _isCriticallyStaleOrder
+                            ? Colors.red
+                            : Colors.deepOrange,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(width: 8),
             Tooltip(
               message: 'Print KOT',
@@ -2093,7 +2680,6 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
   }
 
   Widget _buildStatusBadge(_KdsCardStatus cs) {
-    final colors = context.appColors;
     String label;
     Color bg;
     switch (cs) {
@@ -2123,7 +2709,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
               fontSize: 12,
               color: ThemeData.estimateBrightnessForColor(bg) == Brightness.dark
                   ? Colors.white
-                  : colors.textPrimary,
+                  : const Color(0xFF1F2937),
               fontWeight: FontWeight.w500)),
     );
   }
@@ -2143,11 +2729,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
             Text("$elapsed'",
                 style: TextStyle(
                     fontSize: 12,
-                    color: Theme.of(context).brightness == Brightness.dark
-                        ? Colors.white
-                        : Theme.of(context).brightness == Brightness.dark
-                            ? const Color(0xFF303134)
-                            : Colors.white,
+                    color: Colors.white,
                     fontWeight: FontWeight.bold)),
           ],
         ),
@@ -2205,6 +2787,31 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
     if (!widget.isRecall && PosService.requiresKitchenDecision(_data)) {
       return _buildPendingDecisionActions();
+    }
+
+    // CRITICALLY STALE ORDER (24h+): show a Force Cancel button for managers.
+    // This gives a zero-friction way to clear completely abandoned orders
+    // without going through the normal cancel-reason dialog.
+    // canApproveCancellation already covers manager / admin / super-admin roles.
+    if (_isCriticallyStaleOrder && canApproveCancellation && !widget.isRecall) {
+      final isPaid = PosOrderLifecycle.isPaymentCaptured(_data);
+      if (isPaid) {
+        final type = PosOrderLifecycle.orderTypeFromData(_data);
+        final terminalStatus = PosOrderLifecycle.terminalStatusForOrderType(type);
+        return _decisionBtn(
+          label: 'Mark Complete (Stale)',
+          icon: Icons.check_circle_outline,
+          color: Colors.green.shade900,
+          action: terminalStatus,
+        );
+      } else {
+        return _decisionBtn(
+          label: 'Force Cancel (Stale)',
+          icon: Icons.delete_sweep_rounded,
+          color: Colors.red.shade900,
+          action: _kdsForceStaleCancel,
+        );
+      }
     }
 
     final action = PosService.getKdsPrimaryAction(
@@ -2420,16 +3027,11 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
           height: 42,
           child: Center(
             child: widget.isProcessing
-                ? SizedBox(
+                ? const SizedBox(
                     width: 18,
                     height: 18,
                     child: CircularProgressIndicator(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white
-                            : Theme.of(context).brightness == Brightness.dark
-                                ? const Color(0xFF303134)
-                                : Colors.white,
-                        strokeWidth: 2),
+                        color: Colors.white, strokeWidth: 2),
                   )
                 : Row(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -2474,7 +3076,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     if (raw.contains('@')) {
       raw = raw.split('@').first.replaceAll(RegExp(r'[._]'), ' ').trim();
     }
-    // H7 FIX: Correct regex — was double-escaped, matching literal backslash-s instead of whitespace
+    // C1 FIX: Use single-escaped \s+ to match whitespace, not literal backslash-s
     final parts =
         raw.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
     if (parts.isEmpty) return 'Staff';
@@ -2511,5 +3113,47 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         if (raw.isEmpty) return '';
         return raw[0].toUpperCase() + raw.substring(1).toLowerCase();
     }
+  }
+}
+
+class _BlinkingDot extends StatefulWidget {
+  final Color color;
+  const _BlinkingDot({required this.color});
+
+  @override
+  State<_BlinkingDot> createState() => _BlinkingDotState();
+}
+
+class _BlinkingDotState extends State<_BlinkingDot> with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 1),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: Tween<double>(begin: 0.3, end: 1.0).animate(_controller),
+      child: Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(
+          color: widget.color,
+          shape: BoxShape.circle,
+        ),
+      ),
+    );
   }
 }

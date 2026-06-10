@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz_data;
@@ -9,7 +10,7 @@ import '../constants.dart';
 /// Uses lifecycle-aware timer to reduce resource usage when app is in background.
 class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   // Timer interval - set to 1 second for accurate countdown
-  static const Duration _timerInterval = Duration(seconds: 1);
+  static const Duration _timerInterval = Duration(seconds: 15);
   static const Duration _closingWarningThreshold = Duration(minutes: 30);
   static const Duration _closingPopupThreshold = Duration(minutes: 2);
 
@@ -34,6 +35,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   String? _restaurantName;
   String _timezone = 'UTC';
   Map<String, dynamic> _workingHours = {};
+  DateTime? _nextStatusTransitionAt;
+  String? _statusReason;
 
   // --- GETTERS ---
   bool get isLoading => _isLoading;
@@ -43,6 +46,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   bool get isScheduleOpen => _isScheduleOpen;
   bool get isOpen => _isManualOpen; // ✅ FIXED: Manual override takes precedence
   Duration? get timeUntilClose => _timeUntilClose;
+  DateTime? get nextStatusTransitionAt => _nextStatusTransitionAt;
+  String? get statusReason => _statusReason;
 
   String get statusText {
     return isOpen ? "Open" : "Closed";
@@ -99,6 +104,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     _restaurantName = null;
     _workingHours = {};
     _timezone = 'UTC';
+    _nextStatusTransitionAt = null;
+    _statusReason = null;
     _isManualOpen = false;
     _isScheduleOpen = false;
     _isLoading = false;
@@ -123,9 +130,12 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       if (doc.exists) {
         final data = doc.data()!;
         _isManualOpen = data['isOpen'] ?? false;
+        _isScheduleOpen = data['isScheduledOpen'] ?? _isScheduleOpen;
         _restaurantName = data['name'] ?? _restaurantName;
         _timezone = data['timezone'] ?? 'UTC';
         _workingHours = Map<String, dynamic>.from(data['workingHours'] ?? {});
+        _nextStatusTransitionAt = _readDateTime(data['nextStatusTransitionAt']);
+        _statusReason = (data['statusReason'] as String?)?.trim();
 
         // Note: We do NOT reset popup tracking here as it's tied to the closing event.
       } else {
@@ -139,6 +149,23 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void _recalculateScheduleStatus() {
+    if (_nextStatusTransitionAt != null && _isManualOpen) {
+      final difference = _nextStatusTransitionAt!.difference(DateTime.now());
+      if (difference.inSeconds > 0 &&
+          difference <= _closingWarningThreshold) {
+        _timeUntilClose = difference;
+        if (difference <= _closingPopupThreshold &&
+            _lastPopupShownTime != _nextStatusTransitionAt) {
+          _lastPopupShownTime = _nextStatusTransitionAt;
+          _closingPopupController.add(true);
+        }
+      } else {
+        _timeUntilClose = null;
+      }
+      notifyListeners();
+      return;
+    }
+
     if (_workingHours.isEmpty) {
       if (_isScheduleOpen != true) {
         _isScheduleOpen = true;
@@ -297,50 +324,14 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     notifyListeners();
 
     try {
-      // ✅ FIXED: Only set manual flags when acting AGAINST the schedule
-      // - If schedule says OPEN and user is opening → no flags needed (following schedule)
-      // - If schedule says OPEN and user is closing → set manuallyClosed
-      // - If schedule says CLOSED and user is opening → set manuallyOpened
-      // - If schedule says CLOSED and user is closing → no flags needed (following schedule)
-
-      Map<String, dynamic> updateData = {
-        'isOpen': newStatus,
-        'lastStatusUpdate': FieldValue.serverTimestamp(),
-      };
-
-      if (_isScheduleOpen) {
-        // Schedule says OPEN
-        if (!newStatus) {
-          // User is closing during scheduled hours → manual override
-          updateData['manuallyClosed'] = true;
-          updateData['manuallyOpened'] = false;
-        } else {
-          // User is opening during scheduled hours → following schedule, clear flags
-          updateData['manuallyClosed'] = false;
-          updateData['manuallyOpened'] = false;
-        }
-      } else {
-        // Schedule says CLOSED
-        if (newStatus) {
-          // User is opening during off-hours → manual override
-          updateData['manuallyOpened'] = true;
-          updateData['manuallyClosed'] = false;
-        } else {
-          // User is closing during off-hours → following schedule, clear flags
-          updateData['manuallyClosed'] = false;
-          updateData['manuallyOpened'] = false;
-        }
-      }
-
-      await _db
-          .collection(AppConstants.collectionBranch)
-          .doc(_restaurantId!)
-          .set(
-            updateData,
-            SetOptions(merge: true),
-          );
-
-      _isManualOpen = newStatus;
+      final result = await setBranchOpenStatus(
+        branchId: _restaurantId!,
+        isOpen: newStatus,
+      );
+      _isManualOpen = result['isOpen'] == true;
+      _statusReason = result['statusReason']?.toString();
+      _nextStatusTransitionAt =
+          _readDateTime(result['nextStatusTransitionAt']);
     } catch (e) {
       // Revert is handled by listener mostly, but we can notify error
       rethrow;
@@ -502,5 +493,71 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     }
 
     return updateData;
+  }
+
+  static final FirebaseFunctions _functions =
+      FirebaseFunctions.instanceFor(region: 'us-central1');
+
+  static DateTime? _readDateTime(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value)?.toLocal();
+    return null;
+  }
+
+  static String displayError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      final details = error.details;
+      final reason = details is Map ? details['reason']?.toString() : null;
+      switch (reason) {
+        case 'timing_management_disabled':
+          return 'Timing Management is not enabled for this tier.';
+        case 'branch_denied':
+          return 'You can only manage timings for assigned branches.';
+        case 'feature_config_unavailable':
+        case 'feature_config_missing':
+          return 'Feature configuration is temporarily unavailable. Please retry.';
+      }
+      if (error.code == 'unavailable') {
+        return 'Server is temporarily unavailable. Please retry.';
+      }
+      if (error.code == 'permission-denied') {
+        return error.message ?? 'You do not have access to change this branch.';
+      }
+      return error.message ?? 'Timing action could not be completed.';
+    }
+    final text = error.toString();
+    if (text.contains('network') || text.contains('unavailable')) {
+      return 'Network is unavailable. Reconnect and try again.';
+    }
+    return 'Timing action could not be completed. Please retry.';
+  }
+
+  static Future<Map<String, dynamic>> setBranchOpenStatus({
+    required String branchId,
+    required bool isOpen,
+  }) async {
+    final callable = _functions.httpsCallable('branchSetOpenStatus');
+    final result = await callable.call({
+      'branchId': branchId,
+      'isOpen': isOpen,
+      'operationId':
+          'manual_${branchId}_${isOpen ? 'open' : 'close'}_${DateTime.now().millisecondsSinceEpoch}',
+    });
+    return Map<String, dynamic>.from(result.data as Map);
+  }
+
+  static Future<Map<String, dynamic>> updateTimingConfig({
+    required String branchId,
+    required Map<String, dynamic> updates,
+    required String description,
+  }) async {
+    final callable = _functions.httpsCallable('branchUpdateTimingConfig');
+    final result = await callable.call({
+      'branchId': branchId,
+      'updates': updates,
+      'description': description,
+    });
+    return Map<String, dynamic>.from(result.data as Map);
   }
 }

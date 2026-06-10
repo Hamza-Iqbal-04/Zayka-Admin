@@ -62,8 +62,9 @@ class _ManualAssignmentScreenLargeState
         .where('Order_type', isEqualTo: 'delivery')
         .orderBy('timestamp', descending: true);
 
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
     final scopedBranchIds = filterBranchIds.isNotEmpty
         ? filterBranchIds
         : (userScope.isSuperAdmin ? const <String>[] : userScope.branchIds);
@@ -71,9 +72,7 @@ class _ManualAssignmentScreenLargeState
     if (scopedBranchIds.isEmpty) {
       return userScope.isSuperAdmin
           ? baseQuery.limit(500).snapshots().map((snapshot) => snapshot.docs)
-          : Stream.value(
-              const <QueryDocumentSnapshot<Map<String, dynamic>>>[],
-            );
+          : Stream.value(const <QueryDocumentSnapshot<Map<String, dynamic>>>[]);
     }
 
     final cleanBranchIds = scopedBranchIds
@@ -136,17 +135,25 @@ class _ManualAssignmentScreenLargeState
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.error_outline_rounded,
-                      size: 48, color: colors.danger.withValues(alpha: 0.55)),
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 48,
+                    color: colors.danger.withValues(alpha: 0.55),
+                  ),
                   const SizedBox(height: 16),
-                  Text('Unable to load assignments',
-                      style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600)),
+                  Text(
+                    'Unable to load assignments',
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 8),
-                  Text('${snapshot.error}',
-                      style: TextStyle(color: colors.textMuted, fontSize: 13)),
+                  Text(
+                    'Please check your network connection or try again.',
+                    style: TextStyle(color: colors.textMuted, fontSize: 13),
+                  ),
                 ],
               ),
             );
@@ -159,8 +166,11 @@ class _ManualAssignmentScreenLargeState
           }
 
           final allDocs = snapshot.data ?? const [];
-          final filteredDocs =
-              _applyFilters(allDocs, branchFilter, currentSearchQuery);
+          final filteredDocs = _applyFilters(
+            allDocs,
+            branchFilter,
+            currentSearchQuery,
+          );
           _syncSelectedOrder(
             allDocs: allDocs,
             filteredDocs: filteredDocs,
@@ -469,17 +479,16 @@ class _ManualAssignmentScreenLargeState
                       const SizedBox(height: 4),
                       Text(
                         '${docs.length} orders • ${_dateRangeLabel()}',
-                        style: TextStyle(
-                          color: colors.textMuted,
-                          fontSize: 13,
-                        ),
+                        style: TextStyle(color: colors.textMuted, fontSize: 13),
                       ),
                     ],
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
                   decoration: BoxDecoration(
                     color: primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(16),
@@ -503,8 +512,11 @@ class _ManualAssignmentScreenLargeState
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.assignment_turned_in_outlined,
-                            size: 48, color: colors.borderStrong),
+                        Icon(
+                          Icons.assignment_turned_in_outlined,
+                          size: 48,
+                          color: colors.borderStrong,
+                        ),
                         const SizedBox(height: 16),
                         Text(
                           'No pending assignments',
@@ -552,8 +564,12 @@ class _ManualAssignmentScreenLargeState
   }
 
   // ── Empty Detail State ───────────────────────────────────────────────────
-  Widget _buildEmptyDetail(Color primary, Color cardBg, Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+  Widget _buildEmptyDetail(
+    Color primary,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
     final colors = context.appColors;
     return Container(
       decoration: BoxDecoration(
@@ -576,7 +592,9 @@ class _ManualAssignmentScreenLargeState
             Text(
               'Order info, customer details, and rider selection will appear here.',
               style: TextStyle(
-                  color: colors.textMuted.withValues(alpha: 0.7), fontSize: 13),
+                color: colors.textMuted.withValues(alpha: 0.7),
+                fontSize: 13,
+              ),
               textAlign: TextAlign.center,
             ),
           ],
@@ -650,8 +668,9 @@ class _ManualAssignmentScreenLargeState
       case _DatePreset.today:
         return _todayRange();
       case _DatePreset.yesterday:
-        final start =
-            TimeUtils.startOfRestaurantDay().subtract(const Duration(days: 1));
+        final start = TimeUtils.startOfRestaurantDay().subtract(
+          const Duration(days: 1),
+        );
         return DateTimeRange(
           start: start,
           end: TimeUtils.endOfRestaurantDay(start),
@@ -680,10 +699,7 @@ class _ManualAssignmentScreenLargeState
 
   DateTimeRange _todayRange() {
     final now = TimeUtils.startOfRestaurantDay();
-    return DateTimeRange(
-      start: now,
-      end: TimeUtils.endOfRestaurantDay(now),
-    );
+    return DateTimeRange(start: now, end: TimeUtils.endOfRestaurantDay(now));
   }
 
   String _dateRangeLabel() {
@@ -753,8 +769,11 @@ class _ManualAssignmentScreenLargeState
     if (picked == null || !mounted) return;
     setState(() {
       _customDateRange = DateTimeRange(
-        start:
-            DateTime(picked.start.year, picked.start.month, picked.start.day),
+        start: DateTime(
+          picked.start.year,
+          picked.start.month,
+          picked.start.day,
+        ),
         end: DateTime(
           picked.end.year,
           picked.end.month,
@@ -938,8 +957,10 @@ class _MetricCard extends StatelessWidget {
                 ),
               ),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
@@ -1003,9 +1024,7 @@ class _DateChip extends StatelessWidget {
               ? primary
               : primary.withValues(alpha: isDark ? 0.05 : 0.08),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: selected ? primary : colors.border,
-          ),
+          border: Border.all(color: selected ? primary : colors.border),
         ),
         child: Text(
           label,
@@ -1049,8 +1068,10 @@ class _OrderTile extends StatelessWidget {
     final totalAmount = (data['totalAmount'] as num? ?? 0).toDouble();
     final customerName =
         (data['customerName'] ?? 'Unknown Customer').toString();
-    final orderNumber =
-        OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
+    final orderNumber = OrderNumberHelper.getDisplayNumber(
+      data,
+      orderId: doc.id,
+    );
     final branchLabel = _branchLabel(data);
     final manualNote = (data['assignmentNotes'] ?? '').toString().trim();
     final orderTimestamp = timestamp;
@@ -1097,8 +1118,10 @@ class _OrderTile extends StatelessWidget {
                     ),
                   ),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: waitColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(10),
@@ -1136,10 +1159,7 @@ class _OrderTile extends StatelessWidget {
                         ? 'No time'
                         : DateFormat('hh:mm a').format(timestamp),
                   ),
-                  _Pill(
-                    icon: Icons.storefront_rounded,
-                    label: branchLabel,
-                  ),
+                  _Pill(icon: Icons.storefront_rounded, label: branchLabel),
                   _Pill(
                     icon: Icons.payments_outlined,
                     label: CurrencyFormatter.format(totalAmount),
@@ -1152,12 +1172,14 @@ class _OrderTile extends StatelessWidget {
                   width: double.infinity,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color:
-                        colors.warning.withValues(alpha: isDark ? 0.12 : 0.07),
+                    color: colors.warning.withValues(
+                      alpha: isDark ? 0.12 : 0.07,
+                    ),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: colors.warning
-                          .withValues(alpha: isDark ? 0.25 : 0.16),
+                      color: colors.warning.withValues(
+                        alpha: isDark ? 0.25 : 0.16,
+                      ),
                     ),
                   ),
                   child: Text(
@@ -1286,7 +1308,9 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Dispatch via Sendit?'),
-        content: const Text('This will route this order to the Sendit driver fleet for auto-assignment.'),
+        content: const Text(
+          'This will route this order to the Sendit driver fleet for auto-assignment.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -1306,11 +1330,13 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
     try {
       await FirebaseFirestore.instance
-          .collection('Orders')
+          .collection(AppConstants.collectionOrders)
           .doc(widget.orderId)
           .update({
         'deliveryProvider': 'sendit',
         'assignmentNotes': 'Manually dispatched via Sendit',
+        'senditDispatchedAt': FieldValue.serverTimestamp(),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
 
       if (!mounted) return;
@@ -1323,10 +1349,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(
-        context,
-        Exception('Failed to dispatch order: $e'),
-      );
+      showAppErrorDialog(context, Exception('Failed to dispatch order: $e'));
     } finally {
       if (mounted) setState(() => _isDispatchingSendit = false);
     }
@@ -1360,7 +1383,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
             return _StateCard(
               icon: Icons.error_outline_rounded,
               title: 'Unable to open order details',
-              subtitle: '${snapshot.error}',
+              subtitle: 'Please check your database connection or try again.',
               color: colors.danger,
               actionLabel: 'Close',
               onAction: widget.onClose,
@@ -1408,8 +1431,10 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
             );
           }
 
-          final orderNumber =
-              OrderNumberHelper.getDisplayNumber(data, orderId: widget.orderId);
+          final orderNumber = OrderNumberHelper.getDisplayNumber(
+            data,
+            orderId: widget.orderId,
+          );
           final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
           final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
           final targetBranchId = _resolveTargetBranchId(data);
@@ -1451,8 +1476,9 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                                 icon: Icons.schedule_rounded,
                                 label: timestamp == null
                                     ? 'No timestamp'
-                                    : DateFormat('MMM d, hh:mm a')
-                                        .format(timestamp),
+                                    : DateFormat(
+                                        'MMM d, hh:mm a',
+                                      ).format(timestamp),
                               ),
                               _Pill(
                                 icon: Icons.timer_rounded,
@@ -1469,21 +1495,35 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                         ],
                       ),
                     ),
-                    if (context.watch<AppFeatureService>().isSubFeatureEnabled('delivery', 'sendit_integration')) ...[
+                    if (context.watch<AppFeatureService>().isSubFeatureEnabled(
+                          'delivery',
+                          'sendit_integration',
+                        )) ...[
                       ElevatedButton.icon(
-                        onPressed: _isDispatchingSendit ? null : _handleSenditDispatch,
+                        onPressed:
+                            _isDispatchingSendit ? null : _handleSenditDispatch,
                         icon: _isDispatchingSendit
                             ? const SizedBox(
                                 width: 16,
                                 height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
                             : const Icon(Icons.alt_route_rounded, size: 18),
-                        label: Text(_isDispatchingSendit ? 'Dispatching...' : 'Dispatch via Sendit'),
+                        label: Text(
+                          _isDispatchingSendit
+                              ? 'Dispatching...'
+                              : 'Dispatch via Sendit',
+                        ),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.indigo,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -1497,16 +1537,21 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                           ? const SizedBox(
                               width: 16,
                               height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2))
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
                           : const Icon(Icons.cancel_outlined, size: 18),
                       label: Text(
-                          _isCancelling ? 'Cancelling...' : 'Cancel Order'),
+                        _isCancelling ? 'Cancelling...' : 'Cancel Order',
+                      ),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: colors.danger,
                         side: BorderSide(
-                            color: colors.danger.withValues(alpha: 0.3)),
+                          color: colors.danger.withValues(alpha: 0.3),
+                        ),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 12),
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),
@@ -1663,13 +1708,14 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
 
     try {
       await FirebaseFirestore.instance
-          .collection('Orders')
+          .collection(AppConstants.collectionOrders)
           .doc(widget.orderId)
           .update({
-        'status': 'cancelled',
+        'status': AppConstants.statusCancelled,
+        'orderStatus': 'cancelled',
         'cancellationReason': reason.trim(),
         'cancelledAt': FieldValue.serverTimestamp(),
-        'cancelledBy': 'Admin Integration',
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
 
       if (!mounted) return;
@@ -1682,10 +1728,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
       widget.onClose();
     } catch (e) {
       if (!mounted) return;
-      showAppErrorDialog(
-        context,
-        Exception('Failed to cancel order: $e'),
-      );
+      showAppErrorDialog(context, Exception('Failed to cancel order: $e'));
     } finally {
       if (mounted) setState(() => _isCancelling = false);
     }
@@ -1790,19 +1833,20 @@ class _OrderOverview extends StatelessWidget {
                   SizedBox(
                     width: tileWidth,
                     child: _SummaryTile(
-                        label: 'Placed At',
-                        value: timestamp == null
-                            ? 'Unavailable'
-                            : DateFormat('MMM d, yyyy hh:mm a')
-                                .format(placedAt)),
+                      label: 'Placed At',
+                      value: timestamp == null
+                          ? 'Unavailable'
+                          : DateFormat('MMM d, yyyy hh:mm a').format(placedAt),
+                    ),
                   ),
                   SizedBox(
                     width: tileWidth,
                     child: _SummaryTile(
-                        label: 'Wait Time',
-                        value: waitDuration == null
-                            ? '--'
-                            : _formatWaitDuration(waitDuration)),
+                      label: 'Wait Time',
+                      value: waitDuration == null
+                          ? '--'
+                          : _formatWaitDuration(waitDuration),
+                    ),
                   ),
                   SizedBox(
                     width: tileWidth,
@@ -1815,13 +1859,16 @@ class _OrderOverview extends StatelessWidget {
                   SizedBox(
                     width: tileWidth,
                     child: _SummaryTile(
-                        label: 'Order Type',
-                        value: (data['Order_type'] ?? 'delivery').toString()),
+                      label: 'Order Type',
+                      value: (data['Order_type'] ?? 'delivery').toString(),
+                    ),
                   ),
                   SizedBox(
                     width: tileWidth,
-                    child:
-                        _SummaryTile(label: 'Items', value: '${items.length}'),
+                    child: _SummaryTile(
+                      label: 'Items',
+                      value: '${items.length}',
+                    ),
                   ),
                 ],
               );
@@ -1835,19 +1882,22 @@ class _OrderOverview extends StatelessWidget {
           child: Column(
             children: [
               _DetailRow(
-                  icon: Icons.badge_outlined,
-                  label: 'Customer',
-                  value: customerName),
+                icon: Icons.badge_outlined,
+                label: 'Customer',
+                value: customerName,
+              ),
               const SizedBox(height: 12),
               _DetailRow(
-                  icon: Icons.phone_outlined,
-                  label: 'Phone',
-                  value: customerPhone),
+                icon: Icons.phone_outlined,
+                label: 'Phone',
+                value: customerPhone,
+              ),
               const SizedBox(height: 12),
               _DetailRow(
-                  icon: Icons.location_on_outlined,
-                  label: 'Address',
-                  value: _formatAddress(data['deliveryAddress'])),
+                icon: Icons.location_on_outlined,
+                label: 'Address',
+                value: _formatAddress(data['deliveryAddress']),
+              ),
             ],
           ),
         ),
@@ -1859,15 +1909,21 @@ class _OrderOverview extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (items.isEmpty)
-                Text('No line items available.',
-                    style: TextStyle(color: colors.textMuted))
+                Text(
+                  'No line items available.',
+                  style: TextStyle(color: colors.textMuted),
+                )
               else
                 ...items.take(8).map((item) => _buildItemRow(context, item)),
               if (items.length > 8) ...[
                 const SizedBox(height: 10),
-                Text('+${items.length - 8} more items',
-                    style: TextStyle(
-                        color: colors.textMuted, fontWeight: FontWeight.w600)),
+                Text(
+                  '+${items.length - 8} more items',
+                  style: TextStyle(
+                    color: colors.textMuted,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ],
               if (orderNotes.isNotEmpty) ...[
                 const SizedBox(height: 14),
@@ -1878,9 +1934,10 @@ class _OrderOverview extends StatelessWidget {
                     color: colors.info.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Text(orderNotes,
-                      style:
-                          TextStyle(color: colors.textPrimary, height: 1.45)),
+                  child: Text(
+                    orderNotes,
+                    style: TextStyle(color: colors.textPrimary, height: 1.45),
+                  ),
                 ),
               ],
             ],
@@ -1917,12 +1974,18 @@ class _OrderOverview extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Manual Assignment Reason',
-                    style: TextStyle(
-                        color: colors.warning, fontWeight: FontWeight.w800)),
+                Text(
+                  'Manual Assignment Reason',
+                  style: TextStyle(
+                    color: colors.warning,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
                 const SizedBox(height: 8),
-                Text(manualNote,
-                    style: TextStyle(color: colors.warning, height: 1.45)),
+                Text(
+                  manualNote,
+                  style: TextStyle(color: colors.warning, height: 1.45),
+                ),
               ],
             ),
           ),
@@ -1951,9 +2014,10 @@ class _OrderOverview extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Center(
-              child: Text('$qty',
-                  style:
-                      TextStyle(color: primary, fontWeight: FontWeight.w700)),
+              child: Text(
+                '$qty',
+                style: TextStyle(color: primary, fontWeight: FontWeight.w700),
+              ),
             ),
           ),
           const SizedBox(width: 12),
@@ -1961,16 +2025,20 @@ class _OrderOverview extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name,
-                    style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: colors.textPrimary)),
+                Text(
+                  name,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: colors.textPrimary,
+                  ),
+                ),
                 if (note.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(note,
-                        style:
-                            TextStyle(color: colors.textMuted, fontSize: 13)),
+                    child: Text(
+                      note,
+                      style: TextStyle(color: colors.textMuted, fontSize: 13),
+                    ),
                   ),
               ],
             ),
@@ -2049,9 +2117,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
         Text(
           'Available Riders',
           style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              color: colors.textPrimary),
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            color: colors.textPrimary,
+          ),
         ),
         const SizedBox(height: 6),
         Text(
@@ -2071,8 +2140,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
             ),
             filled: true,
             fillColor: colors.surfaceSubtle,
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 12,
+            ),
           ),
         ),
         const SizedBox(height: 14),
@@ -2084,7 +2155,8 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                 return _StateCard(
                   icon: Icons.error_outline_rounded,
                   title: 'Rider feed unavailable',
-                  subtitle: '${snapshot.error}',
+                  subtitle:
+                      'Please check your database permissions or try again.',
                   color: colors.danger,
                 );
               }
@@ -2162,10 +2234,14 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               children: [
                                 CircleAvatar(
                                   radius: 20,
-                                  backgroundColor:
-                                      primary.withValues(alpha: 0.1),
-                                  child: Icon(Icons.person_outline_rounded,
-                                      color: primary, size: 20),
+                                  backgroundColor: primary.withValues(
+                                    alpha: 0.1,
+                                  ),
+                                  child: Icon(
+                                    Icons.person_outline_rounded,
+                                    color: primary,
+                                    size: 20,
+                                  ),
                                 ),
                                 Positioned(
                                   right: 0,
@@ -2177,8 +2253,9 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                       color: riderStateColor,
                                       shape: BoxShape.circle,
                                       border: Border.all(
-                                          color: colors.surfaceRaised,
-                                          width: 2),
+                                        color: colors.surfaceRaised,
+                                        width: 2,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -2189,23 +2266,31 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: colors.textPrimary,
-                                          fontWeight: FontWeight.w800)),
+                                  Text(
+                                    name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colors.textPrimary,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
                                   const SizedBox(height: 2),
-                                  Text(phone,
-                                      style: TextStyle(
-                                          color: colors.textMuted,
-                                          fontSize: 13)),
+                                  Text(
+                                    phone,
+                                    style: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 13,
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 4),
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
                               decoration: BoxDecoration(
                                 color: riderStateColor.withValues(alpha: 0.08),
                                 borderRadius: BorderRadius.circular(8),
@@ -2232,10 +2317,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                   ? vehicleType
                                   : '$vehicleType • $vehicleNumber',
                             ),
-                            _Pill(
-                              icon: Icons.star_rounded,
-                              label: rating,
-                            ),
+                            _Pill(icon: Icons.star_rounded, label: rating),
                             _Pill(
                               icon: Icons.local_shipping_outlined,
                               label: '$totalDeliveries deliveries',
@@ -2259,14 +2341,17 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                                     ),
                                   )
                                 : const Icon(
-                                    Icons.check_circle_outline_rounded),
+                                    Icons.check_circle_outline_rounded,
+                                  ),
                             label: Text(
-                                isAssigning ? 'Assigning...' : 'Assign Rider'),
+                              isAssigning ? 'Assigning...' : 'Assign Rider',
+                            ),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: primary,
                               foregroundColor: Colors.white,
-                              disabledBackgroundColor:
-                                  primary.withValues(alpha: 0.5),
+                              disabledBackgroundColor: primary.withValues(
+                                alpha: 0.5,
+                              ),
                               padding: const EdgeInsets.symmetric(vertical: 12),
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(8),
@@ -2427,9 +2512,10 @@ class _DetailRow extends StatelessWidget {
           child: Text(
             value.isEmpty ? '-' : value,
             style: TextStyle(
-                fontWeight: FontWeight.w600,
-                height: 1.45,
-                color: colors.textPrimary),
+              fontWeight: FontWeight.w600,
+              height: 1.45,
+              color: colors.textPrimary,
+            ),
           ),
         ),
       ],
@@ -2512,9 +2598,10 @@ class _StateCard extends StatelessWidget {
             Text(
               title,
               style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: colors.textPrimary),
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: colors.textPrimary,
+              ),
             ),
             const SizedBox(height: 8),
             Text(

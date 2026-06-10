@@ -1,0 +1,1421 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/PrintingService.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../constants.dart';
+import '../../main.dart';
+import '../../services/core/critical_modal_service.dart';
+import '../../services/pos/pos_models.dart';
+import '../../services/pos/pos_order_lifecycle.dart';
+import '../../services/pos/pos_service.dart';
+import '../../services/qr/qr_token_service.dart';
+import '../../services/wallet/wallet_pos_payment_settlement.dart';
+import 'pos_payment_dialog.dart';
+
+enum _QrBillFlowState {
+  loading,
+  recording,
+  syncing,
+  success,
+  noPayable,
+  handled,
+  error,
+}
+
+class QrBillRequestDialog extends StatefulWidget {
+  final String tableId;
+  final String tableName;
+  final List<String> branchIds;
+  final String sourceRequestId;
+  final Map<String, dynamic> requestData;
+
+  const QrBillRequestDialog({
+    super.key,
+    required this.tableId,
+    required this.tableName,
+    required this.branchIds,
+    required this.sourceRequestId,
+    this.requestData = const <String, dynamic>{},
+  });
+
+  @override
+  State<QrBillRequestDialog> createState() => _QrBillRequestDialogState();
+}
+
+class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
+  static const _currencyEpsilon = 0.001;
+
+  Future<_QrBillSnapshot>? _billFuture;
+  Route<dynamic>? _dialogRoute;
+  PosService? _posService;
+  UserScopeService? _userScope;
+  _QrBillFlowState _state = _QrBillFlowState.loading;
+  String? _message;
+  _QrBillSuccess? _success;
+  List<String> _pendingSettlementOrderIds = const [];
+  PosPayment? _pendingPayment;
+  double _pendingPaymentAmount = 0;
+  int _pendingPaymentOrderCount = 0;
+  final WalletPosPaymentSettlement _walletSettlement =
+      WalletPosPaymentSettlement();
+  bool _paymentDialogOpen = false;
+  bool _postPaymentCheckBusy = false;
+  bool _requestOpenAcknowledged = false;
+
+  String get _primaryBranchId => widget.branchIds
+      .map((id) => id.trim())
+      .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+
+  DateTime? get _requestedAt {
+    final raw =
+        widget.requestData['createdAt'] ?? widget.requestData['createdAtMs'];
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is DateTime) return raw;
+    if (raw is num) return DateTime.fromMillisecondsSinceEpoch(raw.toInt());
+    return null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dialogRoute ??= ModalRoute.of(context);
+    _posService ??= context.read<PosService>();
+    _userScope ??= context.read<UserScopeService>();
+    _billFuture ??= _loadBill();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Dialog(
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 640,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: _buildBody(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context) {
+    if (_state == _QrBillFlowState.recording) {
+      return _buildBlockingState(
+        context,
+        icon: Icons.payments_rounded,
+        title: 'Recording payment',
+        message: 'Please wait while the payment is written to the table bill.',
+        showSpinner: true,
+      );
+    }
+    if (_state == _QrBillFlowState.syncing) {
+      return _buildSyncingState(context);
+    }
+    if (_state == _QrBillFlowState.success && _success != null) {
+      return _buildSuccessState(context, _success!);
+    }
+    if (_state == _QrBillFlowState.handled) {
+      return _buildTerminalNotice(
+        context,
+        icon: Icons.task_alt_rounded,
+        title: 'Request already handled',
+        message: _message ??
+            'This bill request was handled by another staff member.',
+        actionLabel: 'Close',
+        onAction: _closeOwnDialog,
+      );
+    }
+    if (_state == _QrBillFlowState.error) {
+      return _buildTerminalNotice(
+        context,
+        icon: Icons.error_outline_rounded,
+        title: 'Could not open bill',
+        message: _message ?? 'Refresh the floor plan and try again.',
+        actionLabel: 'Retry',
+        onAction: _reloadBill,
+        secondaryLabel: 'Close',
+        onSecondary: _closeOwnDialog,
+      );
+    }
+
+    return FutureBuilder<_QrBillSnapshot>(
+      future: _billFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return _buildBlockingState(
+            context,
+            icon: Icons.receipt_long_rounded,
+            title: 'Loading bill',
+            message: 'Checking the latest payable orders for this table.',
+            showSpinner: true,
+          );
+        }
+        if (snapshot.hasError) {
+          debugPrint('QR bill load failed: ${snapshot.error}');
+          final error = snapshot.error;
+          if (error is QrRequestAlreadyHandledException) {
+            return _buildTerminalNotice(
+              context,
+              icon: Icons.task_alt_rounded,
+              title: 'Request already handled',
+              message: 'Already handled by ${error.handledBy}.',
+              actionLabel: 'Close',
+              onAction: _closeOwnDialog,
+            );
+          }
+          return _buildTerminalNotice(
+            context,
+            icon: Icons.cloud_off_rounded,
+            title: 'Could not refresh bill',
+            message: 'Please check the connection and try again.',
+            actionLabel: 'Retry',
+            onAction: _reloadBill,
+            secondaryLabel: 'Close',
+            onSecondary: _closeOwnDialog,
+          );
+        }
+
+        final bill = snapshot.data;
+        if (bill == null) {
+          return _buildBlockingState(
+            context,
+            icon: Icons.receipt_long_rounded,
+            title: 'Loading bill',
+            message: 'Checking the latest payable orders for this table.',
+            showSpinner: true,
+          );
+        }
+        if (!bill.hasPayableOrders) {
+          return _buildNoPayableState(context, bill);
+        }
+        return _buildReviewState(context, bill);
+      },
+    );
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final requestedAt = _requestedAt;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 14, 14),
+      color: colors.primary.withValues(alpha: 0.06),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(Icons.receipt_long_rounded, color: colors.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.tableName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w900,
+                              color: colors.onSurface,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _miniPill(
+                      context,
+                      'QR BILL',
+                      Icons.qr_code_rounded,
+                      colors.primary,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  requestedAt == null
+                      ? 'Customer requested the bill'
+                      : 'Requested ${_relativeAge(requestedAt)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            onPressed:
+                _state == _QrBillFlowState.recording ? null : _closeOwnDialog,
+            icon: const Icon(Icons.close_rounded),
+            tooltip: 'Close',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReviewState(BuildContext context, _QrBillSnapshot bill) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildHeader(context),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+            children: [
+              _buildBillSummary(context, bill),
+              const SizedBox(height: 14),
+              ...bill.orders.map((order) => _buildOrderCard(context, order)),
+            ],
+          ),
+        ),
+        _buildFooter(context, bill),
+      ],
+    );
+  }
+
+  Widget _buildBillSummary(BuildContext context, _QrBillSnapshot bill) {
+    final colors = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: _summaryTile(
+            context,
+            label: 'Outstanding',
+            value: _money(bill.totalDue),
+            icon: Icons.payments_rounded,
+            color: Colors.green,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _summaryTile(
+            context,
+            label: 'Payable orders',
+            value: bill.payableOrders.length.toString(),
+            icon: Icons.fact_check_rounded,
+            color: colors.primary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _summaryTile(
+    BuildContext context, {
+    required String label,
+    required String value,
+    required IconData icon,
+    required Color color,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 84),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 19),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w800,
+                      ),
+                ),
+                const SizedBox(height: 3),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: colors.onSurface,
+                          fontWeight: FontWeight.w900,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderCard(BuildContext context, _QrBillOrder order) {
+    final colors = Theme.of(context).colorScheme;
+    final statusColor = order.isPaid
+        ? Colors.green
+        : order.outstanding > _currencyEpsilon
+            ? Colors.redAccent
+            : Colors.blueAccent;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(16),
+        border:
+            Border.all(color: colors.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    order.orderLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w900,
+                          color: colors.onSurface,
+                        ),
+                  ),
+                ),
+                _miniPill(context, order.statusLabel, null, Colors.orange),
+                const SizedBox(width: 6),
+                _miniPill(
+                  context,
+                  order.isPaid ? 'PAID' : 'UNPAID',
+                  null,
+                  statusColor,
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+            child: Column(
+              children: order.items.isEmpty
+                  ? [
+                      Text(
+                        'No item details available',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                      ),
+                    ]
+                  : order.items.take(5).map((item) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Text(
+                                '${item.quantity}x',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelSmall
+                                    ?.copyWith(fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                item.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                            Text(
+                              _money(item.total),
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: Row(
+              children: [
+                Text(
+                  'Outstanding',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                ),
+                const Spacer(),
+                Text(
+                  _money(order.outstanding),
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: statusColor,
+                        fontWeight: FontWeight.w900,
+                      ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFooter(BuildContext context, _QrBillSnapshot bill) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.outlineVariant)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 470;
+          final printButton = SizedBox(
+            height: 48,
+            child: OutlinedButton.icon(
+              onPressed: bill.orders.isEmpty
+                  ? null
+                  : () => PrintingService.printReceipt(
+                        context,
+                        bill.orders.first.document,
+                      ),
+              icon: const Icon(Icons.print_rounded, size: 18),
+              label: const Text('Print'),
+            ),
+          );
+          final payButton = SizedBox(
+            height: 48,
+            child: FilledButton.icon(
+              onPressed: _paymentDialogOpen || _postPaymentCheckBusy
+                  ? null
+                  : () => _collectPayment(bill),
+              icon: const Icon(Icons.payments_rounded, size: 18),
+              label: Text('Collect ${_money(bill.totalDue)}'),
+            ),
+          );
+          if (narrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                printButton,
+                const SizedBox(height: 10),
+                payButton,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: printButton),
+              const SizedBox(width: 12),
+              Expanded(flex: 2, child: payButton),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildNoPayableState(BuildContext context, _QrBillSnapshot bill) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildHeader(context),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(28, 34, 28, 30),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  color: Colors.green, size: 58),
+              const SizedBox(height: 16),
+              Text(
+                'No payment due',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                bill.orders.isEmpty
+                    ? 'There are no active payable orders for this table.'
+                    : 'All current active orders are already paid or not billable.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 22),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _reloadBill,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Refresh'),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton(
+                    onPressed: _closeOwnDialog,
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSuccessState(BuildContext context, _QrBillSuccess success) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(30, 34, 30, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 78,
+            height: 78,
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.check_circle_rounded,
+              color: Colors.green,
+              size: 52,
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text(
+            'Payment collected',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: colors.onSurface,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            success.message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: _summaryTile(
+                  context,
+                  label: 'Paid',
+                  value: _money(success.amount),
+                  icon: Icons.payments_rounded,
+                  color: Colors.green,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _summaryTile(
+                  context,
+                  label: 'Orders',
+                  value: success.orderCount.toString(),
+                  icon: Icons.receipt_long_rounded,
+                  color: colors.primary,
+                ),
+              ),
+            ],
+          ),
+          if (success.warning != null) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border:
+                    Border.all(color: Colors.orange.withValues(alpha: 0.24)),
+              ),
+              child: Text(
+                success.warning!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.orange.shade800,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _closeOwnDialog,
+            icon: const Icon(Icons.close_rounded, size: 18),
+            label: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSyncingState(BuildContext context) {
+    return _buildTerminalNotice(
+      context,
+      icon: Icons.sync_problem_rounded,
+      title: 'Payment is still syncing',
+      message:
+          'The payment was submitted, but the table has not confirmed it yet. Check again in a moment.',
+      actionLabel: _postPaymentCheckBusy ? 'Checking...' : 'Check Again',
+      onAction: _postPaymentCheckBusy ? null : _checkPendingPaymentAndFinalize,
+      secondaryLabel: 'Close',
+      onSecondary: _closeOwnDialog,
+    );
+  }
+
+  Widget _buildBlockingState(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String message,
+    required bool showSpinner,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 46, horizontal: 30),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showSpinner)
+            const SizedBox(
+              width: 54,
+              height: 54,
+              child: CircularProgressIndicator(strokeWidth: 3),
+            )
+          else
+            Icon(icon, size: 54, color: colors.primary),
+          const SizedBox(height: 20),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: colors.onSurface,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTerminalNotice(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String message,
+    required String actionLabel,
+    required VoidCallback? onAction,
+    String? secondaryLabel,
+    VoidCallback? onSecondary,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(30, 34, 30, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: colors.primary, size: 56),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 24),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            alignment: WrapAlignment.center,
+            children: [
+              if (secondaryLabel != null)
+                OutlinedButton(
+                  onPressed: onSecondary,
+                  child: Text(secondaryLabel),
+                ),
+              FilledButton(
+                onPressed: onAction,
+                child: Text(actionLabel),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniPill(
+    BuildContext context,
+    String label,
+    IconData? icon,
+    Color color,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.20)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<_QrBillSnapshot> _loadBill() async {
+    final pos = _posService;
+    if (pos == null) {
+      throw StateError('POS service is not ready.');
+    }
+    if (_primaryBranchId.isEmpty || widget.tableId.trim().isEmpty) {
+      throw StateError('This QR request is missing branch or table details.');
+    }
+
+    await _acknowledgeOpenBillRequest();
+
+    final docs = await pos.fetchActiveDineInOrdersForTable(
+      tableId: widget.tableId,
+      branchIds: widget.branchIds,
+    );
+    final orders = docs
+        .map((doc) => _QrBillOrder.fromDocument(doc))
+        .where((order) => !order.isTerminalCancelled)
+        .toList(growable: false);
+    final payableDocs = docs.where(_isPayableOrderDoc).toList(growable: false);
+    final totalDue = payableDocs.fold<double>(
+      0,
+      (total, doc) => total + PosService.getOutstandingAmount(_docData(doc)),
+    );
+    return _QrBillSnapshot(
+      orders: orders,
+      payableOrders: payableDocs,
+      totalDue: _roundMoney(totalDue),
+    );
+  }
+
+  Future<void> _acknowledgeOpenBillRequest() async {
+    if (_requestOpenAcknowledged) return;
+    final requestId = widget.sourceRequestId.trim();
+    if (requestId.isEmpty) return;
+    _requestOpenAcknowledged = true;
+    await QrTokenService().openServiceRequestTable(requestId: requestId);
+  }
+
+  void _reloadBill() {
+    if (!mounted) return;
+    setState(() {
+      _state = _QrBillFlowState.loading;
+      _message = null;
+      _billFuture = _loadBill();
+    });
+  }
+
+  Future<void> _collectPayment(_QrBillSnapshot bill) async {
+    if (_paymentDialogOpen || _postPaymentCheckBusy) return;
+    final pos = _posService;
+    final userScope = _userScope;
+    if (pos == null || userScope == null) return;
+
+    if (pos.cartItems.isNotEmpty) {
+      showAppErrorDialog(
+        context,
+        Exception(
+          'Clear the current POS cart before collecting this QR bill.',
+        ),
+      );
+      return;
+    }
+
+    try {
+      await _ensureRequestStillActionable();
+    } catch (e) {
+      _handleRequestActionError(e);
+      return;
+    }
+    if (!mounted) return;
+
+    CriticalModalLease? lease;
+    PosPayment? paymentForRelease;
+    var paymentWriteAccepted = false;
+    try {
+      setState(() => _paymentDialogOpen = true);
+      lease =
+          context.read<CriticalModalService>().acquire('qr_bill_payment_flow');
+      final payment = await showDialog<PosPayment>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => ChangeNotifierProvider.value(
+          value: pos,
+          child: PosPaymentDialog(
+            totalAmount: bill.totalDue,
+            branchIds: widget.branchIds,
+            onPaymentComplete: (_) {},
+            returnPaymentOnly: true,
+          ),
+        ),
+      );
+      if (!mounted || payment == null) return;
+      paymentForRelease = payment;
+
+      setState(() {
+        _state = _QrBillFlowState.recording;
+        _paymentDialogOpen = false;
+      });
+
+      final freshBill = await _loadBill();
+      if (!freshBill.hasPayableOrders) {
+        _walletSettlement.releasePaymentEventually(
+          payment: payment,
+          branchId: _primaryBranchId,
+          reason: 'qr_bill_no_payable_orders',
+        );
+        paymentForRelease = null;
+        if (!mounted) return;
+        setState(() {
+          _state = _QrBillFlowState.noPayable;
+          _billFuture = Future.value(freshBill);
+        });
+        return;
+      }
+
+      _pendingSettlementOrderIds =
+          freshBill.payableOrders.map((doc) => doc.id).toList(growable: false);
+      _pendingPayment = payment;
+      _pendingPaymentAmount = payment.appliedAmount;
+      _pendingPaymentOrderCount = freshBill.payableOrders.length;
+
+      await pos.submitOrderWithPayment(
+        userScope: userScope,
+        branchIds: widget.branchIds,
+        payment: payment,
+        existingOrders: freshBill.payableOrders,
+      );
+      paymentWriteAccepted = true;
+
+      final settled =
+          await _waitForPaymentSettlement(_pendingSettlementOrderIds);
+      if (!mounted) return;
+      if (!settled) {
+        setState(() => _state = _QrBillFlowState.syncing);
+        return;
+      }
+      _walletSettlement.capturePaymentEventually(
+        payment: payment,
+        branchId: _primaryBranchId,
+        orderIds: _pendingSettlementOrderIds,
+        source: 'qr_bill',
+      );
+      paymentForRelease = null;
+      await _finalizeAfterSettledPayment(
+        amount: payment.appliedAmount,
+        orderCount: freshBill.payableOrders.length,
+      );
+    } catch (e) {
+      if (paymentForRelease != null && !paymentWriteAccepted) {
+        _walletSettlement.releasePaymentEventually(
+          payment: paymentForRelease,
+          branchId: _primaryBranchId,
+          reason: 'qr_bill_payment_failed',
+        );
+      }
+      debugPrint('QR bill payment failed: $e');
+      if (mounted) {
+        setState(() {
+          _state = _QrBillFlowState.error;
+          _message =
+              'Payment could not be completed. Please check the bill and try again.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _paymentDialogOpen = false);
+      }
+      if (_state != _QrBillFlowState.success) {
+        lease?.release();
+      } else {
+        Future<void>.delayed(const Duration(milliseconds: 650), () {
+          lease?.release();
+        });
+      }
+    }
+  }
+
+  Future<void> _checkPendingPaymentAndFinalize() async {
+    if (_postPaymentCheckBusy || _pendingSettlementOrderIds.isEmpty) return;
+    setState(() => _postPaymentCheckBusy = true);
+    try {
+      final settled =
+          await _waitForPaymentSettlement(_pendingSettlementOrderIds);
+      if (!mounted) return;
+      if (!settled) {
+        setState(() => _postPaymentCheckBusy = false);
+        return;
+      }
+      final pendingPayment = _pendingPayment;
+      if (pendingPayment != null) {
+        _walletSettlement.capturePaymentEventually(
+          payment: pendingPayment,
+          branchId: _primaryBranchId,
+          orderIds: _pendingSettlementOrderIds,
+          source: 'qr_bill_retry',
+        );
+      }
+      await _finalizeAfterSettledPayment(
+        amount: _pendingPayment?.appliedAmount ?? _pendingPaymentAmount,
+        orderCount: _pendingPaymentOrderCount,
+      );
+    } catch (e) {
+      debugPrint('QR bill settlement check failed: $e');
+      if (mounted) setState(() => _postPaymentCheckBusy = false);
+    }
+  }
+
+  Future<void> _finalizeAfterSettledPayment({
+    required double amount,
+    required int orderCount,
+  }) async {
+    if (!mounted) return;
+    setState(() {
+      _state = _QrBillFlowState.success;
+      _postPaymentCheckBusy = false;
+      _success = _QrBillSuccess(
+        amount: amount,
+        orderCount: orderCount,
+        message: 'Payment collected. Closing the customer QR session.',
+        warning: 'QR customer sync is finishing in the background.',
+      );
+      _pendingSettlementOrderIds = const [];
+      _pendingPayment = null;
+    });
+    unawaited(_syncQrRequestAndSessionAfterSuccess(
+      amount: amount,
+      orderCount: orderCount,
+    ));
+  }
+
+  Future<void> _syncQrRequestAndSessionAfterSuccess({
+    required double amount,
+    required int orderCount,
+  }) async {
+    String? warning;
+    final qrService = QrTokenService();
+    final requestId = widget.sourceRequestId.trim();
+
+    try {
+      if (requestId.isNotEmpty) {
+        await qrService.resolveServiceRequest(
+          requestId: requestId,
+          staffEmail: _userScope?.userEmail ?? 'staff',
+          resolution: 'payment_collected',
+        );
+      }
+    } catch (e) {
+      debugPrint('QR bill request resolve failed after payment: $e');
+      warning = 'Payment is recorded. Bill request sync will finish shortly.';
+    }
+
+    try {
+      await _closeActiveQrSession(qrService);
+    } catch (e) {
+      debugPrint('QR session close failed after payment, retrying once: $e');
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      try {
+        await _closeActiveQrSession(qrService);
+      } catch (retryError) {
+        debugPrint('QR session close retry failed: $retryError');
+        warning =
+            'Payment is recorded. QR customer session sync needs a refresh.';
+      }
+    }
+
+    if (!mounted || _state != _QrBillFlowState.success) return;
+    setState(() {
+      _success = _QrBillSuccess(
+        amount: amount,
+        orderCount: orderCount,
+        message: warning == null
+            ? 'Customer QR session closed with payment done.'
+            : 'Payment collected successfully.',
+        warning: warning,
+      );
+    });
+  }
+
+  Future<void> _closeActiveQrSession(QrTokenService qrService) async {
+    if (_primaryBranchId.isEmpty || widget.tableId.trim().isEmpty) return;
+    final activeSession = await qrService.getActiveSession(
+      branchId: _primaryBranchId,
+      tableId: widget.tableId,
+    );
+    final sessionId = activeSession?['id']?.toString().trim() ?? '';
+    if (sessionId.isEmpty) return;
+    await qrService.closeSession(sessionId, reason: 'payment_collected');
+  }
+
+  Future<void> _ensureRequestStillActionable() async {
+    final requestId = widget.sourceRequestId.trim();
+    if (requestId.isEmpty) return;
+    await QrTokenService().readActionableRequest(
+      requestId,
+      allowAcknowledged: true,
+    );
+  }
+
+  void _handleRequestActionError(Object error) {
+    debugPrint('QR bill request action failed: $error');
+    if (!mounted) return;
+    if (error is QrRequestAlreadyHandledException) {
+      setState(() {
+        _state = _QrBillFlowState.handled;
+        _message = 'Already handled by ${error.handledBy}.';
+      });
+      return;
+    }
+    setState(() {
+      _state = _QrBillFlowState.error;
+      _message = 'This bill request could not be verified. Please refresh.';
+    });
+  }
+
+  Future<bool> _waitForPaymentSettlement(List<String> orderIds) async {
+    if (orderIds.isEmpty) return true;
+    final orderRefs = orderIds
+        .map((orderId) => orderId.trim())
+        .where((orderId) => orderId.isNotEmpty)
+        .map((orderId) => FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId))
+        .toList(growable: false);
+    if (orderRefs.isEmpty) return true;
+
+    final completer = Completer<bool>();
+    final settledByOrderId = <String, bool>{
+      for (final ref in orderRefs) ref.id: false,
+    };
+    final subscriptions = <StreamSubscription<DocumentSnapshot>>[];
+
+    bool isSettled(DocumentSnapshot doc) {
+      if (!doc.exists) return true;
+      final data = _docData(doc);
+      if (PosOrderLifecycle.isCancelled(data)) return true;
+      if (PosOrderLifecycle.isPaymentCaptured(data)) return true;
+      return PosOrderLifecycle.outstandingAmount(data) <= _currencyEpsilon;
+    }
+
+    void completeIfSettled() {
+      if (completer.isCompleted) return;
+      if (settledByOrderId.values.every((settled) => settled)) {
+        completer.complete(true);
+      }
+    }
+
+    for (final ref in orderRefs) {
+      subscriptions.add(
+        ref.snapshots(includeMetadataChanges: true).listen(
+          (doc) {
+            settledByOrderId[ref.id] = isSettled(doc);
+            completeIfSettled();
+          },
+          onError: (Object error) {
+            debugPrint('QR bill settlement listener failed for ${ref.id}: '
+                '$error');
+          },
+        ),
+      );
+    }
+
+    try {
+      final settled = await Future.any<bool>([
+        completer.future,
+        Future<bool>.delayed(const Duration(seconds: 5), () => false),
+      ]);
+      if (settled) return true;
+
+      final freshOrders = await Future.wait(orderRefs.map((ref) => ref.get()));
+      return freshOrders.every(isSettled);
+    } finally {
+      for (final subscription in subscriptions) {
+        unawaited(subscription.cancel());
+      }
+    }
+  }
+
+  bool _isPayableOrderDoc(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final data = _docData(doc);
+    if (PosOrderLifecycle.isCancelled(data)) return false;
+    if (PosOrderLifecycle.isPaymentCaptured(data)) return false;
+    return PosOrderLifecycle.outstandingAmount(data) > _currencyEpsilon;
+  }
+
+  Map<String, dynamic> _docData(DocumentSnapshot doc) {
+    final raw = doc.data();
+    if (raw is Map<String, dynamic>) {
+      return PosService.normalizeOrderDataForPos(raw, fallbackOrderId: doc.id);
+    }
+    if (raw is Map) {
+      return PosService.normalizeOrderDataForPos(
+        Map<String, dynamic>.from(raw),
+        fallbackOrderId: doc.id,
+      );
+    }
+    return PosService.normalizeOrderDataForPos(
+      <String, dynamic>{},
+      fallbackOrderId: doc.id,
+    );
+  }
+
+  void _closeOwnDialog() {
+    if (!mounted) return;
+    final route = _dialogRoute;
+    final navigator = Navigator.maybeOf(context);
+    if (route == null || navigator == null || !route.isActive) return;
+    if (route.isCurrent) {
+      navigator.pop(true);
+    }
+  }
+
+  String _money(double value) =>
+      '${AppConstants.currencySymbol}${_roundMoney(value).toStringAsFixed(2)}';
+
+  double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
+
+  String _relativeAge(DateTime dateTime) {
+    final diff = TimeUtils.nowQatar().difference(dateTime);
+    if (diff.inSeconds < 60) return 'just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+}
+
+class _QrBillSnapshot {
+  final List<_QrBillOrder> orders;
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> payableOrders;
+  final double totalDue;
+
+  const _QrBillSnapshot({
+    required this.orders,
+    required this.payableOrders,
+    required this.totalDue,
+  });
+
+  bool get hasPayableOrders =>
+      payableOrders.isNotEmpty &&
+      totalDue > _QrBillRequestDialogState._currencyEpsilon;
+}
+
+class _QrBillOrder {
+  final QueryDocumentSnapshot<Map<String, dynamic>> document;
+  final Map<String, dynamic> data;
+  final List<_QrBillItem> items;
+  final double outstanding;
+  final bool isPaid;
+  final bool isTerminalCancelled;
+
+  _QrBillOrder({
+    required this.document,
+    required this.data,
+    required this.items,
+    required this.outstanding,
+    required this.isPaid,
+    required this.isTerminalCancelled,
+  });
+
+  factory _QrBillOrder.fromDocument(
+    QueryDocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final data = PosService.normalizeOrderDataForPos(
+      doc.data(),
+      fallbackOrderId: doc.id,
+    );
+    return _QrBillOrder(
+      document: doc,
+      data: data,
+      items: _QrBillItem.fromOrderData(data),
+      outstanding: PosOrderLifecycle.outstandingAmount(data),
+      isPaid: PosOrderLifecycle.isPaymentCaptured(data),
+      isTerminalCancelled: PosOrderLifecycle.isCancelled(data),
+    );
+  }
+
+  String get orderLabel {
+    final raw = data['orderNumber'] ??
+        data['Order_number'] ??
+        data['orderNo'] ??
+        data['billNo'];
+    final text = raw?.toString().trim() ?? '';
+    return text.isEmpty
+        ? 'Order ${document.id.substring(0, 6)}'
+        : 'Order #$text';
+  }
+
+  String get statusLabel {
+    final status = PosService.getOrderStatus(data).trim();
+    return status.isEmpty ? 'OPEN' : status.replaceAll('_', ' ').toUpperCase();
+  }
+}
+
+class _QrBillItem {
+  final String name;
+  final int quantity;
+  final double total;
+
+  const _QrBillItem({
+    required this.name,
+    required this.quantity,
+    required this.total,
+  });
+
+  static List<_QrBillItem> fromOrderData(Map<String, dynamic> data) {
+    final rawItems = data['items'] ??
+        data['Items'] ??
+        data['orderItems'] ??
+        data['cartItems'] ??
+        const [];
+    if (rawItems is! Iterable) return const [];
+    return rawItems.whereType<Map>().map((raw) {
+      final item = Map<String, dynamic>.from(raw);
+      final quantity = _intValue(item['quantity'] ?? item['qty'], fallback: 1);
+      final unitPrice = _doubleValue(item['price'] ?? item['unitPrice']);
+      final total = _doubleValue(
+        item['total'] ?? item['subtotal'] ?? (unitPrice * quantity),
+      );
+      final name =
+          (item['name'] ?? item['itemName'] ?? item['productName'] ?? 'Item')
+              .toString()
+              .trim();
+      return _QrBillItem(
+        name: name.isEmpty ? 'Item' : name,
+        quantity: quantity,
+        total: double.parse(total.toStringAsFixed(2)),
+      );
+    }).toList(growable: false);
+  }
+
+  static int _intValue(dynamic value, {required int fallback}) {
+    if (value is int) return value;
+    if (value is num) return value.round();
+    return int.tryParse(value?.toString() ?? '') ?? fallback;
+  }
+
+  static double _doubleValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0;
+  }
+}
+
+class _QrBillSuccess {
+  final double amount;
+  final int orderCount;
+  final String message;
+  final String? warning;
+
+  const _QrBillSuccess({
+    required this.amount,
+    required this.orderCount,
+    required this.message,
+    this.warning,
+  });
+}

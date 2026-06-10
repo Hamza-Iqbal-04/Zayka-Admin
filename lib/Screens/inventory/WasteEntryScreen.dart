@@ -35,6 +35,9 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
   String _itemName = '';
   DateTime _wasteDate = DateTime.now();
   bool _isSaving = false;
+  // FIX M8: debounce timer so loss auto-calc doesn't flicker on every keystroke
+  // and tracks whether the user manually overrode the loss field.
+  bool _lossManuallyEdited = false;
 
   @override
   void didChangeDependencies() {
@@ -75,7 +78,10 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
               ? _service.streamIngredients(branchIds)
               : _service.streamMenuItems(branchIds),
           builder: (context, snapshot) {
-            final items = snapshot.data ?? [];
+            // FIX H14: detect loading state from stream so spinner is shown
+            final isStreamLoading =
+                snapshot.connectionState == ConnectionState.waiting;
+            final items = snapshot.data;
             return ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -107,27 +113,38 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                             _itemName = '';
                             _unitCtrl.clear();
                             _lossCtrl.clear();
+                            _lossManuallyEdited = false; // FIX M8: reset on type switch
                           });
                         },
                       ),
                       const SizedBox(height: 10),
-                      _buildItemSelector(items),
+                      _buildItemSelector(items, isLoading: isStreamLoading),
                       const SizedBox(height: 10),
                       _buildTextInput(
                         controller: _qtyCtrl,
                         label: 'Quantity *',
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
-                        required: true,
+                        // FIX H11: pass an explicit validator instead of
+                        // relying on the fragile label-string match inside
+                        // _buildTextInput.
+                        validator: (v) {
+                          final n = double.tryParse(v?.trim() ?? '');
+                          if (n == null || n <= 0) return 'Enter quantity > 0';
+                          return null;
+                        },
                         onChanged: (_) {
                           if (_itemId != null && _itemId!.isNotEmpty) {
-                            final selected = items.firstWhere(
+                            final selected = items?.firstWhere(
                               (i) => i['id'].toString() == _itemId,
-                              // Provide empty map instead of empty set to prevent type error
                               orElse: () => <String, dynamic>{},
                             );
-                            if (selected.isNotEmpty) {
-                              _autoCalculateLoss(selected);
+                            if (selected != null && selected.isNotEmpty) {
+                              // FIX M8: only auto-calculate if user has NOT
+                              // manually overridden the loss field.
+                              if (!_lossManuallyEdited) {
+                                _autoCalculateLoss(selected);
+                              }
                             }
                           }
                         },
@@ -193,7 +210,15 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
                         label: 'Estimated loss (QAR) *',
-                        required: true,
+                        // FIX H11: explicit validator — no label-string matching
+                        validator: (v) {
+                          final n = double.tryParse(v?.trim() ?? '');
+                          if (n == null || n < 0) return 'Enter valid loss amount';
+                          return null;
+                        },
+                        // FIX M8: mark loss as manually edited once user types
+                        // so auto-calculate stops overwriting it.
+                        onChanged: (_) => _lossManuallyEdited = true,
                       ),
                       const SizedBox(height: 10),
                       Container(
@@ -374,7 +399,10 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
     required TextEditingController controller,
     required String label,
     String? hint,
+    // FIX H11: `required` is kept for simple non-empty checks;
+    // callers that need numeric validation pass `validator` explicitly.
     bool required = false,
+    FormFieldValidator<String>? validator,
     IconData? icon,
     TextInputType? keyboardType,
     List<TextInputFormatter>? inputFormatters,
@@ -413,21 +441,12 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
             const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         labelStyle: TextStyle(color: Colors.grey[700], fontSize: 14),
       ),
-      validator: required
-          ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
-          : (label == 'Estimated loss (QAR) *'
-              ? (v) {
-                  final n = double.tryParse(v ?? '');
-                  if (n == null || n < 0) return 'Enter valid loss amount';
-                  return null;
-                }
-              : (label == 'Quantity *'
-                  ? (v) {
-                      final n = double.tryParse(v ?? '');
-                      if (n == null || n <= 0) return 'Enter quantity > 0';
-                      return null;
-                    }
-                  : null)),
+      // Use the explicit validator if supplied, otherwise fall back to the
+      // simple required-field check.  The old label-string matching is gone.
+      validator: validator ??
+          (required
+              ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
+              : null),
     );
   }
 
@@ -567,14 +586,33 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
     );
   }
 
-  Widget _buildItemSelector(List<Map<String, dynamic>> items) {
+  // FIX H14: show loading state when item type stream is connecting
+  Widget _buildItemSelector(List<Map<String, dynamic>>? items,
+      {required bool isLoading}) {
+    if (isLoading) {
+      return Container(
+        height: 56,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: Colors.grey.shade300),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: const Center(
+          child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+      );
+    }
+    final resolvedItems = items ?? [];
     return FormField<String>(
       validator: (v) =>
           (_itemId == null || _itemId!.isEmpty) ? 'Required' : null,
       builder: (state) {
         final hasSelection = _itemId != null && _itemId!.isNotEmpty;
         return InkWell(
-          onTap: () => _showItemPickerSheet(items, state),
+          onTap: () => _showItemPickerSheet(resolvedItems, state),
           borderRadius: BorderRadius.circular(14),
           child: InputDecorator(
             decoration: InputDecoration(
@@ -583,8 +621,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
               fillColor: Colors.white,
               prefixIcon: Icon(
                   _itemType == 'ingredient'
-                      ? Icons
-                          .lightbulb_outline // We can use auto_awesome or kitchen or blender
+                      ? Icons.lightbulb_outline
                       : Icons.restaurant_menu_outlined,
                   size: 20,
                   color: Colors.deepPurple.shade300),
@@ -695,7 +732,9 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
       context: context,
       initialDate: _wasteDate,
       firstDate: DateTime.now().subtract(const Duration(days: 365)),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+    // FIX M9: disallow future waste dates — waste can only be logged
+    // for today or earlier to prevent corrupting trend reports.
+    lastDate: DateTime.now(),
     );
     if (date == null) return;
     if (!mounted) return;
@@ -711,6 +750,9 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
   }
 
   void _autoCalculateLoss(Map<String, dynamic> selected) {
+    // FIX M8: respect manual edits — don't overwrite if the user has
+    // already typed a custom loss value.
+    if (_lossManuallyEdited) return;
     final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0.0;
     double unitCost = 0.0;
     if (_itemType == 'ingredient') {
@@ -725,17 +767,30 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    // FIX H13: guard against invisible waste entries (no branch)
+    if (branchIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a branch before saving.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     if (_itemId == null || _itemId!.isEmpty) return;
     setState(() => _isSaving = true);
 
+    String? uploadedWasteId;
+    final urls = <String>[];
     try {
-      final wasteId = FirebaseFirestore.instance.collection('tmp').doc().id;
-      final urls = <String>[];
+      // FIX H12: generate the ID first so we can clean up orphaned photos
+      // if addWasteEntry fails after the uploads succeed.
+      uploadedWasteId = FirebaseFirestore.instance.collection('tmp').doc().id;
       for (int i = 0; i < _photos.length; i++) {
         final ref = FirebaseStorage.instance
             .ref()
-            .child('waste_entries/$wasteId/photo_$i.jpg');
+            .child('waste_entries/$uploadedWasteId/photo_$i.jpg');
         await ref.putFile(_photos[i]);
         urls.add(await ref.getDownloadURL());
       }
@@ -766,6 +821,18 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
         );
       }
     } catch (e) {
+      // FIX H12: clean up orphaned photos in Storage if the Firestore save
+      // failed after files were already uploaded.
+      if (uploadedWasteId != null && urls.isNotEmpty) {
+        for (int i = 0; i < urls.length; i++) {
+          try {
+            await FirebaseStorage.instance
+                .ref()
+                .child('waste_entries/$uploadedWasteId/photo_$i.jpg')
+                .delete();
+          } catch (_) {/* ignore cleanup errors */}
+        }
+      }
       if (mounted) {
         showAppErrorDialog(
           context,

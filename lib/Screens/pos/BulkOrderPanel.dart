@@ -13,15 +13,22 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Models/IngredientModel.dart';
 import '../../services/pos/bulk_order_model.dart';
 import '../../services/pos/bulk_order_service.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 
 class BulkOrderPanel extends StatefulWidget {
-  const BulkOrderPanel({super.key});
+  final VoidCallback? onSwitchToPos;
+
+  const BulkOrderPanel({
+    super.key,
+    this.onSwitchToPos,
+  });
 
   @override
   State<BulkOrderPanel> createState() => _BulkOrderPanelState();
@@ -53,6 +60,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   // Line items being built
   final List<BulkOrderLineItem> _lineItems = [];
   List<BulkIngredientReservation> _previewReservations = [];
+  Map<String, IngredientModel> _previewIngredientModels = {};
   bool _isLoadingPreview = false;
 
   // Menu item search
@@ -160,7 +168,10 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   Future<void> _refreshIngredientPreview() async {
     if (_lineItems.isEmpty || _activeBranchId == null) {
-      setState(() => _previewReservations = []);
+      setState(() {
+        _previewReservations = [];
+        _previewIngredientModels = {};
+      });
       return;
     }
     setState(() => _isLoadingPreview = true);
@@ -176,7 +187,28 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           _eventTime.minute,
         ),
       );
-      if (mounted) setState(() => _previewReservations = res);
+
+      final models = <String, IngredientModel>{};
+      final ingredientIds = res.map((r) => r.ingredientId).toSet().toList();
+      if (ingredientIds.isNotEmpty) {
+        final futures = ingredientIds.map((id) => FirebaseFirestore.instance
+            .collection(AppConstants.collectionIngredients)
+            .doc(id)
+            .get());
+        final snaps = await Future.wait(futures);
+        for (final snap in snaps) {
+          if (snap.exists) {
+            models[snap.id] = IngredientModel.fromFirestore(snap);
+          }
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _previewReservations = res;
+          _previewIngredientModels = models;
+        });
+      }
     } catch (e) {
       debugPrint('BulkOrderPanel: preview error: $e');
     } finally {
@@ -319,6 +351,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _selectedTableName = null;
       _lineItems.clear();
       _previewReservations = [];
+      _previewIngredientModels = {};
       _menuSearchQuery = '';
       _editingOrder = null;
     });
@@ -341,6 +374,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _lineItems.addAll(order.lineItems);
       _previewReservations = order.ingredientReservations;
     });
+    _refreshIngredientPreview();
     _tabController.animateTo(2); // Go to form tab
   }
 
@@ -409,6 +443,14 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       ),
       child: Row(
         children: [
+          if (widget.onSwitchToPos != null) ...[
+            IconButton(
+              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+              onPressed: widget.onSwitchToPos,
+              tooltip: 'Back to POS',
+            ),
+            const SizedBox(width: 12),
+          ],
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -1045,25 +1087,61 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   child: Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: immediate
-                        .map((r) => Chip(
-                              avatar: Icon(Icons.inventory_2_outlined,
-                                  size: 14, color: Colors.amber[700]),
-                              label: Text(
-                                '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}',
-                                style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.amber[900]),
-                              ),
-                              backgroundColor:
-                                  Colors.amber.withValues(alpha: 0.1),
-                              side: BorderSide(
-                                  color: Colors.amber.withValues(alpha: 0.3)),
-                              padding: EdgeInsets.zero,
-                              visualDensity: VisualDensity.compact,
-                            ))
-                        .toList(),
+                    children: immediate.map((r) {
+                      final ing = _previewIngredientModels[r.ingredientId];
+                      Color chipBg = Colors.amber.withValues(alpha: 0.1);
+                      Color borderCol = Colors.amber.withValues(alpha: 0.3);
+                      Color textCol = Colors.amber[900]!;
+                      Color iconCol = Colors.amber[700]!;
+                      IconData icon = Icons.inventory_2_outlined;
+                      String statusSuffix = '';
+
+                      if (ing != null) {
+                        final available = ing.getAvailable(_activeBranchId!);
+                        final minThreshold =
+                            ing.getMinThreshold(_activeBranchId!);
+                        final double short = r.totalQty - available;
+
+                        if (short > 0.0001) {
+                          chipBg = Colors.red.withValues(alpha: 0.1);
+                          borderCol = Colors.red.withValues(alpha: 0.3);
+                          textCol = Colors.red[900]!;
+                          iconCol = Colors.red[700]!;
+                          icon = Icons.error_outline_rounded;
+                          statusSuffix =
+                              ' · Short: ${short.toStringAsFixed(1)} ${r.unit}';
+                        } else if (available - r.totalQty <= minThreshold) {
+                          chipBg = Colors.orange.withValues(alpha: 0.1);
+                          borderCol = Colors.orange.withValues(alpha: 0.3);
+                          textCol = Colors.orange[900]!;
+                          iconCol = Colors.orange[700]!;
+                          icon = Icons.warning_amber_rounded;
+                          statusSuffix = ' · Low Stock';
+                        } else {
+                          chipBg = Colors.green.withValues(alpha: 0.1);
+                          borderCol = Colors.green.withValues(alpha: 0.3);
+                          textCol = Colors.green[900]!;
+                          iconCol = Colors.green[700]!;
+                          icon = Icons.check_circle_outline_rounded;
+                          statusSuffix = ' · OK';
+                        }
+                      }
+
+                      return Chip(
+                        avatar: Icon(icon, size: 14, color: iconCol),
+                        label: Text(
+                          '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}$statusSuffix',
+                          style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: textCol),
+                        ),
+                        backgroundColor: chipBg,
+                        side: BorderSide(color: borderCol),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                      );
+                    }).toList(),
                   ),
                 ),
               ],
@@ -1115,25 +1193,40 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   child: Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: deferred
-                        .map((r) => Chip(
-                              avatar: const Icon(Icons.eco_rounded,
-                                  size: 14, color: Colors.blue),
-                              label: Text(
-                                '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit} · ${r.procurementLabel}',
-                                style: GoogleFonts.inter(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.blue[900]),
-                              ),
-                              backgroundColor:
-                                  Colors.blue.withValues(alpha: 0.1),
-                              side: BorderSide(
-                                  color: Colors.blue.withValues(alpha: 0.3)),
-                              padding: EdgeInsets.zero,
-                              visualDensity: VisualDensity.compact,
-                            ))
-                        .toList(),
+                    children: deferred.map((r) {
+                      final ing = _previewIngredientModels[r.ingredientId];
+                      Color chipBg = Colors.blue.withValues(alpha: 0.1);
+                      Color borderCol = Colors.blue.withValues(alpha: 0.3);
+                      Color textCol = Colors.blue[900]!;
+                      IconData icon = Icons.eco_rounded;
+                      String statusSuffix = '';
+
+                      if (ing != null) {
+                        final available = ing.getAvailable(_activeBranchId!);
+                        if (available <= 0) {
+                          statusSuffix = ' · Out of Stock';
+                        } else if (available < r.totalQty) {
+                          statusSuffix = ' · Low Stock';
+                        } else {
+                          statusSuffix = ' · Stock OK';
+                        }
+                      }
+
+                      return Chip(
+                        avatar: Icon(icon, size: 14, color: Colors.blue),
+                        label: Text(
+                          '${r.ingredientName} · ${r.totalQty.toStringAsFixed(2)} ${r.unit}$statusSuffix · ${r.procurementLabel}',
+                          style: GoogleFonts.inter(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: textCol),
+                        ),
+                        backgroundColor: chipBg,
+                        side: BorderSide(color: borderCol),
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                      );
+                    }).toList(),
                   ),
                 ),
               ],
@@ -1552,6 +1645,9 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
   bool _isBusy = false;
 
   Color get _statusColor {
+    if (widget.order.isConfirmationFailed) {
+      return Colors.red;
+    }
     switch (widget.order.status) {
       case BulkOrderStatus.confirmed:
         return Colors.green;
@@ -1632,7 +1728,11 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            _StatusChip(status: o.status, color: _statusColor),
+                            _StatusChip(
+                              status: o.status,
+                              color: _statusColor,
+                              isConfirmationFailed: o.isConfirmationFailed,
+                            ),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -1695,8 +1795,12 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Event readiness / manager review
-                  if (o.needsManagerReview)
+                  // Event readiness / manager review / failed confirmation
+                  if (o.isConfirmationFailed)
+                    _buildConfirmationFailedBanner(
+                        o.confirmationError ?? 'Unknown stock validation error',
+                        isDark)
+                  else if (o.needsManagerReview)
                     _buildManagerReviewBanner(isDark)
                   else if (o.daysUntilEvent >= 0 &&
                       !o.isCancelled &&
@@ -2010,6 +2114,34 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
     );
   }
 
+  Widget _buildConfirmationFailedBanner(String error, bool isDark) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.red.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.red.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline_rounded, size: 16, color: Colors.red),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Confirmation Failed (Stock Issue):\n$error\n\nClick Edit to load order details, view short ingredients in preview, adjust menu items/quantities, and try confirming again.',
+              style: GoogleFonts.outfit(
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+                color: Colors.red[850],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSectionTitle(String title, IconData icon) => Row(
         children: [
           Icon(icon, size: 14, color: Colors.grey[500]),
@@ -2108,11 +2240,20 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
 
     setState(() => _isBusy = true);
     try {
-      await widget.service.fulfillBulkOrder(
+      final result = await widget.service.fulfillBulkOrder(
         branchId: widget.branchId,
         orderId: widget.order.id,
         payment: payment?.toMap(),
       );
+      final fulfilledOrderId = result['orderId']?.toString().trim() ?? '';
+      if (payment != null && fulfilledOrderId.isNotEmpty) {
+        WalletPosPaymentSettlement().capturePaymentEventually(
+          payment: payment,
+          branchId: widget.branchId,
+          orderId: fulfilledOrderId,
+          source: 'bulk_order',
+        );
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: const Text(
@@ -2297,24 +2438,33 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
 class _StatusChip extends StatelessWidget {
   final BulkOrderStatus status;
   final Color color;
+  final bool isConfirmationFailed;
 
-  const _StatusChip({required this.status, required this.color});
+  const _StatusChip({
+    required this.status,
+    required this.color,
+    this.isConfirmationFailed = false,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final label = isConfirmationFailed
+        ? 'CONFIRM FAILED'
+        : status.displayLabel.toUpperCase();
+    final chipColor = isConfirmationFailed ? Colors.red : color;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+        color: chipColor.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
+        border: Border.all(color: chipColor.withValues(alpha: 0.3)),
       ),
       child: Text(
-        status.displayLabel.toUpperCase(),
+        label,
         style: GoogleFonts.inter(
           fontSize: 10,
           fontWeight: FontWeight.bold,
-          color: color,
+          color: chipColor,
           letterSpacing: 0.5,
         ),
       ),

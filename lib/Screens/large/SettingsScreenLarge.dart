@@ -14,6 +14,7 @@ import '../../services/app/app_update_service.dart'; // ✅ Force Update
 import '../../Widgets/notification.dart'; // ✅ Added
 import '../../Widgets/SafeNetworkAvatar.dart';
 import '../../Widgets/profile_editor_dialog.dart';
+import '../../Widgets/HelpCenterDialog.dart';
 
 import 'promotions_screen_large.dart';
 import '../management/BranchManagement.dart';
@@ -891,61 +892,63 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            if (_settingsSidebarCollapsed) {
-              setState(() => _isSidebarCollapsed = false);
-            }
-            onTap();
-          },
-          borderRadius: BorderRadius.circular(16),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: EdgeInsets.symmetric(
-              horizontal:
-                  _settingsSidebarCollapsed ? 0 : _settingsSidebarItemPadding,
-              vertical: 12,
-            ),
-            decoration: BoxDecoration(
-              color: isSelected ? activeColor : Colors.transparent,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: isSelected ? activeColor : Colors.transparent,
+      child: Tooltip(
+        message: label,
+        waitDuration: const Duration(milliseconds: 450),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(16),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              padding: EdgeInsets.symmetric(
+                horizontal:
+                    _settingsSidebarCollapsed ? 0 : _settingsSidebarItemPadding,
+                vertical: 12,
               ),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const NeverScrollableScrollPhysics(),
-              child: SizedBox(
-                width: _settingsSidebarItemContentWidth,
-                child: Row(
-                  mainAxisAlignment: _settingsSidebarCollapsed
-                      ? MainAxisAlignment.center
-                      : MainAxisAlignment.start,
-                  children: [
-                    Icon(icon,
+              decoration: BoxDecoration(
+                color: isSelected ? activeColor : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: isSelected ? activeColor : Colors.transparent,
+                ),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                child: SizedBox(
+                  width: _settingsSidebarItemContentWidth,
+                  child: Row(
+                    mainAxisAlignment: _settingsSidebarCollapsed
+                        ? MainAxisAlignment.center
+                        : MainAxisAlignment.start,
+                    children: [
+                      Icon(
+                        icon,
                         size: _settingsSidebarCollapsed ? 24 : 20,
-                        color: isSelected ? Colors.white : effectiveIconColor),
-                    if (!_settingsSidebarCollapsed) ...[
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            color: isSelected ? Colors.white : inactiveColor,
-                            fontWeight:
-                                isSelected ? FontWeight.w700 : FontWeight.w500,
-                            fontSize: 14,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        color: isSelected ? Colors.white : effectiveIconColor,
                       ),
-                      if (trailing != null) trailing,
+                      if (!_settingsSidebarCollapsed) ...[
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: TextStyle(
+                              color: isSelected ? Colors.white : inactiveColor,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              fontSize: 14,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (trailing != null) trailing,
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1005,122 +1008,136 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
 
   Widget _buildSettingsSidebarFooter(
       bool isDark, UserScopeService userScope, AuthService authService) {
-    final colors = context.appColors;
+    final utilityButtons = <Widget>[
+      _buildSettingsSidebarUtilityButton(
+        tooltip: 'Back to home',
+        icon: Icons.home_rounded,
+        onTap: _handleBackToHome,
+      ),
+      _buildSettingsSidebarUtilityButton(
+        tooltip: 'Help',
+        icon: Icons.help_center_rounded,
+        onTap: () => HelpCenterDialog.show(context),
+      ),
+      _buildSettingsSidebarProfileButton(userScope, isDark),
+      _buildSettingsSidebarLogoutButton(authService),
+    ];
+
+    final Widget utilityRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        for (int index = 0; index < utilityButtons.length; index++) ...[
+          if (index > 0) const SizedBox(width: 8),
+          utilityButtons[index],
+        ],
+      ],
+    );
+
+    final Widget utilityGrid = SizedBox(
+      width: 72,
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: 8,
+        runSpacing: 8,
+        children: utilityButtons,
+      ),
+    );
+
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: _settingsSidebarCollapsed
             ? 0
-            : (_settingsSidebarExpandedWidth < 260 ? 12 : 20),
-        vertical: 20,
+            : (_settingsSidebarExpandedWidth < 260 ? 12 : 16),
+        vertical: _settingsSidebarExpandedWidth < 260 ? 12 : 16,
       ),
-      child: Column(
-        children: [
-          Tooltip(
-            message: 'Edit profile',
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => ProfileEditorDialog.show(context),
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: _settingsSidebarCollapsed ? 0 : 10,
-                    vertical: 10,
-                  ),
-                  child: SizedBox(
-                    width: _settingsSidebarCollapsed
-                        ? 80
-                        : (_settingsSidebarExpandedWidth -
-                                ((_settingsSidebarExpandedWidth < 260
-                                        ? 12
-                                        : 20) *
-                                    2) -
-                                20)
-                            .clamp(152.0, 220.0)
-                            .toDouble(),
-                    child: Row(
-                      mainAxisAlignment: _settingsSidebarCollapsed
-                          ? MainAxisAlignment.center
-                          : MainAxisAlignment.start,
-                      children: [
-                        SafeNetworkAvatar(
-                          imageUrl: userScope.profileImageUrl,
-                          radius: 16,
-                          backgroundColor: isDark
-                              ? colors.surfaceSubtle
-                              : colors.primary.withValues(alpha: 0.1),
-                          iconColor: colors.primary,
-                          fallbackText:
-                              _profileInitials(_profileDisplayName(userScope)),
-                        ),
-                        if (!_settingsSidebarCollapsed) ...[
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _profileDisplayName(userScope),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: colors.textPrimary,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  _sidebarRoleLabel(userScope),
-                                  style: TextStyle(
-                                    color: colors.textMuted,
-                                    fontSize: 11,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.edit_outlined,
-                            size: 16,
-                            color: colors.textMuted,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+      child: _settingsSidebarCollapsed ? utilityGrid : utilityRow,
+    );
+  }
+
+  Widget _buildSettingsSidebarUtilityButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+    Color? foregroundColor,
+    Color? backgroundColor,
+  }) {
+    final colors = context.appColors;
+    final double size = _settingsSidebarCollapsed
+        ? 32
+        : (_settingsSidebarExpandedWidth < 260 ? 38 : 42);
+    final double iconSize = _settingsSidebarCollapsed
+        ? 17
+        : (_settingsSidebarExpandedWidth < 260 ? 18 : 20);
+
+    return Tooltip(
+      message: tooltip,
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: backgroundColor ?? colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(12),
+            child: Icon(
+              icon,
+              size: iconSize,
+              color: foregroundColor ?? colors.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsSidebarProfileButton(
+    UserScopeService userScope,
+    bool isDark,
+  ) {
+    final colors = context.appColors;
+    final double size = _settingsSidebarCollapsed
+        ? 32
+        : (_settingsSidebarExpandedWidth < 260 ? 38 : 42);
+    final double radius = _settingsSidebarCollapsed
+        ? 11
+        : (_settingsSidebarExpandedWidth < 260 ? 13 : 15);
+
+    return Tooltip(
+      message: 'Edit profile',
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: () => ProfileEditorDialog.show(context),
+            borderRadius: BorderRadius.circular(12),
+            child: Center(
+              child: SafeNetworkAvatar(
+                imageUrl: userScope.profileImageUrl,
+                radius: radius,
+                backgroundColor: isDark
+                    ? colors.surface
+                    : colors.primary.withValues(alpha: 0.1),
+                iconColor: colors.primary,
+                fallbackText: _profileInitials(_profileDisplayName(userScope)),
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          if (!_settingsSidebarCollapsed)
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _showLogoutDialog(context, authService),
-                icon: const Icon(Icons.logout, size: 16),
-                label: const Text('Logout'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red.shade300,
-                  side: BorderSide(color: Colors.red.withOpacity(0.2)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                ),
-              ),
-            )
-          else
-            IconButton(
-              onPressed: () => _showLogoutDialog(context, authService),
-              icon: Icon(Icons.logout, color: Colors.red.shade300, size: 20),
-              tooltip: 'Logout',
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            ),
-        ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildSettingsSidebarLogoutButton(AuthService authService) {
+    final colors = context.appColors;
+    return _buildSettingsSidebarUtilityButton(
+      tooltip: 'Logout',
+      icon: Icons.logout_rounded,
+      foregroundColor: colors.danger,
+      backgroundColor: colors.danger.withValues(alpha: 0.08),
+      onTap: () => _showLogoutDialog(context, authService),
     );
   }
 
@@ -1149,17 +1166,6 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         .take(2)
         .map((part) => String.fromCharCode(part.runes.first))
         .join();
-  }
-
-  String _sidebarRoleLabel(UserScopeService userScope) {
-    if (userScope.isSuperAdmin) return 'Super Admin';
-    final role = userScope.role.trim().replaceAll('_', ' ');
-    if (role.isEmpty || role == 'unknown') return 'Staff';
-    return role
-        .split(' ')
-        .where((part) => part.isNotEmpty)
-        .map((part) => part[0].toUpperCase() + part.substring(1))
-        .join(' ');
   }
 
   void _showNotificationSettings(BuildContext context) {

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/timings/TimingKpiRow.dart';
 import '../../Widgets/timings/KitchenLoadCard.dart';
@@ -94,23 +95,11 @@ class _RestaurantTimingScreenLargeState
 
   Future<void> _updateFirestore(
       Map<String, dynamic> data, String description) async {
-    final userEmail = context.read<UserScopeService>().userEmail;
-    final batch = FirebaseFirestore.instance.batch();
-
-    final branchRef = FirebaseFirestore.instance
-        .collection(AppConstants.collectionBranch)
-        .doc(_currentBranchId);
-    batch.update(branchRef, data);
-
-    final logRef = branchRef.collection('changeLogs').doc();
-    batch.set(logRef, {
-      'description': description,
-      'user': userEmail,
-      'timestamp': FieldValue.serverTimestamp(),
-      'type': 'timing_update'
-    });
-
-    await batch.commit();
+    await RestaurantStatusService.updateTimingConfig(
+      branchId: _currentBranchId,
+      updates: data,
+      description: description,
+    );
   }
 
   // --- Calculations ---
@@ -188,7 +177,7 @@ class _RestaurantTimingScreenLargeState
         }
         showAppErrorDialog(
           context,
-          Exception('Failed to apply template: $e'),
+          Exception(RestaurantStatusService.displayError(e)),
         );
       }
     }
@@ -258,10 +247,8 @@ class _RestaurantTimingScreenLargeState
         _showSnackBar(successMessage, backgroundColor: Colors.green);
       }
     } catch (error) {
-      _showSnackBar(
-        'Failed to update schedule: $error',
-        backgroundColor: Colors.red,
-      );
+      _showSnackBar(RestaurantStatusService.displayError(error),
+          backgroundColor: Colors.red);
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -356,10 +343,8 @@ class _RestaurantTimingScreenLargeState
         _showSnackBar(successMessage, backgroundColor: Colors.green);
       }
     } catch (error) {
-      _showSnackBar(
-        'Failed to update holiday exceptions: $error',
-        backgroundColor: Colors.red,
-      );
+      _showSnackBar(RestaurantStatusService.displayError(error),
+          backgroundColor: Colors.red);
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -547,7 +532,12 @@ class _RestaurantTimingScreenLargeState
                       borderSide: BorderSide(color: primary, width: 2)),
                 ),
                 keyboardType: TextInputType.number,
-                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+                validator: (v) {
+                  final parsed = int.tryParse(v ?? '');
+                  if (parsed == null) return 'Enter a whole number';
+                  if (parsed < 1 || parsed > 999) return 'Use 1 to 999';
+                  return null;
+                },
               ),
               const SizedBox(height: 16),
               TextFormField(
@@ -567,7 +557,12 @@ class _RestaurantTimingScreenLargeState
                       borderSide: BorderSide(color: primary, width: 2)),
                 ),
                 keyboardType: TextInputType.number,
-                validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+                validator: (v) {
+                  final parsed = int.tryParse(v ?? '');
+                  if (parsed == null) return 'Enter a whole number';
+                  if (parsed < 0 || parsed > 240) return 'Use 0 to 240';
+                  return null;
+                },
               ),
             ],
           ),
@@ -579,9 +574,19 @@ class _RestaurantTimingScreenLargeState
           ElevatedButton(
             onPressed: () {
               if (formKey.currentState!.validate()) {
+                final parsedOrderCount = int.tryParse(countController.text);
+                final parsedExtraTime = int.tryParse(timeController.text);
+                if (parsedOrderCount == null ||
+                    parsedOrderCount < 1 ||
+                    parsedOrderCount > 999 ||
+                    parsedExtraTime == null ||
+                    parsedExtraTime < 0 ||
+                    parsedExtraTime > 240) {
+                  return;
+                }
                 Navigator.pop(context, {
-                  'orderCount': int.parse(countController.text),
-                  'extraTime': int.parse(timeController.text),
+                  'orderCount': parsedOrderCount,
+                  'extraTime': parsedExtraTime,
                 });
               }
             },
@@ -600,11 +605,22 @@ class _RestaurantTimingScreenLargeState
     if (result != null) {
       if (index != null) {
         rules[index] = result;
-        await _updateFirestore(
-            {'throttleRules': rules}, 'Updated throttle rule');
+        try {
+          await _updateFirestore(
+              {'throttleRules': rules}, 'Updated throttle rule');
+        } catch (e) {
+          _showSnackBar(RestaurantStatusService.displayError(e),
+              backgroundColor: Colors.red);
+        }
       } else {
         rules.add(result);
-        await _updateFirestore({'throttleRules': rules}, 'Added throttle rule');
+        try {
+          await _updateFirestore(
+              {'throttleRules': rules}, 'Added throttle rule');
+        } catch (e) {
+          _showSnackBar(RestaurantStatusService.displayError(e),
+              backgroundColor: Colors.red);
+        }
       }
     }
   }
@@ -613,7 +629,13 @@ class _RestaurantTimingScreenLargeState
     final rules =
         List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
     rules.removeAt(index);
-    await _updateFirestore({'throttleRules': rules}, 'Deleted a throttle rule');
+    try {
+      await _updateFirestore(
+          {'throttleRules': rules}, 'Deleted a throttle rule');
+    } catch (e) {
+      _showSnackBar(RestaurantStatusService.displayError(e),
+          backgroundColor: Colors.red);
+    }
   }
 
   Future<void> _addHoliday() async {
@@ -653,17 +675,20 @@ class _RestaurantTimingScreenLargeState
         offset: const Offset(0, 12),
       )
     ];
+    final compactLarge = MediaQuery.sizeOf(context).width < 1100;
+    final pagePadding = compactLarge ? 20.0 : 32.0;
+    final sectionGap = compactLarge ? 20.0 : 32.0;
 
     return Scaffold(
       backgroundColor: scaffoldBg,
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(32),
+        padding: EdgeInsets.all(pagePadding),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _buildMasterHeaderCard(context, userScope, branchFilter, isDark,
                 cardBg, innerBoxBg, glassBorder, premiumShadow),
-            const SizedBox(height: 32),
+            SizedBox(height: sectionGap),
 
             // KPI Row
             TimingKpiRow(
@@ -672,7 +697,7 @@ class _RestaurantTimingScreenLargeState
               shiftConflicts: _calculateConflicts(),
               scheduleCoverage: _calculateCoverage(),
             ),
-            const SizedBox(height: 32),
+            SizedBox(height: sectionGap),
 
             // Main Content Area
             Row(
@@ -695,7 +720,7 @@ class _RestaurantTimingScreenLargeState
                     ],
                   ),
                 ),
-                const SizedBox(width: 32),
+                SizedBox(width: sectionGap),
                 // Right Column (Kitchen Load & Holidays)
                 Expanded(
                   flex: 2,
@@ -715,7 +740,7 @@ class _RestaurantTimingScreenLargeState
                         onDeleteRule: _deleteThrottleRule,
                         onEditRule: (idx) => _showThrottleRuleDialog(idx),
                       ),
-                      const SizedBox(height: 32),
+                      SizedBox(height: sectionGap),
                       HolidayClosuresCard(
                         holidays: _prepareHolidayData(),
                         onAddHoliday: _addHoliday,
@@ -746,9 +771,14 @@ class _RestaurantTimingScreenLargeState
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
     final primary = theme.colorScheme.primary;
+    final compactLarge = MediaQuery.sizeOf(context).width < 1100;
+    final cardPadding = compactLarge ? 14.0 : 26.0;
+    final rowGap = compactLarge ? 8.0 : 18.0;
+    final iconPadding = compactLarge ? 7.0 : 11.0;
+    final iconSize = compactLarge ? 18.0 : 22.0;
 
     return Container(
-      padding: const EdgeInsets.all(32),
+      padding: EdgeInsets.all(cardPadding),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -760,81 +790,97 @@ class _RestaurantTimingScreenLargeState
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'TIMING MANAGEMENT',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: primary,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 2.0,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'TIMING MANAGEMENT',
+                      style: textTheme.labelSmall?.copyWith(
+                        color: primary,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: compactLarge ? 1.0 : 1.6,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _branchData['name'] ?? 'Branch Schedule',
-                    style: textTheme.headlineMedium?.copyWith(
-                      color: theme.textTheme.bodyLarge?.color,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -1.0,
+                    SizedBox(height: compactLarge ? 3 : 6),
+                    Text(
+                      _branchData['name'] ?? 'Branch Schedule',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: (compactLarge
+                              ? textTheme.titleLarge
+                              : textTheme.headlineSmall)
+                          ?.copyWith(
+                        color: theme.textTheme.bodyLarge?.color,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
+              SizedBox(width: compactLarge ? 10 : 16),
               _buildSyncStatus(context, primary, isDark),
             ],
           ),
-          const SizedBox(height: 24),
-          Divider(color: glassBorder),
-          const SizedBox(height: 24),
+          SizedBox(height: rowGap),
+          Divider(color: glassBorder, height: 1),
+          SizedBox(height: rowGap),
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(12),
+                padding: EdgeInsets.all(iconPadding),
                 decoration: BoxDecoration(
                   color: primary.withOpacity(isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child:
-                    Icon(Icons.dashboard_customize, color: primary, size: 24),
+                child: Icon(Icons.dashboard_customize,
+                    color: primary, size: iconSize),
               ),
-              const SizedBox(width: 20),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'ACTIVE TIMING TEMPLATE',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: theme.hintColor,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 1.2,
+              SizedBox(width: compactLarge ? 10 : 18),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ACTIVE TIMING TEMPLATE',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.labelSmall?.copyWith(
+                        color: theme.hintColor,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: compactLarge ? 0.8 : 1.2,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    activeTemplate,
-                    style: textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      color: primary,
+                    SizedBox(height: compactLarge ? 2 : 4),
+                    Text(
+                      activeTemplate,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w900,
+                        color: primary,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-              const Spacer(),
+              SizedBox(width: compactLarge ? 8 : 14),
               StreamBuilder<List<TimingTemplate>>(
                 stream: _templateService.getTemplates(),
                 builder: (context, snapshot) {
                   final templates = snapshot.data ?? [];
                   return PopupMenuButton<TimingTemplate>(
                     onSelected: _applyTemplate,
-                    offset: const Offset(0, 48),
+                    offset: Offset(0, compactLarge ? 42 : 48),
                     itemBuilder: (context) => templates
                         .map((t) => _buildTemplateItem(t, primary))
                         .toList(),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 12),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: compactLarge ? 10 : 14,
+                        vertical: compactLarge ? 7 : 10,
+                      ),
                       decoration: BoxDecoration(
                         color: primary.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(12),
@@ -844,21 +890,28 @@ class _RestaurantTimingScreenLargeState
                         children: [
                           Text(
                             'Change Template',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 color: primary,
                                 fontWeight: FontWeight.bold,
-                                fontSize: 13),
+                                fontSize: compactLarge ? 12 : 13),
                           ),
-                          const SizedBox(width: 8),
-                          Icon(Icons.arrow_drop_down, color: primary),
+                          SizedBox(width: compactLarge ? 4 : 8),
+                          Icon(Icons.arrow_drop_down,
+                              color: primary, size: compactLarge ? 18 : 24),
                         ],
                       ),
                     ),
                   );
                 },
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: compactLarge ? 8 : 12),
               IconButton(
+                constraints: BoxConstraints.tightFor(
+                  width: compactLarge ? 36 : 42,
+                  height: compactLarge ? 36 : 42,
+                ),
                 onPressed: () {
                   Navigator.push(
                     context,
@@ -868,20 +921,21 @@ class _RestaurantTimingScreenLargeState
                   );
                 },
                 icon: Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: EdgeInsets.all(compactLarge ? 5 : 8),
                   decoration: BoxDecoration(
                     border: Border.all(color: glassBorder),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(Icons.settings, color: theme.hintColor, size: 20),
+                  child: Icon(Icons.settings,
+                      color: theme.hintColor, size: compactLarge ? 17 : 20),
                 ),
                 tooltip: 'Manage Templates',
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: compactLarge ? 8 : 12),
               if (userScope.isSuperAdmin) ...[
                 _buildBranchSelector(userScope, branchFilter, innerBoxBg,
                     glassBorder, isDark, primary),
-                const SizedBox(width: 12),
+                SizedBox(width: compactLarge ? 8 : 12),
               ],
               OutlinedButton.icon(
                 onPressed: () {
@@ -893,15 +947,18 @@ class _RestaurantTimingScreenLargeState
                 style: OutlinedButton.styleFrom(
                   foregroundColor: primary,
                   side: BorderSide(color: glassBorder),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compactLarge ? 10 : 14,
+                    vertical: compactLarge ? 7 : 10,
+                  ),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                 ),
-                icon: const Icon(Icons.history, size: 18),
-                label: const Text('View Log',
-                    style:
-                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                icon: Icon(Icons.history, size: compactLarge ? 16 : 18),
+                label: Text('View Log',
+                    style: TextStyle(
+                        fontSize: compactLarge ? 11 : 12,
+                        fontWeight: FontWeight.bold)),
               ),
             ],
           ),

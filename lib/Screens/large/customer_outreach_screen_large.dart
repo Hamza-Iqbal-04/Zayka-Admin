@@ -1,22 +1,25 @@
-import 'dart:typed_data';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterSelector.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 import '../../main.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
+import '../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 
@@ -32,6 +35,8 @@ class _CustomerOutreachScreenLargeState
     extends State<CustomerOutreachScreenLarge> {
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _campaignNameController = TextEditingController();
+  final TextEditingController _emailSubjectController =
+      TextEditingController(text: 'A special offer from Zayka');
   final TextEditingController _mediaUrlController = TextEditingController();
   final TextEditingController _messageController = TextEditingController(
     text:
@@ -51,12 +56,14 @@ class _CustomerOutreachScreenLargeState
   bool _isQueuing = false;
   Future<_AudienceData>? _audienceFuture;
   String _audienceFutureKey = '';
+  Future<WalletSettings>? _walletSettingsFuture;
   Uint8List? _selectedMediaBytes;
   String? _selectedMediaName;
   String? _selectedMediaMimeType;
   int? _selectedMediaSize;
   final Set<String> _selectedChannels = {'whatsapp'};
   final Set<String> _selectedCustomerKeys = {};
+  final WalletService _walletService = WalletService();
 
   static const int _maxOfferImageBytes = 5 * 1024 * 1024;
 
@@ -75,6 +82,7 @@ class _CustomerOutreachScreenLargeState
   void dispose() {
     _searchController.dispose();
     _campaignNameController.dispose();
+    _emailSubjectController.dispose();
     _mediaUrlController.dispose();
     _messageController.dispose();
     super.dispose();
@@ -98,6 +106,20 @@ class _CustomerOutreachScreenLargeState
       _audienceFuture = _loadAudienceData(normalized, isSuperAdmin);
     }
     return _audienceFuture!;
+  }
+
+  Future<WalletSettings> _getWalletSettingsFuture() {
+    return _walletSettingsFuture ??= _walletService.getSettings();
+  }
+
+  void _refreshWalletSettings({bool refreshAudience = false}) {
+    if (!mounted) return;
+    setState(() {
+      _walletSettingsFuture = null;
+      if (refreshAudience) {
+        _audienceFuture = null;
+      }
+    });
   }
 
   Future<_AudienceData> _loadAudienceData(
@@ -138,6 +160,14 @@ class _CustomerOutreachScreenLargeState
         'email',
         'userEmail',
       ]));
+      final nameLower = name.toLowerCase();
+      if ((nameLower == 'guest' ||
+              nameLower == 'walk-in customer' ||
+              nameLower.contains('walk-in')) &&
+          phone.isEmpty &&
+          email.isEmpty) {
+        continue;
+      }
       final key = _customerKey(
         name: name,
         phone: phone,
@@ -176,6 +206,14 @@ class _CustomerOutreachScreenLargeState
         'customerEmail',
         'userEmail',
       ]));
+      final nameLower = name.toLowerCase();
+      if ((nameLower == 'guest' ||
+              nameLower == 'walk-in customer' ||
+              nameLower.contains('walk-in')) &&
+          phone.isEmpty &&
+          email.isEmpty) {
+        continue;
+      }
       final key = _customerKey(
         name: name,
         phone: phone,
@@ -397,16 +435,41 @@ class _CustomerOutreachScreenLargeState
   }
 
   List<_CustomerProfile> _filteredCustomers(_AudienceData data) {
-    final query = _searchController.text.trim().toLowerCase();
+    final rawQuery = _searchController.text.trim();
+    final query = _normalizeSearchText(rawQuery);
+    final digitQuery = rawQuery.replaceAll(RegExp(r'[^0-9]'), '');
     return data.customers.where((customer) {
       if (!_matchesSegment(customer)) return false;
       if (query.isEmpty) return true;
-      return customer.name.toLowerCase().contains(query) ||
-          customer.phone.contains(query) ||
-          customer.email.toLowerCase().contains(query) ||
-          customer.couponCodes
-              .any((code) => code.toLowerCase().contains(query));
+      final haystack = _customerSearchText(customer);
+      final phoneDigits = customer.phone.replaceAll(RegExp(r'[^0-9]'), '');
+      return haystack.contains(query) ||
+          (digitQuery.isNotEmpty && phoneDigits.contains(digitQuery));
     }).toList();
+  }
+
+  String _customerSearchText(_CustomerProfile customer) {
+    final status = customer.optedOut
+        ? 'opted out'
+        : (customer.canReceiveAny ? 'reachable' : 'missing contact');
+    return _normalizeSearchText([
+      customer.key,
+      customer.name,
+      customer.phone,
+      customer.email,
+      customer.lastOrderLabel,
+      status,
+      ...customer.branchIds,
+      ...customer.couponCodes,
+    ].join(' '));
+  }
+
+  String _normalizeSearchText(String value) {
+    return value
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9@+._ -]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ');
   }
 
   String get _effectiveRecipientScope =>
@@ -451,12 +514,32 @@ class _CustomerOutreachScreenLargeState
     }
   }
 
+  bool _canManageWallet(UserScopeService scope) {
+    final role =
+        scope.role.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_');
+    return scope.isDevAdmin ||
+        scope.isSuperAdmin ||
+        role == 'branch_admin' ||
+        role == 'branchadmin' ||
+        role == 'branch_manager' ||
+        role == 'branchmanager' ||
+        role == 'manager' ||
+        scope.permissions[Permissions.canManageWallet] == true ||
+        scope.permissions['wallet'] == true ||
+        scope.permissions['finance.wallet'] == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final colors = context.appColors;
+    final walletEnabled = const FeatureAccessRequirement(
+      label: 'Wallet',
+      anyOf: [FeatureKey('finance', 'wallet')],
+    ).allowsOperational(context.watch<AppFeatureService>());
+    final walletCanManage = _canManageWallet(userScope);
     final future = _getAudienceFuture(branchIds, userScope.isSuperAdmin);
 
     return Scaffold(
@@ -465,7 +548,12 @@ class _CustomerOutreachScreenLargeState
         future: future,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return _errorState(snapshot.error.toString(), colors);
+            debugPrint(
+                'Customer outreach audience load failed: ${snapshot.error}');
+            return _errorState(
+              'Refresh Customer Outreach. If audience data still does not load, contact an admin.',
+              colors,
+            );
           }
           if (!snapshot.hasData) {
             return Center(
@@ -482,11 +570,26 @@ class _CustomerOutreachScreenLargeState
             builder: (context, constraints) {
               final compact = constraints.maxWidth < 1200;
               return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(32, 24, 32, 32),
+                padding: EdgeInsets.fromLTRB(
+                  compact ? 18 : 28,
+                  compact ? 14 : 22,
+                  compact ? 18 : 28,
+                  28,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _buildHeader(colors, data, filtered),
+                    _buildHeader(
+                      colors,
+                      data,
+                      filtered,
+                      walletEnabled,
+                      walletCanManage,
+                    ),
+                    if (walletEnabled && walletCanManage) ...[
+                      const SizedBox(height: 14),
+                      _buildWalletSetupStatusCard(colors),
+                    ],
                     const SizedBox(height: 20),
                     _buildFilters(colors),
                     const SizedBox(height: 20),
@@ -495,13 +598,17 @@ class _CustomerOutreachScreenLargeState
                     if (compact) ...[
                       _buildCampaignBuilder(colors, data, filtered, selected),
                       const SizedBox(height: 20),
-                      _buildAudienceTable(colors, filtered),
+                      _buildAudienceTable(colors, filtered, walletEnabled),
                     ] else
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
-                              child: _buildAudienceTable(colors, filtered)),
+                              child: _buildAudienceTable(
+                            colors,
+                            filtered,
+                            walletEnabled,
+                          )),
                           const SizedBox(width: 20),
                           SizedBox(
                             width: 420,
@@ -524,99 +631,253 @@ class _CustomerOutreachScreenLargeState
     AppThemeColors colors,
     _AudienceData data,
     List<_CustomerProfile> filtered,
+    bool walletEnabled,
+    bool walletCanManage,
   ) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        OutlinedButton.icon(
-          onPressed: () => _exportAudienceCsv(filtered),
-          icon: const Icon(Icons.download_outlined, size: 18),
-          label: const Text('Export Audience in CSV'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: colors.primary,
-            side: BorderSide(color: colors.borderStrong),
+    return Align(
+      alignment: Alignment.centerRight,
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        alignment: WrapAlignment.end,
+        children: [
+          OutlinedButton.icon(
+            onPressed: () => _exportAudienceCsv(filtered),
+            icon: const Icon(Icons.download_outlined, size: 18),
+            label: const Text('Export CSV'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: colors.primary,
+              side: BorderSide(color: colors.borderStrong),
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        ElevatedButton.icon(
-          onPressed: () {
-            setState(() {
-              _audienceFuture = null;
-              _selectedCustomerKeys.clear();
-            });
-          },
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Refresh'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: colors.primary,
-            foregroundColor: colors.onPrimary,
+          if (walletEnabled && walletCanManage)
+            OutlinedButton.icon(
+              onPressed: () => _openWalletSettingsDialog(colors),
+              icon: const Icon(Icons.account_balance_wallet_outlined, size: 18),
+              label: const Text('Wallet Settings'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: colors.primary,
+                side: BorderSide(color: colors.borderStrong),
+              ),
+            ),
+          ElevatedButton.icon(
+            onPressed: () {
+              setState(() {
+                _audienceFuture = null;
+                _selectedCustomerKeys.clear();
+              });
+            },
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Refresh'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletSetupStatusCard(AppThemeColors colors) {
+    return FutureBuilder<WalletSettings>(
+      future: _getWalletSettingsFuture(),
+      builder: (context, snapshot) {
+        final settings = snapshot.data;
+        final isReady =
+            settings != null && settings.configured && settings.enabled;
+        if (isReady) return const SizedBox.shrink();
+
+        final isLoading = snapshot.connectionState == ConnectionState.waiting &&
+            settings == null;
+        final hasError = snapshot.hasError && settings == null;
+        final accent = hasError ? colors.danger : colors.warning;
+        final title = hasError
+            ? 'Wallet setup could not refresh'
+            : isLoading
+                ? 'Checking wallet setup'
+                : 'Wallet setup required';
+        final message = hasError
+            ? 'Wallet tools are still available, but setup status could not be refreshed. Retry or reopen settings.'
+            : isLoading
+                ? 'Reading wallet settings for this branch.'
+                : settings?.configured == false
+                    ? 'Configure point value, redemption limits, and hold timing before staff can add or redeem points.'
+                    : 'Wallet is configured but currently disabled. Enable it before staff can add or redeem points.';
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: accent.withValues(alpha: 0.24)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: isLoading
+                    ? Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: accent,
+                        ),
+                      )
+                    : Icon(
+                        hasError
+                            ? Icons.error_outline_rounded
+                            : Icons.account_balance_wallet_outlined,
+                        color: accent,
+                        size: 20,
+                      ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      message,
+                      style: TextStyle(color: colors.textMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (hasError)
+                TextButton.icon(
+                  onPressed: () => _refreshWalletSettings(),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('Retry'),
+                ),
+              OutlinedButton.icon(
+                onPressed: () => _openWalletSettingsDialog(colors),
+                icon: const Icon(Icons.tune_rounded, size: 16),
+                label: const Text('Settings'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.primary,
+                  side: BorderSide(color: colors.borderStrong),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
   Widget _buildFilters(AppThemeColors colors) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(12),
       decoration: _panelDecoration(colors),
-      child: Row(
-        children: [
-          const BranchFilterSelector(),
-          const SizedBox(width: 14),
-          OutlinedButton.icon(
-            onPressed: _pickRange,
-            icon: const Icon(Icons.date_range_rounded, size: 18),
-            label: Text(
-              '${DateFormat('dd MMM').format(_range.start)} - ${DateFormat('dd MMM').format(_range.end)}',
-            ),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: colors.textPrimary,
-              side: BorderSide(color: colors.border),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: 'Search customers, phone, email, coupon...',
-                prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                filled: true,
-                fillColor: colors.surfaceSubtle,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: colors.border),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 980;
+          final double searchWidth = compact
+              ? constraints.maxWidth
+              : (constraints.maxWidth * 0.42).clamp(280.0, 520.0).toDouble();
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: compact ? constraints.maxWidth : 220,
+                  maxWidth: compact ? constraints.maxWidth : 280,
                 ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: colors.border),
-                ),
-                isDense: true,
+                child: const BranchFilterSelector(),
               ),
-            ),
-          ),
-          const SizedBox(width: 14),
-          DropdownButtonHideUnderline(
-            child: DropdownButton<int>(
-              value: _orderLimit,
-              items: const [500, 1000, 2000, 5000]
-                  .map((value) => DropdownMenuItem<int>(
-                        value: value,
-                        child: Text('$value orders'),
-                      ))
-                  .toList(),
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() {
-                  _orderLimit = value;
-                  _audienceFuture = null;
-                });
-              },
-            ),
-          ),
-        ],
+              OutlinedButton.icon(
+                onPressed: _pickRange,
+                icon: const Icon(Icons.date_range_rounded, size: 18),
+                label: Text(
+                  '${DateFormat('dd MMM').format(_range.start)} - ${DateFormat('dd MMM').format(_range.end)}',
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.textPrimary,
+                  side: BorderSide(color: colors.border),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                ),
+              ),
+              SizedBox(
+                width: searchWidth,
+                child: TextField(
+                  controller: _searchController,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Search name, phone, email, coupon...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    suffixIcon: _searchController.text.trim().isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear search',
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() {});
+                            },
+                          ),
+                    filled: true,
+                    fillColor: colors.surfaceSubtle,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: colors.border),
+                    ),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.border),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<int>(
+                    value: _orderLimit,
+                    items: const [500, 1000, 2000, 5000]
+                        .map((value) => DropdownMenuItem<int>(
+                              value: value,
+                              child: Text('$value orders'),
+                            ))
+                        .toList(),
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _orderLimit = value;
+                        _audienceFuture = null;
+                      });
+                    },
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -631,77 +892,101 @@ class _CustomerOutreachScreenLargeState
     final email = filtered.where((c) => c.canReceiveEmail).length;
     final revenue =
         filtered.fold<double>(0, (total, c) => total + c.totalSpend);
-    return Row(
-      children: [
-        _kpi(
-            colors,
-            'Customers',
-            filtered.length.toString(),
-            '${data.orderCount} orders · ${data.customerRecordCount} profiles',
-            Icons.groups_2_outlined),
-        const SizedBox(width: 16),
-        _kpi(
-            colors,
-            'Reachable',
-            reachable.toString(),
-            '$whatsapp WhatsApp / $email email',
-            Icons.mark_chat_unread_outlined),
-        const SizedBox(width: 16),
-        _kpi(colors, 'Customer Revenue', CurrencyFormatter.format(revenue),
-            'From selected range', Icons.payments_outlined),
-        const SizedBox(width: 16),
-        _kpi(colors, 'Selected', _selectedCustomerKeys.length.toString(),
-            'Ready for individual/bulk sends', Icons.check_circle_outline),
-      ],
+    final metrics = [
+      _kpi(
+        colors,
+        'Customers',
+        filtered.length.toString(),
+        '${data.orderCount} orders · ${data.customerRecordCount} profiles',
+        Icons.groups_2_outlined,
+      ),
+      _kpi(
+        colors,
+        'Reachable',
+        reachable.toString(),
+        '$whatsapp WhatsApp / $email email',
+        Icons.mark_chat_unread_outlined,
+      ),
+      _kpi(
+        colors,
+        'Customer Revenue',
+        CurrencyFormatter.format(revenue),
+        'From selected range',
+        Icons.payments_outlined,
+      ),
+      _kpi(
+        colors,
+        'Selected',
+        _selectedCustomerKeys.length.toString(),
+        'Ready for individual/bulk sends',
+        Icons.check_circle_outline,
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth < 760
+            ? 2
+            : (constraints.maxWidth < 1180 ? 2 : 4);
+        const spacing = 12.0;
+        final width =
+            (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: metrics
+              .map((metric) => SizedBox(width: width, child: metric))
+              .toList(growable: false),
+        );
+      },
     );
   }
 
   Widget _kpi(AppThemeColors colors, String label, String value, String subtext,
       IconData icon) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(18),
-        decoration: _panelDecoration(colors),
-        child: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.primary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, color: colors.primary, size: 22),
+    return Container(
+      constraints: const BoxConstraints(minHeight: 92),
+      padding: const EdgeInsets.all(14),
+      decoration: _panelDecoration(colors),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label.toUpperCase(),
-                      style: TextStyle(
-                        color: colors.textMuted,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1,
-                      )),
-                  const SizedBox(height: 4),
-                  Text(value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.textPrimary,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                      )),
-                  Text(subtext,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: colors.textMuted, fontSize: 12)),
-                ],
-              ),
+            child: Icon(icon, color: colors.primary, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label.toUpperCase(),
+                    style: TextStyle(
+                      color: colors.textMuted,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1,
+                    )),
+                const SizedBox(height: 4),
+                Text(value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                    )),
+                Text(subtext,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12)),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -709,133 +994,98 @@ class _CustomerOutreachScreenLargeState
   Widget _buildAudienceTable(
     AppThemeColors colors,
     List<_CustomerProfile> customers,
+    bool walletEnabled,
   ) {
-    final allVisibleSelected = customers.isNotEmpty &&
-        customers.every((c) => _selectedCustomerKeys.contains(c.key));
+    final visibleCustomers = customers.take(250).toList(growable: false);
+    final allVisibleSelected = visibleCustomers.isNotEmpty &&
+        visibleCustomers.every((c) => _selectedCustomerKeys.contains(c.key));
     return Container(
       decoration: _panelDecoration(colors),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Audience',
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: _segments
-                      .map((segment) => ChoiceChip(
-                            label: Text(segment),
-                            selected: _segment == segment,
-                            onSelected: (_) => setState(() {
-                              _segment = segment;
-                              _selectedCustomerKeys.clear();
-                            }),
-                            selectedColor: colors.primary,
-                            labelStyle: TextStyle(
-                              color: _segment == segment
-                                  ? colors.onPrimary
-                                  : colors.textSecondary,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 860;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Audience',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
                             ),
-                          ))
-                      .toList(),
-                ),
-              ],
+                          ),
+                        ),
+                        Checkbox(
+                          value: allVisibleSelected,
+                          onChanged: visibleCustomers.isEmpty
+                              ? null
+                              : (value) => _toggleVisibleSelection(
+                                  visibleCustomers, value),
+                        ),
+                        Text(
+                          allVisibleSelected
+                              ? 'Unselect visible'
+                              : 'Select visible',
+                          style:
+                              TextStyle(color: colors.textMuted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: _segments
+                          .map((segment) => ChoiceChip(
+                                label: Text(segment),
+                                selected: _segment == segment,
+                                onSelected: (_) => setState(() {
+                                  _segment = segment;
+                                  _selectedCustomerKeys.clear();
+                                }),
+                                selectedColor: colors.primary,
+                                labelStyle: TextStyle(
+                                  color: _segment == segment
+                                      ? colors.onPrimary
+                                      : colors.textSecondary,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: compact ? 11 : 12,
+                                ),
+                              ))
+                          .toList(),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           Divider(height: 1, color: colors.border),
           if (customers.isEmpty)
             _emptyState(colors)
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: DataTable(
-                headingTextStyle: TextStyle(
-                  color: colors.textMuted,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 11,
-                ),
-                dataTextStyle: TextStyle(color: colors.textPrimary),
-                columns: [
-                  DataColumn(
-                    label: Checkbox(
-                      value: allVisibleSelected,
-                      onChanged: (value) {
-                        setState(() {
-                          if (value == true) {
-                            _selectedCustomerKeys
-                                .addAll(customers.map((c) => c.key));
-                            _recipientScope = 'selected';
-                          } else {
-                            _selectedCustomerKeys
-                                .removeAll(customers.map((c) => c.key));
-                            if (_selectedCustomerKeys.isEmpty) {
-                              _recipientScope = 'filtered';
-                            }
-                          }
-                        });
-                      },
-                    ),
-                  ),
-                  const DataColumn(label: Text('CUSTOMER')),
-                  const DataColumn(label: Text('CONTACT')),
-                  const DataColumn(label: Text('ORDERS')),
-                  const DataColumn(label: Text('SPEND')),
-                  const DataColumn(label: Text('LAST ORDER')),
-                  const DataColumn(label: Text('COUPONS')),
-                  const DataColumn(label: Text('STATUS')),
-                ],
-                rows: customers.take(250).map((customer) {
-                  final selected = _selectedCustomerKeys.contains(customer.key);
-                  return DataRow(
-                    selected: selected,
-                    cells: [
-                      DataCell(Checkbox(
-                        value: selected,
-                        onChanged: (value) => setState(() {
-                          if (value == true) {
-                            _selectedCustomerKeys.add(customer.key);
-                            _recipientScope = 'selected';
-                          } else {
-                            _selectedCustomerKeys.remove(customer.key);
-                            if (_selectedCustomerKeys.isEmpty) {
-                              _recipientScope = 'filtered';
-                            }
-                          }
-                        }),
-                      )),
-                      DataCell(_customerCell(colors, customer)),
-                      DataCell(_contactCell(colors, customer)),
-                      DataCell(Text(customer.orderCount.toString())),
-                      DataCell(
-                          Text(CurrencyFormatter.format(customer.totalSpend))),
-                      DataCell(Text(customer.lastOrderLabel)),
-                      DataCell(Text(
-                        customer.couponCodes.isEmpty
-                            ? '-'
-                            : customer.couponCodes.take(3).join(', '),
-                        overflow: TextOverflow.ellipsis,
-                      )),
-                      DataCell(_statusChip(colors, customer)),
-                    ],
-                  );
-                }).toList(),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: visibleCustomers
+                    .map((customer) => _audienceCustomerRow(
+                          colors,
+                          customer,
+                          walletEnabled: walletEnabled,
+                        ))
+                    .toList(growable: false),
               ),
             ),
           if (customers.length > 250)
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Text(
                 'Showing first 250 filtered customers. Use export for full audience.',
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -846,52 +1096,1011 @@ class _CustomerOutreachScreenLargeState
     );
   }
 
-  Widget _customerCell(AppThemeColors colors, _CustomerProfile customer) {
-    return SizedBox(
-      width: 220,
+  void _toggleVisibleSelection(
+    List<_CustomerProfile> visibleCustomers,
+    bool? value,
+  ) {
+    setState(() {
+      if (value == true) {
+        _selectedCustomerKeys.addAll(visibleCustomers.map((c) => c.key));
+        _recipientScope = 'selected';
+      } else {
+        _selectedCustomerKeys.removeAll(visibleCustomers.map((c) => c.key));
+        if (_selectedCustomerKeys.isEmpty) {
+          _recipientScope = 'filtered';
+        }
+      }
+    });
+  }
+
+  void _toggleCustomerSelection(_CustomerProfile customer, bool? value) {
+    setState(() {
+      if (value == true) {
+        _selectedCustomerKeys.add(customer.key);
+        _recipientScope = 'selected';
+      } else {
+        _selectedCustomerKeys.remove(customer.key);
+        if (_selectedCustomerKeys.isEmpty) {
+          _recipientScope = 'filtered';
+        }
+      }
+    });
+  }
+
+  Widget _audienceCustomerRow(
+    AppThemeColors colors,
+    _CustomerProfile customer, {
+    required bool walletEnabled,
+  }) {
+    final selected = _selectedCustomerKeys.contains(customer.key);
+    final coupons = customer.couponCodes.isEmpty
+        ? 'No coupons'
+        : customer.couponCodes.take(3).join(', ');
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: selected
+            ? colors.primary.withValues(alpha: 0.08)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color:
+              selected ? colors.primary.withValues(alpha: 0.35) : colors.border,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 760;
+          final metrics = [
+            _audienceMetric(colors, 'Orders', customer.orderCount.toString()),
+            _audienceMetric(
+                colors, 'Spend', CurrencyFormatter.format(customer.totalSpend)),
+            _audienceMetric(colors, 'Last order', customer.lastOrderLabel),
+            _audienceMetric(colors, 'Coupons', coupons),
+          ];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Checkbox(
+                    value: selected,
+                    onChanged: (value) =>
+                        _toggleCustomerSelection(customer, value),
+                  ),
+                  Expanded(child: _customerCell(colors, customer)),
+                  const SizedBox(width: 8),
+                  _statusChip(colors, customer),
+                  if (walletEnabled) ...[
+                    const SizedBox(width: 6),
+                    IconButton(
+                      tooltip: customer.phone.isEmpty
+                          ? 'Add a phone number before opening wallet'
+                          : 'Open wallet',
+                      icon: const Icon(
+                        Icons.account_balance_wallet_outlined,
+                        size: 20,
+                      ),
+                      onPressed: customer.phone.isEmpty
+                          ? null
+                          : () => _openCustomerWalletDialog(customer),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (compact) ...[
+                _contactCell(colors, customer),
+                const SizedBox(height: 8),
+              ] else
+                Row(
+                  children: [
+                    Expanded(child: _contactCell(colors, customer)),
+                  ],
+                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: metrics,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _audienceMetric(
+    AppThemeColors colors,
+    String label,
+    String value,
+  ) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 112, maxWidth: 190),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            customer.name,
+            label.toUpperCase(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 9,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.7,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: colors.textPrimary,
+              fontSize: 12,
               fontWeight: FontWeight.w800,
             ),
-          ),
-          Text(
-            customer.branchIds.isEmpty
-                ? 'No branch recorded'
-                : customer.branchIds.take(3).join(', '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: colors.textMuted, fontSize: 11),
           ),
         ],
       ),
     );
   }
 
-  Widget _contactCell(AppThemeColors colors, _CustomerProfile customer) {
-    return SizedBox(
-      width: 230,
+  Future<void> _openCustomerWalletDialog(_CustomerProfile customer) async {
+    final colors = context.appColors;
+    final walletCanManage = _canManageWallet(context.read<UserScopeService>());
+    final pointsController = TextEditingController();
+    final reasonController = TextEditingController();
+    final reversalReasonController = TextEditingController();
+    WalletBalance? balance;
+    List<WalletTransaction> transactions = const <WalletTransaction>[];
+    String transactionFilter = 'all';
+    bool loading = true;
+    bool loadStarted = false;
+    bool saving = false;
+    bool reversing = false;
+    String? pendingAdjustmentOperationId;
+    String? error;
+    final branchId =
+        customer.branchIds.isNotEmpty ? customer.branchIds.first : '';
+
+    Future<void> load(
+      StateSetter setDialogState, [
+      BuildContext? ownerContext,
+    ]) async {
+      setDialogState(() {
+        loading = true;
+        error = null;
+      });
+      try {
+        final nextBalance = await _walletService.getBalance(
+          phone: customer.phone,
+          email: customer.email,
+          name: customer.name,
+        );
+        final nextTransactions = await _walletService.listTransactions(
+          phone: customer.phone,
+          email: customer.email,
+          name: customer.name,
+          limit: 80,
+        );
+        if (ownerContext != null && !ownerContext.mounted) return;
+        setDialogState(() {
+          balance = nextBalance;
+          transactions = nextTransactions;
+        });
+      } catch (e) {
+        if (ownerContext != null && !ownerContext.mounted) return;
+        setDialogState(
+            () => error = e.toString().replaceFirst('Exception: ', ''));
+      } finally {
+        if (ownerContext == null || ownerContext.mounted) {
+          setDialogState(() => loading = false);
+        }
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            if (!loadStarted && loading && balance == null && error == null) {
+              loadStarted = true;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (dialogContext.mounted) {
+                  load(setDialogState, dialogContext);
+                }
+              });
+            }
+            final current = balance;
+            final points = int.tryParse(pointsController.text.trim()) ?? 0;
+            final creditPoints = points < 0 ? 0 : points;
+            final creditValue = current == null
+                ? 0.0
+                : current.settings.pointsToCurrency(creditPoints);
+            final settingsUsable = current?.settings.configured == true &&
+                current?.settings.enabled == true;
+            final accountActive = current?.isActive == true;
+            final canAddPoints =
+                walletCanManage && settingsUsable && accountActive && !saving;
+            final filteredTransactions = transactionFilter == 'all'
+                ? transactions
+                : transactions
+                    .where((row) => row.type == transactionFilter)
+                    .toList(growable: false);
+            return Dialog(
+              backgroundColor: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: colors.border),
+              ),
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(maxWidth: 760, maxHeight: 780),
+                child: Padding(
+                  padding: const EdgeInsets.all(22),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.account_balance_wallet_outlined,
+                                color: colors.primary),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${customer.name} Wallet',
+                                    style: TextStyle(
+                                      color: colors.textPrimary,
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    customer.phone.isEmpty
+                                        ? 'No phone number'
+                                        : customer.phone,
+                                    style: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () =>
+                                  load(setDialogState, dialogContext),
+                              tooltip: 'Refresh wallet',
+                              icon: const Icon(Icons.refresh_rounded),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.pop(dialogContext),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        if (loading)
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: CircularProgressIndicator(
+                                color: colors.primary,
+                              ),
+                            ),
+                          )
+                        else if (error != null)
+                          _walletInlineError(
+                            colors,
+                            error!,
+                            () => load(setDialogState, dialogContext),
+                          )
+                        else if (current != null) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _walletStat(
+                                  colors,
+                                  'Available',
+                                  '${current.availablePoints} pts',
+                                  CurrencyFormatter.format(
+                                      current.availableValue),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _walletStat(
+                                  colors,
+                                  'Held',
+                                  '${current.heldPoints} pts',
+                                  'Pending payments',
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: _walletStat(
+                                  colors,
+                                  'Rate',
+                                  CurrencyFormatter.format(
+                                    current.settings.pointsToCurrency(1),
+                                  ),
+                                  'Per point · v${current.rateVersion}',
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (!settingsUsable) ...[
+                            const SizedBox(height: 12),
+                            _walletInlineError(
+                              colors,
+                              'Wallet settings are not enabled yet. Open Wallet Settings to finish setup.',
+                              null,
+                            ),
+                          ],
+                          if (!accountActive) ...[
+                            const SizedBox(height: 12),
+                            _walletInlineError(
+                              colors,
+                              'This wallet is ${current.status}. It cannot receive or spend points.',
+                              null,
+                            ),
+                          ],
+                          if (walletCanManage) ...[
+                            const SizedBox(height: 18),
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceSubtle,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: colors.border),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Add Points',
+                                    style: TextStyle(
+                                      color: colors.textPrimary,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          controller: pointsController,
+                                          enabled: canAddPoints,
+                                          keyboardType: TextInputType.number,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Points',
+                                            hintText: 'Example: 100',
+                                            isDense: true,
+                                          ),
+                                          onChanged: (_) =>
+                                              setDialogState(() {}),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Container(
+                                        constraints:
+                                            const BoxConstraints(minWidth: 130),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                          vertical: 11,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: colors.surface,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border:
+                                              Border.all(color: colors.border),
+                                        ),
+                                        child: Text(
+                                          CurrencyFormatter.format(creditValue),
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: colors.textPrimary,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (current.settings.expiryEnabled &&
+                                      current.settings.expiryDays > 0) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'New points expire after ${current.settings.expiryDays} days.',
+                                      style: TextStyle(
+                                        color: colors.textMuted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: reasonController,
+                                    enabled: canAddPoints,
+                                    minLines: 2,
+                                    maxLines: 3,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Reason',
+                                      hintText: 'Required for audit history',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      onPressed: !canAddPoints
+                                          ? null
+                                          : () async {
+                                              final points = int.tryParse(
+                                                      pointsController.text
+                                                          .trim()) ??
+                                                  0;
+                                              final reason =
+                                                  reasonController.text.trim();
+                                              if (points <= 0 ||
+                                                  reason.length < 3) {
+                                                setDialogState(() {
+                                                  error =
+                                                      'Enter positive points and an audit reason.';
+                                                });
+                                                return;
+                                              }
+                                              if (points >= 5000 ||
+                                                  creditValue >= 500) {
+                                                final confirm =
+                                                    await _confirmWalletAction(
+                                                  dialogContext,
+                                                  colors,
+                                                  'Add ${NumberFormat.decimalPattern().format(points)} points?',
+                                                  'This will credit ${CurrencyFormatter.format(creditValue)} to ${customer.name}.',
+                                                );
+                                                if (confirm != true) return;
+                                              }
+                                              pendingAdjustmentOperationId ??=
+                                                  'wallet_admin_${DateTime.now().microsecondsSinceEpoch}_${customer.key.hashCode.abs()}';
+                                              setDialogState(() {
+                                                saving = true;
+                                                error = null;
+                                              });
+                                              try {
+                                                await _walletService
+                                                    .adminAdjustPoints(
+                                                  operationId:
+                                                      pendingAdjustmentOperationId!,
+                                                  phone: customer.phone,
+                                                  email: customer.email,
+                                                  name: customer.name,
+                                                  pointsDelta: points,
+                                                  reason: reason,
+                                                  branchId: branchId,
+                                                );
+                                                pendingAdjustmentOperationId =
+                                                    null;
+                                                pointsController.clear();
+                                                reasonController.clear();
+                                                if (!dialogContext.mounted) {
+                                                  return;
+                                                }
+                                                await load(
+                                                  setDialogState,
+                                                  dialogContext,
+                                                );
+                                              } catch (e) {
+                                                setDialogState(() {
+                                                  error = e
+                                                      .toString()
+                                                      .replaceFirst(
+                                                          'Exception: ', '');
+                                                });
+                                              } finally {
+                                                setDialogState(
+                                                    () => saving = false);
+                                              }
+                                            },
+                                      icon: saving
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Icon(Icons.add_rounded),
+                                      label: const Text('Add Points'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Ledger',
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                              ),
+                              DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  value: transactionFilter,
+                                  items: const [
+                                    DropdownMenuItem(
+                                      value: 'all',
+                                      child: Text('All'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'admin_credit',
+                                      child: Text('Credits'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'hold',
+                                      child: Text('Holds'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'capture',
+                                      child: Text('Captures'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'release',
+                                      child: Text('Releases'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'refund',
+                                      child: Text('Refunds'),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'adjustment_reversal',
+                                      child: Text('Reversals'),
+                                    ),
+                                  ],
+                                  onChanged: (value) => setDialogState(
+                                    () => transactionFilter = value ?? 'all',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (filteredTransactions.isEmpty)
+                            Text(
+                              'No wallet activity yet.',
+                              style: TextStyle(color: colors.textMuted),
+                            )
+                          else
+                            ...filteredTransactions.map(
+                              (tx) => _walletTransactionRow(
+                                colors,
+                                tx,
+                                canReverse: walletCanManage &&
+                                    tx.canReverse &&
+                                    settingsUsable &&
+                                    accountActive &&
+                                    !reversing,
+                                onReverse: () async {
+                                  reversalReasonController.clear();
+                                  final reason = await _askWalletReversalReason(
+                                    dialogContext,
+                                    colors,
+                                    reversalReasonController,
+                                    tx,
+                                  );
+                                  if (reason == null ||
+                                      reason.trim().length < 3) {
+                                    return;
+                                  }
+                                  if (!dialogContext.mounted) return;
+                                  final confirmed = await _confirmWalletAction(
+                                    dialogContext,
+                                    colors,
+                                    'Reverse this credit?',
+                                    'This will remove ${NumberFormat.decimalPattern().format(tx.pointsDelta)} points from ${customer.name}.',
+                                  );
+                                  if (confirmed != true) return;
+                                  if (!dialogContext.mounted) return;
+                                  setDialogState(() {
+                                    reversing = true;
+                                    error = null;
+                                  });
+                                  try {
+                                    await _walletService.reverseAdjustment(
+                                      transactionId: tx.transactionId,
+                                      operationId:
+                                          'wallet_reverse_${DateTime.now().microsecondsSinceEpoch}_${tx.transactionId.hashCode.abs()}',
+                                      reason: reason,
+                                      branchId: tx.branchId.isNotEmpty
+                                          ? tx.branchId
+                                          : branchId,
+                                    );
+                                    if (!dialogContext.mounted) return;
+                                    await load(
+                                      setDialogState,
+                                      dialogContext,
+                                    );
+                                  } catch (e) {
+                                    setDialogState(() {
+                                      error = e
+                                          .toString()
+                                          .replaceFirst('Exception: ', '');
+                                    });
+                                  } finally {
+                                    setDialogState(() => reversing = false);
+                                  }
+                                },
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    pointsController.dispose();
+    reasonController.dispose();
+    reversalReasonController.dispose();
+  }
+
+  Future<void> _openWalletSettingsDialog(AppThemeColors colors) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _WalletSettingsDialog(walletService: _walletService),
+    );
+    if (saved == true) {
+      _refreshWalletSettings(refreshAudience: true);
+    }
+  }
+
+  Widget _walletStat(
+    AppThemeColors colors,
+    String label,
+    String value,
+    String subtext,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
       child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(customer.phone.isEmpty ? 'No phone' : customer.phone,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: colors.textPrimary)),
-          Text(customer.email.isEmpty ? 'No email' : customer.email,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: colors.textMuted, fontSize: 11)),
+          Text(label.toUpperCase(),
+              style: TextStyle(
+                color: colors.textMuted,
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+              )),
+          const SizedBox(height: 6),
+          Text(value,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              )),
+          Text(subtext,
+              style: TextStyle(color: colors.textMuted, fontSize: 12)),
         ],
       ),
+    );
+  }
+
+  Widget _walletInlineError(
+    AppThemeColors colors,
+    String message,
+    VoidCallback? onRetry,
+  ) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.danger.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.danger.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, color: colors.danger, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: colors.danger, fontSize: 12),
+            ),
+          ),
+          if (onRetry != null)
+            TextButton(onPressed: onRetry, child: const Text('Retry')),
+        ],
+      ),
+    );
+  }
+
+  Widget _walletTransactionRow(
+    AppThemeColors colors,
+    WalletTransaction tx, {
+    required bool canReverse,
+    required VoidCallback onReverse,
+  }) {
+    final isPositive = tx.pointsDelta > 0 || tx.heldDelta < 0;
+    final pointsText = tx.pointsDelta != 0
+        ? '${tx.pointsDelta > 0 ? '+' : ''}${NumberFormat.decimalPattern().format(tx.pointsDelta)} pts'
+        : '${tx.heldDelta > 0 ? 'Held' : 'Released'} ${NumberFormat.decimalPattern().format(tx.heldDelta.abs())} pts';
+    final tint = isPositive ? colors.success : colors.warning;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: tint.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              _walletTransactionIcon(tx.type),
+              color: tint,
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _walletTransactionLabel(tx.type),
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    if (tx.reason.isNotEmpty) tx.reason,
+                    if (tx.actorName.isNotEmpty) 'by ${tx.actorName}',
+                    if (tx.createdAt != null)
+                      DateFormat('dd MMM HH:mm').format(tx.createdAt!),
+                  ].join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: colors.textMuted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                pointsText,
+                style: TextStyle(
+                  color: tx.pointsDelta >= 0 ? colors.success : colors.warning,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 13,
+                ),
+              ),
+              Text(
+                CurrencyFormatter.format(tx.value),
+                style: TextStyle(color: colors.textMuted, fontSize: 11),
+              ),
+            ],
+          ),
+          if (canReverse) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: 'Reverse credit',
+              onPressed: onReverse,
+              icon: Icon(Icons.undo_rounded, color: colors.warning, size: 18),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  IconData _walletTransactionIcon(String type) {
+    switch (type) {
+      case 'admin_credit':
+        return Icons.add_circle_outline_rounded;
+      case 'adjustment_reversal':
+        return Icons.undo_rounded;
+      case 'hold':
+        return Icons.lock_clock_rounded;
+      case 'capture':
+        return Icons.payments_outlined;
+      case 'release':
+        return Icons.lock_open_rounded;
+      case 'refund':
+        return Icons.reply_rounded;
+      case 'expiry':
+        return Icons.hourglass_empty_rounded;
+      default:
+        return Icons.receipt_long_rounded;
+    }
+  }
+
+  String _walletTransactionLabel(String type) {
+    switch (type) {
+      case 'admin_credit':
+        return 'Points added';
+      case 'adjustment_reversal':
+        return 'Credit reversed';
+      case 'hold':
+        return 'Redemption hold';
+      case 'capture':
+        return 'Points redeemed';
+      case 'release':
+        return 'Hold released';
+      case 'refund':
+        return 'Points refunded';
+      case 'expiry':
+        return 'Points expired';
+      default:
+        return 'Wallet activity';
+    }
+  }
+
+  Future<bool?> _confirmWalletAction(
+    BuildContext dialogContext,
+    AppThemeColors colors,
+    String title,
+    String message,
+  ) {
+    return showDialog<bool>(
+      context: dialogContext,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: ElevatedButton.styleFrom(backgroundColor: colors.primary),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<String?> _askWalletReversalReason(
+    BuildContext dialogContext,
+    AppThemeColors colors,
+    TextEditingController controller,
+    WalletTransaction tx,
+  ) {
+    return showDialog<String>(
+      context: dialogContext,
+      builder: (context) => AlertDialog(
+        title: const Text('Reverse Wallet Credit'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Credit: ${NumberFormat.decimalPattern().format(tx.pointsDelta)} points',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              minLines: 2,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Reversal reason',
+                hintText: 'Required for audit history',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            style: ElevatedButton.styleFrom(backgroundColor: colors.warning),
+            child: const Text('Reverse'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _customerCell(AppThemeColors colors, _CustomerProfile customer) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          customer.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        Text(
+          customer.branchIds.isEmpty
+              ? 'No branch recorded'
+              : customer.branchIds.take(3).join(', '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: colors.textMuted, fontSize: 11),
+        ),
+      ],
+    );
+  }
+
+  Widget _contactCell(AppThemeColors colors, _CustomerProfile customer) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(customer.phone.isEmpty ? 'No phone' : customer.phone,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: colors.textPrimary)),
+        Text(customer.email.isEmpty ? 'No email' : customer.email,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: colors.textMuted, fontSize: 11)),
+      ],
     );
   }
 
@@ -987,6 +2196,15 @@ class _CustomerOutreachScreenLargeState
               _channelChip(colors, 'email', 'Email', Icons.email_outlined),
             ],
           ),
+          if (_selectedChannels.contains('email')) ...[
+            const SizedBox(height: 14),
+            _textField(
+              colors,
+              controller: _emailSubjectController,
+              label: 'Email subject',
+              hint: 'A special offer from Zayka',
+            ),
+          ],
           const SizedBox(height: 14),
           DropdownButtonFormField<String>(
             value: safeOfferId,
@@ -1346,7 +2564,7 @@ class _CustomerOutreachScreenLargeState
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Campaigns are sent by the Firebase worker. Configure WhatsApp, SMS, or email provider environment variables before launch; otherwise recipients are marked skipped_provider_not_configured. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
+              'Campaigns are sent by the Firebase worker. Email uses the configured Firebase Trigger Email mail queue; WhatsApp and SMS still require their provider environment variables. Offer images are embedded in email, sent through WhatsApp media templates, and linked in SMS.',
               style: TextStyle(
                 color: colors.textSecondary,
                 fontSize: 12,
@@ -1519,10 +2737,12 @@ class _CustomerOutreachScreenLargeState
               future: _loadCampaignDetail(campaignId, campaign),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
+                  debugPrint(
+                      'Customer outreach campaign detail failed: ${snapshot.error}');
                   return Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      'Unable to load campaign detail: ${snapshot.error}',
+                      'Unable to load campaign detail. Refresh this campaign and try again.',
                       style: TextStyle(color: colors.danger),
                     ),
                   );
@@ -2152,6 +3372,11 @@ class _CustomerOutreachScreenLargeState
       _snack('Message template is required.', isError: true);
       return;
     }
+    if (_selectedChannels.contains('email') &&
+        _emailSubjectController.text.trim().isEmpty) {
+      _snack('Email subject is required for email campaigns.', isError: true);
+      return;
+    }
     if (_selectedChannels.isEmpty) {
       _snack('Select at least one delivery channel.', isError: true);
       return;
@@ -2202,6 +3427,8 @@ class _CustomerOutreachScreenLargeState
         'recipientScope': effectiveScope,
         'recipientCount': recipients.length,
         'messageTemplate': template,
+        if (_selectedChannels.contains('email'))
+          'emailSubject': _emailSubjectController.text.trim(),
         'offer': selectedOffer?.toMap(),
         if (media != null) ...{
           'media': media,
@@ -2735,6 +3962,875 @@ class _CustomerOutreachScreenLargeState
     final email = value.trim().toLowerCase();
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) return '';
     return email;
+  }
+}
+
+class _WalletSettingsDialog extends StatefulWidget {
+  const _WalletSettingsDialog({required this.walletService});
+
+  final WalletService walletService;
+
+  @override
+  State<_WalletSettingsDialog> createState() => _WalletSettingsDialogState();
+}
+
+class _WalletSettingsDialogState extends State<_WalletSettingsDialog> {
+  final TextEditingController _pointValueController = TextEditingController();
+  final TextEditingController _maxPercentController = TextEditingController();
+  final TextEditingController _dailyController = TextEditingController();
+  final TextEditingController _minController = TextEditingController();
+  final TextEditingController _maxOrderController = TextEditingController();
+  final TextEditingController _holdController = TextEditingController();
+  final TextEditingController _expiryController = TextEditingController();
+  final Map<String, String> _fieldErrors = {};
+
+  WalletSettings? _settings;
+  bool _enabled = true;
+  bool _expiryEnabled = false;
+  bool _loading = true;
+  bool _saving = false;
+  bool _saved = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final controller in _controllers) {
+      controller.addListener(_handleInputChanged);
+    }
+    _load();
+  }
+
+  Iterable<TextEditingController> get _controllers => [
+        _pointValueController,
+        _maxPercentController,
+        _dailyController,
+        _minController,
+        _maxOrderController,
+        _holdController,
+        _expiryController,
+      ];
+
+  void _handleInputChanged() {
+    if (!_loading && mounted) {
+      setState(() => _saved = false);
+    }
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _fieldErrors.clear();
+    });
+    try {
+      final settings = await widget.walletService.getSettings();
+      if (!mounted) return;
+      _applySettings(settings);
+      setState(() {
+        _settings = settings;
+        _enabled = settings.enabled;
+        _expiryEnabled = settings.expiryEnabled;
+        _loading = false;
+        _saved = false;
+      });
+    } catch (e, st) {
+      debugPrint('Wallet settings load failed: $e\n$st');
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Wallet settings could not be loaded. Please retry.';
+      });
+    }
+  }
+
+  void _applySettings(WalletSettings settings) {
+    _pointValueController.text = _formatPointValue(settings.pointValueMinor);
+    _maxPercentController.text = settings.maxRedeemPercent.toString();
+    _dailyController.text = settings.maxDailyRedeemPoints.toString();
+    _minController.text = settings.minRedeemPoints.toString();
+    _maxOrderController.text = settings.maxRedeemPointsPerOrder.toString();
+    _holdController.text = settings.holdTtlMinutes.toString();
+    _expiryController.text =
+        (settings.expiryDays <= 0 ? 365 : settings.expiryDays).toString();
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _controllers) {
+      controller.removeListener(_handleInputChanged);
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final values = _validatedValues();
+    if (values == null) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+      _saved = false;
+    });
+    try {
+      final settings = await widget.walletService.updateSettings(
+        enabled: _enabled,
+        pointValueMinor: values['pointValueMinor']!,
+        maxRedeemPercent: values['maxRedeemPercent']!,
+        maxDailyRedeemPoints: values['maxDailyRedeemPoints']!,
+        minRedeemPoints: values['minRedeemPoints']!,
+        maxRedeemPointsPerOrder: values['maxRedeemPointsPerOrder']!,
+        holdTtlMinutes: values['holdTtlMinutes']!,
+        expiryEnabled: _expiryEnabled,
+        expiryDays: values['expiryDays']!,
+      );
+      if (!mounted) return;
+      setState(() {
+        _settings = settings;
+        _enabled = settings.enabled;
+        _expiryEnabled = settings.expiryEnabled;
+        _saving = false;
+        _saved = true;
+        _fieldErrors.clear();
+      });
+    } catch (e, st) {
+      debugPrint('Wallet settings save failed: $e\n$st');
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Exception: ', '').trim();
+      setState(() {
+        _saving = false;
+        _error = message.isEmpty
+            ? 'Wallet settings could not be saved. Please retry.'
+            : message;
+      });
+    }
+  }
+
+  Map<String, int>? _validatedValues() {
+    final errors = <String, String>{};
+    final pointValue = _parsePointValueMinor(errors);
+    final maxPercent = _parseField(
+      'maxRedeemPercent',
+      _maxPercentController,
+      errors,
+      label: 'Max percent',
+      min: 1,
+      max: 100,
+    );
+    final dailyCap = _parseField(
+      'maxDailyRedeemPoints',
+      _dailyController,
+      errors,
+      label: 'Daily cap',
+      min: 0,
+      max: 100000000,
+    );
+    final minRedeem = _parseField(
+      'minRedeemPoints',
+      _minController,
+      errors,
+      label: 'Minimum redeem',
+      min: 1,
+      max: 100000000,
+    );
+    final maxOrder = _parseField(
+      'maxRedeemPointsPerOrder',
+      _maxOrderController,
+      errors,
+      label: 'Order cap',
+      min: 0,
+      max: 100000000,
+    );
+    final holdMinutes = _parseField(
+      'holdTtlMinutes',
+      _holdController,
+      errors,
+      label: 'Hold minutes',
+      min: 1,
+      max: 60,
+    );
+    final expiryDays = _expiryEnabled
+        ? _parseField(
+            'expiryDays',
+            _expiryController,
+            errors,
+            label: 'Expiry days',
+            min: 1,
+            max: 3650,
+          )
+        : (int.tryParse(_expiryController.text.trim()) ?? 0);
+
+    if (maxOrder != null &&
+        maxOrder > 0 &&
+        minRedeem != null &&
+        minRedeem > maxOrder) {
+      errors['maxRedeemPointsPerOrder'] =
+          'Order cap must be at least the minimum redeem points.';
+    }
+
+    setState(() {
+      _fieldErrors
+        ..clear()
+        ..addAll(errors);
+    });
+    if (errors.isNotEmpty) return null;
+    return {
+      'pointValueMinor': pointValue!,
+      'maxRedeemPercent': maxPercent!,
+      'maxDailyRedeemPoints': dailyCap!,
+      'minRedeemPoints': minRedeem!,
+      'maxRedeemPointsPerOrder': maxOrder!,
+      'holdTtlMinutes': holdMinutes!,
+      'expiryDays': _expiryEnabled ? expiryDays! : 0,
+    };
+  }
+
+  int? _parseField(
+    String key,
+    TextEditingController controller,
+    Map<String, String> errors, {
+    required String label,
+    required int min,
+    required int max,
+  }) {
+    final value = int.tryParse(controller.text.trim());
+    if (value == null) {
+      errors[key] = '$label must be a whole number.';
+      return null;
+    }
+    if (value < min || value > max) {
+      errors[key] = min == 0
+          ? '$label must be between 0 and $max.'
+          : '$label must be between $min and $max.';
+      return null;
+    }
+    return value;
+  }
+
+  int? _parsePointValueMinor(Map<String, String> errors) {
+    final raw = _pointValueController.text.trim().replaceAll(',', '.');
+    final value = double.tryParse(raw);
+    if (value == null) {
+      errors['pointValueMinor'] = 'Enter the currency value of 1 point.';
+      return null;
+    }
+    final minor = (value * 100).round();
+    if (minor < 1 || minor > 100000) {
+      errors['pointValueMinor'] =
+          'Point value must be between QAR 0.01 and QAR 1,000.00.';
+      return null;
+    }
+    return minor;
+  }
+
+  int _previewPointValueMinor() {
+    final decimal = double.tryParse(
+      _pointValueController.text.trim().replaceAll(',', '.'),
+    );
+    if (decimal != null && decimal > 0) {
+      return (decimal * 100).round();
+    }
+    return _settings?.pointValueMinor ??
+        100;
+  }
+
+  String _formatPointValue(int pointValueMinor) {
+    final amount = pointValueMinor / 100.0;
+    return amount % 1 == 0
+        ? amount.toStringAsFixed(0)
+        : amount.toStringAsFixed(2);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final size = MediaQuery.sizeOf(context);
+    final maxHeight = (size.height - 40).clamp(420.0, 760.0).toDouble();
+    final pointValueMinor = _previewPointValueMinor();
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: EdgeInsets.symmetric(
+        horizontal: size.width < 760 ? 14 : 32,
+        vertical: 20,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 760, maxHeight: maxHeight),
+        child: Container(
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 32, y: 14),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _header(colors),
+              Divider(height: 1, color: colors.border),
+              Flexible(
+                child: _loading
+                    ? _loadingBody(colors)
+                    : SingleChildScrollView(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _statusCard(colors),
+                            const SizedBox(height: 14),
+                            if (_saved) _successBanner(colors),
+                            if (_error != null) _errorBanner(colors),
+                            _sectionTitle(colors, 'Point Value'),
+                            _pointValueCard(colors, pointValueMinor),
+                            const SizedBox(height: 18),
+                            _sectionTitle(colors, 'Redemption Limits'),
+                            _fieldGrid(colors, [
+                              _numberField(
+                                colors,
+                                keyName: 'maxRedeemPercent',
+                                controller: _maxPercentController,
+                                label: 'Max discount per bill',
+                                helper: '1-100% of the bill can be paid by wallet',
+                              ),
+                              _numberField(
+                                colors,
+                                keyName: 'minRedeemPoints',
+                                controller: _minController,
+                                label: 'Minimum redeem points',
+                                helper: 'At least 1 point',
+                              ),
+                              _numberField(
+                                colors,
+                                keyName: 'maxRedeemPointsPerOrder',
+                                controller: _maxOrderController,
+                                label: 'Max points per bill',
+                                helper: '0 means unlimited',
+                              ),
+                              _numberField(
+                                colors,
+                                keyName: 'maxDailyRedeemPoints',
+                                controller: _dailyController,
+                                label: 'Daily redeem cap',
+                                helper: '0 means unlimited',
+                              ),
+                            ]),
+                            const SizedBox(height: 18),
+                            _sectionTitle(colors, 'Safety'),
+                            _safetyPanel(colors),
+                          ],
+                        ),
+                      ),
+              ),
+              Divider(height: 1, color: colors.border),
+              _footer(colors),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _header(AppThemeColors colors) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 18, 14, 16),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              Icons.account_balance_wallet_outlined,
+              color: colors.primary,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Wallet Settings',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _settings == null
+                      ? 'Configure points as a currency-safe payment method'
+                      : _enabled
+                          ? 'Wallet redemption is enabled'
+                          : 'Wallet redemption is currently disabled',
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Close',
+            onPressed: _saving ? null : () => Navigator.pop(context, _saved),
+            icon: Icon(Icons.close_rounded, color: colors.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _loadingBody(AppThemeColors colors) {
+    return SizedBox(
+      height: 280,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(color: colors.primary),
+            const SizedBox(height: 14),
+            Text(
+              'Loading wallet settings',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'POS staff can read readiness; only managers can save changes.',
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statusCard(AppThemeColors colors) {
+    final configured = _settings?.configured == true;
+    final accent = _enabled ? colors.success : colors.warning;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            configured
+                ? Icons.verified_rounded
+                : Icons.settings_suggest_outlined,
+            color: accent,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  configured
+                      ? (_enabled ? 'Wallet ready' : 'Wallet disabled')
+                      : 'Wallet needs setup',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  configured
+                      ? 'Rate version ${_settings?.rateVersion ?? 1}. Existing ledger transactions keep their historical rate.'
+                      : 'Save settings once to enable points, holds, and POS wallet payments.',
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Switch.adaptive(
+            value: _enabled,
+            activeColor: colors.success,
+            onChanged: _saving
+                ? null
+                : (value) => setState(() {
+                      _enabled = value;
+                      _saved = false;
+                    }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pointValueCard(AppThemeColors colors, int pointValueMinor) {
+    final onePoint = pointValueMinor / 100.0;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.stars_rounded,
+                  color: colors.primary,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'How much is 1 point worth?',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'This rate is saved with every wallet transaction.',
+                      style: TextStyle(color: colors.textMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _pointValueController,
+            enabled: !_saving,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              LengthLimitingTextInputFormatter(10),
+            ],
+            decoration: InputDecoration(
+              labelText: '1 point equals',
+              prefixText: 'QAR ',
+              helperText:
+                  'Example: ${CurrencyFormatter.format(onePoint)} per point',
+              errorText: _fieldErrors['pointValueMinor'],
+              filled: true,
+              fillColor: colors.surface,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: colors.primary, width: 2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _ratePreview(colors, pointValueMinor),
+        ],
+      ),
+    );
+  }
+
+  Widget _ratePreview(AppThemeColors colors, int pointValueMinor) {
+    final onePoint = pointValueMinor / 100.0;
+    final hundredPoints = pointValueMinor.toDouble();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Icon(Icons.calculate_outlined, color: colors.primary, size: 20),
+          Text(
+            'Rate preview',
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontWeight: FontWeight.w900,
+              fontSize: 13,
+            ),
+          ),
+          Text(
+            '1 pt = ${CurrencyFormatter.format(onePoint)}',
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontWeight: FontWeight.w900,
+              fontSize: 13,
+            ),
+          ),
+          Text(
+            '100 pts = ${CurrencyFormatter.format(hundredPoints.toDouble())}',
+            style: TextStyle(color: colors.textMuted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _successBanner(AppThemeColors colors) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.success.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.success.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_rounded, color: colors.success, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Wallet settings saved. POS wallet readiness can refresh now.',
+              style: TextStyle(
+                color: colors.success,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _errorBanner(AppThemeColors colors) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.danger.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.danger.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, color: colors.danger, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _error!,
+              style: TextStyle(color: colors.danger, fontSize: 12),
+            ),
+          ),
+          TextButton(
+            onPressed: _saving ? null : _load,
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionTitle(AppThemeColors colors, String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text(
+        title.toUpperCase(),
+        style: TextStyle(
+          color: colors.textMuted,
+          fontSize: 11,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0,
+        ),
+      ),
+    );
+  }
+
+  Widget _fieldGrid(AppThemeColors colors, List<Widget> fields) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final twoColumns = constraints.maxWidth >= 560;
+        final fieldWidth = twoColumns
+            ? ((constraints.maxWidth - 12) / 2).floorToDouble()
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: fields
+              .map((field) => SizedBox(width: fieldWidth, child: field))
+              .toList(growable: false),
+        );
+      },
+    );
+  }
+
+  Widget _numberField(
+    AppThemeColors colors, {
+    required String keyName,
+    required TextEditingController controller,
+    required String label,
+    required String helper,
+  }) {
+    return TextField(
+      controller: controller,
+      enabled: !_saving,
+      keyboardType: TextInputType.number,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(9),
+      ],
+      textInputAction: TextInputAction.next,
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: helper,
+        errorText: _fieldErrors[keyName],
+        filled: true,
+        fillColor: colors.surfaceSubtle,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colors.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colors.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: colors.primary, width: 2),
+        ),
+      ),
+    );
+  }
+
+  Widget _safetyPanel(AppThemeColors colors) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        children: [
+          _numberField(
+            colors,
+            keyName: 'holdTtlMinutes',
+            controller: _holdController,
+            label: 'Wallet hold time',
+            helper: '1-60 minutes before an unpaid hold expires',
+          ),
+          const SizedBox(height: 12),
+          _expiryPanel(colors, embedded: true),
+        ],
+      ),
+    );
+  }
+
+  Widget _expiryPanel(AppThemeColors colors, {bool embedded = false}) {
+    return Container(
+      padding: EdgeInsets.all(embedded ? 0 : 14),
+      decoration: BoxDecoration(
+        color: embedded ? Colors.transparent : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        border: embedded ? null : Border.all(color: colors.border),
+      ),
+      child: Column(
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            value: _expiryEnabled,
+            activeColor: colors.primary,
+            title: Text(
+              'Enable point expiry',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            subtitle: Text(
+              'Expiry applies to future wallet credits according to the saved policy.',
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+            onChanged: _saving
+                ? null
+                : (value) => setState(() {
+                      _expiryEnabled = value;
+                      _saved = false;
+                    }),
+          ),
+          if (_expiryEnabled) ...[
+            const SizedBox(height: 12),
+            _numberField(
+              colors,
+              keyName: 'expiryDays',
+              controller: _expiryController,
+              label: 'Expiry days',
+              helper: 'Required when expiry is enabled',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _footer(AppThemeColors colors) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+      child: Row(
+        children: [
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context, _saved),
+            child: Text(_saved ? 'Close' : 'Cancel'),
+          ),
+          const Spacer(),
+          if (!_loading)
+            ElevatedButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: _saving
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colors.onPrimary,
+                      ),
+                    )
+                  : const Icon(Icons.save_rounded, size: 18),
+              label: Text(_saving ? 'Saving...' : 'Save Settings'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: colors.onPrimary,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 

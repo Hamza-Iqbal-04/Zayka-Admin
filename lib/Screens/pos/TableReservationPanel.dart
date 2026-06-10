@@ -921,11 +921,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   }
 
   Widget _buildErrorState(AppThemeColors colors, Object? error) {
+    debugPrint('TableReservationPanel: reservation stream failed: $error');
     return Center(
       child: _InlineNotice(
         colors: colors,
         icon: Icons.error_outline_rounded,
-        text: 'Could not load reservations. ${error ?? ''}',
+        text:
+            'Could not load reservations. ${PosService.displayTableActionError(error)}',
       ),
     );
   }
@@ -994,8 +996,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       case 'reserved':
         return colors.warning;
       case 'dirty':
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        return isDark ? Colors.brown[300]! : const Color(0xFF8B5E34);
+        return const Color(0xFF8B5E34);
       default:
         return colors.success;
     }

@@ -7,8 +7,9 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
-import '../../Screens/core/ConnectionUtils.dart';
 import 'pos_order_query_service.dart';
+import 'pos_firestore_mutation_service.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 
 class PosRegisterSession {
   final String id;
@@ -71,7 +72,10 @@ class PosRegisterSession {
   }
 
   factory PosRegisterSession.fromFirestore(DocumentSnapshot doc) {
-    final data = doc.data() as Map<String, dynamic>;
+    final rawData = doc.data();
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : <String, dynamic>{};
     return PosRegisterSession(
       id: doc.id,
       branchIds:
@@ -134,6 +138,9 @@ class RegisterSessionMetrics {
 class PosRegisterService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  // Static set to persist across service instances and app lifecycle
+  static final Set<String> _locallyForceClosedSessionIds = {};
+
   /// Check if there's an open register session for this branch today
   Future<PosRegisterSession?> getOpenSession(String branchId) async {
     if (branchId.isEmpty) return null;
@@ -152,38 +159,81 @@ class PosRegisterService {
 
   /// INDUSTRY GRADE: Detect stale register sessions from previous days that
   /// were never closed. Returns the most recent orphaned session.
-  Future<PosRegisterSession?> getStaleOpenSession(String branchId) async {
+  Future<PosRegisterSession?> getStaleOpenSession(String branchId,
+      {bool? isOnline}) async {
     if (branchId.isEmpty) return null;
     final today = _todayString();
+
+    // Bypass cached reads when online to prevent showing closed register warnings again
+    final online = isOnline ?? await ConnectionUtils.hasInternetConnection();
+    final options =
+        GetOptions(source: online ? Source.server : Source.serverAndCache);
+
     final query = await _db
         .collection('pos_registers')
         .where('branchIds', arrayContains: branchId)
         .where('closedAt', isNull: true)
         .orderBy('openedAt', descending: true)
-        .limit(1)
-        .get();
+        .limit(10) // Limit to 10 to allow skipping locally closed sessions
+        .get(options);
 
     if (query.docs.isEmpty) return null;
-    final session = PosRegisterSession.fromFirestore(query.docs.first);
-    // Only return if it's from a previous day (not today)
-    final data = query.docs.first.data();
-    final sessionDate = data['date']?.toString() ?? '';
-    if (sessionDate == today) return null; // Today's session — not stale
-    return session;
+
+    for (final doc in query.docs) {
+      if (_locallyForceClosedSessionIds.contains(doc.id)) {
+        continue;
+      }
+      final data = doc.data();
+      final sessionDate = data['date']?.toString() ?? '';
+      if (sessionDate == today) continue; // Today's session — not stale
+      return PosRegisterSession.fromFirestore(doc);
+    }
+    return null;
   }
 
-  /// Force-close a stale session from a previous day.
+  /// Force-close all stale sessions from previous days.
   Future<void> forceCloseStaleSession(PosRegisterSession staleSession) async {
     if (staleSession.id.isEmpty) return;
-    await ConnectionUtils.requireOnline(action: 'force-close POS registers');
-    await _db.collection('pos_registers').doc(staleSession.id).update({
-      'closedAt': FieldValue.serverTimestamp(),
-      'closedBy': 'system_auto_close',
-      'isForceClosed': true,
-      'notes': 'Auto-closed: register was left open from a previous day.',
-      'closingBalance': staleSession.openingBalance,
-      'expectedBalance': staleSession.openingBalance,
-    });
+    final branchId =
+        staleSession.branchIds.isNotEmpty ? staleSession.branchIds.first : '';
+    if (branchId.isEmpty) {
+      throw Exception('Register branch is missing. Refresh POS and try again.');
+    }
+
+    final today = _todayString();
+
+    // Fetch all stale registers for this branch that were never closed
+    final snap = await _db
+        .collection('pos_registers')
+        .where('branchIds', arrayContains: branchId)
+        .where('closedAt', isNull: true)
+        .get(const GetOptions(source: Source.server));
+
+    final staleIds = <String>{};
+    for (final doc in snap.docs) {
+      final dateStr = doc.data()['date']?.toString() ?? '';
+      if (dateStr.isNotEmpty && dateStr != today) {
+        staleIds.add(doc.id);
+      }
+    }
+
+    // Ensure the input staleSession.id is included
+    staleIds.add(staleSession.id);
+
+    // Force close all stale sessions in parallel
+    await Future.wait(
+      staleIds
+          .map((id) => PosFirestoreMutationService.instance.forceCloseRegister(
+                branchId: branchId,
+                sessionId: id,
+                operationId: _operationId('repair_register_$id'),
+                actor:
+                    PosMutationActor.current(fallbackId: 'pos_register_repair'),
+              )),
+    );
+
+    // Track them as force closed locally to bypass cache/index replication delay
+    _locallyForceClosedSessionIds.addAll(staleIds);
   }
 
   /// Stream open register session for this branch today
@@ -258,7 +308,6 @@ class PosRegisterService {
     required double openingBalance,
     String? notes,
   }) async {
-    await ConnectionUtils.requireOnline(action: 'open POS registers');
     // Validate inputs
     if (branchId.isEmpty) {
       throw Exception('Branch ID is required to open a register.');
@@ -270,94 +319,19 @@ class PosRegisterService {
       throw Exception('Opening balance cannot be negative.');
     }
 
-    final today = _todayString();
-    // C4 FIX: Use a deterministic document ID so both devices target the same
-    // document. transaction.get(docRef) provides true snapshot isolation —
-    // the previous approach used _db.get() (non-transactional) which had no
-    // concurrency protection despite being inside a transaction block.
-    final docId = '${branchId}_$today';
-    final docRef = _db.collection('pos_registers').doc(docId);
-    final now = TimeUtils.nowQatar();
-
-    // INDUSTRY GRADE: Atomic check-and-create via deterministic document ID.
-    final createdDocId =
-        await _db.runTransaction<String>((transaction) async {
-      // Read: Transactional read of the deterministic document
-      final existingSnap = await transaction.get(docRef);
-
-      if (existingSnap.exists) {
-        final existingData = existingSnap.data() ?? {};
-        // If it's already closed, allow re-opening a new session
-        if (existingData['closedAt'] != null) {
-          // Previous session was closed — create a fresh one with a new ID
-          // to preserve the closed session's history.
-          final freshRef = _db.collection('pos_registers').doc();
-          transaction.set(freshRef, {
-            'branchIds': [branchId],
-            'openedBy': openedBy,
-            'openingBalance': openingBalance,
-            'openedAt': FieldValue.serverTimestamp(),
-            'closedAt': null,
-            'closingBalance': null,
-            'expectedBalance': null,
-            'expectedCashBalance': null,
-            'closedBy': null,
-            'notes': notes ?? '',
-            'date': today,
-            'totalOrders': 0,
-            'totalCancelled': 0,
-            'totalCashSales': 0.0,
-            'totalCardSales': 0.0,
-            'totalOnlineSales': 0.0,
-            'totalRefunds': 0.0,
-            'sessionDurationMinutes': 0,
-            'isForceClosed': false,
-            'overriddenBy': null,
-            'activeOrdersAtClose': 0,
-          });
-          return freshRef.id;
-        }
-        final existingOpenedBy = existingData['openedBy'] ?? 'another cashier';
-        throw Exception(
-            'A register is already open for today (opened by $existingOpenedBy). '
-            'Only one register session per branch per day is allowed.');
-      }
-
-      // Write: Create the register session atomically
-      transaction.set(docRef, {
-        'branchIds': [branchId],
-        'openedBy': openedBy,
-        'openingBalance': openingBalance,
-        'openedAt': FieldValue.serverTimestamp(),
-        'closedAt': null,
-        'closingBalance': null,
-        'expectedBalance': null,
-        'expectedCashBalance': null,
-        'closedBy': null,
-        'notes': notes ?? '',
-        'date': today,
-        // Session metrics (populated at close time)
-        'totalOrders': 0,
-        'totalCancelled': 0,
-        'totalCashSales': 0.0,
-        'totalCardSales': 0.0,
-        'totalOnlineSales': 0.0,
-        'totalRefunds': 0.0,
-        'sessionDurationMinutes': 0,
-        'isForceClosed': false,
-        'overriddenBy': null,
-        'activeOrdersAtClose': 0,
-      });
-      return docRef.id;
-    });
-
-    return PosRegisterSession(
-      id: createdDocId,
-      branchIds: [branchId],
-      openedBy: openedBy,
-      openingBalance: openingBalance,
-      openedAt: now,
-    );
+    try {
+      final session = await PosFirestoreMutationService.instance.openRegister(
+        branchId: branchId,
+        openedBy: openedBy,
+        openingBalance: openingBalance,
+        notes: notes,
+        operationId: _operationId('open_register_$branchId'),
+        actor: PosMutationActor.current(fallbackId: openedBy),
+      );
+      return _sessionFromCallable(session);
+    } catch (error) {
+      throw Exception(displayError(error));
+    }
   }
 
   /// Check if there are active (non-terminal) orders for this branch
@@ -509,7 +483,7 @@ class PosRegisterService {
       cashRef(amount);
     } else if (method == 'card') {
       cardRef(amount);
-    } else if (method == 'online') {
+    } else if (method == 'online' || method == 'wallet_points') {
       onlineRef(amount);
     } else {
       // Default unrecognized methods to cash
@@ -531,58 +505,33 @@ class PosRegisterService {
     int activeOrdersAtClose = 0,
     int sessionDurationMinutes = 0,
   }) async {
-    await ConnectionUtils.requireOnline(action: 'close POS registers');
-    final docRef = _db.collection('pos_registers').doc(sessionId);
-
-    await _db.runTransaction<void>((transaction) async {
-      // GUARD: Read the doc first to verify it's still open
-      final snap = await transaction.get(docRef);
-      if (!snap.exists) {
-        throw Exception(
-            'Register session not found. It may have been deleted.');
-      }
-      final data = snap.data()!;
-      if (data['closedAt'] != null) {
-        final closedBy = data['closedBy']?.toString() ?? 'another user';
-        throw Exception('This register was already closed by $closedBy. '
-            'Refresh the POS to see the latest state.');
-      }
-
-      // INDUSTRY GRADE: Compute expected cash separately
-      // Cash in drawer = opening + cash sales (card/online never enters the till)
-      final openingBalance =
-          (data['openingBalance'] as num?)?.toDouble() ?? 0.0;
-      final expectedCashBalance = metrics != null
-          ? _round(openingBalance + metrics.totalCashSales)
-          : expectedBalance;
-
-      final updateData = <String, dynamic>{
-        'closedAt': FieldValue.serverTimestamp(),
-        'closingBalance': closingBalance,
-        'expectedBalance': expectedBalance,
-        'expectedCashBalance': expectedCashBalance,
-        'closedBy': closedBy,
-        'notes': notes ?? '',
-        'isForceClosed': isForceClosed,
-        'activeOrdersAtClose': activeOrdersAtClose,
-        'sessionDurationMinutes': sessionDurationMinutes,
-      };
-
-      if (overriddenBy != null) {
-        updateData['overriddenBy'] = overriddenBy;
-      }
-
-      if (metrics != null) {
-        updateData['totalOrders'] = metrics.totalOrders;
-        updateData['totalCancelled'] = metrics.totalCancelled;
-        updateData['totalCashSales'] = metrics.totalCashSales;
-        updateData['totalCardSales'] = metrics.totalCardSales;
-        updateData['totalOnlineSales'] = metrics.totalOnlineSales;
-        updateData['totalRefunds'] = metrics.totalRefunds;
-      }
-
-      transaction.update(docRef, updateData);
-    });
+    try {
+      await PosFirestoreMutationService.instance.closeRegister(
+        sessionId: sessionId,
+        closingBalance: closingBalance,
+        expectedBalance: expectedBalance,
+        closedBy: closedBy,
+        notes: notes,
+        isForceClosed: isForceClosed,
+        overriddenBy: overriddenBy,
+        activeOrdersAtClose: activeOrdersAtClose,
+        sessionDurationMinutes: sessionDurationMinutes,
+        metrics: metrics == null
+            ? const <String, dynamic>{}
+            : {
+                'totalOrders': metrics.totalOrders,
+                'totalCancelled': metrics.totalCancelled,
+                'totalCashSales': metrics.totalCashSales,
+                'totalCardSales': metrics.totalCardSales,
+                'totalOnlineSales': metrics.totalOnlineSales,
+                'totalRefunds': metrics.totalRefunds,
+              },
+        operationId: _operationId('close_register_$sessionId'),
+        actor: PosMutationActor.current(fallbackId: closedBy),
+      );
+    } catch (error) {
+      throw Exception(displayError(error));
+    }
   }
 
   /// Calculate total sales for a session (Paid orders only) — legacy method
@@ -681,8 +630,86 @@ class PosRegisterService {
 
   static double _round(double v) => double.parse(v.toStringAsFixed(2));
 
+  static String _operationId(String prefix) {
+    final clean = prefix.replaceAll(RegExp(r'[^a-zA-Z0-9_]+'), '_');
+    return '${clean}_${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  static DateTime? _millisToDate(dynamic value) {
+    if (value is num && value > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    }
+    final parsed = int.tryParse(value?.toString() ?? '');
+    if (parsed != null && parsed > 0) {
+      return DateTime.fromMillisecondsSinceEpoch(parsed);
+    }
+    return null;
+  }
+
+  static DateTime? _timestampToDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
+  }
+
+  static PosRegisterSession _sessionFromCallable(Map<String, dynamic> data) {
+    return PosRegisterSession(
+      id: data['id']?.toString() ?? '',
+      branchIds: data['branchIds'] is List
+          ? List<String>.from((data['branchIds'] as List)
+              .map((value) => value.toString())
+              .where((value) => value.trim().isNotEmpty))
+          : const <String>[],
+      openedBy: data['openedBy']?.toString() ?? '',
+      openingBalance: (data['openingBalance'] as num?)?.toDouble() ?? 0.0,
+      openedAt: _millisToDate(data['openedAtMillis']) ??
+          _timestampToDate(data['openedAt']) ??
+          TimeUtils.nowQatar(),
+      closedAt: _millisToDate(data['closedAtMillis']) ??
+          _timestampToDate(data['closedAt']),
+      closingBalance: (data['closingBalance'] as num?)?.toDouble(),
+      expectedBalance: (data['expectedBalance'] as num?)?.toDouble(),
+      closedBy: data['closedBy']?.toString(),
+      notes: data['notes']?.toString(),
+      totalOrders: (data['totalOrders'] as num?)?.toInt() ?? 0,
+      totalCancelled: (data['totalCancelled'] as num?)?.toInt() ?? 0,
+      totalCashSales: (data['totalCashSales'] as num?)?.toDouble() ?? 0.0,
+      totalCardSales: (data['totalCardSales'] as num?)?.toDouble() ?? 0.0,
+      totalOnlineSales: (data['totalOnlineSales'] as num?)?.toDouble() ?? 0.0,
+      totalRefunds: (data['totalRefunds'] as num?)?.toDouble() ?? 0.0,
+      sessionDurationMinutes:
+          (data['sessionDurationMinutes'] as num?)?.toInt() ?? 0,
+      isForceClosed: data['isForceClosed'] == true,
+      overriddenBy: data['overriddenBy']?.toString(),
+      activeOrdersAtClose: (data['activeOrdersAtClose'] as num?)?.toInt() ?? 0,
+    );
+  }
+
   /// User-friendly error messages for register operations.
   static String displayError(dynamic error) {
+    try {
+      final details = (error as dynamic).details;
+      final reason = details is Map ? details['reason']?.toString() ?? '' : '';
+      switch (reason) {
+        case 'cash_register_disabled':
+          return 'Cash register management is not enabled for this tier.';
+        case 'register_already_open':
+          return error.message ?? 'A register is already open for this branch.';
+        case 'register_already_closed':
+          return error.message ??
+              'This register was already closed. Refresh POS.';
+        case 'missing_branch':
+          return 'Select one branch before using the register.';
+        case 'branch_denied':
+          return 'You do not have access to this branch register.';
+        case 'register_missing':
+          return 'Register session not found. Refresh POS and try again.';
+        case 'pos_permission_denied':
+          return 'POS register permission is required.';
+      }
+      final message = (error as dynamic).message?.toString().trim();
+      if (message != null && message.isNotEmpty) return message;
+    } catch (_) {}
     if (error == null) return 'Unknown error';
     final raw = error.toString().trim();
     const prefix = 'Exception: ';

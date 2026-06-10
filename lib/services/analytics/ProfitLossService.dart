@@ -78,6 +78,7 @@ class ProfitLossService {
       double totalExpenses = 0;
       for (final doc in expensesSnap.docs) {
         final expense = ExpenseModel.fromFirestore(doc);
+        if (ExpenseService.isCancelledOrVoided(expense)) continue;
         
         for (final payment in expense.paymentHistory) {
           if (payment.paidAt.isAfter(start) && payment.paidAt.isBefore(end)) {

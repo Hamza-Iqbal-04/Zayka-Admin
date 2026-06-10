@@ -6,10 +6,104 @@ let orderUnsubscribes = [];
 const trackedOrderIds = new Set();
 const liveOrders = {};         // orderId → latest order data
 
+// ─── Multi-Device Cart Synchronization & Merge ──────────────────────────────
+window.AppState = window.AppState || {};
+window.AppState.hasUnsavedCartChanges = false;
+window.AppState.ownCartOperationIds = window.AppState.ownCartOperationIds || [];
+
+function rememberOwnCartOperation(operationId) {
+    const clean = (operationId || '').toString().trim();
+    if (!clean) return;
+    const ids = window.AppState.ownCartOperationIds || [];
+    if (!ids.includes(clean)) ids.push(clean);
+    window.AppState.ownCartOperationIds = ids.slice(-12);
+}
+
+function isKnownOwnCartOperation(operationId) {
+    const clean = (operationId || '').toString().trim();
+    if (!clean) return false;
+    return (window.AppState.ownCartOperationIds || []).includes(clean);
+}
+
+function isCartEqual(cartA, cartB) {
+    if (!Array.isArray(cartA) || !Array.isArray(cartB)) return false;
+    if (cartA.length !== cartB.length) return false;
+
+    const getModString = (mods) => {
+        if (!Array.isArray(mods)) return '';
+        return mods.map(m => `${m.name || m.name_ar || ''}:${m.price || 0}`).sort().join('|');
+    };
+
+    for (let i = 0; i < cartA.length; i++) {
+        const itemA = cartA[i];
+        const itemB = cartB[i];
+        if (!itemA || !itemB) return false;
+
+        const idA = itemA.itemId || itemA.id || '';
+        const idB = itemB.itemId || itemB.id || '';
+        if (idA !== idB) return false;
+        if (itemA.quantity !== itemB.quantity) return false;
+
+        const noteA = itemA.specialInstructions || itemA.notes || '';
+        const noteB = itemB.specialInstructions || itemB.notes || '';
+        if (noteA.trim() !== noteB.trim()) return false;
+
+        const modsA = getModString(itemA.modifiers || itemA.addons);
+        const modsB = getModString(itemB.modifiers || itemB.addons);
+        if (modsA !== modsB) return false;
+    }
+    return true;
+}
+
+let pendingServerCart = null;
+
+function showCartConflictBanner(serverCart) {
+    pendingServerCart = serverCart;
+    const banner = document.getElementById('cart-sync-banner');
+    if (banner) {
+        banner.style.display = 'flex';
+        if (typeof window.updateUIStrings === 'function') window.updateUIStrings();
+    }
+}
+
+function dismissCartConflictBanner() {
+    const banner = document.getElementById('cart-sync-banner');
+    if (banner) banner.style.display = 'none';
+    pendingServerCart = null;
+}
+
+function acceptServerCart() {
+    if (pendingServerCart) {
+        window.AppState.cart = pendingServerCart;
+        window.AppState.hasUnsavedCartChanges = false;
+        updateCartUI();
+        showToast('🛒 Cart updated to match other guests.', 'success');
+    }
+    dismissCartConflictBanner();
+}
+
+// Bind event listeners for conflict banner buttons
+document.addEventListener('DOMContentLoaded', () => {
+    const acceptBtn = document.getElementById('cart-accept-btn');
+    const ignoreBtn = document.getElementById('cart-ignore-btn');
+    if (acceptBtn) acceptBtn.addEventListener('click', acceptServerCart);
+    if (ignoreBtn) {
+        ignoreBtn.addEventListener('click', () => {
+            dismissCartConflictBanner();
+            window.AppState.hasUnsavedCartChanges = false;
+            if (typeof _doSyncCart === 'function') {
+                _doSyncCart();
+            }
+            showToast('🛒 Kept your cart changes.', 'info');
+        });
+    }
+});
+
 // Payment animation guard: use two flags so staff-close and payment-close
 // are handled independently without interfering (C1/C7 fix)
 let paymentAnimationTriggered = false;  // set true the moment we start any close flow
 let staffClosedSession = false;         // set true when session.status → 'closed'
+const paidNoticeShownForOrders = new Set();
 
 // ─── Toast ─────────────────────────────────────────────────────────────────────
 function showToast(message, type = 'info', duration = 3500) {
@@ -48,14 +142,83 @@ function startSessionListener(sessionId) {
             }
             const data = doc.data();
             window.AppState.session = { id: doc.id, ...data };
-
-            // Restore cart from server ONLY when not on cart screen (H5 fix)
-            // Also skip if tracker screen to avoid cart wiping on "order more" flow
             const cur = getCurrentScreen();
-            if (cur !== 'cart' && cur !== 'tracker') {
-                if (data.cart && Array.isArray(data.cart.items)) {
-                    window.AppState.cart = data.cart.items;
+
+            if (data.tableName || data.tableId) {
+                const tableName = data.tableName || data.tableId;
+                window.AppState.branchInfo = {
+                    ...(window.AppState.branchInfo || {}),
+                    tableName,
+                };
+                ['table-badge', 'menu-table-name', 'checkout-table-name'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) el.textContent = window.formatTableName(tableName);
+                });
+            }
+
+            // Restore cart from server with multi-device sync & merge logic
+            const serverCartMeta = data.cart && typeof data.cart === 'object' ? data.cart : {};
+            const serverCart = Array.isArray(serverCartMeta.items) ? serverCartMeta.items : [];
+            const localCart = window.AppState.cart || [];
+            const serverCartDeviceId = (serverCartMeta.updatedByDeviceId || '').toString();
+            const serverCartOperationId = (serverCartMeta.clientOperationId || '').toString();
+            const currentDeviceId = typeof getDeviceId === 'function' ? getDeviceId() : '';
+            const isOwnCartEcho =
+                (serverCartDeviceId && currentDeviceId && serverCartDeviceId === currentDeviceId) ||
+                (serverCartOperationId &&
+                    (serverCartOperationId === window.AppState.pendingCartOperationId ||
+                     serverCartOperationId === window.AppState.lastAcknowledgedCartOperationId ||
+                     serverCartOperationId === window.AppState.lastSubmittedCartOperationId ||
+                     isKnownOwnCartOperation(serverCartOperationId)));
+            const isExternalCartUpdate = !isOwnCartEcho &&
+                (!serverCartDeviceId || !currentDeviceId || serverCartDeviceId !== currentDeviceId);
+
+            if (isCartEqual(localCart, serverCart)) {
+                dismissCartConflictBanner();
+            } else if (!doc.metadata.hasPendingWrites) {
+                const isStalePreSubmitEcho = isOwnCartEcho &&
+                    window.AppState.lastSubmittedCartOperationId &&
+                    serverCartOperationId &&
+                    serverCartOperationId !== window.AppState.lastSubmittedCartOperationId &&
+                    localCart.length === 0 &&
+                    serverCart.length > 0;
+                if (isStalePreSubmitEcho) {
+                    dismissCartConflictBanner();
+                    return;
+                }
+                if (isOwnCartEcho) {
+                    window.AppState.cart = serverCart;
+                    window.AppState.hasUnsavedCartChanges = false;
+                    window.AppState.lastAcknowledgedCartOperationId =
+                        serverCartOperationId || window.AppState.lastAcknowledgedCartOperationId;
+                    rememberOwnCartOperation(serverCartOperationId);
                     updateCartUI();
+                    dismissCartConflictBanner();
+                    if (typeof renderMenu === 'function') {
+                        renderMenu(document.getElementById('menu-search')?.value || '', true);
+                    }
+                } else if (cur !== 'cart' && cur !== 'tracker') {
+                    window.AppState.cart = serverCart;
+                    window.AppState.hasUnsavedCartChanges = false;
+                    updateCartUI();
+                    if (typeof renderMenu === 'function') {
+                        renderMenu(document.getElementById('menu-search')?.value || '', true);
+                    }
+                    dismissCartConflictBanner();
+                } else {
+                    if (window.AppState.hasUnsavedCartChanges && isExternalCartUpdate) {
+                        showCartConflictBanner(serverCart);
+                    } else {
+                        window.AppState.cart = serverCart;
+                        updateCartUI();
+                        if (typeof renderMenu === 'function') {
+                            renderMenu(document.getElementById('menu-search')?.value || '', true);
+                        }
+                        dismissCartConflictBanner();
+                        if (isExternalCartUpdate) {
+                            showToast('🛒 Table cart updated by another guest.', 'info', 3000);
+                        }
+                    }
                 }
             }
 
@@ -85,7 +248,9 @@ function startSessionListener(sessionId) {
 
                 // Check if at least one order was actually paid
                 const orderIds = data.orderIds || [];
-                const anyPaid  = orderIds.some(id => liveOrders[id]?.paymentStatus === 'paid');
+                const closeReason = String(data.closeReason || data.closedReason || '').toLowerCase();
+                const anyPaid  = closeReason === 'payment_collected' ||
+                    orderIds.some(id => liveOrders[id]?.paymentStatus === 'paid');
 
                 if (anyPaid) {
                     // Show payment celebration
@@ -115,6 +280,28 @@ function startSessionListener(sessionId) {
 }
 
 // ─── Per-Order Listener ───────────────────────────────────────────────────────
+function getNormalizedOrderStatus(order) {
+    if (!order) return 'pending';
+    const rawStatus = String(order.status || '').toLowerCase().trim();
+    if (['cancelled', 'canceled', 'void', 'voided', 'failed', 'rejected', 'forcecleared'].includes(rawStatus)) {
+        return 'cancelled';
+    }
+    if (['completed', 'closed', 'delivered', 'collected'].includes(rawStatus)) {
+        return 'completed';
+    }
+    let raw = order.orderStatus || order.status || 'pending';
+    raw = String(raw).toLowerCase().trim();
+    if (raw === 'placed') return 'pending';
+    // Map POS-internal routing status to 'pending' so the customer
+    // never sees a frozen tracker while the kitchen assigns the order.
+    if (raw === 'needsassignment' || raw === 'needs_assignment') return 'pending';
+    if (raw === 'ready') return 'prepared';
+    if (['cancelled', 'canceled', 'void', 'voided', 'failed', 'rejected'].includes(raw)) {
+        return 'cancelled';
+    }
+    return raw;
+}
+
 function startOrderListener(orderId) {
     const unsub = db.collection('Orders').doc(orderId)
         .onSnapshot(doc => {
@@ -123,42 +310,94 @@ function startOrderListener(orderId) {
             const prev  = liveOrders[orderId];
             liveOrders[orderId] = data;
 
-            // C2: Only trigger payment animation if ALL non-cancelled orders in the session are paid
-            // This prevents premature closure when there are multiple orders
-            if (!paymentAnimationTriggered &&
-                data.paymentStatus === 'paid' &&
-                (!prev || prev.paymentStatus !== 'paid')) {
+            const prevStatus = getNormalizedOrderStatus(prev);
+            const currentStatus = getNormalizedOrderStatus(data);
 
-                const session  = window.AppState.session;
-                const orderIds = (session && session.orderIds) || [];
-                const allPaid  = orderIds.every(id => {
-                    const o = liveOrders[id];
-                    return !o || o.paymentStatus === 'paid' || o.status === 'cancelled';
-                });
+            const paymentChangedToPaid = data.paymentStatus === 'paid' &&
+                (!prev || prev.paymentStatus !== 'paid');
+            const statusChanged = prev && prevStatus !== currentStatus;
 
-                if (allPaid && orderIds.length > 0) {
-                    paymentAnimationTriggered = true;
-                    showPaymentAnimation(() => {
-                        // Close session — anonymous auth is allowed in closeQrSession now
-                        functions.httpsCallable('closeQrSession')({
-                            sessionId: session.id
-                        }).catch(e => console.warn('Auto-close error:', e));
-                        tearDownListeners();
-                        showScreen('closed');
-                    });
+            if (paymentChangedToPaid && !paidNoticeShownForOrders.has(orderId)) {
+                paidNoticeShownForOrders.add(orderId);
+                if (!isQrOrderClosedForSession(data)) {
+                    showToast('✅ Payment received. We will keep tracking your order until it is served.', 'success', 4500);
                 }
             }
 
-            // Status change toast notifications
-            if (prev && prev.status !== data.status) {
-                const statusMessages = {
-                    'accepted':  '✅ Order confirmed by the kitchen!',
-                    'preparing': '👨‍🍳 Your food is being prepared!',
-                    'prepared':  '🔔 Your food is ready!',
-                    'served':    '🍽️ Your food has been served! Enjoy!',
-                };
-                const msg = statusMessages[data.status];
-                if (msg) showToast(msg, 'success', 4000);
+            // Close only when every non-cancelled order is actually session-closed.
+            // Paid-before-served QR dine-in orders must remain trackable.
+            // Only auto-close if there is at least one successful order in the session.
+            const session = window.AppState.session;
+            const orderIds = (session && session.orderIds) || [];
+            const hasAnySuccessfulOrder = orderIds.some(id => {
+                const o = liveOrders[id];
+                if (!o) return false;
+                const oStatus = getNormalizedOrderStatus(o);
+                const oPayment = String(o.paymentStatus || '').toLowerCase();
+                return oPayment === 'paid' || ['completed', 'delivered', 'served'].includes(oStatus);
+            });
+
+            if (!paymentAnimationTriggered &&
+                (paymentChangedToPaid || statusChanged) &&
+                allSessionOrdersClosedForCustomer() &&
+                hasAnySuccessfulOrder) {
+                paymentAnimationTriggered = true;
+                showPaymentAnimation(() => {
+	                    functions.httpsCallable('closeQrSession')({
+	                        sessionId: session.id,
+	                        deviceId: localStorage.getItem('qr_device_id') || '',
+	                        reason: 'payment_collected',
+	                    }).catch(e => console.warn('Auto-close error:', e));
+                    tearDownListeners();
+                    showScreen('closed');
+                });
+            }
+
+            // If ALL orders are cancelled and none were paid or served, the QR
+            // session should stay open so the customer can place a new order.
+            // Do NOT tear down listeners or close the session in this case.
+            if (!paymentAnimationTriggered &&
+                statusChanged &&
+                orderIds.length > 0 &&
+                !hasAnySuccessfulOrder &&
+                allSessionOrdersClosedForCustomer() &&
+                orderIds.every(id => liveOrders[id] && getNormalizedOrderStatus(liveOrders[id]) === 'cancelled')) {
+                const allCancelReason = liveOrders[orderId]?.cancellationReason ||
+                                        liveOrders[orderId]?.cancelReason ||
+                                        liveOrders[orderId]?.rejectionReason || '';
+                showToast(
+                    allCancelReason
+                        ? `❌ Order cancelled: ${allCancelReason}`
+                        : '❌ Your order was cancelled. You can place a new order.',
+                    'error', 5500
+                );
+                // Send customer back to the menu to reorder — session stays open.
+                showScreen('menu');
+                return;
+            }
+
+            // Status change toast notifications — include reason for cancellations.
+            if (statusChanged) {
+                if (currentStatus === 'cancelled') {
+                    const cancelReason = liveOrders[orderId]?.cancellationReason ||
+                                         liveOrders[orderId]?.cancelReason ||
+                                         liveOrders[orderId]?.rejectionReason || '';
+                    showToast(
+                        cancelReason
+                            ? `❌ Order cancelled: ${cancelReason}`
+                            : '❌ Your order has been cancelled.',
+                        'error', 5000
+                    );
+                } else {
+                    const statusMessages = {
+                        'accepted':  '✅ Order confirmed by the kitchen!',
+                        'preparing': '👨‍🍳 Your food is being prepared!',
+                        'prepared':  '🔔 Your food is ready!',
+                        'served':    '🍽️ Your food has been served! Enjoy!',
+                    };
+                    const msg = statusMessages[currentStatus];
+                    if (msg) showToast(msg, 'success', 4000);
+                }
             }
 
             renderTrackerOrders();
@@ -174,6 +413,25 @@ function startOrderListener(orderId) {
         });
 
     orderUnsubscribes.push(unsub);
+}
+
+function isQrOrderClosedForSession(order) {
+    const status = getNormalizedOrderStatus(order);
+    const paymentStatus = String(order?.paymentStatus || '').toLowerCase();
+    if (status === 'cancelled') {
+        return true;
+    }
+    if (['paid', 'collected', 'settled', 'closed', 'completed', 'delivered'].includes(status)) {
+        return true;
+    }
+    return ['paid', 'collected', 'settled'].includes(paymentStatus);
+}
+
+function allSessionOrdersClosedForCustomer() {
+    const session = window.AppState.session;
+    const orderIds = (session && session.orderIds) || [];
+    if (!session || orderIds.length === 0) return false;
+    return orderIds.every(id => liveOrders[id] && isQrOrderClosedForSession(liveOrders[id]));
 }
 
 // ─── Payment Animation ────────────────────────────────────────────────────────
@@ -199,19 +457,19 @@ const STATUS_RANK = {
     served:3, completed:3, cancelled:-1
 };
 const STATUS_LABELS = {
-    pending:   { label:'Order Placed', icon:'🕐', color:'#FF9500' },
-    accepted:  { label:'Confirmed',    icon:'✅', color:'#34C759' },
-    preparing: { label:'Preparing',    icon:'👨‍🍳', color:'#007AFF' },
-    prepared:  { label:'Ready! 🔔',   icon:'🔔', color:'#AF52DE' },
-    served:    { label:'Served',       icon:'🍽️', color:'#32ADE6' },
-    completed: { label:'Served',       icon:'🍽️', color:'#32ADE6' },
-    cancelled: { label:'Cancelled',    icon:'❌', color:'#FF3B30' },
+    pending:   { translationKey:'statusPlaced',    icon:'🕐', color:'#FF9500' },
+    accepted:  { translationKey:'statusConfirmed', icon:'✅', color:'#34C759' },
+    preparing: { translationKey:'statusPreparing', icon:'👨‍🍳', color:'#007AFF' },
+    prepared:  { translationKey:'statusReady',     icon:'🔔', color:'#AF52DE' },
+    served:    { translationKey:'statusServed',    icon:'🍽️', color:'#32ADE6' },
+    completed: { translationKey:'statusServed',    icon:'🍽️', color:'#32ADE6' },
+    cancelled: { translationKey:'statusCancelled', icon:'❌', color:'#FF3B30' },
 };
 
 function renderTrackerOrders() {
     const session  = window.AppState.session;
     const orderIds = (session && session.orderIds) || [];
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const el       = document.getElementById('tracker-items');
     if (!el) return;
 
@@ -239,17 +497,26 @@ function renderTrackerOrders() {
             return;
         }
 
-        const status = order.status || 'pending';
+        const status = getNormalizedOrderStatus(order);
         const info   = STATUS_LABELS[status] || STATUS_LABELS.pending;
         const rank   = STATUS_RANK[status] ?? 0;
         if (rank > (STATUS_RANK[overallStatus] ?? 0)) overallStatus = status;
 
         const isPaid = order.paymentStatus === 'paid';
         const items  = order.items || [];
+        const isServedOrClosed = ['served', 'completed', 'paid', 'collected', 'closed'].includes(status);
 
-        // Split: isSent = already-sent items (show crossed out), rest = new additions
-        const sentItems = items.filter(i => i.isSent === true);
-        const newItems  = items.filter(i => !i.isSent);
+        // Determine which items are "already served/sent" and which are newly added.
+        // Primary signal: isSent === true (set by the backend on append).
+        // Secondary signal: addOnRound — items with an earlier addOnRound than the
+        // latest round are treated as sent, covering cases where isSent may not be
+        // set (e.g., original items placed before the first add-on).
+        const maxAddOnRound = Math.max(0, ...items.map(i => i.addOnRound || 0));
+        const sentItems = items.filter(i =>
+            i.isSent === true ||
+            (maxAddOnRound > 0 && !i.isAddOn && (i.addOnRound || 0) < maxAddOnRound)
+        );
+        const newItems = items.filter(i => !sentItems.includes(i));
         const showSplit = sentItems.length > 0 && newItems.length > 0;
 
         const renderItemRows = (arr, crossed) => arr.map(item => {
@@ -258,33 +525,56 @@ function renderTrackerOrders() {
             // P3: escape item name to prevent XSS
             const safeName = escapeHtml(item.name || '');
             return `<div class="tracker-item-row"${xStyle}>
-                <span class="tracker-item-qty">${item.quantity}×</span>
+                <span class="tracker-item-qty">${window.tNum(item.quantity)}×</span>
                 <span class="tracker-item-name">${safeName}</span>
-                <span class="tracker-item-price">${currency} ${tot.toFixed(2)}</span>
+                <span class="tracker-item-price">${currency} ${window.tNum(tot.toFixed(2))}</span>
             </div>`;
         }).join('');
 
-        const itemsHtml = showSplit
+        const itemsHtml = isServedOrClosed
+            ? renderItemRows(items, true)
+            : showSplit
             ? `${renderItemRows(sentItems, true)}
-               <div class="addon-divider">➕ Additional items</div>
+               <div class="addon-divider">${window.t('additionalItems')}</div>
                ${renderItemRows(newItems, false)}`
             : renderItemRows(items, false);
 
         const paidBadge = isPaid ? `<span class="paid-badge">PAID ✓</span>` : '';
+        const cancelReason = status === 'cancelled'
+            ? escapeHtml(order.cancellationReason || order.cancelReason || order.rejectionReason || '')
+            : '';
+        const cancelReasonHtml = cancelReason
+            ? `<div class="order-cancel-reason">Reason: ${cancelReason}</div>`
+            : '';
 
         html += `<div class="order-card${status === 'cancelled' ? ' cancelled-card' : ''}">
             <div class="order-card-header">
-                <span class="order-number">Order #${orderNum}${paidBadge}</span>
+                <span class="order-number">${window.t('orderNumPrefix')}${window.tNum(orderNum)}${paidBadge}</span>
                 <span class="order-status-badge" style="background:${info.color}20;color:${info.color};">
-                    ${info.icon} ${info.label}
+                    ${info.icon} ${window.t(info.translationKey)}
                 </span>
             </div>
             <div class="order-card-items">${itemsHtml}</div>
             <div class="order-card-footer">
-                <span class="order-card-total">${currency} ${(order.totalAmount || 0).toFixed(2)}</span>
+                <span class="order-card-total">${currency} ${window.tNum((order.totalAmount || 0).toFixed(2))}</span>
             </div>
+            ${cancelReasonHtml}
         </div>`;
     });
+
+    const allLoaded = orderIds.every(id => !!liveOrders[id]);
+    const allCancelled = allLoaded && orderIds.length > 0 &&
+        orderIds.every(id => getNormalizedOrderStatus(liveOrders[id]) === 'cancelled');
+    if (allCancelled) {
+        const sessionStatus = String((session && session.status) || '').toLowerCase();
+        const canContinue = !['closed', 'completed', 'expired'].includes(sessionStatus);
+        html += `<div class="tracker-empty cancelled-session-note">
+            <strong>All current orders were cancelled.</strong>
+            <span>${canContinue ? 'You can adjust your cart and place a new order.' : 'Please ask staff if you need help.'}</span>
+            ${canContinue ? '<button class="secondary-btn" type="button" onclick="showScreen(\'menu\')">Back to menu</button>' : ''}
+        </div>`;
+        overallStatus = 'cancelled';
+    }
 
     // DEV MODE: Add Simulate Payment Button
     if (window.AppState.params.token === 'dev-token' && orderIds.length > 0) {
@@ -411,9 +701,14 @@ async function requestService(type) {
         const result = await functions.httpsCallable('createServiceRequest')({
             sessionId: window.AppState.session.id,
             type,
-            message: ''
+            message: '',
+            deviceId: localStorage.getItem('qr_device_id') || ''
         });
         console.log('[QR] createServiceRequest success:', result?.data);
+
+        if (type === 'request_bill') {
+            window.AppState.session.status = 'waiting_payment';
+        }
 
         state.lastSentAt = Date.now();
         showToast(
@@ -442,11 +737,16 @@ async function requestService(type) {
             userMsg = 'Too many requests. Please wait a moment.';
         } else if (code === 'functions/not-found' || code === 'not-found') {
             userMsg = 'Session not found. Please refresh the page.';
+        } else if (code === 'functions/failed-precondition' || code === 'failed-precondition') {
+            userMsg = err?.message || 'This request cannot be sent yet.';
+        } else if (code === 'functions/invalid-argument' || code === 'invalid-argument') {
+            userMsg = 'Please refresh the QR page and try again.';
+        } else if (code === 'functions/unavailable' || code === 'unavailable') {
+            userMsg = 'Could not send the request right now. Please try again.';
         } else if (code === 'functions/unauthenticated' || code === 'unauthenticated') {
             userMsg = 'Authentication error. Please refresh the page.';
-        } else if (err.message) {
-            // Show the actual error message to the user for better debugging
-            userMsg = `Error: ${err.message}`;
+        } else if (err?.message && !/internal/i.test(err.message)) {
+            userMsg = err.message;
         }
         
         showToast(userMsg, 'error', 5000);
@@ -589,10 +889,8 @@ document.addEventListener('visibilitychange', () => {
         _doSyncCart();
     }
 
-    // Touch session to keep it alive
-    db.collection('qr_sessions').doc(window.AppState.session.id).update({
-        lastActivityAt: firebase.firestore.FieldValue.serverTimestamp(),
-    }).catch(err => console.warn('Activity touch failed:', err));
+    // Touch session to keep it alive through the same server-owned path.
+    updateQrSession('touch_activity').catch(err => console.warn('Activity touch failed:', err));
 });
 
 // ─── Helper ───────────────────────────────────────────────────────────────────

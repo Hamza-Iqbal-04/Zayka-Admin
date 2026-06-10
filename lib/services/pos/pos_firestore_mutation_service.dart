@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -7,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
+import 'pos_direct_write_guard.dart';
 import 'pos_models.dart';
 import 'pos_order_lifecycle.dart';
 
@@ -157,6 +160,8 @@ class PosFirestoreMutationService {
       'pos_force_clear_pin_attempts';
   static const Duration writeTimeout = Duration(seconds: 30);
   static const double _currencyEpsilon = 0.01;
+  static const int _forceClearMaxFailedAttempts = 5;
+  static const Duration _forceClearPinLockDuration = Duration(minutes: 5);
 
   final FirebaseFirestore _db;
 
@@ -182,6 +187,12 @@ class PosFirestoreMutationService {
     if (cleanOperationId.isEmpty) {
       throw StateError('POS operation id is required.');
     }
+    PosDirectWriteGuard.requireSubmit(
+      branchId: cleanBranchId,
+      operationId: cleanOperationId,
+      actor: actor,
+      orderData: orderData,
+    );
 
     final online = await _hasInternet();
     if (online) {
@@ -219,7 +230,8 @@ class PosFirestoreMutationService {
     String? newOrderId,
   }) async {
     final opRef = _operations.doc(operationId);
-    final newOrderRef = newOrderId != null ? _orders.doc(newOrderId) : _orders.doc();
+    final newOrderRef =
+        newOrderId != null ? _orders.doc(newOrderId) : _orders.doc();
     final branchRef =
         _db.collection(AppConstants.collectionBranch).doc(branchId);
     final counterRef =
@@ -262,7 +274,8 @@ class PosFirestoreMutationService {
         final orderSnaps = initialSnaps[2] as List<DocumentSnapshot>;
         for (final snap in orderSnaps) {
           if (!snap.exists) continue;
-          final data = snap.data() as Map<String, dynamic>? ?? <String, dynamic>{};
+          final data =
+              snap.data() as Map<String, dynamic>? ?? <String, dynamic>{};
           if (_canAppendToOrder(data, branchId)) {
             appendSnap = snap as DocumentSnapshot<Map<String, dynamic>>;
             break;
@@ -273,7 +286,8 @@ class PosFirestoreMutationService {
       DocumentSnapshot<Map<String, dynamic>>? counterSnap;
       if (appendSnap == null) {
         if (willCreateNew) {
-          counterSnap = initialSnaps[2] as DocumentSnapshot<Map<String, dynamic>>;
+          counterSnap =
+              initialSnaps[2] as DocumentSnapshot<Map<String, dynamic>>;
         } else {
           counterSnap = await tx.get(counterRef);
         }
@@ -334,7 +348,8 @@ class PosFirestoreMutationService {
       throw StateError('Add at least one item before submitting.');
     }
 
-    final String currentStatus = current['status']?.toString() ?? AppConstants.statusPending;
+    final String currentStatus =
+        current['status']?.toString() ?? AppConstants.statusPending;
     final bool isPreviousServed = currentStatus == AppConstants.statusServed ||
         currentStatus == AppConstants.statusPrepared ||
         currentStatus == AppConstants.statusPaid ||
@@ -343,7 +358,8 @@ class PosFirestoreMutationService {
         currentStatus == 'completed';
 
     // Mark previous items as completed if the order has already been served/prepared
-    final List<Map<String, dynamic>> updatedCurrentItems = currentItems.map((item) {
+    final List<Map<String, dynamic>> updatedCurrentItems =
+        currentItems.map((item) {
       if (isPreviousServed) {
         return {
           ...item,
@@ -371,9 +387,11 @@ class PosFirestoreMutationService {
 
     final int currentAddOnRound = _intValue(current['addOnRound'], fallback: 0);
     final int nextAddOnRound = currentAddOnRound + 1;
-    final String nextAddOnRevision = DateTime.now().microsecondsSinceEpoch.toString();
+    final String nextAddOnRevision =
+        DateTime.now().microsecondsSinceEpoch.toString();
     final DateTime nowQatar = TimeUtils.nowQatar();
-    final DateTime autoAcceptDeadline = nowQatar.add(const Duration(seconds: 30));
+    final DateTime autoAcceptDeadline =
+        nowQatar.add(const Duration(seconds: 30));
 
     final completedSync = _syncCompletedLists(nextItems);
 
@@ -383,19 +401,20 @@ class PosFirestoreMutationService {
       'discount': nextDiscount,
       'totalAmount': nextTotal,
       'itemCount': nextItemCount,
-      
+
       // Reset status for cooking the new add-on items
       'status': AppConstants.statusPending,
-      'orderStatus': PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
+      'orderStatus':
+          PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
       'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionPending,
       'isAutoAccepted': false,
       'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
       'pendingAt': FieldValue.serverTimestamp(),
-      
+
       // Remove served / completed markers so KDS treats the order card as active
       'servedAt': FieldValue.delete(),
       'completedAt': FieldValue.delete(),
-      
+
       // Add-on metadata
       'hasActiveAddOns': true,
       'previousItemCount': currentItems.length,
@@ -525,18 +544,22 @@ class PosFirestoreMutationService {
       final currentItems = _mapList(current['items']);
       final newItems = _mapList(orderData['items']);
       final DateTime nowQatar = TimeUtils.nowQatar();
-      final DateTime autoAcceptDeadline = nowQatar.add(const Duration(seconds: 30));
+      final DateTime autoAcceptDeadline =
+          nowQatar.add(const Duration(seconds: 30));
 
       if (currentItems.isNotEmpty) {
-        final String currentStatus = current['status']?.toString() ?? AppConstants.statusPending;
-        final bool isPreviousServed = currentStatus == AppConstants.statusServed ||
-            currentStatus == AppConstants.statusPrepared ||
-            currentStatus == AppConstants.statusPaid ||
-            currentStatus == AppConstants.statusCollected ||
-            currentStatus == 'ready' ||
-            currentStatus == 'completed';
+        final String currentStatus =
+            current['status']?.toString() ?? AppConstants.statusPending;
+        final bool isPreviousServed =
+            currentStatus == AppConstants.statusServed ||
+                currentStatus == AppConstants.statusPrepared ||
+                currentStatus == AppConstants.statusPaid ||
+                currentStatus == AppConstants.statusCollected ||
+                currentStatus == 'ready' ||
+                currentStatus == 'completed';
 
-        final List<Map<String, dynamic>> updatedCurrentItems = currentItems.map((item) {
+        final List<Map<String, dynamic>> updatedCurrentItems =
+            currentItems.map((item) {
           if (isPreviousServed) {
             return {
               ...item,
@@ -562,9 +585,11 @@ class PosFirestoreMutationService {
         );
         final nextItemCount = _itemCount(nextItems);
 
-        final int currentAddOnRound = _intValue(current['addOnRound'], fallback: 0);
+        final int currentAddOnRound =
+            _intValue(current['addOnRound'], fallback: 0);
         final int nextAddOnRound = currentAddOnRound + 1;
-        final String nextAddOnRevision = DateTime.now().microsecondsSinceEpoch.toString();
+        final String nextAddOnRevision =
+            DateTime.now().microsecondsSinceEpoch.toString();
 
         final completedSync = _syncCompletedLists(nextItems);
 
@@ -575,7 +600,8 @@ class PosFirestoreMutationService {
           'totalAmount': nextTotal,
           'itemCount': nextItemCount,
           'status': AppConstants.statusPending,
-          'orderStatus': PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
+          'orderStatus':
+              PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
           'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionPending,
           'isAutoAccepted': false,
           'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
@@ -603,7 +629,8 @@ class PosFirestoreMutationService {
           'totalAmount': FieldValue.increment(_money(orderData['totalAmount'])),
           'itemCount': FieldValue.increment(_itemCount(newItems)),
           'status': AppConstants.statusPending,
-          'orderStatus': PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
+          'orderStatus':
+              PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
           'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionPending,
           'isAutoAccepted': false,
           'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
@@ -683,6 +710,12 @@ class PosFirestoreMutationService {
     if (cleanOrderIds.isEmpty || cleanOrderIds.length > 20) {
       throw StateError('One to twenty payable order ids are required.');
     }
+    PosDirectWriteGuard.requirePayment(
+      orderIds: cleanOrderIds,
+      payment: payment,
+      operationId: cleanOperationId,
+      actor: actor,
+    );
     _assertRecordedTenderOnly(payment);
 
     final online = await _hasInternet();
@@ -965,58 +998,129 @@ class PosFirestoreMutationService {
   }) async {
     final cleanOrderId = _cleanId(orderId);
     final cleanOperationId = _operationDocId(operationId);
-    if (cleanOrderId.isEmpty) throw StateError('Order id is required.');
+    PosDirectWriteGuard.requireOrderAction(
+      orderId: cleanOrderId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'update this kitchen order',
+    );
 
     final ref = _orders.doc(cleanOrderId);
-    final result = await _db.runTransaction<Map<String, dynamic>>((tx) async {
-      final snap = await tx.get(ref);
-      if (!snap.exists) throw StateError('Order not found.');
-      final data = snap.data() ?? <String, dynamic>{};
-      final update = _kdsTransitionUpdate(
-        data: data,
-        action: action,
-        actor: actor,
-        reason: reason,
-        isAutoAccepted: isAutoAccepted,
-        requestCancellationOnly: requestCancellationOnly,
-      );
-      update['lastKdsOperationId'] = cleanOperationId;
-      update['lastOrderOperationId'] = cleanOperationId;
-      update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
-      tx.update(ref, update);
-      _writeOperation(
-        tx,
-        _operations.doc(cleanOperationId),
-        type: 'kds_transition',
-        status: 'synced',
-        branchIds: _orderBranchIds(data),
-        orderIds: <String>[cleanOrderId],
-        actor: actor,
-        payload: {
-          'action': action,
-          if (reason != null) 'reason': reason,
-          'isAutoAccepted': isAutoAccepted,
-          'requestCancellationOnly': requestCancellationOnly,
-        },
-        result: {'message': _kdsMessage(action, requestCancellationOnly)},
-      );
-      return {
-        'message': _kdsMessage(action, requestCancellationOnly),
-        'data': data,
-        'updatedStatus': update['status'],
-      };
-    }).timeout(writeTimeout);
+    Map<String, dynamic> result;
+    try {
+      result = await _db.runTransaction<Map<String, dynamic>>((tx) async {
+        final snap = await tx.get(ref);
+        if (!snap.exists) throw StateError('Order not found.');
+        final data = snap.data() ?? <String, dynamic>{};
+        final update = _kdsTransitionUpdate(
+          data: data,
+          action: action,
+          actor: actor,
+          reason: reason,
+          isAutoAccepted: isAutoAccepted,
+          requestCancellationOnly: requestCancellationOnly,
+        );
+        update['lastKdsOperationId'] = cleanOperationId;
+        update['lastOrderOperationId'] = cleanOperationId;
+        update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
+        tx.update(ref, update);
+        _writeOperation(
+          tx,
+          _operations.doc(cleanOperationId),
+          type: 'kds_transition',
+          status: 'synced',
+          branchIds: _orderBranchIds(data),
+          orderIds: <String>[cleanOrderId],
+          actor: actor,
+          payload: {
+            'action': action,
+            if (reason != null) 'reason': reason,
+            'isAutoAccepted': isAutoAccepted,
+            'requestCancellationOnly': requestCancellationOnly,
+          },
+          result: {'message': _kdsMessage(action, requestCancellationOnly)},
+        );
+        return {
+          'message': _kdsMessage(action, requestCancellationOnly),
+          'data': data,
+          'updatedStatus': update['status'],
+        };
+      }).timeout(writeTimeout);
+    } on TimeoutException catch (timeoutError) {
+      // TimeoutException from dart:async causes a JS interop boxing error on
+      // Flutter Web when passed through generic catch handlers that try to
+      // call Dart-specific methods on the exception object. Handle it first.
+      debugPrint(
+          '⚠️ KDS: transitionOrder timed out: $timeoutError. Falling back to direct update.');
+      try {
+        result = await _kdsDirectUpdateFallback(
+          ref: ref,
+          action: action,
+          actor: actor,
+          reason: reason,
+          isAutoAccepted: isAutoAccepted,
+          requestCancellationOnly: requestCancellationOnly,
+          cleanOperationId: cleanOperationId,
+          cleanOrderId: cleanOrderId,
+        );
+      } catch (fallbackError) {
+        debugPrint(
+            '🔴 KDS: direct update fallback failed after timeout: $fallbackError');
+        rethrow;
+      }
+    } catch (transactionError) {
+      // FALLBACK RETRY: Direct write fallback for transaction contention.
+      // Use direct doc.update() instead of WriteBatch — Firestore Web SDK
+      // rejects FieldValue.delete() in WriteBatch.update() in some cases,
+      // but DocumentReference.update() handles it correctly.
+      debugPrint(
+          '⚠️ KDS: transitionOrder transaction failed: $transactionError. Falling back to direct update.');
+      try {
+        result = await _kdsDirectUpdateFallback(
+          ref: ref,
+          action: action,
+          actor: actor,
+          reason: reason,
+          isAutoAccepted: isAutoAccepted,
+          requestCancellationOnly: requestCancellationOnly,
+          cleanOperationId: cleanOperationId,
+          cleanOrderId: cleanOrderId,
+        );
+      } catch (fallbackError) {
+        debugPrint('🔴 KDS: direct update fallback failed: $fallbackError');
+        rethrow;
+      }
+    }
 
     try {
       final data = result['data'] as Map<String, dynamic>?;
       if (data != null) {
-        final orderType = data['Order_type']?.toString() ?? data['orderType']?.toString() ?? '';
+        final orderType = data['Order_type']?.toString() ??
+            data['orderType']?.toString() ??
+            '';
         final isDineIn = orderType == PosOrderType.dineIn.firestoreValue;
         final branchIds = _orderBranchIds(data);
         final branchId = branchIds.isNotEmpty ? branchIds.first : '';
         final tableId = data['tableId']?.toString().trim() ?? '';
+        final updatedStatus = result['updatedStatus']?.toString() ?? '';
+        if (updatedStatus == AppConstants.statusCancelled ||
+            updatedStatus == PosOrderLifecycle.stageCancelled) {
+          final qrSessionId = data['qrSessionId']?.toString().trim() ?? '';
+          if (qrSessionId.isNotEmpty) {
+            try {
+              await _refreshQrSessionAfterOrderCancellation(
+                qrSessionId: qrSessionId,
+                cancelledOrderId: cleanOrderId,
+                actor: actor,
+              );
+            } catch (sessionUpdateError) {
+              debugPrint(
+                'KDS: QR session revision bump skipped after cancellation: $sessionUpdateError',
+              );
+            }
+          }
+        }
         if (isDineIn && branchId.isNotEmpty && tableId.isNotEmpty) {
-          final updatedStatus = result['updatedStatus']?.toString() ?? '';
           final isClosed = updatedStatus == AppConstants.statusCancelled ||
               updatedStatus == AppConstants.statusPaid ||
               updatedStatus == 'completed';
@@ -1024,9 +1128,11 @@ class PosFirestoreMutationService {
             await reconcileTable(
               branchId: branchId,
               tableId: tableId,
-              tableName: data['tableName']?.toString() ?? data['tableNumber']?.toString(),
+              tableName: data['tableName']?.toString() ??
+                  data['tableNumber']?.toString(),
               actor: actor,
               reason: 'kds_transition_$action',
+              excludeOrderIds: [cleanOrderId],
             );
           }
         }
@@ -1038,6 +1144,79 @@ class PosFirestoreMutationService {
     return {'message': result['message']};
   }
 
+  Future<void> _refreshQrSessionAfterOrderCancellation({
+    required String qrSessionId,
+    required String cancelledOrderId,
+    required PosMutationActor actor,
+  }) async {
+    final sessionRef = _db.collection('qr_sessions').doc(qrSessionId);
+    final sessionSnap = await sessionRef.get().timeout(writeTimeout);
+    if (!sessionSnap.exists) return;
+    final session = sessionSnap.data() ?? <String, dynamic>{};
+    final rawOrderIds = session['orderIds'];
+    final orderIds = rawOrderIds is Iterable
+        ? rawOrderIds
+            .map((id) => id.toString().trim())
+            .where((id) => id.isNotEmpty && id != cancelledOrderId)
+            .take(50)
+            .toList(growable: false)
+        : const <String>[];
+    var hasPayableOrder = false;
+    if (orderIds.isNotEmpty) {
+      final orderSnaps = await Future.wait(
+        orderIds.map((id) => _orders.doc(id).get()),
+      ).timeout(writeTimeout);
+      for (final snap in orderSnaps) {
+        if (!snap.exists) continue;
+        final data = snap.data() ?? <String, dynamic>{};
+        if (!PosOrderLifecycle.isCancelled(data) &&
+            !PosOrderLifecycle.isPaymentCaptured(data) &&
+            PosOrderLifecycle.outstandingAmount(data) > 0.001) {
+          hasPayableOrder = true;
+          break;
+        }
+      }
+    }
+
+    QuerySnapshot<Map<String, dynamic>>? billRequests;
+    if (!hasPayableOrder) {
+      billRequests = await _db
+          .collection('qr_service_requests')
+          .where('sessionId', isEqualTo: qrSessionId)
+          .where('type', isEqualTo: 'request_bill')
+          .where('status', whereIn: ['pending', 'acknowledged'])
+          .limit(50)
+          .get()
+          .timeout(writeTimeout);
+    }
+
+    final batch = _db.batch();
+    final sessionUpdate = <String, dynamic>{
+      'lastOrderUpdateAt': FieldValue.serverTimestamp(),
+      'lastActivityAt': FieldValue.serverTimestamp(),
+      'qrSessionRevision': FieldValue.increment(1),
+    };
+    if (!hasPayableOrder) {
+      sessionUpdate['status'] = 'ordering';
+      sessionUpdate['billRequestedAt'] = FieldValue.delete();
+    }
+    batch.update(sessionRef, sessionUpdate);
+
+    if (billRequests != null) {
+      for (final request in billRequests.docs) {
+        batch.update(request.reference, {
+          'status': 'resolved',
+          'resolvedAt': FieldValue.serverTimestamp(),
+          'resolvedBy': actor.id,
+          'resolvedByName': actor.name,
+          'resolution': 'order_cancelled_no_payable_orders',
+          'lastUpdatedAt': FieldValue.serverTimestamp(),
+        });
+      }
+    }
+    await batch.commit().timeout(writeTimeout);
+  }
+
   Future<void> updateKdsItemStatus({
     required String orderId,
     required int itemIndex,
@@ -1046,7 +1225,15 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) async {
-    final ref = _orders.doc(_cleanId(orderId));
+    final cleanOrderId = _cleanId(orderId);
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireKdsItem(
+      orderId: cleanOrderId,
+      itemIndex: itemIndex,
+      operationId: cleanOperationId,
+      actor: actor,
+    );
+    final ref = _orders.doc(cleanOrderId);
     await _db.runTransaction<void>((tx) async {
       final snap = await tx.get(ref);
       if (!snap.exists) throw StateError('Order not found.');
@@ -1060,13 +1247,21 @@ class PosFirestoreMutationService {
           (items[itemIndex]['lineId']?.toString() ?? '') != lineId.trim()) {
         throw StateError('This item changed on another device. Refresh KDS.');
       }
-      items[itemIndex] = {
-        ...items[itemIndex],
-        'kdsCompleted': completed,
-        'completed': completed,
-        'kdsCompletedAt': completed ? Timestamp.fromDate(DateTime.now()) : null,
-        'kdsCompletedBy': completed ? actor.id : null,
-      };
+      // IMPORTANT: Do NOT write null values inside array maps — Firestore Web
+      // SDK rejects null inside array element maps in update() calls.
+      // Omit kdsCompletedAt/kdsCompletedBy when marking as not-completed.
+      final updatedItem = Map<String, dynamic>.from(items[itemIndex]);
+      updatedItem['kdsCompleted'] = completed;
+      updatedItem['completed'] = completed;
+      if (completed) {
+        updatedItem['kdsCompletedAt'] = Timestamp.fromDate(DateTime.now());
+        updatedItem['kdsCompletedBy'] = actor.id;
+      } else {
+        // Remove completion metadata instead of writing null
+        updatedItem.remove('kdsCompletedAt');
+        updatedItem.remove('kdsCompletedBy');
+      }
+      items[itemIndex] = updatedItem;
 
       final completedSync = _syncCompletedLists(items);
 
@@ -1075,16 +1270,16 @@ class PosFirestoreMutationService {
         'completedItems': completedSync['completedItems'],
         'completedItemLineIds': completedSync['completedItemLineIds'],
         'lastUpdated': FieldValue.serverTimestamp(),
-        'lastKdsItemOperationId': operationId,
-        'lastOrderOperationId': operationId,
+        'lastKdsItemOperationId': cleanOperationId,
+        'lastOrderOperationId': cleanOperationId,
       });
       _writeOperation(
         tx,
-        _operations.doc(_operationDocId(operationId)),
+        _operations.doc(cleanOperationId),
         type: 'kds_item_status',
         status: 'synced',
         branchIds: _orderBranchIds(data),
-        orderIds: <String>[orderId],
+        orderIds: <String>[cleanOrderId],
         actor: actor,
         payload: {
           'itemIndex': itemIndex,
@@ -1096,13 +1291,88 @@ class PosFirestoreMutationService {
     }).timeout(writeTimeout);
   }
 
+  /// Direct-update fallback for KDS transitions when a transaction fails or
+  /// times out. Uses DocumentReference.update() (not WriteBatch) because
+  /// Firestore Web SDK correctly handles FieldValue.delete() in update() but
+  /// may reject it in WriteBatch.update() for certain field path patterns.
+  Future<Map<String, dynamic>> _kdsDirectUpdateFallback({
+    required DocumentReference<Map<String, dynamic>> ref,
+    required String action,
+    required PosMutationActor actor,
+    required String? reason,
+    required bool isAutoAccepted,
+    required bool requestCancellationOnly,
+    required String cleanOperationId,
+    required String cleanOrderId,
+  }) async {
+    final snap = await ref.get().timeout(writeTimeout);
+    if (!snap.exists) throw StateError('Order not found.');
+    final data = snap.data() ?? <String, dynamic>{};
+    final update = _kdsTransitionUpdate(
+      data: data,
+      action: action,
+      actor: actor,
+      reason: reason,
+      isAutoAccepted: isAutoAccepted,
+      requestCancellationOnly: requestCancellationOnly,
+    );
+    update['lastKdsOperationId'] = cleanOperationId;
+    update['lastOrderOperationId'] = cleanOperationId;
+    update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
+
+    // Use direct update() — safe with FieldValue.delete() on Flutter Web.
+    await ref.update(update).timeout(writeTimeout);
+
+    // Best-effort audit log — do not fail the transition if this fails.
+    try {
+      await _operations
+          .doc(cleanOperationId)
+          .set(
+            _operationPayload(
+              operationId: cleanOperationId,
+              type: 'kds_transition_fallback',
+              status: 'synced',
+              branchIds: _orderBranchIds(data),
+              orderIds: <String>[cleanOrderId],
+              actor: actor,
+              payload: {
+                'action': action,
+                if (reason != null) 'reason': reason,
+                'isAutoAccepted': isAutoAccepted,
+                'requestCancellationOnly': requestCancellationOnly,
+                'fallback': true,
+              },
+              result: {'message': _kdsMessage(action, requestCancellationOnly)},
+            ),
+            SetOptions(merge: true),
+          )
+          .timeout(const Duration(seconds: 10));
+    } catch (auditError) {
+      debugPrint('KDS: fallback audit log failed (non-critical): $auditError');
+    }
+
+    return {
+      'message': _kdsMessage(action, requestCancellationOnly),
+      'data': data,
+      'updatedStatus': update['status'],
+    };
+  }
+
   Future<Map<String, dynamic>> removeOrderItem({
     required String orderId,
     required int itemIndex,
     required String operationId,
     required PosMutationActor actor,
   }) async {
-    final ref = _orders.doc(_cleanId(orderId));
+    final cleanOrderId = _cleanId(orderId);
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireOrderAction(
+      orderId: cleanOrderId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'remove this order item',
+    );
+    final ref = _orders.doc(cleanOrderId);
     return _db.runTransaction<Map<String, dynamic>>((tx) async {
       final snap = await tx.get(ref);
       if (!snap.exists) throw StateError('Order not found.');
@@ -1133,22 +1403,22 @@ class PosFirestoreMutationService {
         'completedItems': completedSync['completedItems'],
         'completedItemLineIds': completedSync['completedItemLineIds'],
         'lastUpdated': FieldValue.serverTimestamp(),
-        'lastItemRemovalOperationId': operationId,
-        'lastOrderOperationId': operationId,
-        'posItemRemovalOperationIds': FieldValue.arrayUnion([operationId]),
+        'lastItemRemovalOperationId': cleanOperationId,
+        'lastOrderOperationId': cleanOperationId,
+        'posItemRemovalOperationIds': FieldValue.arrayUnion([cleanOperationId]),
       });
       final result = {
         'removed': true,
         'removedItem': _safePayload(removed),
-        'currentTableOrderId': orderId,
+        'currentTableOrderId': cleanOrderId,
       };
       _writeOperation(
         tx,
-        _operations.doc(_operationDocId(operationId)),
+        _operations.doc(cleanOperationId),
         type: 'order_item_remove',
         status: 'synced',
         branchIds: _orderBranchIds(data),
-        orderIds: <String>[orderId],
+        orderIds: <String>[cleanOrderId],
         actor: actor,
         payload: {'itemIndex': itemIndex},
         result: result,
@@ -1164,13 +1434,22 @@ class PosFirestoreMutationService {
     String? operationId,
     String? tableName,
     String reason = 'pos_client_reconcile',
+    List<String>? excludeOrderIds,
   }) async {
     final cleanOperationId = _operationDocId(operationId ??
         'table_reconcile_${branchId}_${tableId}_${DateTime.now().microsecondsSinceEpoch}');
+    PosDirectWriteGuard.requireTableAction(
+      branchId: branchId,
+      tableId: tableId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'refresh this table',
+    );
     final active = await _fetchActiveTableOrders(
       branchId: branchId,
       tableId: tableId,
       tableName: tableName,
+      excludeOrderIds: excludeOrderIds,
     );
     final branchRef =
         _db.collection(AppConstants.collectionBranch).doc(branchId);
@@ -1229,10 +1508,14 @@ class PosFirestoreMutationService {
   }) async {
     final cleanBranchId = _cleanId(branchId);
     final cleanTableId = _cleanId(tableId);
-    if (cleanBranchId.isEmpty || cleanTableId.isEmpty) {
-      throw StateError('Select a branch and table before seating guests.');
-    }
     final holdId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireTableAction(
+      branchId: cleanBranchId,
+      tableId: cleanTableId,
+      operationId: holdId,
+      actor: actor,
+      action: 'seat guests',
+    );
     final expiresAt = Timestamp.fromDate(
         TimeUtils.nowQatar().add(const Duration(minutes: 15)));
     final branchRef =
@@ -1288,41 +1571,135 @@ class PosFirestoreMutationService {
   }) async {
     final cleanOperationId = _operationDocId(operationId ??
         'table_clean_${branchId}_${tableId}_${DateTime.now().microsecondsSinceEpoch}');
+    PosDirectWriteGuard.requireTableAction(
+      branchId: branchId,
+      tableId: tableId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'mark this table clean',
+    );
     final active = await _fetchActiveTableOrders(
       branchId: branchId,
       tableId: tableId,
     );
-    if (active.isNotEmpty) {
+    final activeQrSessions = await _fetchActiveQrSessionsForTable(
+      branchId: branchId,
+      tableId: tableId,
+    );
+    final openQrRequests = await _fetchOpenQrServiceRequestsForTable(
+      branchId: branchId,
+      tableId: tableId,
+    );
+
+    if (active.isNotEmpty ||
+        activeQrSessions.isNotEmpty ||
+        openQrRequests.isNotEmpty) {
+      final currentOrderId = active.isNotEmpty ? active.first.id : null;
+      final sessionId =
+          activeQrSessions.isNotEmpty ? activeQrSessions.first.id : null;
+      final repairBatch = _db.batch();
+      repairBatch.update(
+        _db.collection(AppConstants.collectionBranch).doc(branchId),
+        {
+          'Tables.$tableId.status': 'occupied',
+          'Tables.$tableId.occupiedSource':
+              currentOrderId != null ? 'pos_order' : 'qr_session',
+          if (currentOrderId != null)
+            'Tables.$tableId.currentOrderId': currentOrderId,
+          if (currentOrderId == null)
+            'Tables.$tableId.currentOrderId': FieldValue.delete(),
+          'Tables.$tableId.activeOrderIds':
+              active.map((doc) => doc.id).toList(growable: false),
+          if (sessionId != null) 'Tables.$tableId.qrSessionActive': true,
+          if (sessionId != null) 'Tables.$tableId.qrSessionId': sessionId,
+          'Tables.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
+          'Tables.$tableId.lastTableReconcileReason':
+              'mark_clean_blocked_active_tickets',
+          'Tables.$tableId.lastTableReconciledBy': actor.id,
+          'lastPosTableOperationId': cleanOperationId,
+        },
+      );
+      repairBatch.set(
+        _operations.doc(cleanOperationId),
+        _operationPayload(
+          operationId: cleanOperationId,
+          type: 'table_mark_clean_blocked',
+          status: 'blocked',
+          branchIds: <String>[branchId],
+          orderIds: active.map((doc) => doc.id).toList(growable: false),
+          actor: actor,
+          payload: {'tableId': tableId},
+          result: {
+            'cleaned': false,
+            'reason': 'active_tickets_remain',
+            'activeOrders': active.length,
+            'activeQrSessions': activeQrSessions.length,
+            'openQrServiceRequests': openQrRequests.length,
+          },
+        ),
+        SetOptions(merge: true),
+      );
+      await repairBatch.commit().timeout(writeTimeout);
       throw StateError(
-        'This table still has active tickets. Serve or close them before marking it clean.',
+        'This table still has active tickets or QR requests. Serve, collect payment, resolve requests, or use Force Clear with manager approval before marking it clean.',
       );
     }
-    final batch = _db.batch();
-    batch.update(_db.collection(AppConstants.collectionBranch).doc(branchId), {
-      'Tables.$tableId.status': 'available',
-      'Tables.$tableId.occupiedSource': FieldValue.delete(),
-      'Tables.$tableId.currentOrderId': FieldValue.delete(),
-      'Tables.$tableId.activeOrderIds': <String>[],
-      'Tables.$tableId.dirtyAt': FieldValue.delete(),
-      'Tables.$tableId.cleanedAt': FieldValue.serverTimestamp(),
-      'Tables.$tableId.cleanedBy': actor.id,
-      'lastPosTableOperationId': cleanOperationId,
-    });
-    batch.set(
+
+    // ── Sweep table metadata, seating holds, and QR session refs clean ────
+    final cleanBatch = _db.batch();
+    cleanBatch.update(
+      _db.collection(AppConstants.collectionBranch).doc(branchId),
+      {
+        'Tables.$tableId.status': 'available',
+        'Tables.$tableId.occupiedSource': FieldValue.delete(),
+        'Tables.$tableId.currentOrderId': FieldValue.delete(),
+        'Tables.$tableId.activeOrderIds': <String>[],
+        'Tables.$tableId.dirtyAt': FieldValue.delete(),
+        'Tables.$tableId.cleanedAt': FieldValue.serverTimestamp(),
+        'Tables.$tableId.cleanedBy': actor.id,
+        'lastPosTableOperationId': cleanOperationId,
+        // Seating hold robust reset
+        'Tables.$tableId.seatingHoldId': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldBy': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldByUid': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldAt': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldExpiresAt': FieldValue.delete(),
+        // QR session robust reset
+        'Tables.$tableId.qrSessionActive': FieldValue.delete(),
+        'Tables.$tableId.qrSessionId': FieldValue.delete(),
+        'Tables.$tableId.qrSessionExpiresAt': FieldValue.delete(),
+      },
+    );
+    await _addNonBlockingQrCleanupToBatch(
+      cleanBatch,
+      branchId: branchId,
+      tableId: tableId,
+      actor: actor,
+      reason: 'table_cleaned_no_active_qr_orders',
+    );
+
+    cleanBatch.set(
       _operations.doc(cleanOperationId),
       _operationPayload(
         operationId: cleanOperationId,
         type: 'table_mark_clean',
         status: 'synced',
         branchIds: <String>[branchId],
-        orderIds: const <String>[],
+        orderIds: active.map((doc) => doc.id).toList(),
         actor: actor,
-        payload: {'tableId': tableId},
-        result: {'cleaned': true},
+        payload: {
+          'tableId': tableId,
+        },
+        result: {
+          'cleaned': true,
+          'ordersClosed': 0,
+          'paidOrdersCompleted': 0,
+          'unpaidOrdersCancelled': 0,
+        },
       ),
       SetOptions(merge: true),
     );
-    await batch.commit().timeout(writeTimeout);
+    await cleanBatch.commit().timeout(writeTimeout);
   }
 
   Future<Map<String, dynamic>> transferTable({
@@ -1334,62 +1711,149 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) async {
+    final cleanBranchId = _cleanId(branchId);
+    final cleanSourceTableId = _cleanId(sourceTableId);
+    final cleanTargetTableId = _cleanId(targetTableId);
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireTableTransfer(
+      branchId: cleanBranchId,
+      sourceTableId: cleanSourceTableId,
+      targetTableId: cleanTargetTableId,
+      operationId: cleanOperationId,
+      actor: actor,
+    );
+    final sourceSessions = await _fetchOpenQrSessionsForTable(
+      branchId: cleanBranchId,
+      tableId: cleanSourceTableId,
+    );
+    final sourceRequests = await _fetchOpenQrServiceRequestsForTableRaw(
+      branchId: cleanBranchId,
+      tableId: cleanSourceTableId,
+    );
     final sourceOrders = await _fetchActiveTableOrders(
-      branchId: branchId,
-      tableId: sourceTableId,
+      branchId: cleanBranchId,
+      tableId: cleanSourceTableId,
       tableName: sourceTableName,
     );
-    if (sourceOrders.isEmpty) {
-      throw StateError('No active orders found on the source table.');
+    if (sourceOrders.isEmpty &&
+        sourceSessions.isEmpty &&
+        sourceRequests.isEmpty) {
+      throw StateError(
+          'No active orders or QR session found on the source table.');
     }
+
+    final branchRef =
+        _db.collection(AppConstants.collectionBranch).doc(cleanBranchId);
+    final branchSnap = await branchRef.get();
+    final tablesRoot = _tableRootKey(branchSnap.data());
+    final rawTables = branchSnap.data()?[tablesRoot];
+    final tables = rawTables is Map ? Map<String, dynamic>.from(rawTables) : {};
+    final targetRaw = tables[cleanTargetTableId];
+    if (targetRaw == null) {
+      throw StateError('Target table was not found. Refresh the floor plan.');
+    }
+    final targetData = targetRaw is Map
+        ? Map<String, dynamic>.from(targetRaw)
+        : <String, dynamic>{};
+    final targetStatus =
+        (targetData['status'] ?? 'available').toString().toLowerCase();
+    if (targetStatus != 'available') {
+      throw StateError(
+          'Target table is not available. Refresh the floor plan.');
+    }
+
     final batch = _db.batch();
     for (final order in sourceOrders) {
       batch.update(order.reference, {
-        'tableId': targetTableId,
+        'tableId': cleanTargetTableId,
         'tableName': targetTableName,
         'tableNumber': targetTableName,
         'lastUpdated': FieldValue.serverTimestamp(),
-        'lastTableTransferOperationId': operationId,
+        'lastTableTransferOperationId': cleanOperationId,
       });
     }
-    final branchRef =
-        _db.collection(AppConstants.collectionBranch).doc(branchId);
+    for (final session in sourceSessions) {
+      batch.update(session.reference, {
+        'tableId': cleanTargetTableId,
+        'tableName': targetTableName,
+        'lastTableTransferAt': FieldValue.serverTimestamp(),
+        'lastTableTransferOperationId': cleanOperationId,
+        'lastActivityAt': FieldValue.serverTimestamp(),
+        'lastOrderUpdateAt': FieldValue.serverTimestamp(),
+        'qrSessionRevision': FieldValue.increment(1),
+      });
+    }
+    for (final request in sourceRequests) {
+      batch.update(request.reference, {
+        'tableId': cleanTargetTableId,
+        'tableName': targetTableName,
+        'lastUpdatedAt': FieldValue.serverTimestamp(),
+        'lastTableTransferAt': FieldValue.serverTimestamp(),
+        'lastTableTransferOperationId': cleanOperationId,
+      });
+    }
+    final sessionId =
+        sourceSessions.isNotEmpty ? sourceSessions.first.id : null;
+    final activeOrderIds = sourceOrders.map((doc) => doc.id).toList();
+    final currentOrderId =
+        activeOrderIds.isNotEmpty ? activeOrderIds.first : null;
+    final targetSource = currentOrderId != null ? 'pos_order' : 'qr_session';
     batch.update(branchRef, {
-      'Tables.$sourceTableId.status': 'dirty',
-      'Tables.$sourceTableId.currentOrderId': FieldValue.delete(),
-      'Tables.$sourceTableId.activeOrderIds': <String>[],
-      'Tables.$sourceTableId.dirtyAt': FieldValue.serverTimestamp(),
-      'Tables.$sourceTableId.lastTableReconcileReason': 'table_transfer_source',
-      'Tables.$targetTableId.status': 'occupied',
-      'Tables.$targetTableId.occupiedSource': 'pos_order',
-      'Tables.$targetTableId.currentOrderId': sourceOrders.first.id,
-      'Tables.$targetTableId.activeOrderIds':
-          sourceOrders.map((doc) => doc.id).toList(),
-      'Tables.$targetTableId.lastTableReconciledAt':
+      '$tablesRoot.$cleanSourceTableId.status': 'dirty',
+      '$tablesRoot.$cleanSourceTableId.currentOrderId': FieldValue.delete(),
+      '$tablesRoot.$cleanSourceTableId.activeOrderIds': <String>[],
+      '$tablesRoot.$cleanSourceTableId.dirtyAt': FieldValue.serverTimestamp(),
+      '$tablesRoot.$cleanSourceTableId.lastTableReconcileReason':
+          'table_transfer_source',
+      '$tablesRoot.$cleanSourceTableId.qrSessionActive': FieldValue.delete(),
+      '$tablesRoot.$cleanSourceTableId.qrSessionId': FieldValue.delete(),
+      '$tablesRoot.$cleanTargetTableId.status': 'occupied',
+      '$tablesRoot.$cleanTargetTableId.occupiedSource': targetSource,
+      if (currentOrderId != null)
+        '$tablesRoot.$cleanTargetTableId.currentOrderId': currentOrderId,
+      if (currentOrderId == null)
+        '$tablesRoot.$cleanTargetTableId.currentOrderId': FieldValue.delete(),
+      '$tablesRoot.$cleanTargetTableId.activeOrderIds': activeOrderIds,
+      if (sessionId != null)
+        '$tablesRoot.$cleanTargetTableId.qrSessionActive': true,
+      if (sessionId != null)
+        '$tablesRoot.$cleanTargetTableId.qrSessionId': sessionId,
+      '$tablesRoot.$cleanTargetTableId.tableName': targetTableName,
+      '$tablesRoot.$cleanTargetTableId.lastTableReconciledAt':
           FieldValue.serverTimestamp(),
-      'Tables.$targetTableId.lastTableReconcileReason': 'table_transfer_target',
-      'Tables.$targetTableId.lastTableReconciledBy': actor.id,
-      'lastPosTableOperationId': _operationDocId(operationId),
+      '$tablesRoot.$cleanTargetTableId.lastTableReconcileReason':
+          'table_transfer_target',
+      '$tablesRoot.$cleanTargetTableId.lastTableReconciledBy': actor.id,
+      'lastPosTableOperationId': cleanOperationId,
     });
     batch.set(
-      _operations.doc(_operationDocId(operationId)),
+      _operations.doc(cleanOperationId),
       _operationPayload(
-        operationId: operationId,
+        operationId: cleanOperationId,
         type: 'table_transfer',
         status: 'synced',
-        branchIds: <String>[branchId],
+        branchIds: <String>[cleanBranchId],
         orderIds: sourceOrders.map((doc) => doc.id).toList(),
         actor: actor,
         payload: {
-          'sourceTableId': sourceTableId,
-          'targetTableId': targetTableId,
+          'sourceTableId': cleanSourceTableId,
+          'targetTableId': cleanTargetTableId,
         },
-        result: {'transferredOrders': sourceOrders.length},
+        result: {
+          'transferredOrders': sourceOrders.length,
+          'transferredSessions': sourceSessions.length,
+          'transferredServiceRequests': sourceRequests.length,
+        },
       ),
       SetOptions(merge: true),
     );
     await batch.commit().timeout(writeTimeout);
-    return {'transferredOrders': sourceOrders.length};
+    return {
+      'transferredOrders': sourceOrders.length,
+      'transferredSessions': sourceSessions.length,
+      'transferredServiceRequests': sourceRequests.length,
+      'message': 'Transferred to $targetTableName',
+    };
   }
 
   Future<Map<String, int>> forceClearTable({
@@ -1407,6 +1871,20 @@ class PosFirestoreMutationService {
     if (!RegExp(r'^\d{4,8}$').hasMatch(managerPin.trim())) {
       throw StateError('Enter the 4-8 digit Force Clear PIN.');
     }
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireTableAction(
+      branchId: branchId,
+      tableId: tableId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'force clear this table',
+    );
+    await _verifyForceClearPin(
+      branchId: branchId,
+      tableId: tableId,
+      managerPin: managerPin,
+      actor: actor,
+    );
 
     final orders = await _fetchTableOrderCandidates(
       branchId: branchId,
@@ -1429,7 +1907,7 @@ class PosFirestoreMutationService {
         'forceClearedBy': actor.id,
         'forceClearedReason': reason,
         'lastUpdated': FieldValue.serverTimestamp(),
-        'lastForceClearOperationId': operationId,
+        'lastForceClearOperationId': cleanOperationId,
       };
       if (paid) {
         update.addAll({
@@ -1465,13 +1943,22 @@ class PosFirestoreMutationService {
         'Tables.$tableId.forceClearedBy': actor.id,
         'Tables.$tableId.forceClearReason': reason,
         'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
-        'lastPosTableOperationId': _operationDocId(operationId),
+        'lastPosTableOperationId': cleanOperationId,
+        // Robust reset: remove seating holds and QR active session references
+        'Tables.$tableId.seatingHoldId': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldBy': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldByUid': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldAt': FieldValue.delete(),
+        'Tables.$tableId.seatingHoldExpiresAt': FieldValue.delete(),
+        'Tables.$tableId.qrSessionActive': FieldValue.delete(),
+        'Tables.$tableId.qrSessionId': FieldValue.delete(),
+        'Tables.$tableId.qrSessionExpiresAt': FieldValue.delete(),
       },
     );
     batch.set(
-      _operations.doc(_operationDocId(operationId)),
+      _operations.doc(cleanOperationId),
       _operationPayload(
-        operationId: operationId,
+        operationId: cleanOperationId,
         type: 'table_force_clear',
         status: 'synced',
         branchIds: <String>[branchId],
@@ -1482,7 +1969,7 @@ class PosFirestoreMutationService {
           if (tableName != null) 'tableName': tableName,
           'reason': reason,
           'managerPinProvided': true,
-          'pinVerifiedBy': 'client_role_gate',
+          'pinVerifiedBy': 'client_hash_v1',
         },
         result: {
           'ordersClosed': paidCompleted + unpaidCancelled,
@@ -1509,17 +1996,141 @@ class PosFirestoreMutationService {
     required String pin,
     required PosMutationActor actor,
   }) async {
+    PosDirectWriteGuard.requireBranch(
+      branchId: branchId,
+      action: 'set the Force Clear PIN',
+    );
+    PosDirectWriteGuard.requireActor(
+      actor: actor,
+      action: 'set the Force Clear PIN',
+    );
     if (!actor.isManager && !actor.isSuperAdmin) {
       throw StateError('Only managers and admins can set the Force Clear PIN.');
     }
     if (!RegExp(r'^\d{4,8}$').hasMatch(pin.trim())) {
       throw StateError('Force Clear PIN must be 4-8 digits.');
     }
+    final salt = _newForceClearPinSalt();
+    final hash = _forceClearPinHash(
+      branchId: branchId,
+      salt: salt,
+      pin: pin,
+    );
     await _db.collection(AppConstants.collectionBranch).doc(branchId).set({
       'posForceClearPinClientManaged': true,
+      'posForceClearPinHash': hash,
+      'posForceClearPinSalt': salt,
+      'posForceClearPinVersion': 'client_hash_v1',
       'posForceClearPinUpdatedAt': FieldValue.serverTimestamp(),
       'posForceClearPinUpdatedBy': actor.id,
+      'posForceClearPinUpdatedByUid': actor.uid,
       'posForceClearPinLength': pin.trim().length,
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> _verifyForceClearPin({
+    required String branchId,
+    required String tableId,
+    required String managerPin,
+    required PosMutationActor actor,
+  }) async {
+    if (!actor.isManager && !actor.isSuperAdmin) {
+      throw StateError('Only managers and admins can force clear tables.');
+    }
+    final cleanBranchId = _cleanId(branchId);
+    final cleanTableId = _cleanId(tableId);
+    final cleanPin = managerPin.trim();
+    if (!RegExp(r'^\d{4,8}$').hasMatch(cleanPin)) {
+      throw StateError('Enter the 4-8 digit Force Clear PIN.');
+    }
+
+    final attemptRef = _db.collection(forceClearAttemptsCollection).doc(
+          _operationDocId(
+            [
+              cleanBranchId,
+              cleanTableId,
+              actor.uid.isNotEmpty ? actor.uid : actor.id,
+            ].join('_'),
+          ),
+        );
+    final now = DateTime.now();
+    final attemptSnap = await attemptRef.get();
+    final attemptData = attemptSnap.data() ?? const <String, dynamic>{};
+    final lockedUntil = _dateTimeValue(attemptData['lockedUntil']);
+    if (lockedUntil != null && lockedUntil.isAfter(now)) {
+      throw StateError(
+        'Too many wrong PIN attempts. Wait a few minutes and try again.',
+      );
+    }
+
+    final branchRef =
+        _db.collection(AppConstants.collectionBranch).doc(cleanBranchId);
+    final branchSnap = await branchRef.get();
+    final branchData = branchSnap.data();
+    if (branchData == null) {
+      throw StateError('Branch was not found. Refresh POS and try again.');
+    }
+
+    final tableRoot = _tableRootKey(branchData);
+    final rawTables = branchData[tableRoot];
+    final tableData = rawTables is Map && rawTables[cleanTableId] is Map
+        ? Map<String, dynamic>.from(rawTables[cleanTableId] as Map)
+        : const <String, dynamic>{};
+    final salt =
+        (tableData['forceClearPinSalt'] ?? branchData['posForceClearPinSalt'])
+            ?.toString()
+            .trim();
+    final expectedHash =
+        (tableData['forceClearPinHash'] ?? branchData['posForceClearPinHash'])
+            ?.toString()
+            .trim();
+    if (salt == null ||
+        salt.isEmpty ||
+        expectedHash == null ||
+        expectedHash.isEmpty) {
+      throw StateError(
+        'Force Clear PIN is not configured. Set it in Table/POS settings first.',
+      );
+    }
+
+    final actualHash = _forceClearPinHash(
+      branchId: cleanBranchId,
+      salt: salt,
+      pin: cleanPin,
+    );
+    if (actualHash != expectedHash) {
+      final previousFailures =
+          (attemptData['failedAttempts'] as num?)?.toInt() ?? 0;
+      final nextFailures = previousFailures + 1;
+      await attemptRef.set({
+        'branchId': cleanBranchId,
+        'tableId': cleanTableId,
+        'actorId': actor.id,
+        'actorUid': actor.uid,
+        'failedAttempts': nextFailures,
+        'lastFailedAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (nextFailures >= _forceClearMaxFailedAttempts)
+          'lockedUntil':
+              Timestamp.fromDate(now.add(_forceClearPinLockDuration)),
+      }, SetOptions(merge: true));
+      if (nextFailures >= _forceClearMaxFailedAttempts) {
+        throw StateError(
+          'Too many wrong PIN attempts. Wait a few minutes and try again.',
+        );
+      }
+      throw StateError('Force Clear PIN is incorrect.');
+    }
+
+    await attemptRef.set({
+      'branchId': cleanBranchId,
+      'tableId': cleanTableId,
+      'actorId': actor.id,
+      'actorUid': actor.uid,
+      'failedAttempts': 0,
+      'lastSuccessAt': FieldValue.serverTimestamp(),
+      'lockedUntil': FieldValue.delete(),
+      'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }
 
@@ -1531,7 +2142,13 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) async {
-    if (branchId.trim().isEmpty) throw StateError('Branch ID is required.');
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireRegisterAction(
+      branchId: branchId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'open the cash register',
+    );
     if (openedBy.trim().isEmpty) {
       throw StateError('Cashier identity is required to open a register.');
     }
@@ -1539,7 +2156,8 @@ class PosFirestoreMutationService {
       throw StateError('Opening balance cannot be negative.');
     }
     final today = _todayString();
-    final sessionId = '${_operationDocId(branchId)}_$today';
+    final sessionId =
+        '${_operationDocId(branchId)}_${today}_${DateTime.now().microsecondsSinceEpoch}';
     final sessionRef = _db.collection('pos_registers').doc(sessionId);
     final opRef = _operations.doc(_operationDocId(operationId));
 
@@ -1559,7 +2177,7 @@ class PosFirestoreMutationService {
       batch.set(
         opRef,
         _operationPayload(
-          operationId: operationId,
+          operationId: cleanOperationId,
           type: 'register_open',
           status: 'pending',
           branchIds: <String>[branchId],
@@ -1623,8 +2241,17 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) async {
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireOperationId(
+      operationId: cleanOperationId,
+      action: 'close the cash register',
+    );
+    PosDirectWriteGuard.requireActor(
+      actor: actor,
+      action: 'close the cash register',
+    );
     final ref = _db.collection('pos_registers').doc(sessionId);
-    final opRef = _operations.doc(_operationDocId(operationId));
+    final opRef = _operations.doc(cleanOperationId);
     await _db.runTransaction<void>((tx) async {
       final snap = await tx.get(ref);
       if (!snap.exists) throw StateError('Register session not found.');
@@ -1646,7 +2273,7 @@ class PosFirestoreMutationService {
         'activeOrdersAtClose': activeOrdersAtClose,
         'sessionDurationMinutes': sessionDurationMinutes,
         ...metrics,
-        'lastRegisterOperationId': _operationDocId(operationId),
+        'lastRegisterOperationId': cleanOperationId,
         'offlineUpdated': false,
         'offlineSyncStatus': 'synced',
       };
@@ -1671,38 +2298,84 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) async {
-    final opRef = _operations.doc(_operationDocId(operationId));
-    final update = {
-      'closedAt': FieldValue.serverTimestamp(),
-      'closedBy': actor.id,
-      'isForceClosed': true,
-      'overriddenBy': actor.id,
-      'forceClosedReason': 'stale_register_repair',
-      'lastRegisterOperationId': _operationDocId(operationId),
-      'offlineUpdated': false,
-      'offlineSyncStatus': 'synced',
-    };
-    final batch = _db.batch();
-    batch.set(
-      _db.collection('pos_registers').doc(sessionId),
-      update,
-      SetOptions(merge: true),
+    final cleanOperationId = _operationDocId(operationId);
+    PosDirectWriteGuard.requireRegisterAction(
+      branchId: branchId,
+      operationId: cleanOperationId,
+      actor: actor,
+      action: 'repair the cash register',
     );
-    batch.set(
-      opRef,
-      _operationPayload(
-        operationId: operationId,
-        type: 'register_force_close',
-        status: 'synced',
-        branchIds: <String>[branchId],
-        orderIds: const <String>[],
-        actor: actor,
-        payload: {'sessionId': sessionId},
-        result: {'sessionId': sessionId},
-      ),
-      SetOptions(merge: true),
-    );
-    await batch.commit();
+    final opRef = _operations.doc(cleanOperationId);
+    final online = await _hasInternet();
+
+    if (!online) {
+      final now = DateTime.now();
+      final update = {
+        'closedAt': Timestamp.fromDate(now),
+        'closedBy': actor.id,
+        'isForceClosed': true,
+        'overriddenBy': actor.id,
+        'forceClosedReason': 'stale_register_repair',
+        'lastRegisterOperationId': cleanOperationId,
+        'offlineUpdated': true,
+        'offlineSyncStatus': 'pending_upload',
+      };
+      final batch = _db.batch();
+      batch.set(
+        _db.collection('pos_registers').doc(sessionId),
+        update,
+        SetOptions(merge: true),
+      );
+      batch.set(
+        opRef,
+        _operationPayload(
+          operationId: cleanOperationId,
+          type: 'register_force_close',
+          status: 'pending',
+          branchIds: <String>[branchId],
+          orderIds: const <String>[],
+          actor: actor,
+          payload: {'sessionId': sessionId},
+          result: {'sessionId': sessionId},
+          offlineQueued: true,
+        ),
+        SetOptions(merge: true),
+      );
+      await batch.commit();
+    } else {
+      await _db.runTransaction<void>((tx) async {
+        final ref = _db.collection('pos_registers').doc(sessionId);
+        final snap = await tx.get(ref);
+        if (snap.exists) {
+          final data = snap.data() ?? {};
+          if (data['closedAt'] != null) {
+            return; // Idempotency check: already closed
+          }
+        }
+        final update = {
+          'closedAt': FieldValue.serverTimestamp(),
+          'closedBy': actor.id,
+          'isForceClosed': true,
+          'overriddenBy': actor.id,
+          'forceClosedReason': 'stale_register_repair',
+          'lastRegisterOperationId': cleanOperationId,
+          'offlineUpdated': false,
+          'offlineSyncStatus': 'synced',
+        };
+        tx.update(ref, update);
+        _writeOperation(
+          tx,
+          opRef,
+          type: 'register_force_close',
+          status: 'synced',
+          branchIds: <String>[branchId],
+          orderIds: const <String>[],
+          actor: actor,
+          payload: {'sessionId': sessionId},
+          result: {'sessionId': sessionId},
+        );
+      }).timeout(writeTimeout);
+    }
   }
 
   static List<PosPayment> allocatePaymentAcrossAmounts({
@@ -1752,6 +2425,11 @@ class PosFirestoreMutationService {
           change: 0,
           appliedAmount: applied,
           timestamp: part.timestamp,
+          walletHoldId: part.walletHoldId,
+          walletAccountId: part.walletAccountId,
+          walletPoints: part.walletPoints,
+          walletValueMinor: part.walletValueMinor,
+          walletRateVersion: part.walletRateVersion,
         ));
         remainingDues[currentOrderIndex] = _roundMoney(due - applied);
         remainingApplied = _roundMoney(remainingApplied - applied);
@@ -1779,6 +2457,11 @@ class PosFirestoreMutationService {
             change: change,
             appliedAmount: 0,
             timestamp: part.timestamp,
+            walletHoldId: part.walletHoldId,
+            walletAccountId: part.walletAccountId,
+            walletPoints: part.walletPoints,
+            walletValueMinor: part.walletValueMinor,
+            walletRateVersion: part.walletRateVersion,
           ));
         }
       }
@@ -1810,6 +2493,11 @@ class PosFirestoreMutationService {
           change: change,
           appliedAmount: appliedAmount,
           timestamp: payments.first.timestamp,
+          walletHoldId: payments.first.walletHoldId,
+          walletAccountId: payments.first.walletAccountId,
+          walletPoints: payments.first.walletPoints,
+          walletValueMinor: payments.first.walletValueMinor,
+          walletRateVersion: payments.first.walletRateVersion,
         );
       }
       return PosPayment(
@@ -1954,6 +2642,7 @@ class PosFirestoreMutationService {
         .toList(growable: false);
     final existingPaid = PosOrderLifecycle.paidAmountFromData(data);
     final nextPaid = _roundMoney(existingPaid + payment.appliedAmount);
+    final walletHoldIds = payment.walletHoldIds;
     final update = <String, dynamic>{
       'paymentMethod': payment.isSplit || methods.length > 1
           ? 'split'
@@ -1982,6 +2671,17 @@ class PosFirestoreMutationService {
       'offlineSyncStatus': offline ? 'pending_upload' : 'synced',
       'inventoryDeductionStatus': data['inventoryDeductionStatus'] ?? 'pending',
     };
+    if (walletHoldIds.isNotEmpty) {
+      update.addAll({
+        'walletHoldIds': FieldValue.arrayUnion(walletHoldIds),
+        'walletCaptureHoldIds': FieldValue.arrayUnion(walletHoldIds),
+        'walletCaptureStatus':
+            data['walletCaptureStatus'] == 'captured' ? 'captured' : 'pending',
+        'walletCaptureRequestedAt': FieldValue.serverTimestamp(),
+        'walletCapturePaymentOperationId': operationId,
+        'walletCaptureLastError': FieldValue.delete(),
+      });
+    }
     if (shouldFinalize) {
       final terminal = PosOrderLifecycle.terminalStatusForOrderType(
         data['Order_type']?.toString() ?? data['orderType']?.toString() ?? '',
@@ -2014,6 +2714,14 @@ class PosFirestoreMutationService {
         'appliedAmount': _money(part['appliedAmount']),
         'paymentMode': mode,
         'recordedAt': Timestamp.fromMillisecondsSinceEpoch(timestampMs),
+        if (part['walletHoldId'] != null) 'walletHoldId': part['walletHoldId'],
+        if (part['walletAccountId'] != null)
+          'walletAccountId': part['walletAccountId'],
+        if (part['walletPoints'] != null) 'walletPoints': part['walletPoints'],
+        if (part['walletValueMinor'] != null)
+          'walletValueMinor': part['walletValueMinor'],
+        if (part['walletRateVersion'] != null)
+          'walletRateVersion': part['walletRateVersion'],
       };
     }).toList(growable: false);
     if (payment.itemAssignments != null &&
@@ -2117,13 +2825,12 @@ class PosFirestoreMutationService {
           if (isRecall) {
             final items = _mapList(data['items']);
             final resetItems = items.map((item) {
-              return {
-                ...item,
-                'kdsCompleted': false,
-                'completed': false,
-                'kdsCompletedAt': FieldValue.delete(),
-                'kdsCompletedBy': FieldValue.delete(),
-              };
+              final copy = Map<String, dynamic>.from(item);
+              copy['kdsCompleted'] = false;
+              copy['completed'] = false;
+              copy.remove('kdsCompletedAt');
+              copy.remove('kdsCompletedBy');
+              return copy;
             }).toList();
             update['items'] = resetItems;
             update['completedItems'] = <int>[];
@@ -2146,6 +2853,11 @@ class PosFirestoreMutationService {
             normalized == AppConstants.statusPaid ||
             normalized == AppConstants.statusCollected) {
           update['hasActiveAddOns'] = false;
+        }
+        if (normalized == AppConstants.statusPaid ||
+            normalized == AppConstants.statusCollected ||
+            normalized == AppConstants.statusDelivered) {
+          update['completedAt'] = now;
         }
         return update;
     }
@@ -2318,6 +3030,7 @@ class PosFirestoreMutationService {
     required String branchId,
     required String tableId,
     String? tableName,
+    List<String>? excludeOrderIds,
   }) async {
     final snap = await _orders
         .where('branchIds', arrayContains: branchId)
@@ -2326,6 +3039,9 @@ class PosFirestoreMutationService {
         .limit(100)
         .get();
     final docs = snap.docs.where((doc) {
+      if (excludeOrderIds != null && excludeOrderIds.contains(doc.id)) {
+        return false;
+      }
       return PosOrderLifecycle.isActiveDineInTableOccupant(
         doc.data(),
         tableId: tableId,
@@ -2363,6 +3079,244 @@ class PosFirestoreMutationService {
     await collect('tableName', tableName);
     await collect('tableNumber', tableName);
     return found.values.toList(growable: false);
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchActiveQrSessionsForTable({
+    required String branchId,
+    required String tableId,
+  }) async {
+    final activeDocs = await _fetchOpenQrSessionsForTable(
+      branchId: branchId,
+      tableId: tableId,
+    );
+    final blockingDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+    for (final doc in activeDocs) {
+      if (await _qrSessionBlocksTableClean(doc)) {
+        blockingDocs.add(doc);
+      }
+    }
+    return blockingDocs;
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchOpenQrSessionsForTable({
+    required String branchId,
+    required String tableId,
+  }) async {
+    final snap = await _db
+        .collection('qr_sessions')
+        .where('branchIds', arrayContains: branchId)
+        .where('tableId', isEqualTo: tableId)
+        .limit(25)
+        .get();
+    const activeStatuses = {'open', 'ordering', 'waiting_payment'};
+    return snap.docs.where((doc) {
+      final status = (doc.data()['status'] ?? '').toString().toLowerCase();
+      return activeStatuses.contains(status);
+    }).toList(growable: false);
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchOpenQrServiceRequestsForTable({
+    required String branchId,
+    required String tableId,
+  }) async {
+    final openDocs = await _fetchOpenQrServiceRequestsForTableRaw(
+      branchId: branchId,
+      tableId: tableId,
+    );
+    final blockingDocs = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+    for (final doc in openDocs) {
+      if (await _qrRequestBlocksTableClean(doc)) {
+        blockingDocs.add(doc);
+      }
+    }
+    return blockingDocs;
+  }
+
+  Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _fetchOpenQrServiceRequestsForTableRaw({
+    required String branchId,
+    required String tableId,
+  }) async {
+    final snap = await _db
+        .collection('qr_service_requests')
+        .where('branchIds', arrayContains: branchId)
+        .where('tableId', isEqualTo: tableId)
+        .limit(50)
+        .get();
+    const openStatuses = {'pending', 'acknowledged'};
+    return snap.docs.where((doc) {
+      final status = (doc.data()['status'] ?? '').toString().toLowerCase();
+      return openStatuses.contains(status);
+    }).toList(growable: false);
+  }
+
+  Future<bool> _qrSessionBlocksTableClean(
+    QueryDocumentSnapshot<Map<String, dynamic>> sessionDoc,
+  ) async {
+    final data = sessionDoc.data();
+    final status = (data['status'] ?? '').toString().toLowerCase();
+    if (!const {'open', 'ordering', 'waiting_payment'}.contains(status)) {
+      return false;
+    }
+    if (_qrSessionHasCartItems(data)) return true;
+    final orderIds = _stringList(data['orderIds']).take(80).toList();
+    if (orderIds.isEmpty) return false;
+    final orderSnaps = await Future.wait(
+      orderIds.map((id) => _orders.doc(id).get()),
+    ).timeout(writeTimeout);
+    final tableId = data['tableId']?.toString();
+    final tableName = data['tableName']?.toString();
+    for (final snap in orderSnaps) {
+      if (!snap.exists) continue;
+      final order = snap.data() ?? <String, dynamic>{};
+      if (_qrOrderBlocksTableClean(
+        order,
+        tableId: tableId,
+        tableName: tableName,
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _qrRequestBlocksTableClean(
+    QueryDocumentSnapshot<Map<String, dynamic>> requestDoc,
+  ) async {
+    final data = requestDoc.data();
+    final status = (data['status'] ?? '').toString().toLowerCase();
+    if (!const {'pending', 'acknowledged', 'open'}.contains(status)) {
+      return false;
+    }
+    final type = (data['type'] ?? '').toString().toLowerCase();
+    if (type != 'request_bill') return true;
+    return _requestBillHasPayableOrders(data);
+  }
+
+  Future<bool> _requestBillHasPayableOrders(Map<String, dynamic> data) async {
+    final sessionId = data['sessionId']?.toString().trim() ?? '';
+    final orderIds = <String>{
+      ..._stringList(data['orderIds']),
+    };
+    String? tableId = data['tableId']?.toString();
+    String? tableName = data['tableName']?.toString();
+    if (sessionId.isNotEmpty) {
+      final sessionSnap =
+          await _db.collection('qr_sessions').doc(sessionId).get();
+      if (sessionSnap.exists) {
+        final session = sessionSnap.data() ?? <String, dynamic>{};
+        orderIds.addAll(_stringList(session['orderIds']));
+        tableId ??= session['tableId']?.toString();
+        tableName ??= session['tableName']?.toString();
+      }
+    }
+    if (orderIds.isEmpty) return false;
+    final orderSnaps = await Future.wait(
+      orderIds.take(80).map((id) => _orders.doc(id).get()),
+    ).timeout(writeTimeout);
+    for (final snap in orderSnaps) {
+      if (!snap.exists) continue;
+      final order = snap.data() ?? <String, dynamic>{};
+      if (PosOrderLifecycle.isCancelled(order)) continue;
+      if (!PosOrderLifecycle.isActiveDineInTableOccupant(
+        order,
+        tableId: tableId,
+        tableName: tableName,
+      )) {
+        continue;
+      }
+      if (PosOrderLifecycle.outstandingAmount(order) > _currencyEpsilon) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _qrOrderBlocksTableClean(
+    Map<String, dynamic> order, {
+    String? tableId,
+    String? tableName,
+  }) {
+    if (PosOrderLifecycle.isCancelled(order)) return false;
+    return PosOrderLifecycle.isActiveDineInTableOccupant(
+      order,
+      tableId: tableId,
+      tableName: tableName,
+    );
+  }
+
+  bool _qrSessionHasCartItems(Map<String, dynamic> data) {
+    final cart = data['cart'];
+    if (cart is! Map) return false;
+    final items = cart['items'];
+    if (items is! Iterable) return false;
+    return items.any((item) {
+      if (item is! Map) return false;
+      final qty = _intValue(item['quantity'], fallback: 1);
+      final itemId = item['itemId']?.toString().trim() ??
+          item['id']?.toString().trim() ??
+          '';
+      return itemId.isNotEmpty && qty > 0;
+    });
+  }
+
+  Future<void> _addNonBlockingQrCleanupToBatch(
+    WriteBatch batch, {
+    required String branchId,
+    required String tableId,
+    required PosMutationActor actor,
+    required String reason,
+  }) async {
+    final sessionSnap = await _db
+        .collection('qr_sessions')
+        .where('branchIds', arrayContains: branchId)
+        .where('tableId', isEqualTo: tableId)
+        .limit(25)
+        .get();
+    for (final doc in sessionSnap.docs) {
+      final status = (doc.data()['status'] ?? '').toString().toLowerCase();
+      if (!const {'open', 'ordering', 'waiting_payment'}.contains(status)) {
+        continue;
+      }
+      if (await _qrSessionBlocksTableClean(doc)) continue;
+      batch.update(doc.reference, {
+        'status': 'closed',
+        'closedAt': FieldValue.serverTimestamp(),
+        'closeReason': reason,
+        'closedReason': reason,
+        'lastActivityAt': FieldValue.serverTimestamp(),
+        'lastOrderUpdateAt': FieldValue.serverTimestamp(),
+        'qrSessionRevision': FieldValue.increment(1),
+      });
+    }
+
+    final requestSnap = await _db
+        .collection('qr_service_requests')
+        .where('branchIds', arrayContains: branchId)
+        .where('tableId', isEqualTo: tableId)
+        .limit(50)
+        .get();
+    for (final doc in requestSnap.docs) {
+      final data = doc.data();
+      final status = (data['status'] ?? '').toString().toLowerCase();
+      final type = (data['type'] ?? '').toString().toLowerCase();
+      if (!const {'pending', 'acknowledged', 'open'}.contains(status) ||
+          type != 'request_bill') {
+        continue;
+      }
+      if (await _qrRequestBlocksTableClean(doc)) continue;
+      batch.update(doc.reference, {
+        'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
+        'resolvedBy': actor.id,
+        'resolvedByName': actor.name,
+        'resolution': reason,
+        'lastUpdatedAt': FieldValue.serverTimestamp(),
+      });
+    }
   }
 
   static Map<String, dynamic> _tableDirtyUpdate({
@@ -2430,7 +3384,8 @@ class PosFirestoreMutationService {
     };
   }
 
-  static Map<String, dynamic> _syncCompletedLists(List<Map<String, dynamic>> items) {
+  static Map<String, dynamic> _syncCompletedLists(
+      List<Map<String, dynamic>> items) {
     final completedItemsList = <int>[];
     final completedItemLineIdsList = <String>[];
     for (int i = 0; i < items.length; i++) {
@@ -2469,7 +3424,13 @@ class PosFirestoreMutationService {
         payment.splits.isNotEmpty ? payment.splits : <PosPayment>[payment];
     for (final part in parts) {
       final method = part.method.trim().toLowerCase();
-      if (!const <String>{'cash', 'card', 'online', 'split'}.contains(method)) {
+      if (!const <String>{
+        'cash',
+        'card',
+        'online',
+        'split',
+        'wallet_points',
+      }.contains(method)) {
         throw StateError('Unsupported POS tender method: ${part.method}');
       }
     }
@@ -2510,11 +3471,16 @@ class PosFirestoreMutationService {
   }
 
   static bool _isOfflineLike(Object error) {
+    // On Flutter Web, TimeoutException from dart:async may fail the
+    // `error is TimeoutException` check due to JS interop type boxing.
+    // Use string-based detection as a reliable fallback.
     final text = error.toString().toLowerCase();
     return text.contains('offline') ||
         text.contains('unavailable') ||
         text.contains('deadline-exceeded') ||
         text.contains('network') ||
+        text.contains('timeoutexception') ||
+        text.contains('timed out') ||
         error is TimeoutException;
   }
 
@@ -2553,6 +3519,54 @@ class PosFirestoreMutationService {
         .toSet()
         .toList(growable: false)
       ..sort();
+  }
+
+  @visibleForTesting
+  static String forceClearPinHashForTesting({
+    required String branchId,
+    required String salt,
+    required String pin,
+  }) {
+    return _forceClearPinHash(branchId: branchId, salt: salt, pin: pin);
+  }
+
+  static String _newForceClearPinSalt() {
+    final random = math.Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
+  static String _forceClearPinHash({
+    required String branchId,
+    required String salt,
+    required String pin,
+  }) {
+    final cleanBranchId = branchId.trim();
+    final cleanSalt = salt.trim();
+    final cleanPin = pin.trim();
+    final primary = _fnv32(
+      utf8.encode('qore_force_clear_v1|$cleanSalt|$cleanBranchId|$cleanPin'),
+    );
+    final secondary = _fnv32(
+      utf8.encode('qore_force_clear_v1|$cleanPin|$cleanBranchId|$cleanSalt'),
+    );
+    return '${primary.toRadixString(16).padLeft(8, '0')}'
+        '${secondary.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  static int _fnv32(List<int> bytes) {
+    var hash = 0x811c9dc5;
+    for (final byte in bytes) {
+      hash ^= byte & 0xff;
+      hash = (hash * 0x01000193) & 0xffffffff;
+    }
+    return hash;
+  }
+
+  static DateTime? _dateTimeValue(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    return null;
   }
 
   static Map<String, dynamic> _safePayload(Map<dynamic, dynamic> payload) {
@@ -2649,6 +3663,11 @@ class _PaymentSlice {
   final double change;
   final double appliedAmount;
   final DateTime timestamp;
+  final String? walletHoldId;
+  final String? walletAccountId;
+  final int? walletPoints;
+  final int? walletValueMinor;
+  final int? walletRateVersion;
 
   const _PaymentSlice({
     required this.method,
@@ -2657,6 +3676,11 @@ class _PaymentSlice {
     required this.change,
     required this.appliedAmount,
     required this.timestamp,
+    this.walletHoldId,
+    this.walletAccountId,
+    this.walletPoints,
+    this.walletValueMinor,
+    this.walletRateVersion,
   });
 
   _PaymentSlice copyWith({
@@ -2670,6 +3694,11 @@ class _PaymentSlice {
         change: change ?? this.change,
         appliedAmount: appliedAmount,
         timestamp: timestamp,
+        walletHoldId: walletHoldId,
+        walletAccountId: walletAccountId,
+        walletPoints: walletPoints,
+        walletValueMinor: walletValueMinor,
+        walletRateVersion: walletRateVersion,
       );
 
   PosPayment toPayment() => PosPayment(
@@ -2679,6 +3708,11 @@ class _PaymentSlice {
         change: change,
         appliedAmount: appliedAmount,
         timestamp: timestamp,
+        walletHoldId: walletHoldId,
+        walletAccountId: walletAccountId,
+        walletPoints: walletPoints,
+        walletValueMinor: walletValueMinor,
+        walletRateVersion: walletRateVersion,
       );
 }
 

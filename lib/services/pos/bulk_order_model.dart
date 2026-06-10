@@ -255,6 +255,8 @@ class BulkOrder {
   final DateTime? cancelledAt;
   final DateTime? fulfilledAt;
   final String? fulfilledOrderId;
+  final String? confirmationStatus;
+  final String? confirmationError;
   final List<Map<String, dynamic>> paymentHistory;
 
   const BulkOrder({
@@ -280,6 +282,8 @@ class BulkOrder {
     this.cancelledAt,
     this.fulfilledAt,
     this.fulfilledOrderId,
+    this.confirmationStatus,
+    this.confirmationError,
     this.paymentHistory = const [],
   });
 
@@ -287,6 +291,7 @@ class BulkOrder {
   bool get isConfirmed => status == BulkOrderStatus.confirmed;
   bool get isFulfilled => status == BulkOrderStatus.fulfilled;
   bool get isCancelled => status == BulkOrderStatus.cancelled;
+  bool get isConfirmationFailed => confirmationStatus == 'failed';
   bool get needsManagerReview {
     if (!isConfirmed) return false;
     final now = TimeUtils.nowQatar();
@@ -394,6 +399,8 @@ class BulkOrder {
       cancelledAt: _safeDate(m['cancelledAt']),
       fulfilledAt: _safeDate(m['fulfilledAt']),
       fulfilledOrderId: m['fulfilledOrderId']?.toString(),
+      confirmationStatus: m['confirmationStatus']?.toString(),
+      confirmationError: m['confirmationError']?.toString(),
       paymentHistory: payments,
     );
   }
@@ -424,6 +431,8 @@ class BulkOrder {
             : paidAmount > 0
                 ? 'partial'
                 : 'unpaid',
+        if (confirmationStatus != null) 'confirmationStatus': confirmationStatus,
+        if (confirmationError != null) 'confirmationError': confirmationError,
         'paymentHistory':
             paymentHistory.map((e) => Map<String, dynamic>.from(e)).toList(),
         'createdBy': createdBy,

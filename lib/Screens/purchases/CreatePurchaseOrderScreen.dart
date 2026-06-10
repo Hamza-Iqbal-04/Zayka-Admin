@@ -67,6 +67,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   final List<_PoLine> _garbageLines = [];
   String? _supplierId;
   String _supplierName = '';
+  String _paymentTerms = 'Net 30';
   String _poNumber = '';
   final DateTime _orderDate = DateTime.now();
   DateTime? _expectedDate;
@@ -126,6 +127,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       final po = widget.editingPo!;
       _supplierId = (po['supplierId'] ?? '').toString();
       _supplierName = (po['supplierName'] ?? '').toString();
+      _paymentTerms = (po['paymentTerms'] ?? 'Net 30').toString();
       _poNumber = (po['poNumber'] ?? '').toString();
       _notesCtrl.text = (po['notes'] ?? '').toString();
 
@@ -366,6 +368,11 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                     if (!mounted) return;
                     setState(() {
                       _supplierName = selectedSupplier.companyName;
+                      if (widget.editingPo == null &&
+                          (_paymentTerms.trim().isEmpty ||
+                              _paymentTerms == 'Net 30')) {
+                        _paymentTerms = selectedSupplier.paymentTerms;
+                      }
                     });
                   });
                 }
@@ -440,22 +447,87 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                               ),
                               const SizedBox(height: 16),
                               if (canChooseBranch) ...[
-                                _buildSelector(
-                                  label: 'Branch *',
-                                  value: _selectedBranchIdForPo == null
-                                      ? 'Select Branch'
-                                      : _selectedOptionTitle(branchOptions,
-                                          _selectedBranchIdForPo!),
-                                  selectedId: _selectedBranchIdForPo,
-                                  items: branchOptions,
-                                  onChanged: (selected) {
-                                    setState(() {
-                                      _selectedBranchIdForPo = selected.id;
-                                      _poNumber = 'Generating...';
-                                    });
-                                    _preparePoNumber();
+                                LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final isWide = MediaQuery.sizeOf(context).width >= 600;
+                                    if (isWide) {
+                                      return DropdownButtonFormField<String>(
+                                        value: _selectedBranchIdForPo,
+                                        hint: Text(
+                                          'Select Branch',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            color: colors.textMuted,
+                                          ),
+                                        ),
+                                        decoration: InputDecoration(
+                                          labelText: 'Branch *',
+                                          filled: true,
+                                          fillColor: colors.surface,
+                                          prefixIcon: Icon(Icons.storefront_outlined,
+                                              size: 20, color: colors.primary.withOpacity(0.7)),
+                                          border: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.border),
+                                          ),
+                                          enabledBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.border),
+                                          ),
+                                          focusedBorder: OutlineInputBorder(
+                                            borderRadius: BorderRadius.circular(14),
+                                            borderSide: BorderSide(color: colors.primary, width: 1.5),
+                                          ),
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                                        ),
+                                        dropdownColor: colors.surface,
+                                        style: TextStyle(fontSize: 14, color: colors.textPrimary),
+                                        items: branchOptions.map((opt) {
+                                          return DropdownMenuItem<String>(
+                                            value: opt.id,
+                                            child: Text(
+                                              opt.title,
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                color: colors.textPrimary,
+                                              ),
+                                            ),
+                                          );
+                                        }).toList(),
+                                        onChanged: (val) {
+                                          if (val != null) {
+                                            setState(() {
+                                              _selectedBranchIdForPo = val;
+                                              _poNumber = 'Generating...';
+                                            });
+                                            _preparePoNumber();
+                                          }
+                                        },
+                                        validator: (val) => (val == null || val.isEmpty)
+                                            ? 'Please select a branch'
+                                            : null,
+                                      );
+                                    } else {
+                                      return _buildSelector(
+                                        label: 'Branch *',
+                                        value: _selectedBranchIdForPo == null
+                                            ? 'Select Branch'
+                                            : _selectedOptionTitle(branchOptions,
+                                                _selectedBranchIdForPo!),
+                                        selectedId: _selectedBranchIdForPo,
+                                        items: branchOptions,
+                                        onChanged: (selected) {
+                                          setState(() {
+                                            _selectedBranchIdForPo = selected.id;
+                                            _poNumber = 'Generating...';
+                                          });
+                                          _preparePoNumber();
+                                        },
+                                        icon: Icons.storefront_outlined,
+                                      );
+                                    }
                                   },
-                                  icon: Icons.storefront_outlined,
                                 ),
                                 const SizedBox(height: 16),
                               ],
@@ -482,6 +554,10 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                       setState(() {
                                         _supplierId = hit.id;
                                         _supplierName = hit.companyName;
+                                        _paymentTerms =
+                                            hit.paymentTerms.trim().isEmpty
+                                                ? 'Net 30'
+                                                : hit.paymentTerms;
                                       });
                                     },
                                     icon: Icons.business_outlined,
@@ -508,6 +584,8 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                   );
                                 },
                               ),
+                              const SizedBox(height: 16),
+                              _buildPaymentTermsSelector(),
                             ],
                           ),
                         ),
@@ -2043,6 +2121,62 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     );
   }
 
+  Widget _buildPaymentTermsSelector() {
+    const terms = [
+      _SelectorOption(
+        id: 'Due on receipt',
+        title: 'Due on receipt',
+        subtitle: 'Payable is due immediately',
+      ),
+      _SelectorOption(
+        id: 'COD',
+        title: 'COD',
+        subtitle: 'Cash on delivery',
+      ),
+      _SelectorOption(
+        id: 'Prepaid',
+        title: 'Prepaid',
+        subtitle: 'Paid before delivery',
+      ),
+      _SelectorOption(
+        id: 'Net 15',
+        title: 'Net 15',
+        subtitle: 'Due 15 days from PO date',
+      ),
+      _SelectorOption(
+        id: 'Net 30',
+        title: 'Net 30',
+        subtitle: 'Due 30 days from PO date',
+      ),
+      _SelectorOption(
+        id: 'Net 45',
+        title: 'Net 45',
+        subtitle: 'Due 45 days from PO date',
+      ),
+      _SelectorOption(
+        id: 'Net 60',
+        title: 'Net 60',
+        subtitle: 'Due 60 days from PO date',
+      ),
+      _SelectorOption(
+        id: 'Net 90',
+        title: 'Net 90',
+        subtitle: 'Due 90 days from PO date',
+      ),
+    ];
+    final selected = terms.any((term) => term.id == _paymentTerms)
+        ? _paymentTerms
+        : (_paymentTerms.trim().isEmpty ? 'Net 30' : _paymentTerms.trim());
+    return _buildSelector(
+      label: 'Payment terms',
+      value: selected,
+      selectedId: selected,
+      items: terms,
+      icon: Icons.payments_outlined,
+      onChanged: (term) => setState(() => _paymentTerms = term.id),
+    );
+  }
+
   Future<void> _downloadCurrentPo() async {
     final effectiveBranchIds = _effectiveBranchIds(userScope, branchFilter);
     final rows = _lines
@@ -2090,6 +2224,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       'poNumber': _poNumber.isNotEmpty ? _poNumber : 'DRAFT',
       'supplierName': _supplierName,
       'supplierId': _supplierId,
+      'paymentTerms': _paymentTerms,
       'orderDate': Timestamp.fromDate(_orderDate),
       'expectedDeliveryDate':
           _expectedDate != null ? Timestamp.fromDate(_expectedDate!) : null,
@@ -2274,6 +2409,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           updates: {
             'supplierId': _supplierId,
             'supplierName': _supplierName,
+            'paymentTerms': _paymentTerms,
             'lineItems': rows,
             'totalAmount': total,
             'status': status,
@@ -2294,6 +2430,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             if (isRequest) 'requestNumber': _poNumber,
             'supplierId': documentSupplier.$1,
             'supplierName': documentSupplier.$2,
+            'paymentTerms': _paymentTerms,
             'lineItems': rows,
             'totalAmount': total,
             'status': status,

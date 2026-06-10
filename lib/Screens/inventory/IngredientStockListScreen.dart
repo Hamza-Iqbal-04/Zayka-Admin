@@ -9,6 +9,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/IngredientFormSheet.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -124,12 +125,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               );
             }
             if (snapshot.hasError) {
-              return Center(
-                child: Text(
-                  'Failed to load stock list: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red),
-                  textAlign: TextAlign.center,
-                ),
+              return LargeScreenErrorState(
+                title: 'Stock list could not load',
+                message:
+                    'Refresh Inventory. If the stock list still does not load, contact an admin.',
+                source: 'IngredientStockListScreen.dataStream',
+                error: snapshot.error,
               );
             }
 
@@ -173,9 +174,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           )
                         : Column(
                             children: [
+                              // FIX M6: also show banner for expiring-soon items
                               if (allItems.any((i) =>
                                       i.isLowStockInAnyBranch(branchIds) ||
-                                      i.isOutOfStockInAnyBranch(branchIds)) &&
+                                      i.isOutOfStockInAnyBranch(branchIds) ||
+                                      i.isExpiringSoonForBranches(branchIds)) &&
                                   _filter == 'all' &&
                                   _search.isEmpty)
                                 _buildAlertBanner(allItems, branchIds),
@@ -991,11 +994,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       rowAccentColor = Colors.orange.shade400;
 
     return Material(
+      // FIX C4: The previous ternary had a dead second branch (Brightness.dark
+      // was checked twice, so the Color(0xFF303134) path was unreachable).
       color: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+          ? const Color(0xFF303134)
+          : Colors.white,
       child: InkWell(
         onTap: () => _openEditIngredientForm(context, i),
         child: Container(
@@ -1301,28 +1304,33 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 color: Colors.grey.shade400,
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold)))
-                    : Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: i.allergenTags
-                            .take(1)
-                            .map((a) => Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                      color: Colors.blue.shade50,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(
-                                          color: Colors.blue.shade200)),
-                                  child: Text(
-                                      IngredientModel.allergenLabel(a)
-                                          .toUpperCase(),
-                                      style: TextStyle(
-                                          color: Colors.blue.shade800,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold)),
-                                ))
-                            .toList(),
+                    : Tooltip(
+                        message: i.allergenTags
+                            .map((a) => IngredientModel.allergenLabel(a))
+                            .join(', '),
+                        // FIX M5: show all allergen tags (not just the first one)
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: i.allergenTags
+                              .map((a) => Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                        color: Colors.blue.shade50,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                            color: Colors.blue.shade200)),
+                                    child: Text(
+                                        IngredientModel.allergenLabel(a)
+                                            .toUpperCase(),
+                                        style: TextStyle(
+                                            color: Colors.blue.shade800,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold)),
+                                  ))
+                              .toList(),
+                        ),
                       ),
               ),
               SizedBox(
@@ -1532,11 +1540,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.circular(16),
         child: Container(
           decoration: BoxDecoration(
+            // FIX C4: second occurrence of dead-code dark mode color
             color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
-                : Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF303134)
-                    : Colors.white,
+                ? const Color(0xFF303134)
+                : Colors.white,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: Theme.of(context).dividerColor),
             boxShadow: [
@@ -1799,13 +1806,36 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         allItems.where((i) => i.isOutOfStockInAnyBranch(branchIds)).length;
     final lowStock =
         allItems.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
+    // FIX M6: include expiring-soon count in the banner so staff are aware
+    // of expiry warnings without having to open individual cards.
+    final expiringSoon =
+        allItems.where((i) => i.isExpiringSoonForBranches(branchIds)).length;
+
+    // Build summary message
+    final parts = <String>[
+      if (outOfStock > 0) '$outOfStock out of stock',
+      if (lowStock > 0) '$lowStock low on stock',
+      if (expiringSoon > 0) '$expiringSoon expiring soon',
+    ];
+    final summaryText = '${parts.join(', ')}. Tap to review.';
+
+    // Choose colour: red for critical (out-of-stock), amber for warnings.
+    final isCritical = outOfStock > 0;
+    final borderColor =
+        isCritical ? Colors.red.shade200 : Colors.amber.shade400;
+    final bgColor = isCritical ? Colors.red.shade50 : Colors.amber.shade50;
+    final iconColor = isCritical ? Colors.red.shade700 : Colors.amber.shade800;
+    final titleColor =
+        isCritical ? Colors.red.shade900 : Colors.amber.shade900;
+    final textColor =
+        isCritical ? Colors.red.shade800 : Colors.amber.shade800;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       decoration: BoxDecoration(
-        color: Colors.red.shade50,
+        color: bgColor,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.red.shade200),
+        border: Border.all(color: borderColor),
       ),
       child: Material(
         color: Colors.transparent,
@@ -1813,15 +1843,18 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           borderRadius: BorderRadius.circular(12),
           onTap: () {
             setState(() {
-              _filter = outOfStock > 0 ? 'out' : 'low';
+              _filter = outOfStock > 0
+                  ? 'out'
+                  : expiringSoon > 0
+                      ? 'expiring'
+                      : 'low';
             });
           },
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Row(
               children: [
-                Icon(Icons.warning_amber_rounded,
-                    color: Colors.red.shade700, size: 28),
+                Icon(Icons.warning_amber_rounded, color: iconColor, size: 28),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -1830,23 +1863,20 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       Text(
                         'Stock Warning',
                         style: TextStyle(
-                          color: Colors.red.shade900,
+                          color: titleColor,
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
                         ),
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${outOfStock > 0 ? '$outOfStock out of stock' : ''}${outOfStock > 0 && lowStock > 0 ? ' and ' : ''}${lowStock > 0 ? '$lowStock low on stock' : ''}. Tap to review.',
-                        style: TextStyle(
-                          color: Colors.red.shade800,
-                          fontSize: 13,
-                        ),
+                        summaryText,
+                        style: TextStyle(color: textColor, fontSize: 13),
                       ),
                     ],
                   ),
                 ),
-                Icon(Icons.chevron_right, color: Colors.red.shade400),
+                Icon(Icons.chevron_right, color: borderColor),
               ],
             ),
           ),
@@ -1903,8 +1933,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         case 'out':
           return i.isOutOfStockInAnyBranch(branchIds);
         case 'expiring':
-          return i.isExpiringSoonForBranches(branchIds) ||
-              i.isExpiredForBranches(branchIds);
+          // FIX M7: Only show truly expiring-soon items under this filter;
+          // already-expired items are a separate concern (use the 'out' filter
+          // or the dedicated expiry view).
+          return i.isExpiringSoonForBranches(branchIds);
+        case 'expired':
+          return i.isExpiredForBranches(branchIds);
         default:
           return true;
       }
@@ -1939,10 +1973,19 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       return;
     }
 
-    final candidates = branchIds
+    // FIX H9: if no selected branch intersects with the ingredient's branch list,
+    // fall back to the ingredient's own branch list (handles global ingredients
+    // or ingredients with an out-of-date branchIds field).
+    final intersected = branchIds
         .where((id) => ingredient.branchIds.contains(id))
         .toSet()
         .toList();
+
+    final candidates = intersected.isNotEmpty
+        ? intersected
+        : (ingredient.branchIds.isNotEmpty
+            ? ingredient.branchIds
+            : branchIds.toList());
 
     if (candidates.isEmpty) {
       _showSnackBar(
@@ -2099,7 +2142,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () => _openAdjustmentSheet(context, i, userScope, branchIds),
+        // FIX H7: tapping the card should open the Edit form (same as the
+        // PC table row), not the Adjustment sheet.  Adjustment is still
+        // reachable via the Restock button / long-press contextual options.
+        onTap: () => _openEditIngredientForm(context, i),
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -2364,25 +2410,28 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     String reason = 'correction';
     bool saving = false;
 
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : const Color(0xFFF1F5F9),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setStateSheet) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 16,
-                right: 16,
-                top: 16,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
-              ),
+    // FIX H8: ensure controllers are always disposed even if showModalBottomSheet
+    // throws or completes unexpectedly.
+    try {
+      await showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? Colors.white.withOpacity(0.02)
+            : const Color(0xFFF1F5F9),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setStateSheet) {
+              return Padding(
+                padding: EdgeInsets.only(
+                  left: 16,
+                  right: 16,
+                  top: 16,
+                  bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
+                ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2538,9 +2587,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         );
       },
     );
+  } finally {
     deltaController.dispose();
     noteController.dispose();
   }
+}
 
   void _showMovementHistory(
     BuildContext context,
@@ -2595,11 +2646,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     );
                   }
                   if (snapshot.hasError) {
-                    return Center(
-                      child: Text(
-                        'Failed to load history: ${snapshot.error}',
-                        style: const TextStyle(color: Colors.red),
-                      ),
+                    return LargeScreenErrorState(
+                      title: 'Movement history could not load',
+                      message:
+                          'Refresh this ingredient. If history still does not load, contact an admin.',
+                      source: 'IngredientStockListScreen.movementHistory',
+                      error: snapshot.error,
+                      compact: true,
                     );
                   }
                   final rows = snapshot.data ?? [];

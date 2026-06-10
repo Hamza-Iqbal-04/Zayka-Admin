@@ -10,13 +10,18 @@ import 'package:vibration/vibration.dart';
 
 import '../main.dart'; // Imports UserScopeService
 import '../services/core/app_feature_service.dart';
+import '../services/core/critical_modal_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../services/aggregators/aggregator_service.dart';
+import '../services/orders/order_mutation_service.dart';
+import '../constants.dart';
+import '../services/pos/pos_firestore_mutation_service.dart';
+import '../services/pos/pos_order_lifecycle.dart';
 import '../utils/order_address_formatter.dart';
 import '../utils/responsive_helper.dart';
-import 'Permissions.dart';
+import '../Widgets/Permissions.dart';
 import 'PrintingService.dart';
-import 'RiderAssignment.dart';
+import 'BranchFilterService.dart';
 
 class OrderItem {
   final String name;
@@ -77,9 +82,18 @@ class OrderNotificationService with ChangeNotifier {
   // ✅ NEW: Track scope service and branch changes
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
+  CriticalModalService? _criticalModalService;
+  BranchFilterService? _branchFilterService;
   List<String> _lastKnownBranchIds = [];
   VoidCallback? _scopeListener;
   VoidCallback? _featureListener;
+  VoidCallback? _branchFilterListener;
+  VoidCallback? _criticalUnlockCancel;
+  // ✅ Deduplication guard for POS auto-accept timers.
+  // Prevents multiple timers for the same orderId when stream rebuilds fire
+  // (e.g. self-healing, connectivity recovery, lifecycle resume).
+  final Set<String> _activePosTimerOrderIds = {};
+
   bool? _lastOrderAlertsEnabled;
 
   bool get playSound => _playSound;
@@ -117,11 +131,19 @@ class OrderNotificationService with ChangeNotifier {
     UserScopeService scopeService,
     GlobalKey<NavigatorState> key, {
     AppFeatureService? featureService,
+    CriticalModalService? criticalModalService,
+    BranchFilterService? branchFilterService,
   }) {
     _navigatorKey = key;
     _scopeService = scopeService;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
+    _criticalModalService = criticalModalService;
     final previousFeatureService = _featureService;
     _featureService = featureService;
+
+    final previousBranchFilterService = _branchFilterService;
+    _branchFilterService = branchFilterService;
 
     // Clean up any existing listener
     if (_scopeListener != null) {
@@ -129,6 +151,9 @@ class OrderNotificationService with ChangeNotifier {
     }
     if (_featureListener != null && previousFeatureService != null) {
       previousFeatureService.removeListener(_featureListener!);
+    }
+    if (_branchFilterListener != null && previousBranchFilterService != null) {
+      previousBranchFilterService.removeListener(_branchFilterListener!);
     }
 
     // ✅ NEW: Listen for branch changes
@@ -141,11 +166,24 @@ class OrderNotificationService with ChangeNotifier {
       _featureListener = null;
     }
 
+    if (branchFilterService != null) {
+      _branchFilterListener = () => _onBranchFilterChanged(scopeService);
+      branchFilterService.addListener(_branchFilterListener!);
+    } else {
+      _branchFilterListener = null;
+    }
+
     // START FIX: Ensure listener starts immediately on init
     debugPrint("🚀 OrderNotificationService: Initializing listeners...");
     _startBackupListener(scopeService);
 
     debugPrint("✅ OrderNotificationService initialized with navigator key");
+  }
+
+  void _onBranchFilterChanged(UserScopeService scopeService) {
+    if (!scopeService.isLoaded) return;
+    debugPrint("🔄 Branch filter changed, restarting listener...");
+    _startBackupListener(scopeService);
   }
 
   /// ✅ NEW: Handle scope changes (e.g., branch reassignment)
@@ -191,11 +229,20 @@ class OrderNotificationService with ChangeNotifier {
     return true;
   }
 
+  bool _isDisposed = false;
+
   /// Clean up listeners when service is disposed
   @override
   void dispose() {
+    _isDisposed = true;
     reset();
     super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (_isDisposed) return;
+    super.notifyListeners();
   }
 
   /// ✅ NEW: Reset all session-specific state and listeners
@@ -214,14 +261,23 @@ class OrderNotificationService with ChangeNotifier {
     if (_featureService != null && _featureListener != null) {
       _featureService!.removeListener(_featureListener!);
     }
+    if (_branchFilterService != null && _branchFilterListener != null) {
+      _branchFilterService!.removeListener(_branchFilterListener!);
+    }
     _scopeListener = null;
     _featureListener = null;
+    _branchFilterListener = null;
     _scopeService = null;
     _featureService = null;
+    _branchFilterService = null;
+    _criticalModalService = null;
+    _criticalUnlockCancel?.call();
+    _criticalUnlockCancel = null;
     _lastKnownBranchIds = [];
     _lastOrderAlertsEnabled = null;
     _orderQueue.clear();
     _seenOrderIds.clear();
+    _activePosTimerOrderIds.clear();
     _currentOrderId = null;
     _isDialogOpen = false;
     _isProcessingQueue = false; // ✅ reset mutex
@@ -229,9 +285,11 @@ class OrderNotificationService with ChangeNotifier {
   }
 
   void _startAggregatorConfigListener() {
+    if (_isDisposed) return;
     _aggregatorConfigSubscription?.cancel();
     _aggregatorConfigSubscription =
         AggregatorService().streamConfigs().listen((configs) {
+      if (_isDisposed) return;
       _aggregatorConfigs = configs;
     }, onError: (error) {
       debugPrint('⚠️ Aggregator config listener error: $error');
@@ -247,6 +305,32 @@ class OrderNotificationService with ChangeNotifier {
   bool _isAlertPendingStatus(String? status) {
     final normalized = (status ?? '').toLowerCase().trim().replaceAll('-', '_');
     return _alertStatuses.contains(normalized);
+  }
+
+  bool _isQrTableOrder(Map<String, dynamic> data) {
+    String normalize(dynamic value) => (value ?? '')
+        .toString()
+        .trim()
+        .toLowerCase()
+        .replaceAll('-', '_')
+        .replaceAll(' ', '_');
+    return normalize(data['orderSource']) == 'qr_table' ||
+        normalize(data['Order_source']) == 'qr_table' ||
+        normalize(data['source']) == 'qr_table' ||
+        data['qrSessionId'] != null;
+  }
+
+  static List<String> _branchIdsFromOrderData(Map<String, dynamic> data) {
+    final raw = data['branchIds'];
+    if (raw is Iterable) {
+      return raw
+          .map((value) => value.toString().trim())
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList(growable: false);
+    }
+    final legacy = data['branchId']?.toString().trim();
+    return legacy == null || legacy.isEmpty ? const [] : <String>[legacy];
   }
 
   void _startBackupListener(UserScopeService scopeService) {
@@ -278,7 +362,10 @@ class OrderNotificationService with ChangeNotifier {
     _startAggregatorConfigListener();
 
     try {
-      final branchIds = scopeService.branchIds;
+      final branchFilter = _branchFilterService;
+      final branchIds = branchFilter != null
+          ? branchFilter.getFilterBranchIds(scopeService.branchIds)
+          : scopeService.branchIds;
       final bool isSuperAdmin = scopeService.isSuperAdmin;
 
       if (branchIds.isEmpty) {
@@ -328,6 +415,7 @@ class OrderNotificationService with ChangeNotifier {
 
   void _handleOrderSnapshot(
       QuerySnapshot snapshot, UserScopeService scopeService) {
+    if (_isDisposed) return;
     for (var change in snapshot.docChanges) {
       if (change.type == DocumentChangeType.added) {
         final String orderId = change.doc.id;
@@ -365,6 +453,7 @@ class OrderNotificationService with ChangeNotifier {
   }
 
   void handleFCMOrder(Map<String, dynamic> data, UserScopeService scope) {
+    if (_isDisposed) return;
     if (!_orderAlertsEnabled(scope)) {
       debugPrint("⏭️ FCM order ignored because order alerts are disabled.");
       return;
@@ -394,12 +483,14 @@ class OrderNotificationService with ChangeNotifier {
   }
 
   void _processOrderQueue(UserScopeService scopeService) async {
+    if (_isDisposed) return;
     // ✅ Mutex: prevent concurrent queue processing (race condition fix)
     if (_isDialogOpen || _orderQueue.isEmpty || _isProcessingQueue) return;
     if (!_orderAlertsEnabled(scopeService)) {
       _orderQueue.clear();
       return;
     }
+    if (_deferOrderQueueForCriticalModal(scopeService)) return;
     _isProcessingQueue = true;
 
     final String nextOrderId = _orderQueue.removeFirst();
@@ -424,13 +515,28 @@ class OrderNotificationService with ChangeNotifier {
           return;
         }
 
+        // Branch filter check
+        final branchFilter = _branchFilterService;
+        if (branchFilter != null) {
+          final filterBranchIds = branchFilter.getFilterBranchIds(scopeService.branchIds);
+          final orderBranchIds = _branchIdsFromOrderData(data);
+          if (orderBranchIds.isNotEmpty &&
+              !orderBranchIds.any((b) => filterBranchIds.contains(b))) {
+            debugPrint("⏭️ Skipping order $nextOrderId — branch not in active filters");
+            _isProcessingQueue = false;
+            _processOrderQueue(scopeService);
+            return;
+          }
+        }
+
         final configs = await _getAggregatorConfigs();
         final String source = AggregatorService.sourceFromOrder(data);
         final bool isAggregator = AggregatorService.isAggregatorOrderData(
           data,
           configs: configs,
         );
-        final bool showPopup = isAggregator
+        final bool isQrOrder = _isQrTableOrder(data);
+        final bool showPopup = isQrOrder || isAggregator
             ? true
             : ((data['showPopupAlert'] as bool?) ?? (source != 'pos'));
 
@@ -458,34 +564,67 @@ class OrderNotificationService with ChangeNotifier {
     _showRobustOrderDialog(nextOrderId, scopeService);
   }
 
+  bool _deferOrderQueueForCriticalModal(UserScopeService scopeService) {
+    final critical = _criticalModalService;
+    if (critical == null || !critical.blocksOperationalPopups) return false;
+    _criticalUnlockCancel ??= critical.runAfterUnblocked(() {
+      _criticalUnlockCancel = null;
+      final latestScope = _scopeService ?? scopeService;
+      _processOrderQueue(latestScope);
+    });
+    debugPrint('⏸️ New-order popup queued until critical POS flow finishes.');
+    return true;
+  }
+
   void _startPosAutoAcceptTimer(String orderId) {
+    if (_isDisposed) return;
+    // Guard: never start a second timer for the same order (stream rebuilds
+    // can call this method multiple times for the same orderId).
+    if (_activePosTimerOrderIds.contains(orderId)) {
+      debugPrint("⏭️ Auto-accept timer already running for POS order $orderId — skipping duplicate");
+      return;
+    }
+    _activePosTimerOrderIds.add(orderId);
     debugPrint("⏳ Starting 15s auto-accept timer for POS order $orderId");
     Timer(const Duration(seconds: 15), () async {
+      if (_isDisposed) return;
+      _activePosTimerOrderIds.remove(orderId);
       try {
-        final docRef =
-            FirebaseFirestore.instance.collection('Orders').doc(orderId);
-        await FirebaseFirestore.instance.runTransaction((transaction) async {
-          final snapshot = await transaction.get(docRef);
-          if (!snapshot.exists) return;
+        final doc = await FirebaseFirestore.instance
+            .collection('Orders')
+            .doc(orderId)
+            .get();
+        if (!doc.exists) return;
+        final data = doc.data();
+        if (data == null) return;
+        final status = data['status']?.toString() ?? '';
+        final decision = data['kitchenDecisionStatus']?.toString() ?? '';
 
-          final status = snapshot.get('status');
-          if (_isAlertPendingStatus(status)) {
-            transaction.update(docRef, {
-              'status': 'preparing',
-              'orderStatus': 'preparing',
-              'isAutoAccepted': true,
-              'acceptedBy': 'Auto-Accept (POS)',
-              'acceptedAt': FieldValue.serverTimestamp(),
-              'timestamps.preparing': FieldValue.serverTimestamp(),
-            });
-            debugPrint("✅ Auto-accepted POS order $orderId after 15s");
-          } else {
-            debugPrint(
-                "ℹ️ POS order $orderId was already handled (Status: $status)");
-          }
-        }).timeout(const Duration(seconds: 10), onTimeout: () {
-          debugPrint("⏳ Auto-accept transaction timed out for $orderId");
-        });
+        if (status == AppConstants.statusPending && decision == PosOrderLifecycle.kitchenDecisionPending) {
+          final scope = _scopeService;
+          final actor = scope != null
+              ? PosMutationActor.current(
+                  fallbackId: scope.userIdentifier.isNotEmpty
+                      ? scope.userIdentifier
+                      : (scope.userEmail.isNotEmpty ? scope.userEmail : 'system'),
+                  role: scope.role,
+                  branchIds: scope.branchIds,
+                )
+              : PosMutationActor.current(fallbackId: 'system');
+
+          final operationId = 'kds_auto_accept_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+
+          await PosFirestoreMutationService.instance.transitionOrder(
+            orderId: orderId,
+            action: AppConstants.statusPreparing,
+            operationId: operationId,
+            actor: actor,
+            isAutoAccepted: true,
+          );
+          debugPrint("✅ Auto-accepted POS order $orderId after 15s");
+        } else {
+          debugPrint("ℹ️ POS order $orderId was already handled (status: $status, decision: $decision)");
+        }
       } catch (e) {
         debugPrint("❌ Failed to auto-accept POS order $orderId: $e");
       }
@@ -516,6 +655,14 @@ class OrderNotificationService with ChangeNotifier {
 
   void _showRobustOrderDialog(String orderId, UserScopeService scopeService,
       {int retryCount = 0}) {
+    if (_isDisposed) return;
+    if (_deferOrderQueueForCriticalModal(scopeService)) {
+      if (!_orderQueue.contains(orderId)) {
+        _orderQueue.addFirst(orderId);
+      }
+      return;
+    }
+
     final context = _navigatorKey?.currentContext;
 
     // ✅ Context null-safety: retry once after 800ms if context isn't ready
@@ -553,7 +700,7 @@ class OrderNotificationService with ChangeNotifier {
             aggregatorConfigs: _aggregatorConfigs,
             playSound: _playSound,
             vibrate: _vibrate,
-            pendingQueueCount: _orderQueue.length, // ✅ pass current queue depth
+            pendingQueueCount: _orderQueue.length,
             onClose: () {
               _isDialogOpen = false;
               _currentOrderId = null;
@@ -563,45 +710,21 @@ class OrderNotificationService with ChangeNotifier {
             },
             onAccept: () async {
               try {
-                // ✅ Support both email and phone users
-                String acceptedBy = scopeService.userIdentifier.isNotEmpty
-                    ? scopeService.userIdentifier
-                    : 'Admin';
-                final docRef = FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId);
-
-                await FirebaseFirestore.instance
-                    .runTransaction((transaction) async {
-                  final snapshot = await transaction.get(docRef);
-                  if (!snapshot.exists) {
-                    throw Exception("Order no longer exists!");
-                  }
-                  final data = snapshot.data() ?? {};
-                  final status = data['status']?.toString() ?? '';
-                  if (!_isAlertPendingStatus(status)) {
-                    throw Exception("Order already handled (status: $status).");
-                  }
-                  transaction.update(docRef, {
-                    'status': 'preparing',
-                    'orderStatus': 'preparing',
-                    'preparingAt': FieldValue.serverTimestamp(),
-                    'acceptedBy': acceptedBy,
-                    'acceptedAt': FieldValue.serverTimestamp(),
-                    'isAutoAccepted': false,
-                    'kitchenDecisionStatus': 'accepted',
-                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionBy': acceptedBy,
-                    'showPopupAlert': false,
-                    'popupAlertAcknowledged': true,
-                    'lastUpdated': FieldValue.serverTimestamp(),
-                    'timestamps.preparing': FieldValue.serverTimestamp(),
-                  });
-                  // ✅ Hard 20s timeout — no more infinite spinner
-                }).timeout(const Duration(seconds: 20), onTimeout: () {
-                  throw Exception(
-                      "Accept timed out. Please check your connection and try again.");
-                });
+                final scope = scopeService;
+                final actor = PosMutationActor.current(
+                  fallbackId: scope.userIdentifier.isNotEmpty
+                      ? scope.userIdentifier
+                      : (scope.userEmail.isNotEmpty ? scope.userEmail : 'system'),
+                  role: scope.role,
+                  branchIds: scope.branchIds,
+                );
+                final operationId = 'kds_accept_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+                await PosFirestoreMutationService.instance.transitionOrder(
+                  orderId: orderId,
+                  action: AppConstants.statusPreparing,
+                  operationId: operationId,
+                  actor: actor,
+                );
 
                 // Auto-print is deliberately detached from the accept path. A
                 // printer/plugin/browser issue must never block or blank the app.
@@ -622,20 +745,22 @@ class OrderNotificationService with ChangeNotifier {
             },
             onReject: (reason) async {
               try {
-                await RiderAssignmentService.cancelAutoAssignment(orderId);
-                // ✅ Support both email and phone users
-                String rejectedBy = scopeService.userIdentifier.isNotEmpty
-                    ? scopeService.userIdentifier
-                    : 'Admin';
-                await FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId)
-                    .update({
-                  'status': 'cancelled',
-                  'cancellationReason': reason,
-                  'rejectedBy': rejectedBy,
-                  'rejectedAt': FieldValue.serverTimestamp(),
-                });
+                final scope = scopeService;
+                final actor = PosMutationActor.current(
+                  fallbackId: scope.userIdentifier.isNotEmpty
+                      ? scope.userIdentifier
+                      : (scope.userEmail.isNotEmpty ? scope.userEmail : 'system'),
+                  role: scope.role,
+                  branchIds: scope.branchIds,
+                );
+                final operationId = 'kds_reject_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+                await PosFirestoreMutationService.instance.transitionOrder(
+                  orderId: orderId,
+                  action: '__kds_reject_pending__',
+                  reason: reason,
+                  operationId: operationId,
+                  actor: actor,
+                );
               } catch (e) {
                 debugPrint("❌ Failed to reject order: $e");
                 if (context.mounted) {
@@ -652,39 +777,24 @@ class OrderNotificationService with ChangeNotifier {
               try {
                 debugPrint(
                     "⏳ Timer expired. Attempting to Auto-Accept order $orderId...");
-                final docRef = FirebaseFirestore.instance
-                    .collection('Orders')
-                    .doc(orderId);
-                await FirebaseFirestore.instance.runTransaction((tx) async {
-                  final snap = await tx.get(docRef);
-                  if (!snap.exists) return;
-                  final data = snap.data() ?? {};
-                  final st = data['status']?.toString() ?? '';
-                  if (!_isAlertPendingStatus(st)) {
-                    debugPrint(
-                        "⚠️ Auto-accept skipped — order $orderId already has status: $st");
-                    return;
-                  }
-                  tx.update(docRef, {
-                    'status': 'preparing',
-                    'orderStatus': 'preparing',
-                    'preparingAt': FieldValue.serverTimestamp(),
-                    'autoAccepted': true,
-                    'isAutoAccepted': true,
-                    'acceptedBy': 'Auto-Accept System',
-                    'acceptedAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionStatus': 'auto_accepted',
-                    'kitchenDecisionAt': FieldValue.serverTimestamp(),
-                    'kitchenDecisionBy': 'Auto-Accept System',
-                    'showPopupAlert': false,
-                    'popupAlertAcknowledged': true,
-                    'lastUpdated': FieldValue.serverTimestamp(),
-                    'timestamps.preparing': FieldValue.serverTimestamp(),
-                  });
-                  debugPrint("✅ Auto-accepted order $orderId");
-                }).timeout(const Duration(seconds: 15), onTimeout: () {
-                  debugPrint("⏳ Auto-accept timed out for $orderId");
-                });
+                final scope = scopeService;
+                final actor = PosMutationActor.current(
+                  fallbackId: scope.userIdentifier.isNotEmpty
+                      ? scope.userIdentifier
+                      : (scope.userEmail.isNotEmpty ? scope.userEmail : 'system'),
+                  role: scope.role,
+                  branchIds: scope.branchIds,
+                );
+                final operationId = 'kds_auto_accept_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+
+                await PosFirestoreMutationService.instance.transitionOrder(
+                  orderId: orderId,
+                  action: AppConstants.statusPreparing,
+                  operationId: operationId,
+                  actor: actor,
+                  isAutoAccepted: true,
+                );
+                debugPrint("✅ Auto-accepted order $orderId");
               } catch (e) {
                 debugPrint("❌ Auto-accept failed: $e");
               }
@@ -745,6 +855,7 @@ class NewOrderDialogState extends State<NewOrderDialog>
   bool _isAudioPlaying = false;
   bool _isProcessing = false;
   bool _isClosing = false;
+  Route<dynamic>? _dialogRoute;
   int _streamErrorCount = 0; // ✅ NEW: max retries on stream error
 
   Map<String, dynamic>? _orderData;
@@ -864,6 +975,12 @@ class NewOrderDialogState extends State<NewOrderDialog>
             "Order details are taking too long to load. Check your connection.");
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dialogRoute ??= ModalRoute.of(context);
   }
 
   void _startListeningToOrder() {
@@ -999,8 +1116,12 @@ class NewOrderDialogState extends State<NewOrderDialog>
         if (!mounted) return;
         try {
           final navigator = Navigator.maybeOf(context);
-          if (navigator != null && navigator.canPop()) {
+          final route = _dialogRoute;
+          if (navigator == null || route == null) return;
+          if (route.isCurrent && navigator.canPop()) {
             navigator.pop();
+          } else if (route.isActive) {
+            navigator.removeRoute(route);
           }
         } catch (e) {
           debugPrint('⚠️ Failed to close new-order dialog safely: $e');
@@ -1534,52 +1655,59 @@ class NewOrderDialogState extends State<NewOrderDialog>
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'CUSTOMER IDENTITY',
-                          style: GoogleFonts.inter(
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          customerName,
-                          style: GoogleFonts.inter(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.5,
-                            color: colorScheme.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Icon(
-                              Icons.location_on,
-                              size: 16,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'CUSTOMER IDENTITY',
+                            style: GoogleFonts.inter(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
                               color: colorScheme.onSurfaceVariant,
                             ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                address,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
-                                  fontSize: 12,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            customerName,
+                            style: GoogleFonts.inter(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.5,
+                              color: colorScheme.onSurface,
+                            ),
+                          ),
+                          // Only show address for delivery orders — QR/dine-in
+                          // orders have no delivery address.
+                          if (orderType.toLowerCase() == 'delivery') ...[
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.location_on,
+                                  size: 16,
                                   color: colorScheme.onSurfaceVariant,
                                 ),
-                              ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    address,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 16),
                     Container(
                       padding: const EdgeInsets.symmetric(
                           horizontal: 12, vertical: 8),

@@ -110,17 +110,91 @@ class ExpenseService extends ChangeNotifier {
       if (normalizedBranchIds.isEmpty) {
         throw Exception('Expense must be assigned to at least one branch.');
       }
-      // Fetch old to subtract from summary if needed, but for simplicity assuming
-      // summary represents active/paid values, typically we should recalculate summary exactly.
-      await _db
-          .collection(AppConstants.collectionExpenses)
-          .doc(id)
-          .update(expense
-              .copyWith(
-                branchIds: normalizedBranchIds,
-                updatedAt: DateTime.now(),
-              )
-              .toFirestore());
+
+      final docRef = _db.collection(AppConstants.collectionExpenses).doc(id);
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) throw Exception('Expense not found');
+        final oldExpense = ExpenseModel.fromFirestore(doc);
+        final oldPolicy = ExpenseMutationPolicy.fromExpense(oldExpense);
+        if (oldPolicy.isCancelledOrVoided) {
+          throw Exception(
+              'This expense is cancelled or voided and can no longer be edited.');
+        }
+        
+        final safeExpense = oldPolicy.isSourceLinked
+            ? _sourceSafeExpenseUpdate(oldExpense, expense)
+            : expense;
+        final safeBranchIds = oldPolicy.isSourceLinked
+            ? normalizeBranchIds(oldExpense.branchIds)
+            : normalizedBranchIds;
+        final oldBranchIds = normalizeBranchIds(oldExpense.branchIds);
+        final newBranchIds = safeBranchIds;
+        
+        final branchListChanged = oldBranchIds.length != newBranchIds.length ||
+            !oldBranchIds.every(newBranchIds.contains);
+        
+        if (branchListChanged) {
+          // 1. Decrement old branches summaries
+          final int oldBranchCount = oldBranchIds.length;
+          for (final payment in oldExpense.paymentHistory) {
+            final double oldProrated = oldBranchCount > 0 
+                ? payment.amount / oldBranchCount 
+                : payment.amount;
+            for (final branchId in oldBranchIds) {
+              final ref = _expenseSummaryRef(branchId, payment.paidAt);
+              final summaryDoc = await transaction.get(ref);
+              if (summaryDoc.exists) {
+                transaction.update(ref, {
+                  'totalExpenses': FieldValue.increment(-oldProrated),
+                  'totalPaidExpenses': FieldValue.increment(-oldProrated),
+                  'expenseCount': FieldValue.increment(-1),
+                  'updatedAt': FieldValue.serverTimestamp(),
+                });
+              }
+            }
+          }
+          
+          // 2. Increment new branches summaries
+          final int newBranchCount = newBranchIds.length;
+          for (final payment in oldExpense.paymentHistory) {
+            final double newProrated = newBranchCount > 0
+                ? payment.amount / newBranchCount
+                : payment.amount;
+            for (final branchId in newBranchIds) {
+              final ref = _expenseSummaryRef(branchId, payment.paidAt);
+              final summaryDoc = await transaction.get(ref);
+              _writeExpenseSummary(
+                transaction: transaction,
+                ref: ref,
+                existingDoc: summaryDoc,
+                branchId: branchId,
+                date: payment.paidAt,
+                incrementAmount: newProrated,
+              );
+            }
+          }
+        }
+        
+        transaction.update(docRef, safeExpense.copyWith(
+          branchIds: safeBranchIds,
+          updatedAt: DateTime.now(),
+        ).toFirestore());
+        _writeAuditEvent(
+          transaction,
+          action: oldPolicy.isSourceLinked
+              ? 'expense_notes_updated'
+              : 'expense_updated',
+          expenseId: id,
+          expense: oldExpense,
+          status: 'success',
+          actorId: '',
+          actorName: '',
+          metadata: {
+            if (oldPolicy.isSourceLinked) 'lockedCoreFields': true,
+          },
+        );
+      });
       notifyListeners();
     } catch (e) {
       debugPrint('Error updating expense: $e');
@@ -128,13 +202,156 @@ class ExpenseService extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteExpense(String id) async {
+  Future<void> deleteExpense(String id, {
+    String? deletedBy,
+    String? deletedByName,
+  }) async {
     await ConnectionUtils.requireOnline(action: 'delete expenses');
     try {
-      await _db.collection(AppConstants.collectionExpenses).doc(id).delete();
+      final docRef = _db.collection(AppConstants.collectionExpenses).doc(id);
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) return;
+        final expense = ExpenseModel.fromFirestore(doc);
+        final policy = ExpenseMutationPolicy.fromExpense(expense);
+        if (!policy.canHardDelete) {
+          _writeAuditEvent(
+            transaction,
+            action: 'expense_delete_blocked',
+            expenseId: id,
+            expense: expense,
+            status: 'blocked',
+            actorId: deletedBy ?? '',
+            actorName: deletedByName ?? '',
+            metadata: {
+              'sourceType': policy.sourceType.name,
+              'hasPayments': policy.hasPayments,
+              'isCancelledOrVoided': policy.isCancelledOrVoided,
+            },
+          );
+          throw Exception(_deleteBlockedMessage(policy));
+        }
+        
+        await _reversePaymentSummaries(transaction, expense);
+        _writeAuditEvent(
+          transaction,
+          action: 'expense_deleted',
+          expenseId: id,
+          expense: expense,
+          status: 'success',
+          actorId: deletedBy ?? '',
+          actorName: deletedByName ?? '',
+        );
+        transaction.delete(docRef);
+      });
       notifyListeners();
     } catch (e) {
       debugPrint('Error deleting expense: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> voidExpense(
+    String id, {
+    required String reason,
+    required String voidedBy,
+    required String voidedByName,
+    bool allowSourceLinked = false,
+  }) async {
+    await ConnectionUtils.requireOnline(action: 'void expenses');
+    final cleanReason = reason.trim().isEmpty ? 'No reason provided' : reason.trim();
+    try {
+      final docRef = _db.collection(AppConstants.collectionExpenses).doc(id);
+      await _db.runTransaction((transaction) async {
+        final doc = await transaction.get(docRef);
+        if (!doc.exists) throw Exception('Expense not found');
+        final expense = ExpenseModel.fromFirestore(doc);
+        final policy = ExpenseMutationPolicy.fromExpense(expense);
+        if (policy.isCancelledOrVoided) return;
+        if (policy.isSourceLinked && !allowSourceLinked) {
+          _writeAuditEvent(
+            transaction,
+            action: 'expense_void_blocked',
+            expenseId: id,
+            expense: expense,
+            status: 'blocked',
+            actorId: voidedBy,
+            actorName: voidedByName,
+            metadata: {
+              'sourceType': policy.sourceType.name,
+              'reason': cleanReason,
+            },
+          );
+          throw Exception(
+              '${policy.sourceLabel} must be reversed from its source module.');
+        }
+
+        final paidTotal = _paidAmount(expense);
+        final sourceLinkedWithPayments = policy.isSourceLinked && paidTotal > 0.01;
+        if (sourceLinkedWithPayments) {
+          transaction.set(docRef, {
+            'payableStatus': 'manager_review_required',
+            'sourceCancellationStatus': 'manager_review_required',
+            'sourceCancellationReason': cleanReason,
+            'sourceCancelledAt': FieldValue.serverTimestamp(),
+            'sourceCancelledBy': voidedBy,
+            'sourceCancelledByName': voidedByName,
+            'paidAmount': paidTotal,
+            'balanceDue': (expense.amount - paidTotal)
+                .clamp(0.0, double.infinity)
+                .toDouble(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+          _writeAuditEvent(
+            transaction,
+            action: 'expense_source_cancel_review_required',
+            expenseId: id,
+            expense: expense,
+            status: 'manager_review_required',
+            actorId: voidedBy,
+            actorName: voidedByName,
+            metadata: {
+              'reason': cleanReason,
+              'paidAmount': paidTotal,
+            },
+          );
+          return;
+        }
+
+        await _reversePaymentSummaries(transaction, expense);
+        transaction.set(docRef, {
+          'status': ExpenseStatus.cancelled.name,
+          'payableStatus': policy.isSourceLinked ? 'cancelled' : 'voided',
+          'voidedAt': FieldValue.serverTimestamp(),
+          'voidedBy': voidedBy,
+          'voidedByName': voidedByName,
+          'voidReason': cleanReason,
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancelledBy': voidedBy,
+          'cancelledByName': voidedByName,
+          'paidAmount': paidTotal,
+          'balanceDue': 0.0,
+          'nextDueDate': null,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        _writeAuditEvent(
+          transaction,
+          action: policy.isSourceLinked ? 'expense_source_cancelled' : 'expense_voided',
+          expenseId: id,
+          expense: expense,
+          status: 'success',
+          actorId: voidedBy,
+          actorName: voidedByName,
+          metadata: {
+            'reason': cleanReason,
+            'sourceType': policy.sourceType.name,
+            'reversedSummaryPayments': expense.paymentHistory.length,
+          },
+        );
+      });
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error voiding expense: $e');
       rethrow;
     }
   }
@@ -168,6 +385,10 @@ class ExpenseService extends ChangeNotifier {
         if (expense.paymentHistory.any((p) => p.id == safePayment.id)) {
           return;
         }
+        final policy = ExpenseMutationPolicy.fromExpense(expense);
+        if (!policy.canRecordPaymentFor(expense)) {
+          throw Exception(_paymentBlockedMessage(policy, expense));
+        }
         final summaryRefs = <String, DocumentReference<Map<String, dynamic>>>{};
         final summaryDocs = <String, DocumentSnapshot<Map<String, dynamic>>>{};
 
@@ -187,7 +408,7 @@ class ExpenseService extends ChangeNotifier {
 
         final isPayable = _isPayableExpense(expense);
         final paidBefore = expense.paymentHistory
-            .fold<double>(0.0, (sum, existing) => sum + existing.amount);
+            .fold<double>(0.0, (runningSum, existing) => runningSum + existing.amount);
         final paidAfter = _sanitizeMoney(paidBefore + safePayment.amount);
         final remainingBefore = _sanitizeMoney((expense.amount - paidBefore)
             .clamp(0.0, double.infinity)
@@ -196,6 +417,9 @@ class ExpenseService extends ChangeNotifier {
         if (isPayable && safePayment.amount > remainingBefore + 0.01) {
           throw Exception(
               'Payment exceeds the remaining payable balance of QAR ${remainingBefore.toStringAsFixed(2)}.');
+        }
+        if (isPayable && remainingBefore <= 0.01) {
+          throw Exception('This payable has already been fully paid.');
         }
 
         DateTime? nextDue = expense.nextDueDate;
@@ -260,6 +484,20 @@ class ExpenseService extends ChangeNotifier {
             incrementAmount: proratedAmount,
           );
         }
+        _writeAuditEvent(
+          transaction,
+          action: 'expense_payment_recorded',
+          expenseId: expenseId,
+          expense: expense,
+          status: 'success',
+          actorId: safePayment.paidBy,
+          actorName: safePayment.paidByName,
+          metadata: {
+            'paymentId': safePayment.id,
+            'amount': safePayment.amount,
+            'paidAt': Timestamp.fromDate(safePayment.paidAt),
+          },
+        );
       });
       notifyListeners();
     } catch (e) {
@@ -270,23 +508,37 @@ class ExpenseService extends ChangeNotifier {
 
   Future<void> pauseExpense(String expenseId) async {
     await ConnectionUtils.requireOnline(action: 'pause expenses');
-    await _db
-        .collection(AppConstants.collectionExpenses)
-        .doc(expenseId)
-        .update({
-      'status': ExpenseStatus.paused.name,
-      'updatedAt': FieldValue.serverTimestamp(),
+    final docRef = _db.collection(AppConstants.collectionExpenses).doc(expenseId);
+    await _db.runTransaction((transaction) async {
+      final doc = await transaction.get(docRef);
+      if (!doc.exists) return;
+      final expense = ExpenseModel.fromFirestore(doc);
+      final policy = ExpenseMutationPolicy.fromExpense(expense);
+      if (!policy.canEditCoreFields) {
+        throw Exception('This expense cannot be paused from Expenses.');
+      }
+      transaction.update(docRef, {
+        'status': ExpenseStatus.paused.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 
   Future<void> resumeExpense(String expenseId) async {
     await ConnectionUtils.requireOnline(action: 'resume expenses');
-    await _db
-        .collection(AppConstants.collectionExpenses)
-        .doc(expenseId)
-        .update({
-      'status': ExpenseStatus.active.name,
-      'updatedAt': FieldValue.serverTimestamp(),
+    final docRef = _db.collection(AppConstants.collectionExpenses).doc(expenseId);
+    await _db.runTransaction((transaction) async {
+      final doc = await transaction.get(docRef);
+      if (!doc.exists) return;
+      final expense = ExpenseModel.fromFirestore(doc);
+      final policy = ExpenseMutationPolicy.fromExpense(expense);
+      if (!policy.canEditCoreFields) {
+        throw Exception('This expense cannot be resumed from Expenses.');
+      }
+      transaction.update(docRef, {
+        'status': ExpenseStatus.active.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
   }
 
@@ -322,14 +574,30 @@ class ExpenseService extends ChangeNotifier {
       final expenses =
           docs.map((doc) => ExpenseModel.fromFirestore(doc)).toList();
       return expenses.where((expense) {
+        if (isCancelledOrVoided(expense)) return false;
+        // 1. Any actual payments in the range
         final hasPaymentInRange = expense.paymentHistory
             .any((payment) => _isInRange(payment.paidAt, start, end));
         if (hasPaymentInRange) return true;
 
-        final isScheduledInRange = _isInRange(expense.startDate, start, end);
-        return expense.paymentHistory.isEmpty &&
+        // 2. Active recurring expenses that started before or during the range
+        if (expense.isRecurring &&
             expense.status != ExpenseStatus.cancelled &&
-            isScheduledInRange;
+            !expense.startDate.isAfter(end)) {
+          if (expense.endDate != null && expense.endDate!.isBefore(start)) {
+            return false;
+          }
+          return true;
+        }
+
+        // 3. One-time expenses with startDate falling in the range
+        if (!expense.isRecurring &&
+            expense.status != ExpenseStatus.cancelled &&
+            _isInRange(expense.startDate, start, end)) {
+          return true;
+        }
+
+        return false;
       }).toList();
     } catch (e) {
       debugPrint('Error fetching expenses by date range: $e');
@@ -406,22 +674,10 @@ class ExpenseService extends ChangeNotifier {
 
     for (final exp in expenses) {
       final catName = exp.category.name;
-      double paidInRange = 0;
-      for (final payment in exp.paymentHistory) {
-        if (_isInRange(payment.paidAt, start, end)) {
-          paidInRange += payment.amount;
-        }
+      final amount = calculateSpentOrDue(exp, start, end, normalizedBranchIds);
+      if (amount > 0) {
+        categorySums[catName] = (categorySums[catName] ?? 0.0) + amount;
       }
-      if (paidInRange == 0 &&
-          exp.paymentHistory.isEmpty &&
-          _isInRange(exp.startDate, start, end)) {
-        paidInRange = exp.amount;
-      }
-      final prorationFactor =
-          prorationFactorForBranches(exp.branchIds, normalizedBranchIds);
-
-      categorySums[catName] =
-          (categorySums[catName] ?? 0) + (paidInRange * prorationFactor);
     }
 
     return categorySums;
@@ -435,18 +691,7 @@ class ExpenseService extends ChangeNotifier {
 
     final expenses = await getExpensesByDateRange(branchIds, start, end);
     return expenses.fold<double>(0.0, (total, exp) {
-      final paid = exp.paymentHistory
-          .where((payment) => _isInRange(payment.paidAt, start, end))
-          .fold<double>(
-              0.0, (paymentSum, payment) => paymentSum + payment.amount);
-      final prorationFactor =
-          prorationFactorForBranches(exp.branchIds, normalizedBranchIds);
-
-      if (paid > 0) return total + (paid * prorationFactor);
-      if (exp.paymentHistory.isEmpty && _isInRange(exp.startDate, start, end)) {
-        return total + (exp.amount * prorationFactor);
-      }
-      return total;
+      return total + calculateSpentOrDue(exp, start, end, normalizedBranchIds);
     });
   }
 
@@ -464,6 +709,7 @@ class ExpenseService extends ChangeNotifier {
     final rows = <Map<String, dynamic>>[];
 
     for (final expense in expenses) {
+      if (isCancelledOrVoided(expense)) continue;
       if (excludeSalaryCategory &&
           expense.category == ExpenseCategory.salaries) {
         continue;
@@ -553,6 +799,58 @@ class ExpenseService extends ChangeNotifier {
     return !value.isBefore(start) && !value.isAfter(end);
   }
 
+  static double calculateSpentOrDue(ExpenseModel e, DateTime start, DateTime end, List<String> branchIds) {
+    if (isCancelledOrVoided(e)) return 0.0;
+    final proration = prorationFactorForBranches(e.branchIds, branchIds);
+    if (proration <= 0) return 0.0;
+
+    // 1. Sum all actual payments in the range
+    double paidInRange = 0.0;
+    for (var p in e.paymentHistory) {
+      if (!p.paidAt.isBefore(start) && !p.paidAt.isAfter(end)) {
+        paidInRange += p.amount;
+      }
+    }
+
+    // 2. Identify unpaid cycles falling in the range
+    double unpaidDueInRange = 0.0;
+    if (e.status != ExpenseStatus.cancelled && e.status != ExpenseStatus.paused) {
+      if (e.frequency == ExpenseFrequency.oneTime) {
+        // One-time: if startDate is in range, and total paid < amount
+        if (!e.startDate.isBefore(start) && !e.startDate.isAfter(end)) {
+          final totalPaid = e.paymentHistory.fold<double>(0.0, (acc, p) => acc + p.amount);
+          if (totalPaid < e.amount) {
+            unpaidDueInRange += (e.amount - totalPaid);
+          }
+        }
+      } else {
+        // Recurring: generate cycle dates from startDate until the end date or now
+        DateTime cycleDate = e.startDate;
+        final limitDate = e.endDate != null && e.endDate!.isBefore(end) ? e.endDate! : end;
+        
+        int cycleIndex = 0;
+        while (!cycleDate.isAfter(limitDate)) {
+          if (!cycleDate.isBefore(start) && !cycleDate.isAfter(end)) {
+            // Check if this cycle is unpaid.
+            final totalPaidInHistory = e.paymentHistory.fold<double>(0.0, (acc, p) => acc + p.amount);
+            final totalDueUpToCycle = (cycleIndex + 1) * e.amount;
+            
+            if (totalPaidInHistory < totalDueUpToCycle) {
+              // This cycle is at least partially unpaid
+              final unpaidForThisCycle = (totalDueUpToCycle - totalPaidInHistory).clamp(0.0, e.amount);
+              unpaidDueInRange += unpaidForThisCycle;
+            }
+          }
+          cycleDate = _calculateNextDueDate(cycleDate, e.frequency);
+          cycleIndex++;
+          if (cycleIndex > 1000) break; // safety break
+        }
+      }
+    }
+
+    return (paidInRange + unpaidDueInRange) * proration;
+  }
+
   Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
       _fetchExpenseDocsForBranches(List<String> branchIds) async {
     final normalizedBranchIds = normalizeBranchIds(branchIds);
@@ -634,6 +932,130 @@ class ExpenseService extends ChangeNotifier {
   static DateTime nextDueDateForFrequency(
       DateTime baseDate, ExpenseFrequency frequency) {
     return _calculateNextDueDate(baseDate, frequency);
+  }
+
+  static bool isCancelledOrVoided(ExpenseModel expense) =>
+      ExpenseMutationPolicy.fromExpense(expense).isCancelledOrVoided;
+
+  static bool canRecordPayment(ExpenseModel expense) =>
+      ExpenseMutationPolicy.fromExpense(expense).canRecordPaymentFor(expense);
+
+  static ExpenseModel _sourceSafeExpenseUpdate(
+    ExpenseModel oldExpense,
+    ExpenseModel requested,
+  ) {
+    return oldExpense.copyWith(
+      description: requested.description,
+      receiptUrl: requested.receiptUrl,
+      attachments: requested.attachments,
+      updatedAt: DateTime.now(),
+    );
+  }
+
+  Future<void> _reversePaymentSummaries(
+    Transaction transaction,
+    ExpenseModel expense,
+  ) async {
+    final normalizedBranchIds = normalizeBranchIds(expense.branchIds);
+    final int branchCount = normalizedBranchIds.length;
+    if (branchCount == 0 || expense.paymentHistory.isEmpty) return;
+
+    for (final payment in expense.paymentHistory) {
+      final double proratedAmount = payment.amount / branchCount;
+      for (final branchId in normalizedBranchIds) {
+        final summaryRef = _expenseSummaryRef(branchId, payment.paidAt);
+        final summaryDoc = await transaction.get(summaryRef);
+        if (summaryDoc.exists) {
+          transaction.update(summaryRef, {
+            'totalExpenses': FieldValue.increment(-proratedAmount),
+            'totalPaidExpenses': FieldValue.increment(-proratedAmount),
+            'expenseCount': FieldValue.increment(-1),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }
+      }
+    }
+  }
+
+  void _writeAuditEvent(
+    Transaction transaction, {
+    required String action,
+    required String expenseId,
+    required ExpenseModel expense,
+    required String status,
+    required String actorId,
+    required String actorName,
+    Map<String, dynamic> metadata = const {},
+  }) {
+    if (action == 'expense_deleted') return;
+    final policy = ExpenseMutationPolicy.fromExpense(expense);
+    final event = {
+      'action': action,
+      'expenseId': expenseId,
+      'expenseTitle': expense.title,
+      'branchIds': normalizeBranchIds(expense.branchIds),
+      'sourceType': policy.sourceType.name,
+      'status': status,
+      'actorId': actorId,
+      'actorName': actorName,
+      'expenseStatus': expense.status.name,
+      'paymentCount': expense.paymentHistory.length,
+      'paidAmount': _paidAmount(expense),
+      'amount': expense.amount,
+      'createdAt': Timestamp.fromDate(DateTime.now()),
+      if (metadata.isNotEmpty) 'metadata': metadata,
+    };
+    transaction.set(
+      _db.collection(AppConstants.collectionExpenses).doc(expenseId),
+      {
+        'lastAuditEvent': event,
+        'lastAuditAt': FieldValue.serverTimestamp(),
+        'auditTrail': FieldValue.arrayUnion([event]),
+      },
+      SetOptions(merge: true),
+    );
+  }
+
+  static double _paidAmount(ExpenseModel expense) {
+    final historyTotal = expense.paymentHistory.fold<double>(
+      0.0,
+      (sum, payment) => sum + payment.amount,
+    );
+    final explicitPaid = _safeMoney(expense.extraFields['paidAmount']);
+    return historyTotal > explicitPaid ? historyTotal : explicitPaid;
+  }
+
+  static String _deleteBlockedMessage(ExpenseMutationPolicy policy) {
+    if (policy.isCancelledOrVoided) {
+      return 'This expense is already cancelled or voided and is kept for audit history.';
+    }
+    if (policy.isSourceLinked) {
+      return '${policy.sourceLabel} cannot be deleted from Expenses. ${policy.protectedActionLabel}';
+    }
+    if (policy.hasPayments) {
+      return 'This expense has payment history. Void it instead of deleting it.';
+    }
+    return 'This expense cannot be deleted.';
+  }
+
+  static String _paymentBlockedMessage(
+    ExpenseMutationPolicy policy,
+    ExpenseModel expense,
+  ) {
+    if (policy.isCancelledOrVoided) {
+      return 'This expense is cancelled or voided and cannot receive payments.';
+    }
+    if (policy.isManagerReviewRequired) {
+      return 'This payable needs manager review before another payment can be recorded.';
+    }
+    if (expense.status == ExpenseStatus.completed ||
+        (policy.balanceDue <= 0.01 && _isPayableExpense(expense))) {
+      return 'This payable has already been fully paid.';
+    }
+    if (expense.status == ExpenseStatus.paused) {
+      return 'Resume this expense before recording a payment.';
+    }
+    return 'Payment cannot be recorded for this expense.';
   }
 
   static bool _isPayableExpense(ExpenseModel expense) {

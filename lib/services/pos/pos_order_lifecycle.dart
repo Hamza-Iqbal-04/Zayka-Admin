@@ -14,7 +14,9 @@ class PosOrderLifecycle {
 
   static String orderTypeFromData(Map<String, dynamic> data) {
     return AppConstants.normalizeOrderType(
-      data['Order_type']?.toString() ?? data['orderType']?.toString(),
+      data['Order_type']?.toString() ??
+          data['orderType']?.toString() ??
+          data['type']?.toString(),
     );
   }
 
@@ -40,6 +42,30 @@ class PosOrderLifecycle {
   }
 
   static String stageFromData(Map<String, dynamic> data) {
+    final rawStatus = data['status']?.toString().trim().toLowerCase() ?? '';
+    final normalizedStatus =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+
+    // Some legacy/direct paths can leave orderStatus stale as "pending" while
+    // the canonical status is already terminal. Terminal cancellation must win
+    // or cancelled QR/POS orders continue to occupy tables.
+    if (rawStatus == 'cancelled' ||
+        rawStatus == 'canceled' ||
+        rawStatus == 'void' ||
+        rawStatus == 'voided' ||
+        rawStatus == 'rejected' ||
+        rawStatus == 'forcecleared' ||
+        normalizedStatus == AppConstants.statusCancelled ||
+        normalizedStatus == AppConstants.statusRefunded) {
+      return stageCancelled;
+    }
+    if (rawStatus == 'completed' ||
+        rawStatus == 'closed' ||
+        normalizedStatus == AppConstants.statusCollected ||
+        normalizedStatus == AppConstants.statusDelivered) {
+      return stageCompleted;
+    }
+
     final rawOrderStage = data['orderStatus']?.toString();
     if (rawOrderStage != null && rawOrderStage.isNotEmpty) {
       return normalizeOrderStage(rawOrderStage);
@@ -122,9 +148,9 @@ class PosOrderLifecycle {
     final history = data['paymentHistory'];
     if (history is Iterable) {
       return _roundMoney(
-        history.fold<double>(0, (sum, payment) {
-          if (payment is! Map) return sum;
-          return sum + _money(payment['amount']);
+        history.fold<double>(0, (runningTotal, payment) {
+          if (payment is! Map) return runningTotal;
+          return runningTotal + _money(payment['amount']);
         }),
       );
     }
@@ -155,12 +181,10 @@ class PosOrderLifecycle {
 
     switch (orderType) {
       case AppConstants.orderTypeDineIn:
-        // Finalize if served (normal flow) OR if the order was never started
-        // by the kitchen (pending). This handles QR orders paid before
-        // kitchen processes them — they should complete immediately.
-        // Orders in 'preparing' or 'prepared' stay active until served.
-        return stage == AppConstants.statusServed ||
-            stage == AppConstants.statusPending;
+        // Dine-in payment and kitchen/table lifecycle are separate. A paid
+        // ticket still occupies the table until KDS serves it; then the table
+        // becomes dirty and staff can mark it clean.
+        return stage == AppConstants.statusServed;
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
         return stage == AppConstants.statusPrepared;
@@ -185,7 +209,7 @@ class PosOrderLifecycle {
     String? tableName,
   }) {
     if (!AppConstants.isDineInOrder(
-      data['Order_type']?.toString() ?? data['orderType']?.toString(),
+      orderTypeFromData(data),
     )) {
       return false;
     }
@@ -195,10 +219,18 @@ class PosOrderLifecycle {
     if (!_matchesTableReference(data, tableId: tableId, tableName: tableName)) {
       return false;
     }
-    if (isCancelled(data) || isCompleted(data)) return false;
-
     final stage = stageFromData(data);
     final isPaid = isPaymentCaptured(data);
+    if (isCancelled(data)) return false;
+    if (stage == stageCompleted) {
+      final explicitFlag = data['_hadExplicitOrderStatus'];
+      final hasExplicitOrderStage = explicitFlag is bool
+          ? explicitFlag
+          : (data['orderStatus']?.toString().trim() ?? '').isNotEmpty;
+      return isPaid &&
+          !hasExplicitOrderStage &&
+          !_hasServedOrClosedMarker(data);
+    }
     if (stage == AppConstants.statusServed) return !isPaid;
     if (stage == AppConstants.statusPending ||
         stage == AppConstants.statusPreparing ||
@@ -210,6 +242,21 @@ class PosOrderLifecycle {
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
     return normalizedStatus.isNotEmpty &&
         !AppConstants.isTerminalStatus(normalizedStatus);
+  }
+
+  static bool _hasServedOrClosedMarker(Map<String, dynamic> data) {
+    for (final key in const [
+      'servedAt',
+      'completedAt',
+      'collectedAt',
+      'deliveredAt',
+      'closedAt',
+    ]) {
+      final value = data[key];
+      if (value is Timestamp || value is DateTime || value is num) return true;
+      if (value is String && value.trim().isNotEmpty) return true;
+    }
+    return false;
   }
 
   static bool _matchesTableReference(
@@ -262,7 +309,12 @@ class PosOrderLifecycle {
 
   static bool isPosOrder(Map<String, dynamic> data) {
     final source = data['source']?.toString().toLowerCase();
-    return source == 'pos' || data['posOrder'] == true;
+    final orderSource = data['orderSource']?.toString().toLowerCase();
+    return source == 'pos' ||
+        source == 'qr_table' ||
+        orderSource == 'qr_table' ||
+        data['qrSessionId'] != null ||
+        data['posOrder'] == true;
   }
 
   static bool requiresChefDecision(Map<String, dynamic> data) {
@@ -319,7 +371,8 @@ class PosOrderLifecycle {
         remaining == Duration.zero;
   }
 
-  static bool isKitchenRejected(Map<String, dynamic> data) {
+  static bool isKitchenRejected(Map<String, dynamic>? data) {
+    if (data == null) return false;
     final decision = data['kitchenDecisionStatus']?.toString().toLowerCase();
     return decision == kitchenDecisionRejected ||
         data['cancelledFromKitchen'] == true;
@@ -344,6 +397,120 @@ class PosOrderLifecycle {
   static double _roundMoney(double value) {
     if (!value.isFinite) return 0;
     return (value * 100).roundToDouble() / 100;
+  }
+
+  // ── Stale Order Detection ─────────────────────────────────────────────────
+  //
+  // "Stale" means an order is active but has not had any meaningful kitchen or
+  // payment activity for a configurable period.  We use the MOST RECENT of
+  // all known activity timestamps so that:
+  //   • An order accepted 10 min after creation but stuck in preparing for 5 h
+  //     is correctly considered stale from the last *activity*, not creation.
+  //   • An order missing one or more timestamp fields doesn't escape detection.
+  //   • If ALL timestamps are missing (offline-created, never touched) we fall
+  //     back to treating it as stale — the safest recovery posture.
+
+  /// Returns the most recent non-null DateTime from the known activity fields.
+  /// Never throws; returns null only when absolutely no timestamp can be parsed.
+  static DateTime? lastActivityAt(Map<String, dynamic> data) {
+    const fields = <String>[
+      'lastUpdated',
+      'updatedAt',
+      'lastUpdatedAt',
+      'acceptedAt',
+      'servedAt',
+      'paidAt',
+      'paymentFinalizedAt',
+      'cancelledAt',
+      'timestamp',
+      'createdAt',
+    ];
+
+    DateTime? latest;
+    for (final field in fields) {
+      final raw = data[field];
+      final dt = _parseDateTime(raw);
+      if (dt == null) continue;
+      if (latest == null || dt.isAfter(latest)) {
+        latest = dt;
+      }
+    }
+    return latest;
+  }
+
+  /// Returns true when an *active* order has had no meaningful activity for
+  /// longer than [threshold] (default 4 hours).
+  ///
+  /// Excludes:
+  ///  • Terminal orders (completed / cancelled) — they are not "active".
+  ///  • Paid orders — Force-cancelling a paid order creates a broken state.
+  ///  • Orders with no timestamp at all — treated as stale for safety.
+  static bool isStaleOrder(
+    Map<String, dynamic> data, {
+    DateTime? now,
+    Duration threshold = const Duration(hours: 4),
+  }) {
+    final stage = stageFromData(data);
+    if (stage == stageCancelled) return false;
+
+    final orderType = orderTypeFromData(data);
+    if (orderType == AppConstants.orderTypeDineIn) {
+      if (!isActiveDineInTableOccupant(data)) {
+        return false;
+      }
+    } else {
+      if (stage == stageCompleted) return false;
+    }
+
+    final lastActivity = lastActivityAt(data);
+    // No timestamps at all → treat as stale so the table can be cleaned.
+    if (lastActivity == null) return true;
+    final reference = now ?? DateTime.now().toUtc();
+    return reference.difference(lastActivity) >= threshold;
+  }
+
+  /// Returns true for critically stale orders (≥ 24 h of inactivity).
+  /// Only non-paid, non-terminal orders qualify.
+  static bool isCriticallyStaleOrder(
+    Map<String, dynamic> data, {
+    DateTime? now,
+  }) {
+    return isStaleOrder(
+      data,
+      now: now,
+      threshold: const Duration(hours: 24),
+    );
+  }
+
+  /// Minutes elapsed since the most recent known activity on this order.
+  /// Returns 0 if no timestamp can be resolved.
+  static int staleElapsedMinutes(
+    Map<String, dynamic> data, {
+    DateTime? now,
+  }) {
+    final lastActivity = lastActivityAt(data);
+    if (lastActivity == null) return 0;
+    final reference = now ?? DateTime.now().toUtc();
+    final diff = reference.difference(lastActivity);
+    return diff.isNegative ? 0 : diff.inMinutes;
+  }
+
+  static DateTime? _parseDateTime(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is DateTime) return raw;
+    if (raw is Timestamp) return raw.toDate();
+    if (raw is num) {
+      return DateTime.fromMillisecondsSinceEpoch(raw.toInt(), isUtc: true);
+    }
+    if (raw is String) {
+      return DateTime.tryParse(raw);
+    }
+    // Firestore Timestamp-like JS object on web
+    try {
+      final converted = (raw as dynamic).toDate();
+      if (converted is DateTime) return converted;
+    } catch (_) {}
+    return null;
   }
 
   static Map<String, String>? kdsPrimaryAction(

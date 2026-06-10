@@ -13,6 +13,7 @@ import '../constants.dart';
 import 'AppErrorDialog.dart';
 import 'BranchFilterService.dart';
 import 'FCM_Service.dart'; // ✅ Import FCM Service for token cleanup
+import 'QoreLoadingScreen.dart';
 import 'RestaurantStatusService.dart';
 import 'notification.dart';
 import '../services/inventory/ck_alert_service.dart';
@@ -396,17 +397,10 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) _checkSession();
             });
-            return const Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text('Restoring session...'),
-                  ],
-                ),
-              ),
+            return const QoreLoadingScreen(
+              title: 'Qore Admin',
+              message: 'Preparing your workspace',
+              status: 'Restoring session',
             );
           }
 
@@ -451,8 +445,10 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
           );
         }
 
-        return const Scaffold(
-          body: Center(child: CircularProgressIndicator()),
+        return const QoreLoadingScreen(
+          title: 'Qore Admin',
+          message: 'Preparing your workspace',
+          status: 'Connecting securely',
         );
       },
     );

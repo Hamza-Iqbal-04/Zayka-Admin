@@ -7,6 +7,7 @@ import '../../constants.dart';
 import '../../main.dart';
 import 'app_feature_service.dart';
 import 'feature_access_matrix.dart';
+import '../../Widgets/BranchFilterService.dart';
 
 class AppNotificationItem {
   final String id;
@@ -171,9 +172,12 @@ class AppNotificationService extends ChangeNotifier {
 
   UserScopeService? _scope;
   AppFeatureService? _featureService;
+  BranchFilterService? _branchFilterService;
   VoidCallback? _scopeListener;
   VoidCallback? _featureListener;
+  VoidCallback? _branchFilterListener;
   String _scopeKey = '';
+  String _activeScopeId = '';
   String _userKey = '';
   bool _notifyScheduled = false;
   bool _isLoading = false;
@@ -211,9 +215,11 @@ class AppNotificationService extends ChangeNotifier {
   void init(
     UserScopeService scope, {
     AppFeatureService? featureService,
+    BranchFilterService? branchFilterService,
   }) {
     if (_scope == scope && _scopeListener != null) {
       _attachFeatureService(featureService);
+      _attachBranchFilterService(branchFilterService);
       _configureForScope(scope);
       return;
     }
@@ -222,9 +228,29 @@ class AppNotificationService extends ChangeNotifier {
     }
     _scope = scope;
     _attachFeatureService(featureService);
+    _attachBranchFilterService(branchFilterService);
     _scopeListener = () => _configureForScope(scope);
     scope.addListener(_scopeListener!);
     _configureForScope(scope);
+  }
+
+  void _attachBranchFilterService(BranchFilterService? branchFilterService) {
+    if (_branchFilterService == branchFilterService && _branchFilterListener != null) return;
+    if (_branchFilterService != null && _branchFilterListener != null) {
+      _branchFilterService!.removeListener(_branchFilterListener!);
+    }
+    _branchFilterService = branchFilterService;
+    if (branchFilterService == null) {
+      _branchFilterListener = null;
+      return;
+    }
+    _branchFilterListener = () {
+      final scope = _scope;
+      if (scope != null) {
+        _configureForScope(scope);
+      }
+    };
+    branchFilterService.addListener(_branchFilterListener!);
   }
 
   void _attachFeatureService(AppFeatureService? featureService) {
@@ -244,7 +270,8 @@ class AppNotificationService extends ChangeNotifier {
   Future<void> markRead(String notificationId) async {
     if (_userKey.isEmpty) return;
     final previous = _itemsById[notificationId];
-    if (previous != null && !previous.readBy.contains(_userKey)) {
+    if (previous == null) return;
+    if (!previous.readBy.contains(_userKey)) {
       _itemsById[notificationId] = previous.copyWith(
         readBy: [...previous.readBy, _userKey]..sort(),
       );
@@ -302,6 +329,39 @@ class AppNotificationService extends ChangeNotifier {
     }
   }
 
+  Future<void> dismissAll() async {
+    if (_userKey.isEmpty) return;
+    final active = notifications;
+    if (active.isEmpty) return;
+    final previous = <String, AppNotificationItem>{};
+    for (final item in active.take(400)) {
+      previous[item.id] = item;
+      _itemsById[item.id] = item.copyWith(
+        dismissedBy: [...item.dismissedBy, _userKey]..sort(),
+      );
+    }
+    _notifySafely();
+    final batch = _db.batch();
+    for (final item in active.take(400)) {
+      batch.set(
+        _db.collection(AppConstants.collectionAppNotifications).doc(item.id),
+        {
+          'dismissedBy': FieldValue.arrayUnion([_userKey]),
+          'lastDismissedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      previous.forEach((id, item) => _itemsById[id] = item);
+      _lastError = 'Could not dismiss notifications: $error';
+      _notifySafely();
+      rethrow;
+    }
+  }
+
   Future<void> dismiss(String notificationId) async {
     if (_userKey.isEmpty) return;
     final previous = _itemsById[notificationId];
@@ -341,12 +401,19 @@ class AppNotificationService extends ChangeNotifier {
 
   void _configureForScope(UserScopeService scope) {
     if (!scope.isLoaded) return;
-    final branchIds = _normalized(scope.branchIds);
+    final branchFilter = _branchFilterService;
+    final branchIds = _normalized(branchFilter != null
+        ? branchFilter.getFilterBranchIds(scope.branchIds)
+        : scope.branchIds);
     _userKey = _resolveUserKey(scope);
     final nextScopeKey =
         '${scope.userIdentifier}|${scope.userEmail}|${scope.role}|${scope.isSuperAdmin}|${branchIds.join(',')}';
     if (_scopeKey == nextScopeKey) return;
     _scopeKey = nextScopeKey;
+
+    final currentScopeId = UniqueKey().toString();
+    _activeScopeId = currentScopeId;
+
     _cancelSubscriptions();
     _itemsById.clear();
     _lastError = null;
@@ -363,21 +430,22 @@ class AppNotificationService extends ChangeNotifier {
         .collection(AppConstants.collectionAppNotifications)
         .orderBy('createdAtMs', descending: true);
     if (scope.isSuperAdmin && branchIds.isEmpty) {
-      _listen(base.limit(200));
+      _listen(base.limit(200), currentScopeId);
       return;
     }
 
     for (var i = 0; i < branchIds.length; i += 10) {
       final end = i + 10 > branchIds.length ? branchIds.length : i + 10;
       final chunk = branchIds.sublist(i, end);
-      _listen(base.where('branchIds', arrayContainsAny: chunk).limit(200));
+      _listen(base.where('branchIds', arrayContainsAny: chunk).limit(200), currentScopeId);
     }
   }
 
-  void _listen(Query<Map<String, dynamic>> query) {
+  void _listen(Query<Map<String, dynamic>> query, String scopeId) {
     _subscriptions.add(
       query.snapshots().listen(
         (snapshot) {
+          if (_activeScopeId != scopeId) return;
           _isLoading = false;
           _lastError = null;
           for (final change in snapshot.docChanges) {
@@ -395,6 +463,7 @@ class AppNotificationService extends ChangeNotifier {
           _notifySafely();
         },
         onError: (error) {
+          if (_activeScopeId != scopeId) return;
           debugPrint('App notification listener failed: $error');
           _isLoading = false;
           _lastError = error.toString();
@@ -415,8 +484,10 @@ class AppNotificationService extends ChangeNotifier {
     )) {
       return false;
     }
-    if (scope.isSuperAdmin) return true;
-    final assignedBranches = scope.branchIds
+    final branchFilter = _branchFilterService;
+    final assignedBranches = (branchFilter != null
+            ? branchFilter.getFilterBranchIds(scope.branchIds)
+            : scope.branchIds)
         .map((id) => id.trim())
         .where((id) => id.isNotEmpty)
         .toSet();
@@ -425,6 +496,7 @@ class AppNotificationService extends ChangeNotifier {
             .any((branchId) => assignedBranches.contains(branchId))) {
       return false;
     }
+    if (scope.isSuperAdmin) return true;
 
     final normalizedRole = _normalizeRole(scope.role);
     final targetRoles = item.targetRoles.map(_normalizeRole).toSet();
@@ -494,13 +566,10 @@ class AppNotificationService extends ChangeNotifier {
   }
 
   void _cancelSubscriptions() {
-    final subs = List.of(_subscriptions);
+    for (final sub in _subscriptions) {
+      sub.cancel();
+    }
     _subscriptions.clear();
-    Future.microtask(() {
-      for (final sub in subs) {
-        sub.cancel();
-      }
-    });
   }
 
   @override
@@ -510,6 +579,9 @@ class AppNotificationService extends ChangeNotifier {
     }
     if (_featureService != null && _featureListener != null) {
       _featureService!.removeListener(_featureListener!);
+    }
+    if (_branchFilterService != null && _branchFilterListener != null) {
+      _branchFilterService!.removeListener(_branchFilterListener!);
     }
     _cancelSubscriptions();
     super.dispose();

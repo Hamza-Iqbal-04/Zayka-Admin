@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../main.dart'; // Imports UserScopeService
 import '../../constants.dart'; // For OrderNumberHelper
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/OrderUIComponents.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../utils/web_download.dart';
 import '../../utils/order_address_formatter.dart';
@@ -12,6 +13,7 @@ import '../../utils/responsive_helper.dart';
 import 'dart:convert';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../Widgets/large_kpi_card.dart';
 
 Map<String, dynamic> _safeOrderHistoryData(dynamic value) {
   if (value is Map<String, dynamic>) return value;
@@ -130,8 +132,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final docs = await BranchQuerySnapshotHelper.getByBranches(
         baseQuery: query.limit(1500),
         branchIds: filterBranchIds,
-        isSuperAdmin:
-            filterBranchIds.isEmpty && (userScope.isSuperAdmin || userScope.isDevAdmin),
+        isSuperAdmin: filterBranchIds.isEmpty &&
+            (userScope.isSuperAdmin || userScope.isDevAdmin),
         sort: _sortOrderDocsDesc,
         operation: 'OrderHistory.fetchOrders',
       );
@@ -232,50 +234,46 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   bool _searchMatchesOrder(DocumentSnapshot doc) {
-      final query = _globalSearchQuery.isNotEmpty
-          ? _globalSearchQuery
-          : _searchQuery.toLowerCase();
-      final data = _safeOrderHistoryData(doc.data());
-      final orderId = doc.id.toLowerCase();
-      final customer = (data['customerName'] ?? '').toString().toLowerCase();
-      final phone = (data['customerPhone'] ??
-              data['phone'] ??
-              data['customer']?['phone'] ??
-              '')
-          .toString()
-          .toLowerCase();
-      final address = OrderAddressFormatter.fromOrder(data).toLowerCase();
-      final table = (data['tableName'] ?? data['tableId'] ?? '')
-          .toString()
-          .toLowerCase();
-      final source = (data['Order_source'] ?? data['source'] ?? '')
-          .toString()
-          .toLowerCase();
-      final external = (data['externalOrderId'] ??
-              data['aggregatorOrderId'] ??
-              data['aggregator']?['orderId'] ??
-              '')
-          .toString()
-          .toLowerCase();
-      final rider = (data['riderName'] ?? data['riderId'] ?? '')
-          .toString()
-          .toLowerCase();
-      final payment = (data['paymentMethod'] ?? data['paymentStatus'] ?? '')
-          .toString()
-          .toLowerCase();
-      final orderNum = OrderNumberHelper.getDisplayNumber(data, orderId: doc.id)
-          .toLowerCase();
+    final query = _globalSearchQuery.isNotEmpty
+        ? _globalSearchQuery
+        : _searchQuery.toLowerCase();
+    final data = _safeOrderHistoryData(doc.data());
+    final orderId = doc.id.toLowerCase();
+    final customer = (data['customerName'] ?? '').toString().toLowerCase();
+    final phone = (data['customerPhone'] ??
+            data['phone'] ??
+            data['customer']?['phone'] ??
+            '')
+        .toString()
+        .toLowerCase();
+    final address = OrderAddressFormatter.fromOrder(data).toLowerCase();
+    final table =
+        (data['tableName'] ?? data['tableId'] ?? '').toString().toLowerCase();
+    final source = OrderSourceUtils.labelForOrder(data).toLowerCase();
+    final external = (data['externalOrderId'] ??
+            data['aggregatorOrderId'] ??
+            data['aggregator']?['orderId'] ??
+            '')
+        .toString()
+        .toLowerCase();
+    final rider =
+        (data['riderName'] ?? data['riderId'] ?? '').toString().toLowerCase();
+    final payment = (data['paymentMethod'] ?? data['paymentStatus'] ?? '')
+        .toString()
+        .toLowerCase();
+    final orderNum =
+        OrderNumberHelper.getDisplayNumber(data, orderId: doc.id).toLowerCase();
 
-      return orderId.contains(query) ||
-          customer.contains(query) ||
-          phone.contains(query) ||
-          address.contains(query) ||
-          table.contains(query) ||
-          source.contains(query) ||
-          external.contains(query) ||
-          rider.contains(query) ||
-          payment.contains(query) ||
-          orderNum.contains(query);
+    return orderId.contains(query) ||
+        customer.contains(query) ||
+        phone.contains(query) ||
+        address.contains(query) ||
+        table.contains(query) ||
+        source.contains(query) ||
+        external.contains(query) ||
+        rider.contains(query) ||
+        payment.contains(query) ||
+        orderNum.contains(query);
   }
 
   bool _matchesOrderFilters(
@@ -287,10 +285,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       if (status != _statusFilter.toLowerCase()) return false;
     }
     if (_sourceFilter != 'All') {
-      final source = (data['Order_source'] ?? data['source'] ?? '')
-          .toString()
-          .toUpperCase();
-      if (source != _sourceFilter.toUpperCase()) return false;
+      final source = OrderSourceUtils.labelForOrder(data).toLowerCase();
+      if (source != _sourceFilter.toLowerCase()) return false;
     }
     if (_orderTypeFilter != 'All') {
       final normalizedType = AppConstants.normalizeOrderType(_orderTypeFilter);
@@ -441,8 +437,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isSmallZenith = screenWidth < 1200;
 
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder =
@@ -455,7 +449,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildKPIGrid(primary, isSmallZenith, isDark, cardBg, glassBorder),
+            _buildKPIGrid(primary, isDark, cardBg, glassBorder),
             const SizedBox(height: 32),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -587,44 +581,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildKPIGrid(Color primary, bool isSmallZenith, bool isDark,
-      Color cardBg, Color glassBorder) {
-    return GridView.count(
-      shrinkWrap: true,
-      crossAxisCount: isSmallZenith ? 2 : 4,
-      crossAxisSpacing: 16,
-      mainAxisSpacing: 16,
-      childAspectRatio: isSmallZenith ? 2.8 : 2.0,
-      physics: const NeverScrollableScrollPhysics(),
-      children: [
-        _buildKPICard('Total Sales', 'QAR ${_totalSalesMTD.toStringAsFixed(0)}',
-            '', Icons.payments, primary, isDark, cardBg, glassBorder),
-        _buildKPICard(
-            'Avg Order Value',
-            'QAR ${_avgOrderValue.toStringAsFixed(2)}',
-            '',
-            Icons.shopping_bag,
-            Colors.orange,
-            isDark,
-            cardBg,
-            glassBorder),
-        _buildKPICard(
-            'Fulfillment Rate',
-            '${_fulfillmentRate.toStringAsFixed(1)}%',
-            '',
-            Icons.verified,
-            primary,
-            isDark,
-            cardBg,
-            glassBorder),
-        _buildKPICard('Successful Orders', _successfulDeliveries.toString(), '',
-            Icons.local_shipping, Colors.green, isDark, cardBg, glassBorder),
-      ],
-    );
-  }
-
-  Widget _buildKPICard(String label, String value, String trend, IconData icon,
-      Color accent, bool isDark, Color cardBg, Color glassBorder) {
+  Widget _buildKPIGrid(
+      Color primary, bool isDark, Color cardBg, Color glassBorder) {
     final theme = Theme.of(context);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
@@ -637,72 +595,51 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       )
     ];
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Flexible(
-                child: Text(label.toUpperCase(),
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: theme.hintColor,
-                        letterSpacing: 1.2),
-                    overflow: TextOverflow.ellipsis),
-              ),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: accent.withOpacity(isDark ? 0.2 : 0.1),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: accent, size: 18),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(value,
-                    style: TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                        color: theme.textTheme.bodyLarge?.color)),
-                if (trend.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Text(trend,
-                      style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                          color: accent)),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
+    return LargeKpiGrid(
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appTextVariant: theme.hintColor,
+      appText: theme.textTheme.bodyLarge?.color ?? Colors.black87,
+      metrics: [
+        LargeKpiMetric(
+          label: 'Total Sales',
+          value: 'QAR ${_totalSalesMTD.toStringAsFixed(0)}',
+          trend: 'Sales',
+          icon: Icons.payments,
+          color: primary,
+          progress: (_totalSalesMTD / 10000).clamp(0.0, 1.0).toDouble(),
+        ),
+        LargeKpiMetric(
+          label: 'Avg Order Value',
+          value: 'QAR ${_avgOrderValue.toStringAsFixed(2)}',
+          trend: 'Average',
+          icon: Icons.shopping_bag,
+          color: Colors.orange,
+          progress: (_avgOrderValue / 500).clamp(0.0, 1.0).toDouble(),
+        ),
+        LargeKpiMetric(
+          label: 'Fulfillment Rate',
+          value: '${_fulfillmentRate.toStringAsFixed(1)}%',
+          trend: 'Fulfilled',
+          icon: Icons.verified,
+          color: primary,
+          progress: (_fulfillmentRate / 100).clamp(0.0, 1.0).toDouble(),
+        ),
+        LargeKpiMetric(
+          label: 'Successful Orders',
+          value: _successfulDeliveries.toString(),
+          trend: 'Completed',
+          icon: Icons.local_shipping,
+          color: Colors.green,
+          progress: (_successfulDeliveries / 100).clamp(0.0, 1.0).toDouble(),
+        ),
+      ],
     );
   }
 
   Widget _buildFilterSidebar(
       Color primary, bool isDark, Color cardBg, Color glassBorder) {
-    final theme = Theme.of(context);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -795,7 +732,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               const SizedBox(height: 20),
               _buildFilterLabel('Order Source'),
               _buildFilterChips(
-                  ['All', 'App', 'Web', 'Talabat', 'Snoonu'], _sourceFilter,
+                  ['All', 'App', 'Website', 'Talabat', 'Snoonu'], _sourceFilter,
                   (val) {
                 setState(() => _sourceFilter = val);
                 _resetAndFetchOrders();
@@ -1082,8 +1019,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                   Divider(height: 1, color: glassBorder),
               itemBuilder: (context, index) {
                 final doc = _filteredOrders[index];
-                return _buildTransactionRow(_safeOrderHistoryData(doc.data()),
-                    doc.id, primary, isDark);
+                return _buildTransactionRow(
+                    _safeOrderHistoryData(doc.data()), doc.id, primary, isDark);
               },
             ),
           const Divider(height: 1),
@@ -1129,6 +1066,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       case 'SNOONU':
         return Colors.orange;
       case 'WEB':
+      case 'WEBSITE':
         return Colors.blue;
       default:
         return Colors.grey;
@@ -1153,7 +1091,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   }
 
   Widget _buildTableHeader(bool isDark) {
-    final theme = Theme.of(context);
     return Container(
       color: isDark
           ? const Color(0xFF202124).withOpacity(0.5)
@@ -1191,8 +1128,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final status = data['status']?.toString() ?? 'unknown';
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
     final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-    final source = data['Order_source'] ??
-        (data['Order_type'] == 'delivery' ? 'APP' : 'POS');
+    final source = OrderSourceUtils.labelForOrder(data);
 
     // Get branch name reliably
     final branchService = context.read<BranchFilterService>();
@@ -1300,7 +1236,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                         _getSourceColor(source).withOpacity(isDark ? 0.2 : 0.1),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: Text(source.toString().toUpperCase(),
+                  child: Text(source.toUpperCase(),
                       style: TextStyle(
                           fontSize: 9,
                           fontWeight: FontWeight.w900,
@@ -1465,9 +1401,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
           OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
       final orderType = AppConstants.normalizeOrderType(
           data['Order_type']?.toString() ?? data['order_type']?.toString());
-      final source = data['Order_source']?.toString() ??
-          data['order_source']?.toString() ??
-          'N/A';
+      final source = OrderSourceUtils.labelForOrder(data);
       final phone = data['customerPhone']?.toString() ??
           data['phone']?.toString() ??
           'N/A';

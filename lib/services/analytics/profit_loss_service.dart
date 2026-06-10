@@ -151,10 +151,50 @@ class ProfitLossService {
         }
       }
 
-      // COGS: read dishCost from menu_items for each completed order item
-      final Map<String, double> dishCostCache = {};
-      double totalCogs = 0.0;
+      // Pre-fetch unique menu item costs in parallel to eliminate N+1 database roundtrips
+      final Set<String> uniqueMenuItemIds = {};
+      for (final orderDoc in orders) {
+        final orderData = orderDoc.data();
+        final status = (orderData['status'] ?? '').toString().toLowerCase();
+        final isExchange = orderData['isExchange'] == true;
+        if (!terminalStatuses.contains(status) &&
+            !(isExchange && status == AppConstants.statusPreparing)) {
+          continue;
+        }
+        final rawItems = orderData['items'] ?? orderData['orderItems'] ?? [];
+        final items = rawItems is List ? rawItems : [];
+        for (final rawItem in items) {
+          if (rawItem is! Map) continue;
+          final item = Map<String, dynamic>.from(rawItem);
+          final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '').toString().trim();
 
+          final itemCostSnapshot = _firstPositive([
+            item['dishCost'],
+            item['recipeCost'],
+            item['costOfDish'],
+            item['foodCost'],
+            item['unitCost'],
+            item['costPerUnit'],
+            item['cost'],
+          ]);
+          if (itemCostSnapshot <= 0 && menuItemId.isNotEmpty) {
+            uniqueMenuItemIds.add(menuItemId);
+          }
+        }
+      }
+
+      final Map<String, double> dishCostCache = {};
+      if (uniqueMenuItemIds.isNotEmpty) {
+        final costResults = await Future.wait(
+          uniqueMenuItemIds.map((id) async {
+            final cost = await _resolveDishCost(id);
+            return MapEntry(id, cost);
+          }),
+        );
+        dishCostCache.addEntries(costResults);
+      }
+
+      double totalCogs = 0.0;
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
         final status = (orderData['status'] ?? '').toString().toLowerCase();
@@ -172,7 +212,7 @@ class ProfitLossService {
           final item = Map<String, dynamic>.from(rawItem);
           final menuItemId =
               (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
-                  .toString();
+                  .toString().trim();
           final qty = _doubleFromValue(item['quantity']);
           final safeQty = qty > 0 ? qty : 1.0;
 
@@ -192,9 +232,6 @@ class ProfitLossService {
           }
 
           if (menuItemId.isEmpty) continue;
-          if (!dishCostCache.containsKey(menuItemId)) {
-            dishCostCache[menuItemId] = await _resolveDishCost(menuItemId);
-          }
           totalCogs += (dishCostCache[menuItemId] ?? 0.0) * safeQty;
         }
       }
@@ -336,16 +373,52 @@ class ProfitLossService {
 
           if (staffIdsWithAttendance.isEmpty) continue;
 
+          // Fetch shifts chunk-by-chunk for the branch(es) to be efficient
+          List<QueryDocumentSnapshot> allShiftDocs = [];
+          if (normalizedBranchIds.isEmpty) {
+            final snap = await _db.collection('shifts').get();
+            allShiftDocs = snap.docs;
+          } else {
+            for (var i = 0; i < normalizedBranchIds.length; i += 10) {
+              final chunk = normalizedBranchIds.sublist(
+                  i, (i + 10).clamp(0, normalizedBranchIds.length));
+              final snap = await _db
+                  .collection('shifts')
+                  .where('branchIds', arrayContainsAny: chunk)
+                  .get();
+              final existing = allShiftDocs.map((d) => d.id).toSet();
+              allShiftDocs.addAll(
+                  snap.docs.where((d) => !existing.contains(d.id)));
+            }
+          }
+
+          final Map<String, List<Map<String, dynamic>>> shiftsByStaff = {};
+          for (final doc in allShiftDocs) {
+            final data = doc.data() as Map<String, dynamic>;
+            final sid = data['staffId'] as String? ?? '';
+            if (sid.isEmpty) continue;
+            (shiftsByStaff[sid] ??= []).add(data);
+          }
+
           final payrollService = PayrollService();
           final configService = PayrollConfigService();
           final periodEnd = DateTime(year, month + 1, 0, 23, 59, 59, 999);
           int monthStaffCount = 0;
 
-          for (final staffId in staffIdsWithAttendance) {
-            final staffDoc = await _db.collection('staff').doc(staffId).get();
-            if (!staffDoc.exists) continue;
-            final sd = staffDoc.data() as Map<String, dynamic>;
+          final staffDocs = await Future.wait(
+            staffIdsWithAttendance.map((id) => _db.collection('staff').doc(id).get())
+          );
+          final staffMap = {
+            for (final doc in staffDocs)
+              if (doc.exists) doc.id: doc.data() as Map<String, dynamic>
+          };
 
+          final staffConfigs = <String, PayrollConfigData>{};
+          final staffSalaries = <String, double>{};
+          final resolveFutures = <Future<void>>[];
+
+          for (final staffId in staffMap.keys) {
+            final sd = staffMap[staffId]!;
             final staffBranchIds = ExpenseService.normalizeBranchIds(
                 (sd['branchIds'] as List? ?? []).map((id) => id.toString()));
             final staffRecords = attendanceByStaff[staffId] ?? [];
@@ -363,17 +436,47 @@ class ProfitLossService {
             }
             monthStaffCount++;
 
-            final staffConfig = await payrollService.resolveConfigForPeriod(
-              config: configService,
-              branchId:
-                  payrollBranchIds.isNotEmpty ? payrollBranchIds.first : null,
-              periodEnd: periodEnd,
+            final branchId = payrollBranchIds.isNotEmpty ? payrollBranchIds.first : null;
+            resolveFutures.add(() async {
+              final configFuture = payrollService.resolveConfigForPeriod(
+                config: configService,
+                branchId: branchId,
+                periodEnd: periodEnd,
+              );
+              final salaryFuture = payrollService.resolveSalaryForPeriod(
+                staffId: staffId,
+                currentSalary: _doubleFromValue(sd['salary']),
+                periodEnd: periodEnd,
+              );
+              final resolvedValues = await Future.wait([configFuture, salaryFuture]);
+              staffConfigs[staffId] = resolvedValues[0] as PayrollConfigData;
+              staffSalaries[staffId] = resolvedValues[1] as double;
+            }());
+          }
+
+          await Future.wait(resolveFutures);
+
+          for (final staffId in staffMap.keys) {
+            final sd = staffMap[staffId]!;
+            final staffRecords = attendanceByStaff[staffId] ?? [];
+            final staffBranchIds = ExpenseService.normalizeBranchIds(
+                (sd['branchIds'] as List? ?? []).map((id) => id.toString()));
+            final recordBranchIds = ExpenseService.normalizeBranchIds(
+              staffRecords.expand((record) =>
+                  (record['branchIds'] as List? ?? const [])
+                      .map((id) => id.toString())),
             );
-            final salary = await payrollService.resolveSalaryForPeriod(
-              staffId: staffId,
-              currentSalary: _doubleFromValue(sd['salary']),
-              periodEnd: periodEnd,
-            );
+            final payrollBranchIds = ExpenseService.normalizeBranchIds(
+                [...staffBranchIds, ...recordBranchIds]);
+            if (normalizedBranchIds.isNotEmpty &&
+                (payrollBranchIds.isEmpty ||
+                    !payrollBranchIds.any(normalizedBranchIds.contains))) {
+              continue;
+            }
+
+            final staffConfig = staffConfigs[staffId];
+            if (staffConfig == null) continue;
+            final salary = staffSalaries[staffId] ?? 0.0;
 
             final projection = payrollService.computePnlPayrollProjection(
               staffId: staffId,
@@ -388,6 +491,7 @@ class ProfitLossService {
               branchIds: payrollBranchIds.isNotEmpty
                   ? payrollBranchIds
                   : normalizedBranchIds,
+              shifts: shiftsByStaff[staffId] ?? const [],
             );
 
             accruedLabourCost += projection.netPay;
@@ -444,7 +548,7 @@ class ProfitLossService {
       final expense = ExpenseModel.fromFirestore(doc);
       if (expense.category == ExpenseCategory.salaries) continue;
       if (_isInventoryPurchaseExpense(expense)) continue;
-      if (expense.status == ExpenseStatus.cancelled) continue;
+      if (ExpenseService.isCancelledOrVoided(expense)) continue;
       final proration = normalizedBranchIds.isEmpty
           ? 1.0
           : ExpenseService.prorationFactorForBranches(
@@ -876,6 +980,14 @@ class ProfitLossService {
         if (records.isEmpty) continue;
 
         final config = _configFromSavedPayrollSummary(run, summary);
+        final shiftSnap = await _db
+            .collection('shifts')
+            .where('staffId', isEqualTo: summary.staffId)
+            .get();
+        final staffShifts = shiftSnap.docs
+            .map((d) => d.data())
+            .toList();
+
         final projection = payrollService.computePnlPayrollProjection(
           staffId: summary.staffId,
           staffName: summary.staffName,
@@ -888,6 +1000,7 @@ class ProfitLossService {
           config: config,
           branchIds:
               summary.branchIds.isNotEmpty ? summary.branchIds : branchIds,
+          shifts: staffShifts,
         );
 
         final trackedMonthDays =

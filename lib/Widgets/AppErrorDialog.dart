@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../main.dart';
 
 class AppErrorDialog {
   static GlobalKey<NavigatorState>? navigatorKey;
@@ -35,6 +37,15 @@ class AppErrorDialog {
   }
 
   static bool shouldSuppress(dynamic error) {
+    if (error == null) return true;
+    final message = _rawMessage(error).toLowerCase();
+    if (message.contains('trying to render a disposed engineflutterview') ||
+        message.contains('!isdisposed') ||
+        message.contains('engineflutterview')) {
+      // Bypassed debugPrint here to avoid infinite loops and flooding the console at 60fps
+      return true;
+    }
+
     if (isFirebaseShutdownNoise(error)) {
       debugPrint('ℹ️ Suppressed Firebase lifecycle shutdown error: $error');
       return true;
@@ -43,7 +54,7 @@ class AppErrorDialog {
     final until = _suppressTransientUntil;
     if (until == null || DateTime.now().isAfter(until)) return false;
 
-    final message = _rawMessage(error).toLowerCase();
+
     final isAuthLifecycleNoise = message.contains('permission-denied') ||
         message.contains('missing or insufficient permissions') ||
         message.contains('does not have permission') ||
@@ -61,6 +72,25 @@ class AppErrorDialog {
     return false;
   }
 
+  static bool isSystemError(dynamic error) {
+    if (error is Error) return true;
+    final message = _rawMessage(error).toLowerCase();
+    return message.contains('assertion failed') ||
+        message.contains('file:///') ||
+        message.contains('package:') ||
+        message.contains('setstate() or markneedsbuild') ||
+        message.contains('looking up a deactivated widget') ||
+        message.contains('context.select') ||
+        message.contains('provider-') ||
+        message.contains('stack trace') ||
+        message.contains('null check operator') ||
+        message.contains('nosuchmethoderror') ||
+        message.contains('typeerror') ||
+        message.contains('tried to call a non-function') ||
+        message.contains('cannot read properties of undefined') ||
+        message.contains('symbol(_name)');
+  }
+
   static Future<void> show(
     BuildContext context,
     dynamic error, {
@@ -68,6 +98,18 @@ class AppErrorDialog {
   }) async {
     if (shouldSuppress(error)) return;
     if (!context.mounted) return;
+
+    bool isDev = false;
+    try {
+      final scope = context.read<UserScopeService>();
+      isDev = scope.isDevAdmin;
+    } catch (_) {}
+
+    if (isSystemError(error) && !isDev) {
+      debugPrint('ℹ️ Suppressed system error popup for non-dev user: $error');
+      return;
+    }
+
     await _showWithContext(context, error, title: title);
   }
 
@@ -85,6 +127,18 @@ class AppErrorDialog {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final currentContext = navigatorKey?.currentContext;
       if (currentContext == null || !currentContext.mounted) return;
+
+      bool isDev = false;
+      try {
+        final scope = currentContext.read<UserScopeService>();
+        isDev = scope.isDevAdmin;
+      } catch (_) {}
+
+      if (isSystemError(error) && !isDev) {
+        debugPrint('ℹ️ Suppressed system error popup for non-dev user: $error');
+        return;
+      }
+
       _showWithContext(currentContext, error, title: title);
     });
   }
@@ -94,26 +148,36 @@ class AppErrorDialog {
     dynamic error, {
     String? title,
   }) async {
-    if (shouldSuppress(error)) return;
-    final message = friendlyMessage(error);
-    if (!_shouldShow(message)) return;
-
-    _isShowing = true;
-    _lastMessage = message;
-    _lastShownAt = DateTime.now();
-
-    final resolvedTitle = title ?? titleFor(message);
-    final recorder = notificationRecorder;
-    if (recorder != null) {
-      unawaited(recorder(resolvedTitle, message).catchError((error) {
-        debugPrint('Unable to record app error notification: $error');
-      }));
-    }
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final color = colorFor(message);
-
     try {
+      if (shouldSuppress(error)) return;
+      if (!context.mounted) return;
+
+      bool hasLocalizations = false;
+      try {
+        hasLocalizations = Localizations.of<MaterialLocalizations>(context, MaterialLocalizations) != null;
+      } catch (_) {}
+      if (!hasLocalizations) {
+        debugPrint('⚠️ AppErrorDialog skipped: MaterialLocalizations not found in context.');
+        return;
+      }
+      final message = friendlyMessage(error);
+      if (!_shouldShow(message)) return;
+
+      _isShowing = true;
+      _lastMessage = message;
+      _lastShownAt = DateTime.now();
+
+      final resolvedTitle = title ?? titleFor(message);
+      final recorder = notificationRecorder;
+      if (recorder != null) {
+        unawaited(recorder(resolvedTitle, message).catchError((error) {
+          debugPrint('Unable to record app error notification: $error');
+        }));
+      }
+      final theme = Theme.of(context);
+      final isDark = theme.brightness == Brightness.dark;
+      final color = colorFor(message);
+
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -165,6 +229,8 @@ class AppErrorDialog {
           ],
         ),
       );
+    } catch (e, stack) {
+      debugPrint('⚠️ Error showing AppErrorDialog: $e\n$stack');
     } finally {
       _isShowing = false;
     }
@@ -223,6 +289,16 @@ class AppErrorDialog {
       return 'This dashboard section could not refresh. Please reload or try again.';
     }
     if (normalized.contains('null check operator used on a null value')) {
+      return 'This screen could not refresh safely. Please reload or try again.';
+    }
+    if (normalized.contains('assertion failed') ||
+        normalized.contains('file:///') ||
+        normalized.contains('package:') ||
+        normalized.contains('setstate() or markneedsbuild') ||
+        normalized.contains('looking up a deactivated widget') ||
+        normalized.contains('context.select') ||
+        normalized.contains('provider-') ||
+        normalized.contains('stack trace')) {
       return 'This screen could not refresh safely. Please reload or try again.';
     }
     if (normalized.contains('already has a completed attendance record')) {

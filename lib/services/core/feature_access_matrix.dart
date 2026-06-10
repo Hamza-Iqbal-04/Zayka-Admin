@@ -15,6 +15,13 @@ class FeatureKey {
     return features.isSubFeatureEnabled(module, subFeature!);
   }
 
+  bool allowsStrict(AppFeatureService features) {
+    if (subFeature == null || subFeature!.trim().isEmpty) {
+      return features.isEnabledStrict(module);
+    }
+    return features.isSubFeatureEnabledStrict(module, subFeature!);
+  }
+
   bool allowsRaw(Map<String, dynamic> rawFeatures) {
     final moduleData = rawFeatures[module];
     if (moduleData is! Map) return true;
@@ -26,6 +33,16 @@ class FeatureKey {
     if (!masterEnabled) return false;
     final subValue = moduleData[subFeature];
     return subValue is bool ? subValue : true;
+  }
+
+  bool allowsRawStrict(Map<String, dynamic> rawFeatures) {
+    final moduleData = rawFeatures[module];
+    if (moduleData is! Map) return false;
+    if (moduleData['enabled'] != true) return false;
+    if (subFeature == null || subFeature!.trim().isEmpty) {
+      return true;
+    }
+    return moduleData[subFeature] == true;
   }
 }
 
@@ -51,7 +68,7 @@ class FeatureAccessRequirement {
   }
 
   bool allowsOperational(AppFeatureService features) =>
-      allows(features, isDevAdmin: false);
+      allowsRawOperational(features.operationalModules);
 
   bool allowsRecovery(
     AppFeatureService features, {
@@ -72,13 +89,25 @@ class FeatureAccessRequirement {
   }
 
   bool allowsRawOperational(Map<String, dynamic> rawFeatures) =>
-      allowsRaw(rawFeatures, isDevAdmin: false);
+      _allowsRawStrict(rawFeatures, isDevAdmin: false);
 
   bool allowsRawRecovery(
     Map<String, dynamic> rawFeatures, {
     required bool isDevAdmin,
   }) =>
       allowsRaw(rawFeatures, isDevAdmin: isDevAdmin);
+
+  bool _allowsRawStrict(
+    Map<String, dynamic> rawFeatures, {
+    bool isDevAdmin = false,
+  }) {
+    if (isDevAdmin) return true;
+    final normalized = AppFeatureService.normalizeFeatureMapStrict(rawFeatures);
+    final custom = customAllowsRaw;
+    if (custom != null) return custom(normalized);
+    if (anyOf.isEmpty) return true;
+    return anyOf.any((key) => key.allowsRawStrict(normalized));
+  }
 }
 
 class FeatureAccessMatrix {
@@ -91,6 +120,30 @@ class FeatureAccessMatrix {
   static bool _payrollOperationalRaw(Map<String, dynamic> features) =>
       const FeatureKey('finance', 'payroll').allowsRaw(features) &&
       const FeatureKey('human_resources', 'attendance').allowsRaw(features);
+
+  static bool _isIngredientsAllowed(AppFeatureService features) =>
+      features.isSubFeatureEnabled('supply_chain', 'ingredients');
+
+  static bool _isIngredientsAllowedRaw(Map<String, dynamic> features) =>
+      const FeatureKey('supply_chain', 'ingredients').allowsRaw(features);
+
+  static bool _isRecipesAllowed(AppFeatureService features) =>
+      features.isSubFeatureEnabled('supply_chain', 'recipes');
+
+  static bool _isRecipesAllowedRaw(Map<String, dynamic> features) =>
+      const FeatureKey('supply_chain', 'recipes').allowsRaw(features);
+
+  static bool _menuInventoryIntegration(AppFeatureService features) =>
+      features.isSubFeatureEnabled('settings', 'menu_management') &&
+      features.isSubFeatureEnabled('inventory', 'stock_management') &&
+      features.isSubFeatureEnabled('supply_chain', 'ingredients') &&
+      features.isSubFeatureEnabled('supply_chain', 'recipes');
+
+  static bool _menuInventoryIntegrationRaw(Map<String, dynamic> features) =>
+      const FeatureKey('settings', 'menu_management').allowsRaw(features) &&
+      const FeatureKey('inventory', 'stock_management').allowsRaw(features) &&
+      const FeatureKey('supply_chain', 'ingredients').allowsRaw(features) &&
+      const FeatureKey('supply_chain', 'recipes').allowsRaw(features);
 
   static bool _inventoryWorkspace(AppFeatureService features) {
     if (!features.isEnabled('inventory')) return false;
@@ -139,6 +192,13 @@ class FeatureAccessMatrix {
     label: 'Unknown report section',
     customAllows: (_) => false,
     customAllowsRaw: (_) => false,
+  );
+
+  static final FeatureAccessRequirement menuInventoryIntegration =
+      FeatureAccessRequirement(
+    label: 'Recipe-Based Stock Control',
+    customAllows: _menuInventoryIntegration,
+    customAllowsRaw: _menuInventoryIntegrationRaw,
   );
 
   static final FeatureAccessRequirement unknownStaffPermission =
@@ -264,6 +324,7 @@ class FeatureAccessMatrix {
     AppTab tab, {
     required bool isDevAdmin,
   }) {
+    if (isDevAdmin) return true;
     if (tab == AppTab.devControlPanel) return isDevAdmin;
     return forTab(tab).allowsOperational(features);
   }
@@ -294,6 +355,8 @@ class FeatureAccessMatrix {
       'stocktake' ||
       'audit' ||
       'inventory_audit' ||
+      'inventory_diagnostics' ||
+      'pos_inventory_diagnostics' ||
       'actual_vs_theoretical' ||
       'global_stock' ||
       'global_stock_visibility' ||
@@ -403,7 +466,9 @@ class FeatureAccessMatrix {
         normalized == 'stock_management' ||
         normalized == 'stock_overview' ||
         normalized == 'stock_list' ||
-        normalized == 'quick_stock_in') {
+        normalized == 'quick_stock_in' ||
+        normalized == 'inventory_diagnostics' ||
+        normalized == 'pos_inventory_diagnostics') {
       return const FeatureAccessRequirement(
         label: 'Stock Management',
         anyOf: [FeatureKey('inventory', 'stock_management')],
@@ -420,9 +485,10 @@ class FeatureAccessMatrix {
       );
     }
     if (normalized == 'ingredient_import' || normalized == 'add_ingredient') {
-      return const FeatureAccessRequirement(
+      return FeatureAccessRequirement(
         label: 'Ingredients',
-        anyOf: [FeatureKey('supply_chain', 'ingredients')],
+        customAllows: _isIngredientsAllowed,
+        customAllowsRaw: _isIngredientsAllowedRaw,
       );
     }
     if (normalized == 'waste') {
@@ -465,16 +531,23 @@ class FeatureAccessMatrix {
       );
     }
     if (normalized == 'ingredients') {
-      return const FeatureAccessRequirement(
+      return FeatureAccessRequirement(
         label: 'Ingredients',
-        anyOf: [FeatureKey('supply_chain', 'ingredients')],
+        customAllows: _isIngredientsAllowed,
+        customAllowsRaw: _isIngredientsAllowedRaw,
       );
     }
     if (normalized == 'recipes') {
-      return const FeatureAccessRequirement(
+      return FeatureAccessRequirement(
         label: 'Recipes',
-        anyOf: [FeatureKey('supply_chain', 'recipes')],
+        customAllows: _isRecipesAllowed,
+        customAllowsRaw: _isRecipesAllowedRaw,
       );
+    }
+    if (normalized == 'menu_inventory_integration' ||
+        normalized == 'recipe_stock_control' ||
+        normalized == 'recipe_based_stock_control') {
+      return menuInventoryIntegration;
     }
     if (normalized == 'ai_reorder') {
       return const FeatureAccessRequirement(
@@ -528,6 +601,7 @@ class FeatureAccessMatrix {
     String routeKey, {
     required bool isDevAdmin,
   }) {
+    if (isDevAdmin) return true;
     return requirementForRouteKey(routeKey).allowsOperational(features);
   }
 
@@ -694,9 +768,10 @@ class FeatureAccessMatrix {
       Permissions.canManageRiders => forTab(AppTab.riders),
       Permissions.canManageManualAssignment => forTab(AppTab.manualAssignment),
       Permissions.canManageInventory => forTab(AppTab.inventory),
-      Permissions.canManageIngredients => const FeatureAccessRequirement(
+      Permissions.canManageIngredients => FeatureAccessRequirement(
           label: 'Ingredients',
-          anyOf: [FeatureKey('supply_chain', 'ingredients')],
+          customAllows: _isIngredientsAllowed,
+          customAllowsRaw: _isIngredientsAllowedRaw,
         ),
       Permissions.canManagePurchases => const FeatureAccessRequirement(
           label: 'Procurement & Suppliers',
@@ -711,6 +786,10 @@ class FeatureAccessMatrix {
           anyOf: [FeatureKey('inventory', 'waste_tracking')],
         ),
       Permissions.canManageExpenses => forTab(AppTab.expenses),
+      Permissions.canManageWallet => const FeatureAccessRequirement(
+          label: 'Wallet',
+          anyOf: [FeatureKey('finance', 'wallet')],
+        ),
       Permissions.canManageStaff => forTab(AppTab.staffManagement),
       Permissions.canManageAttendance => forTab(AppTab.attendance),
       Permissions.canManagePayroll => forTab(AppTab.payroll),

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../constants.dart';
 import '../main.dart';
+import '../services/core/critical_modal_service.dart';
 import '../services/pos/pos_order_lifecycle.dart';
 import '../services/pos/pos_service.dart';
 import 'AppErrorDialog.dart';
@@ -83,6 +84,7 @@ class _OrderCancellationRequestListenerState
   String _scopeKey = '';
   bool _isDialogOpen = false;
   bool _pumpScheduled = false;
+  VoidCallback? _criticalUnlockCancel;
 
   @override
   void didChangeDependencies() {
@@ -93,6 +95,7 @@ class _OrderCancellationRequestListenerState
 
   @override
   void dispose() {
+    _criticalUnlockCancel?.call();
     _cancelSubscriptions();
     super.dispose();
   }
@@ -254,16 +257,19 @@ class _OrderCancellationRequestListenerState
 
   void _pumpQueue() {
     if (_pumpScheduled || _isDialogOpen || _queue.isEmpty || !mounted) return;
+    if (_deferForCriticalModal()) return;
     _pumpScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _pumpScheduled = false;
       if (!mounted || _isDialogOpen || _queue.isEmpty) return;
+      if (_deferForCriticalModal()) return;
       _showNextAlert();
     });
   }
 
   Future<void> _showNextAlert() async {
     if (!mounted || _queue.isEmpty) return;
+    if (_deferForCriticalModal()) return;
     final alert = _queue.removeFirst();
     _queuedRequestKeys.remove(alert.requestKey);
     _seenRequestKeys.add(alert.requestKey);
@@ -308,6 +314,19 @@ class _OrderCancellationRequestListenerState
       _isDialogOpen = false;
       _pumpQueue();
     }
+  }
+
+  bool _deferForCriticalModal() {
+    final critical = context.read<CriticalModalService>();
+    if (!critical.blocksOperationalPopups) return false;
+    _criticalUnlockCancel ??= critical.runAfterUnblocked(() {
+      _criticalUnlockCancel = null;
+      if (mounted) _pumpQueue();
+    });
+    debugPrint(
+      '⏸️ Cancellation approval popup queued until critical POS flow finishes.',
+    );
+    return true;
   }
 
   Future<void> _approve(_CancellationRequestAlert alert) async {

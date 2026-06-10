@@ -52,6 +52,7 @@ class RecipeModel {
   final String name;
   final String description;
   final List<RecipeIngredientLine> ingredients;
+  final List<String> ingredientIds;
   final double totalCost; // auto-calculated
   final List<String> instructions;
   final int prepTimeMinutes;
@@ -74,6 +75,7 @@ class RecipeModel {
     required this.name,
     required this.description,
     required this.ingredients,
+    this.ingredientIds = const [],
     required this.totalCost,
     required this.instructions,
     required this.prepTimeMinutes,
@@ -97,18 +99,22 @@ class RecipeModel {
   }
 
   factory RecipeModel.fromMap(String id, Map<String, dynamic> d) {
+    final ingredients = (d['ingredients'] is List
+            ? d['ingredients'] as List
+            : const [])
+        .whereType<Map>()
+        .map((e) => RecipeIngredientLine.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
+    final storedIngredientIds = _stringList(d['ingredientIds']);
     return RecipeModel(
       id: id,
       branchIds: _stringList(d['branchIds']),
       name: d['name'] as String? ?? '',
       description: d['description'] as String? ?? '',
-      ingredients: (d['ingredients'] is List
-              ? d['ingredients'] as List
-              : const [])
-          .whereType<Map>()
-          .map(
-              (e) => RecipeIngredientLine.fromMap(Map<String, dynamic>.from(e)))
-          .toList(),
+      ingredients: ingredients,
+      ingredientIds: storedIngredientIds.isNotEmpty
+          ? storedIngredientIds
+          : ingredientIdsFromLines(ingredients),
       totalCost: _safeDouble(d['totalCost']),
       instructions: _stringList(d['instructions']),
       prepTimeMinutes: _safeInt(d['prepTimeMinutes']) ?? 0,
@@ -132,6 +138,7 @@ class RecipeModel {
         'name': name,
         'description': description,
         'ingredients': ingredients.map((i) => i.toMap()).toList(),
+        'ingredientIds': normalizedIngredientIds,
         'totalCost': totalCost,
         'instructions': instructions,
         'prepTimeMinutes': prepTimeMinutes,
@@ -155,6 +162,7 @@ class RecipeModel {
     String? name,
     String? description,
     List<RecipeIngredientLine>? ingredients,
+    List<String>? ingredientIds,
     double? totalCost,
     List<String>? instructions,
     int? prepTimeMinutes,
@@ -177,6 +185,8 @@ class RecipeModel {
         name: name ?? this.name,
         description: description ?? this.description,
         ingredients: ingredients ?? this.ingredients,
+        ingredientIds: ingredientIds ??
+            ingredientIdsFromLines(ingredients ?? this.ingredients),
         totalCost: totalCost ?? this.totalCost,
         instructions: instructions ?? this.instructions,
         prepTimeMinutes: prepTimeMinutes ?? this.prepTimeMinutes,
@@ -198,7 +208,24 @@ class RecipeModel {
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
+  List<String> get normalizedIngredientIds =>
+      ingredientIdsFromLines(ingredients);
+
   // ─── Static helpers ────────────────────────────────────────────────────────
+
+  static List<String> ingredientIdsFromLines(
+    List<RecipeIngredientLine> lines,
+  ) {
+    final seen = <String>{};
+    final ids = <String>[];
+    for (final line in lines) {
+      final id = line.ingredientId.trim();
+      if (id.isEmpty || !seen.add(id)) continue;
+      ids.add(id);
+    }
+    ids.sort();
+    return ids;
+  }
 
   static const List<String> difficultyLevels = ['easy', 'medium', 'hard'];
 

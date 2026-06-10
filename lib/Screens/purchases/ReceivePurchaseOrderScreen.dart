@@ -88,6 +88,8 @@ class _ReceivePurchaseOrderScreenState
     int maxLines = 1,
     bool required = false,
     ValueChanged<String>? onChanged,
+    TextInputAction? textInputAction,
+    void Function(String)? onFieldSubmitted,
   }) {
     final colors = context.appColors;
     final primary = colors.primary;
@@ -97,6 +99,8 @@ class _ReceivePurchaseOrderScreenState
       onChanged: onChanged,
       keyboardType: keyboardType,
       maxLines: maxLines,
+      textInputAction: textInputAction,
+      onFieldSubmitted: onFieldSubmitted,
       style: GoogleFonts.inter(
           fontSize: 14, fontWeight: FontWeight.w500, color: colors.textPrimary),
       decoration: InputDecoration(
@@ -416,8 +420,16 @@ class _ReceivePurchaseOrderScreenState
           final row = entry.value;
           final orderedQty = (row['orderedQty'] as num?)?.toDouble() ?? 0.0;
           final qtyController = _qtyControllerFor(index, orderedQty);
-          final receivedQty = _safeDouble(qtyController.text);
-          final hasDiscrepancy = (orderedQty - receivedQty).abs() > 0.0001;
+          final receivedText = qtyController.text.trim();
+          final receivedQty = _safeDouble(receivedText);
+          final hasDiscrepancy = receivedText.isNotEmpty && (orderedQty - receivedQty).abs() > 0.0001;
+
+          // Auto-select/deselect over_delivery flag
+          if (receivedText.isEmpty || receivedQty <= orderedQty + 0.0001) {
+            _flagsFor(index).remove('over_delivery');
+          } else if (receivedQty > orderedQty + 0.0001) {
+            _flagsFor(index).add('over_delivery');
+          }
 
           return Container(
             margin: const EdgeInsets.only(bottom: 16),
@@ -456,7 +468,7 @@ class _ReceivePurchaseOrderScreenState
                                       color: colors.textPrimary)),
                               const SizedBox(height: 4),
                               Row(
-                                children: [
+                                  children: [
                                   Text('Ordered: ',
                                       style: GoogleFonts.inter(
                                           fontSize: 12,
@@ -482,6 +494,14 @@ class _ReceivePurchaseOrderScreenState
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
                             onChanged: (_) => setState(() {}),
+                            textInputAction: index < _lineItems.length - 1
+                                ? TextInputAction.next
+                                : TextInputAction.done,
+                            onFieldSubmitted: (_) {
+                              if (index < _lineItems.length - 1) {
+                                _focusNodeFor(index + 1).requestFocus();
+                              }
+                            },
                           ),
                         ),
                       ],
@@ -520,6 +540,8 @@ class _ReceivePurchaseOrderScreenState
                                   index, 'Short Delivery', 'short_delivery'),
                               _flagChip(index, 'Damaged', 'damaged'),
                               _flagChip(index, 'Wrong Item', 'wrong_item'),
+                              _flagChip(
+                                  index, 'Over Delivered', 'over_delivery'),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -877,6 +899,7 @@ class _ReceivePurchaseOrderScreenState
     try {
       final rows = <Map<String, dynamic>>[];
       final overReceivedRows = <Map<String, dynamic>>[];
+      var hasNewReceivedQty = false;
       for (final entry in _lineItems.asMap().entries) {
         final i = entry.key;
         final r = entry.value;
@@ -887,6 +910,7 @@ class _ReceivePurchaseOrderScreenState
           );
         }
         final orderedQty = _safeDouble(r['orderedQty']);
+        final alreadyReceivedQty = _safeDouble(r['receivedQty']);
         final receivedQty = _safeDouble(_qtyControllerFor(i, orderedQty).text);
         if (!receivedQty.isFinite || receivedQty < 0) {
           throw Exception(
@@ -894,6 +918,11 @@ class _ReceivePurchaseOrderScreenState
           );
         }
         final hasDiscrepancy = (orderedQty - receivedQty).abs() > 0.0001;
+        if (receivedQty > orderedQty + 0.0001) {
+          _flagsFor(i).add('over_delivery');
+        } else {
+          _flagsFor(i).remove('over_delivery');
+        }
         final receivedRow = {
           ...r,
           'receivedQty': receivedQty,
@@ -908,7 +937,16 @@ class _ReceivePurchaseOrderScreenState
           receivedRow['varianceQty'] = receivedQty - orderedQty;
           overReceivedRows.add(receivedRow);
         }
+        if (receivedQty > alreadyReceivedQty + 0.0001) {
+          hasNewReceivedQty = true;
+        }
         rows.add(receivedRow);
+      }
+
+      if (!hasNewReceivedQty) {
+        throw Exception(
+          'Enter a new received quantity before confirming this receipt.',
+        );
       }
 
       if (overReceivedRows.isNotEmpty) {
@@ -926,6 +964,8 @@ class _ReceivePurchaseOrderScreenState
         fullReceipt: _fullReceipt,
         notes: _notesCtrl.text.trim(),
         supplierRating: supplierRating,
+        receiptOperationId:
+            'po_receive_${widget.purchaseOrder['id']}_${DateTime.now().millisecondsSinceEpoch}',
       );
 
       if (mounted) {

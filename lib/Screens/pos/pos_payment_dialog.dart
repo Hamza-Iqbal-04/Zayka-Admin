@@ -1,22 +1,29 @@
 // lib/Screens/pos/pos_payment_dialog.dart
 // Full-screen payment dialog with guest split-bill support.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_service.dart';
+import '../../services/wallet/wallet_service.dart';
+import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../theme/app_theme_tokens.dart';
 import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
+
+enum _WalletRedeemInputMode { amount, points }
 
 class _BillShare {
   final String label;
@@ -78,12 +85,38 @@ class PosPaymentDialog extends StatefulWidget {
 
 class _PosPaymentDialogState extends State<PosPaymentDialog> {
   static const int _minGuestCount = 2;
+  Route<dynamic>? _dialogRoute;
+  CriticalModalLease? _criticalLease;
   static const int _maxGuestCount = 12;
   static const double _currencyEpsilon = 0.001;
 
   String _selectedMethod = 'cash';
   String _inputAmount = '';
   bool _isProcessing = false;
+  bool _walletPrimed = false;
+  bool _walletLoading = false;
+  bool _walletSettingsChecked = false;
+  bool _walletSettingsLoading = false;
+  bool _walletSettingsUsable = true;
+  bool _walletNameLocked = false;
+  String? _walletSettingsMessage;
+  String? _walletError;
+  String? _walletResolvedPhone;
+  WalletBalance? _walletBalance;
+  final WalletService _walletService = WalletService();
+  final TextEditingController _walletPhoneController = TextEditingController();
+  final TextEditingController _walletNameController = TextEditingController();
+  final TextEditingController _walletRedeemController = TextEditingController();
+  final TextEditingController _walletCashTenderController =
+      TextEditingController();
+  Timer? _walletLookupDebounce;
+  final List<WalletHold> _openWalletHolds = [];
+  late final WalletPosPaymentSettlement _walletSettlement =
+      WalletPosPaymentSettlement(walletService: _walletService);
+  bool _walletOrderWriteSucceeded = false;
+  bool _walletReturnedPaymentOnly = false;
+  _WalletRedeemInputMode _walletRedeemInputMode = _WalletRedeemInputMode.amount;
+  String _walletRemainderMethod = 'cash';
   _BillPaymentMode _paymentMode = _BillPaymentMode.fullBill;
   int _guestCount = 2;
   List<_BillShare> _shares = const [];
@@ -129,8 +162,36 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   @override
   void dispose() {
+    _criticalLease?.release();
+    _criticalLease = null;
     for (final c in _guestNameControllers) {
       c.dispose();
+    }
+    _walletPhoneController.dispose();
+    _walletNameController.dispose();
+    _walletRedeemController.dispose();
+    _walletCashTenderController.dispose();
+    _walletLookupDebounce?.cancel();
+    if (!_isSuccess &&
+        !_walletOrderWriteSucceeded &&
+        !_walletReturnedPaymentOnly &&
+        _openWalletHolds.isNotEmpty) {
+      for (final hold in List<WalletHold>.from(_openWalletHolds)) {
+        _walletService
+            .releaseRedemptionHold(
+          operationId: _walletReleaseOperationId(
+            hold.holdId,
+            'payment_dialog_closed',
+          ),
+          holdId: hold.holdId,
+          branchId: _primaryBranchId,
+          reason: 'payment_dialog_closed',
+        )
+            .catchError((error) {
+          debugPrint('Unable to release wallet hold ${hold.holdId}: $error');
+          return <String, dynamic>{};
+        });
+      }
     }
     super.dispose();
   }
@@ -140,7 +201,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final items = <Map<String, dynamic>>[];
     // Items from existing ongoing orders
     for (final doc in widget.existingOrders) {
-      final data = doc.data() as Map<String, dynamic>;
+      final rawData = doc.data();
+      if (rawData == null || rawData is! Map) continue;
+      final data = Map<String, dynamic>.from(rawData);
       final isPaid = data['isPaid'] == true || data['paymentStatus'] == 'paid';
       if (isPaid) continue;
       final rawItems = data['items'] ?? data['orderItems'] ?? [];
@@ -248,11 +311,15 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool get _canValidate {
     if (_grandTotal <= 0) return false;
     if (_isSplitBill) {
+      if (!_allSharesCollected && _isWalletMethod) {
+        return _canCollectCurrentShare && _walletCanPayCurrent;
+      }
       return _allSharesCollected || _canCollectCurrentShare;
     }
     if (_selectedMethod == 'cash') {
       return _enteredAmount >= (_grandTotal - _currencyEpsilon);
     }
+    if (_isWalletMethod) return _walletCanPayCurrent;
     return true;
   }
 
@@ -274,6 +341,386 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   bool _isSuccess = false;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dialogRoute ??= ModalRoute.of(context);
+    _primeWalletCustomerFields();
+    _ensureWalletSettingsLoaded();
+    if (!widget.returnPaymentOnly && _criticalLease == null) {
+      try {
+        _criticalLease =
+            context.read<CriticalModalService>().acquire('pos_payment');
+      } catch (e) {
+        debugPrint('⚠️ POS payment critical lock unavailable: $e');
+      }
+    }
+  }
+
+  String get _primaryBranchId => widget.branchIds
+      .map((id) => id.trim())
+      .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+
+  bool get _walletFeatureEnabled {
+    try {
+      return const FeatureAccessRequirement(
+        label: 'Wallet',
+        anyOf: [FeatureKey('finance', 'wallet')],
+      ).allowsOperational(context.read<AppFeatureService>());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool get _isWalletMethod => _selectedMethod == 'wallet_points';
+
+  void _ensureWalletSettingsLoaded() {
+    if (_walletSettingsChecked || _walletSettingsLoading) {
+      return;
+    }
+    bool featureEnabled;
+    try {
+      featureEnabled = const FeatureAccessRequirement(
+        label: 'Wallet',
+        anyOf: [FeatureKey('finance', 'wallet')],
+      ).allowsOperational(context.read<AppFeatureService>());
+    } catch (_) {
+      featureEnabled = false;
+    }
+    if (!featureEnabled) return;
+    _walletSettingsLoading = true;
+    _walletService.getSettings().then((settings) {
+      if (!mounted) return;
+      setState(() {
+        _walletSettingsChecked = true;
+        _walletSettingsLoading = false;
+        _walletSettingsUsable = settings.configured && settings.enabled;
+        _walletSettingsMessage = _walletSettingsUsable
+            ? null
+            : 'Wallet settings are not ready yet. Enable wallet settings before collecting points.';
+      });
+    }).catchError((error) {
+      if (!mounted) return;
+      setState(() {
+        _walletSettingsChecked = true;
+        _walletSettingsLoading = false;
+        _walletSettingsUsable = false;
+        _walletSettingsMessage =
+            'Wallet settings could not be loaded. Retry before collecting wallet payment.';
+      });
+      debugPrint('Wallet settings unavailable in POS payment dialog: $error');
+    });
+  }
+
+  void _retryWalletSettings() {
+    setState(() {
+      _walletSettingsChecked = false;
+      _walletSettingsLoading = false;
+      _walletSettingsUsable = true;
+      _walletSettingsMessage = null;
+    });
+    _ensureWalletSettingsLoaded();
+  }
+
+  int get _walletPointValueMinor {
+    final value = _walletBalance?.pointValueMinor ??
+        _walletBalance?.settings.pointValueMinor;
+    return (value == null || value <= 0) ? 100 : value;
+  }
+
+  int _walletPointsForAmount(double amount) {
+    return ((amount * 100) / _walletPointValueMinor).ceil();
+  }
+
+  double _walletValueForPoints(int points) {
+    if (points <= 0) return 0;
+    return _roundMoney(points * _walletPointValueMinor / 100.0);
+  }
+
+  int _walletMaxRedeemPointsFor(double targetAmount) {
+    final balance = _walletBalance;
+    if (balance == null || targetAmount <= 0) return 0;
+    final settings = balance.settings;
+    final targetMinor = (targetAmount * 100).round();
+    var maxPoints = math.min(
+      balance.availablePoints,
+      _walletPointsForAmount(targetAmount),
+    );
+    if (settings.maxRedeemPointsPerOrder > 0) {
+      maxPoints = math.min(maxPoints, settings.maxRedeemPointsPerOrder);
+    }
+    if (settings.maxRedeemPercent > 0 && settings.maxRedeemPercent < 100) {
+      final maxValueMinor =
+          (targetMinor * settings.maxRedeemPercent / 100).floor();
+      maxPoints = math.min(maxPoints, maxValueMinor ~/ _walletPointValueMinor);
+    }
+    return math.max(0, maxPoints);
+  }
+
+  double _walletMaxRedeemValueFor(double targetAmount) {
+    final maxPoints = _walletMaxRedeemPointsFor(targetAmount);
+    return _roundMoney(
+      math.min(_walletValueForPoints(maxPoints), targetAmount),
+    );
+  }
+
+  bool _walletMeetsMinimumRedeem(int points) {
+    final minRedeem = _walletBalance?.settings.minRedeemPoints ?? 1;
+    return points >= math.max(1, minRedeem);
+  }
+
+  int _parseWalletRedeemPoints(double targetAmount) {
+    final balance = _walletBalance;
+    if (balance == null || targetAmount <= 0) return 0;
+    final maxAvailable = _walletMaxRedeemPointsFor(targetAmount);
+    if (maxAvailable <= 0) return 0;
+    if (_walletRedeemController.text.trim().isEmpty) {
+      return maxAvailable;
+    }
+    if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
+      final raw = int.tryParse(
+            _walletRedeemController.text.replaceAll(RegExp(r'[^0-9]'), ''),
+          ) ??
+          0;
+      return raw.clamp(0, maxAvailable).toInt();
+    }
+    final requestedAmount = double.tryParse(_walletRedeemController.text) ?? 0;
+    if (requestedAmount <= 0) return 0;
+    return _walletPointsForAmount(
+      requestedAmount.clamp(0, targetAmount).toDouble(),
+    ).clamp(0, maxAvailable).toInt();
+  }
+
+  int get _walletRedeemPointsForCurrent {
+    if (!_isWalletMethod || _isSplitBill) {
+      return _walletPointsForAmount(_currentTargetAmount);
+    }
+    return _parseWalletRedeemPoints(_currentTargetAmount);
+  }
+
+  double get _walletRedeemValueForCurrent {
+    if (!_isWalletMethod) return 0;
+    if (_isSplitBill) return _currentTargetAmount;
+    final points = _walletRedeemPointsForCurrent;
+    return math.min(_walletValueForPoints(points), _currentTargetAmount);
+  }
+
+  double get _walletRemainderAmount {
+    if (!_isWalletMethod || _isSplitBill) return 0;
+    return _roundMoney(
+      (_currentTargetAmount - _walletRedeemValueForCurrent)
+          .clamp(0, double.infinity),
+    );
+  }
+
+  double get _walletCashTendered {
+    final parsed = (double.tryParse(_walletCashTenderController.text) ?? 0)
+        .clamp(0, AppConstants.maxOrderTotal)
+        .toDouble();
+    final remainder = _walletRemainderAmount;
+    if (remainder <= _currencyEpsilon) return 0;
+    return parsed <= 0 ? remainder : parsed;
+  }
+
+  double get _walletCashChange {
+    if (!_isWalletMethod || _isSplitBill || _walletRemainderMethod != 'cash') {
+      return 0;
+    }
+    return _roundMoney(
+      (_walletCashTendered - _walletRemainderAmount).clamp(0, double.infinity),
+    );
+  }
+
+  bool get _walletCanPayCurrent {
+    if (!_isWalletMethod) return true;
+    if (!_walletSettingsUsable || _walletSettingsLoading) return false;
+    final balance = _walletBalance;
+    if (balance == null || !balance.isActive) return false;
+    if (_isSplitBill) {
+      final points = _walletPointsForAmount(_currentTargetAmount);
+      return points > 0 &&
+          balance.availablePoints >= points &&
+          _walletMaxRedeemPointsFor(_currentTargetAmount) >= points &&
+          _walletMeetsMinimumRedeem(points);
+    }
+    final points = _walletRedeemPointsForCurrent;
+    if (points <= 0 ||
+        balance.availablePoints < points ||
+        !_walletMeetsMinimumRedeem(points)) {
+      return false;
+    }
+    final remainder = _walletRemainderAmount;
+    if (remainder <= _currencyEpsilon) return true;
+    if (_walletRemainderMethod == 'cash') {
+      return _walletCashTendered >= (remainder - _currencyEpsilon);
+    }
+    return _walletRemainderMethod == 'card';
+  }
+
+  void _primeWalletCustomerFields() {
+    if (_walletPrimed) return;
+    _walletPrimed = true;
+    String phone = '';
+    String name = '';
+    try {
+      final pos = context.read<PosService>();
+      phone = pos.customerPhone?.trim() ?? '';
+      name = pos.customerName.trim();
+    } catch (_) {}
+    for (final order in widget.existingOrders) {
+      final raw = order.data();
+      if (raw is! Map) continue;
+      final data = Map<String, dynamic>.from(raw);
+      phone = phone.isNotEmpty
+          ? phone
+          : (data['customerPhone'] ?? data['customer']?['phone'] ?? '')
+              .toString()
+              .trim();
+      name = name.isNotEmpty && name != 'Walk-in Customer'
+          ? name
+          : (data['customerName'] ?? data['customer']?['name'] ?? '')
+              .toString()
+              .trim();
+    }
+    _walletPhoneController.text = _formatWalletPhoneInput(phone);
+    _walletNameController.text = name.isEmpty ? 'Walk-in Customer' : name;
+  }
+
+  String _formatWalletPhoneInput(String value) {
+    final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return '+';
+    final cappedDigits = digits.length > 15 ? digits.substring(0, 15) : digits;
+    return '+$cappedDigits';
+  }
+
+  String _sanitizeMoneyInput(String value, {required double maxValue}) {
+    final buffer = StringBuffer();
+    var hasDecimal = false;
+    var decimalCount = 0;
+    for (final unit in value.runes) {
+      final char = String.fromCharCode(unit);
+      if (RegExp(r'[0-9]').hasMatch(char)) {
+        if (hasDecimal) {
+          if (decimalCount >= 2) continue;
+          decimalCount++;
+        }
+        buffer.write(char);
+      } else if (char == '.' && !hasDecimal) {
+        hasDecimal = true;
+        buffer.write(buffer.isEmpty ? '0.' : '.');
+      }
+    }
+    var sanitized = buffer.toString();
+    if (sanitized.isEmpty || sanitized == '0.') return sanitized;
+    final parsed = double.tryParse(sanitized) ?? 0;
+    if (parsed > maxValue) {
+      sanitized = maxValue.toStringAsFixed(2);
+    }
+    if (sanitized.length > 12) {
+      final parsedCapped = double.tryParse(sanitized) ?? 0;
+      sanitized = parsedCapped.toStringAsFixed(2);
+    }
+    return sanitized;
+  }
+
+  void _setControllerText(
+    TextEditingController controller,
+    String text,
+  ) {
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  void _handleWalletPhoneChanged(String value) {
+    final sanitized = _formatWalletPhoneInput(value);
+    if (sanitized != value) {
+      _setControllerText(_walletPhoneController, sanitized);
+    }
+    _walletLookupDebounce?.cancel();
+    setState(() {
+      _walletBalance = null;
+      _walletError = null;
+      _walletRedeemController.clear();
+      _walletCashTenderController.clear();
+      if (_walletNameLocked || _walletResolvedPhone != null) {
+        _walletNameController.clear();
+      }
+      _walletNameLocked = false;
+      _walletResolvedPhone = null;
+    });
+    final phone = sanitized.trim();
+    if (phone.replaceAll(RegExp(r'[^0-9]'), '').length >= 6) {
+      _walletLookupDebounce = Timer(
+        const Duration(milliseconds: 650),
+        () => _loadWalletBalance(automatic: true),
+      );
+    }
+  }
+
+  void _handleWalletRedeemChanged(String value) {
+    final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
+    final sanitized = _walletRedeemInputMode == _WalletRedeemInputMode.points
+        ? value.replaceAll(RegExp(r'[^0-9]'), '')
+        : _sanitizeMoneyInput(
+            value,
+            maxValue: _walletMaxRedeemValueFor(_currentTargetAmount),
+          );
+    var next = sanitized;
+    if (_walletRedeemInputMode == _WalletRedeemInputMode.points &&
+        sanitized.isNotEmpty) {
+      final parsed = int.tryParse(sanitized) ?? 0;
+      next = math.min(parsed, maxPoints).toString();
+      if (maxPoints <= 0) next = '';
+    }
+    if (next != value) {
+      _setControllerText(_walletRedeemController, next);
+    }
+    setState(() {
+      if (_walletRemainderMethod == 'cash' &&
+          _walletCashTenderController.text.isNotEmpty) {
+        final cappedTender = _sanitizeMoneyInput(
+          _walletCashTenderController.text,
+          maxValue: AppConstants.maxOrderTotal,
+        );
+        if (cappedTender != _walletCashTenderController.text) {
+          _setControllerText(_walletCashTenderController, cappedTender);
+        }
+      }
+    });
+  }
+
+  void _handleWalletCashTenderChanged(String value) {
+    final sanitized = _sanitizeMoneyInput(
+      value,
+      maxValue: AppConstants.maxOrderTotal,
+    );
+    if (sanitized != value) {
+      _setControllerText(_walletCashTenderController, sanitized);
+    }
+    setState(() {});
+  }
+
+  void _closeDialog<T extends Object?>([T? result]) {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        final navigator = Navigator.maybeOf(context);
+        final route = _dialogRoute;
+        if (navigator == null || route == null) return;
+        if (route.isCurrent && navigator.canPop()) {
+          navigator.pop<T>(result);
+        } else if (route.isActive) {
+          navigator.removeRoute(route, result);
+        }
+      } catch (e) {
+        debugPrint('⚠️ Failed to close POS payment dialog safely: $e');
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final viewport = MediaQuery.sizeOf(context);
     final availableHeight = math.max(360.0, viewport.height - 32);
@@ -281,83 +728,86 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     final dialogHeight = math.min(700.0, availableHeight);
     final isCompact = dialogWidth < 760;
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(16),
-      child: Container(
-        width: dialogWidth,
-        constraints: BoxConstraints(
-          maxHeight: dialogHeight,
-          minHeight: math.min(520.0, availableHeight),
-        ),
-        decoration: BoxDecoration(
-          color: _surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: _border),
-          boxShadow: _colors.panelShadow(blur: 30, y: 16),
-        ),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            if (isCompact)
-              Column(
-                children: [
-                  Expanded(child: _buildPaymentInfoPanel(isCompact: true)),
-                  if (_showNumpad)
-                    SizedBox(
-                      height: math.min(300.0, dialogHeight * 0.42),
-                      child: _buildNumpadPanel(isCompact: true),
-                    ),
-                ],
-              )
-            else
-              Row(
-                children: [
-                  Expanded(
-                    flex: 6,
-                    child: _buildPaymentInfoPanel(),
-                  ),
-                  if (_showNumpad)
+    return PopScope(
+      canPop: !_isProcessing && !_isSuccess,
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: Container(
+          width: dialogWidth,
+          constraints: BoxConstraints(
+            maxHeight: dialogHeight,
+            minHeight: math.min(520.0, availableHeight),
+          ),
+          decoration: BoxDecoration(
+            color: _surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: _border),
+            boxShadow: _colors.panelShadow(blur: 30, y: 16),
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              if (isCompact)
+                Column(
+                  children: [
+                    Expanded(child: _buildPaymentInfoPanel(isCompact: true)),
+                    if (_showNumpad)
+                      SizedBox(
+                        height: math.min(300.0, dialogHeight * 0.42),
+                        child: _buildNumpadPanel(isCompact: true),
+                      ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
                     Expanded(
-                      flex: 4,
-                      child: _buildNumpadPanel(),
+                      flex: 6,
+                      child: _buildPaymentInfoPanel(),
                     ),
-                ],
-              ),
-            if (_isSuccess)
-              Positioned.fill(
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: _surface.withValues(alpha: 0.96),
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Center(
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween(begin: 0.0, end: 1.0),
-                      duration: const Duration(milliseconds: 500),
-                      curve: Curves.elasticOut,
-                      builder: (context, value, child) {
-                        return Transform.scale(
-                          scale: value,
-                          child: Container(
-                            padding: const EdgeInsets.all(32),
-                            decoration: BoxDecoration(
-                              color: _tint(_success, 0.14),
-                              shape: BoxShape.circle,
+                    if (_showNumpad)
+                      Expanded(
+                        flex: 4,
+                        child: _buildNumpadPanel(),
+                      ),
+                  ],
+                ),
+              if (_isSuccess)
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: _surface.withValues(alpha: 0.96),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Center(
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(begin: 0.0, end: 1.0),
+                        duration: const Duration(milliseconds: 500),
+                        curve: Curves.elasticOut,
+                        builder: (context, value, child) {
+                          return Transform.scale(
+                            scale: value,
+                            child: Container(
+                              padding: const EdgeInsets.all(32),
+                              decoration: BoxDecoration(
+                                color: _tint(_success, 0.14),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.check_circle,
+                                color: _success,
+                                size: 100,
+                              ),
                             ),
-                            child: Icon(
-                              Icons.check_circle,
-                              color: _success,
-                              size: 100,
-                            ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -416,14 +866,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                       ),
                     ),
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        _buildMethodButton('cash', Icons.money, 'Cash'),
-                        const SizedBox(width: 12),
-                        _buildMethodButton('card', Icons.credit_card, 'Card'),
-                      ],
-                    ),
+                    _buildPaymentMethodSelector(),
                     const SizedBox(height: 16),
+                    if (_isWalletMethod) ...[
+                      _buildWalletCard(),
+                      const SizedBox(height: 16),
+                    ],
                     _buildCurrentCollectionCard(),
                   ] else
                     _buildSplitReadyCard(),
@@ -531,7 +979,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         ),
         const Spacer(),
         IconButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed:
+              (_isProcessing || _isSuccess) ? null : () => _closeDialog<void>(),
           icon: Icon(Icons.close, color: _textMuted),
         ),
       ],
@@ -901,7 +1350,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     // Items from existing ongoing orders
     for (final doc in widget.existingOrders) {
-      final data = doc.data() as Map<String, dynamic>;
+      final rawData = doc.data();
+      if (rawData == null || rawData is! Map) continue;
+      final data = Map<String, dynamic>.from(rawData);
       final isPaid = data['isPaid'] == true || data['paymentStatus'] == 'paid';
       if (isPaid) continue;
       final rawItems = data['items'] ?? data['orderItems'] ?? [];
@@ -956,7 +1407,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     if (result != null && mounted) {
       if (widget.returnPaymentOnly) {
-        Navigator.pop(context, result);
+        _walletReturnedPaymentOnly = true;
+        _closeDialog<PosPayment>(result);
       } else {
         // Trigger the standard success animation and closing logic
         _processPayment(externalPayment: result);
@@ -1335,57 +1787,603 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     );
   }
 
+  Widget _buildPaymentMethodSelector() {
+    final methods = <({String method, IconData icon, String label})>[
+      (method: 'cash', icon: Icons.money, label: 'Cash'),
+      (method: 'card', icon: Icons.credit_card, label: 'Card'),
+      if (_walletFeatureEnabled)
+        (
+          method: 'wallet_points',
+          icon: Icons.account_balance_wallet_outlined,
+          label: 'Wallet',
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final count = methods.length;
+        final gap = 10.0;
+        final maxWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final preferred =
+            count <= 2 ? ((maxWidth - gap) / 2) : ((maxWidth - (gap * 2)) / 3);
+        final tileWidth = preferred.clamp(112.0, 180.0).toDouble();
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: methods
+              .map(
+                (item) => SizedBox(
+                  width: tileWidth,
+                  child: _buildMethodButton(
+                    item.method,
+                    item.icon,
+                    item.label,
+                  ),
+                ),
+              )
+              .toList(growable: false),
+        );
+      },
+    );
+  }
+
   Widget _buildMethodButton(String method, IconData icon, String label) {
     final isSelected = _selectedMethod == method;
-    return Expanded(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: _isProcessing ? null : () => _setPaymentMethod(method),
-          borderRadius: BorderRadius.circular(14),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(vertical: 14),
-            decoration: BoxDecoration(
-              color: isSelected ? _tint(_primary, 0.12) : _surfaceRaised,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: isSelected ? _primary : _border,
-                width: isSelected ? 2 : 1,
-              ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _isProcessing ? null : () => _setPaymentMethod(method),
+        borderRadius: BorderRadius.circular(14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
+          decoration: BoxDecoration(
+            color: isSelected ? _tint(_primary, 0.12) : _surfaceRaised,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: isSelected ? _primary : _border,
+              width: isSelected ? 2 : 1,
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  icon,
-                  size: 20,
-                  color: isSelected ? _primary : _textMuted,
-                ),
-                const SizedBox(width: 8),
-                Text(
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 20,
+                color: isSelected ? _primary : _textMuted,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
                   label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                     color: isSelected ? _primary : _textSecondary,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
+  Widget _buildWalletCard() {
+    final balance = _walletBalance;
+    final pointsNeeded = _walletPointsForAmount(_currentTargetAmount);
+    final redeemPoints = _walletRedeemPointsForCurrent;
+    final redeemValue = _walletRedeemValueForCurrent;
+    final remainder = _walletRemainderAmount;
+    final canPayExact =
+        balance != null &&
+            balance.availablePoints >= pointsNeeded &&
+            _walletMaxRedeemPointsFor(_currentTargetAmount) >= pointsNeeded;
+    final canUsePartial = balance != null &&
+        balance.isActive &&
+        redeemPoints > 0 &&
+        balance.availablePoints >= redeemPoints;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: _cardDecoration(
+        color: _tint(_primary, 0.06),
+        borderColor: _tint(_primary, 0.18),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: _tint(_primary, 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.account_balance_wallet_outlined,
+                  color: _primary,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Customer Wallet',
+                  style: TextStyle(
+                    color: _textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: (_walletLoading || _walletSettingsLoading)
+                    ? null
+                    : _loadWalletBalance,
+                icon: _walletLoading
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: _primary,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 16),
+                label: Text(balance == null ? 'Load' : 'Refresh'),
+              ),
+            ],
+          ),
+          if (_walletSettingsLoading || _walletSettingsMessage != null) ...[
+            const SizedBox(height: 10),
+            _buildWalletNotice(
+              _walletSettingsLoading
+                  ? 'Checking wallet settings...'
+                  : _walletSettingsMessage!,
+              _walletSettingsLoading ? _primary : _warning,
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _walletPhoneController,
+                  keyboardType: TextInputType.phone,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9+]')),
+                    LengthLimitingTextInputFormatter(16),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: 'Phone',
+                    hintText: '+',
+                    isDense: true,
+                    filled: true,
+                    fillColor: _surface,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onChanged: _handleWalletPhoneChanged,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _walletNameController,
+                  readOnly: _walletNameLocked,
+                  decoration: InputDecoration(
+                    labelText: 'Name',
+                    helperText: _walletNameLocked
+                        ? 'Matched from wallet account'
+                        : null,
+                    suffixIcon: _walletNameLocked
+                        ? Icon(
+                            Icons.verified_rounded,
+                            color: _success,
+                            size: 18,
+                          )
+                        : null,
+                    isDense: true,
+                    filled: true,
+                    fillColor:
+                        _walletNameLocked ? _tint(_success, 0.06) : _surface,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_walletError != null)
+            Text(
+              _walletError!,
+              style: TextStyle(
+                color: _danger,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            )
+          else if (balance == null)
+            Text(
+              'Load the customer wallet before collecting points.',
+              style: TextStyle(color: _textMuted, fontSize: 12),
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    _buildWalletMiniStat(
+                      '${balance.availablePoints} pts',
+                      'Available',
+                      canUsePartial ? _success : _danger,
+                    ),
+                    _buildWalletMiniStat(
+                      '${AppConstants.currencySymbol}${balance.availableValue.toStringAsFixed(2)}',
+                      'Wallet value',
+                      _primary,
+                    ),
+                    _buildWalletMiniStat(
+                      '$pointsNeeded pts',
+                      _isSplitBill ? 'Share needed' : 'Full bill',
+                      canPayExact ? _success : _textSecondary,
+                    ),
+                  ],
+                ),
+                if (!_isSplitBill) ...[
+                  const SizedBox(height: 14),
+                  _buildWalletRedemptionControls(
+                    redeemPoints: redeemPoints,
+                    redeemValue: redeemValue,
+                    remainder: remainder,
+                  ),
+                ] else if (!canPayExact) ...[
+                  const SizedBox(height: 10),
+                  _buildWalletNotice(
+                    'This split share needs $pointsNeeded points. Use another method or load a wallet with enough balance.',
+                    _danger,
+                  ),
+                ],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletMiniStat(String value, String label, Color color) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 112),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: _tint(color, 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _tint(color, 0.20)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: _textMuted, fontSize: 10),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletNotice(String message, Color color) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: _tint(color, 0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _tint(color, 0.20)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline_rounded, size: 16, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          if (!_walletSettingsLoading && !_walletSettingsUsable) ...[
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: _retryWalletSettings,
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Retry'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletRedemptionControls({
+    required int redeemPoints,
+    required double redeemValue,
+    required double remainder,
+  }) {
+    final balance = _walletBalance;
+    final canFullWallet = balance != null &&
+        balance.isActive &&
+        _walletMaxRedeemPointsFor(_currentTargetAmount) >=
+            _walletPointsForAmount(_currentTargetAmount);
+    final canUseMax = balance != null && balance.availablePoints > 0;
+    final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
+    final maxValue = _walletMaxRedeemValueFor(_currentTargetAmount);
+    final minRedeem = balance?.settings.minRedeemPoints ?? 1;
+    final belowMinimum =
+        redeemPoints > 0 && !_walletMeetsMinimumRedeem(redeemPoints);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SegmentedButton<_WalletRedeemInputMode>(
+          segments: const [
+            ButtonSegment(
+              value: _WalletRedeemInputMode.amount,
+              label: Text('Amount'),
+              icon: Icon(Icons.payments_outlined, size: 16),
+            ),
+            ButtonSegment(
+              value: _WalletRedeemInputMode.points,
+              label: Text('Points'),
+              icon: Icon(Icons.stars_rounded, size: 16),
+            ),
+          ],
+          selected: {_walletRedeemInputMode},
+          onSelectionChanged: _isProcessing
+              ? null
+              : (selection) {
+                  setState(() {
+                    _walletRedeemInputMode = selection.first;
+                    _walletRedeemController.clear();
+                  });
+                },
+          style: ButtonStyle(
+            visualDensity: VisualDensity.compact,
+            textStyle: WidgetStateProperty.all(
+              const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton(
+              onPressed: canUseMax ? _useMaxWalletRedemption : null,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Use Max'),
+            ),
+            OutlinedButton(
+              onPressed: canFullWallet ? _useFullWalletRedemption : null,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Full Bill'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _walletRedeemController,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+            LengthLimitingTextInputFormatter(12),
+          ],
+          decoration: InputDecoration(
+            labelText: _walletRedeemInputMode == _WalletRedeemInputMode.points
+                ? 'Wallet points to redeem'
+                : 'Wallet amount to redeem',
+            prefixText: _walletRedeemInputMode == _WalletRedeemInputMode.amount
+                ? '${AppConstants.currencySymbol} '
+                : null,
+            suffixText: _walletRedeemInputMode == _WalletRedeemInputMode.points
+                ? 'pts'
+                : null,
+            helperText: maxPoints <= 0
+                ? 'No redeemable points available for this bill.'
+                : 'Max $maxPoints pts (${AppConstants.currencySymbol}${maxValue.toStringAsFixed(2)}). Redeeming $redeemPoints pts worth ${AppConstants.currencySymbol}${redeemValue.toStringAsFixed(2)}',
+            errorText: belowMinimum
+                ? 'Minimum redemption is $minRedeem points.'
+                : null,
+            isDense: true,
+            filled: true,
+            fillColor: _surface,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          onChanged: _handleWalletRedeemChanged,
+        ),
+        const SizedBox(height: 10),
+        _buildWalletRemainderSummary(remainder),
+        if (remainder > _currencyEpsilon) ...[
+          const SizedBox(height: 12),
+          _buildWalletRemainderControls(remainder),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildWalletRemainderSummary(double remainder) {
+    final color = remainder <= _currencyEpsilon ? _success : _warning;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: _tint(color, 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _tint(color, 0.20)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            remainder <= _currencyEpsilon
+                ? Icons.check_circle_outline_rounded
+                : Icons.account_balance_outlined,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              remainder <= _currencyEpsilon
+                  ? 'Wallet covers this bill.'
+                  : 'Collect remaining ${AppConstants.currencySymbol}${remainder.toStringAsFixed(2)} by cash or card.',
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletRemainderControls(double remainder) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildRemainderMethodChip('cash', Icons.money, 'Cash'),
+            _buildRemainderMethodChip('card', Icons.credit_card, 'Card'),
+          ],
+        ),
+        if (_walletRemainderMethod == 'cash') ...[
+          const SizedBox(height: 10),
+          TextField(
+            controller: _walletCashTenderController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+              LengthLimitingTextInputFormatter(12),
+            ],
+            decoration: InputDecoration(
+              labelText: 'Cash tendered for remainder',
+              prefixText: '${AppConstants.currencySymbol} ',
+              helperText:
+                  'Change: ${AppConstants.currencySymbol}${_walletCashChange.toStringAsFixed(2)}',
+              isDense: true,
+              filled: true,
+              fillColor: _surface,
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onChanged: _handleWalletCashTenderChanged,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () {
+                setState(() {
+                  _walletCashTenderController.text =
+                      remainder.toStringAsFixed(2);
+                });
+              },
+              child: const Text('Exact remainder'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRemainderMethodChip(
+    String method,
+    IconData icon,
+    String label,
+  ) {
+    final selected = _walletRemainderMethod == method;
+    return ChoiceChip(
+      selected: selected,
+      avatar: Icon(
+        icon,
+        size: 16,
+        color: selected ? _onPrimary : _textSecondary,
+      ),
+      label: Text(label),
+      labelStyle: TextStyle(
+        color: selected ? _onPrimary : _textSecondary,
+        fontWeight: FontWeight.w800,
+      ),
+      selectedColor: _primary,
+      backgroundColor: _surfaceRaised,
+      side: BorderSide(color: selected ? _primary : _border),
+      onSelected: _isProcessing
+          ? null
+          : (_) => setState(() {
+                _walletRemainderMethod = method;
+                if (method == 'cash' &&
+                    _walletCashTenderController.text.isEmpty) {
+                  _walletCashTenderController.text =
+                      _walletRemainderAmount.toStringAsFixed(2);
+                }
+              }),
+    );
+  }
+
   Widget _buildCurrentCollectionCard() {
     final isCash = _selectedMethod == 'cash';
+    if (_isWalletMethod) {
+      return _buildWalletCollectionSummaryCard();
+    }
     final balanceLabel = _canValidate && isCash ? 'Change' : 'Remaining';
     final balanceAmount = _canValidate && isCash
         ? _currentChangeAmount
         : _roundMoney(
-            (_currentTargetAmount - _enteredAmount).clamp(0, double.infinity));
+            (_currentTargetAmount - _enteredAmount).clamp(0, double.infinity),
+          );
+    final tenderedAmount =
+        _selectedMethod == 'cash' ? _enteredAmount : _currentTargetAmount;
 
     return Container(
       width: double.infinity,
@@ -1429,7 +2427,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             children: [
               Text('Tendered', style: TextStyle(color: _textSecondary)),
               Text(
-                '${AppConstants.currencySymbol}${(_selectedMethod == 'cash' ? _enteredAmount : _currentTargetAmount).toStringAsFixed(2)}',
+                '${AppConstants.currencySymbol}${tenderedAmount.toStringAsFixed(2)}',
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
                   color: _textPrimary,
@@ -1450,6 +2448,162 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWalletCollectionSummaryCard() {
+    final target = _currentTargetAmount;
+    final points = _walletRedeemPointsForCurrent;
+    final walletApplied = _isSplitBill
+        ? math.min(_walletValueForPoints(points), target)
+        : _walletRedeemValueForCurrent;
+    final remainder = _isSplitBill ? 0.0 : _walletRemainderAmount;
+    final cashTendered =
+        remainder > _currencyEpsilon && _walletRemainderMethod == 'cash'
+            ? _walletCashTendered
+            : 0.0;
+    final methodLabel = remainder <= _currencyEpsilon
+        ? 'Wallet only'
+        : 'Wallet + ${_walletRemainderMethod == 'cash' ? 'Cash' : 'Card'}';
+    final canSettleWallet = points > 0 && _walletMeetsMinimumRedeem(points);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: _cardDecoration(
+        color: _surfaceRaised,
+        borderColor: canSettleWallet ? _tint(_primary, 0.22) : _border,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: _tint(_primary, 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.receipt_long_outlined,
+                  size: 18,
+                  color: _primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  _isSplitBill && _selectedUnpaidShareIndex >= 0
+                      ? '${_shares[_selectedUnpaidShareIndex].label} Wallet Summary'
+                      : 'Wallet Payment Summary',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    color: _textPrimary,
+                  ),
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: _tint(
+                    remainder <= _currencyEpsilon ? _success : _warning,
+                    0.10,
+                  ),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  methodLabel,
+                  style: TextStyle(
+                    color: remainder <= _currencyEpsilon ? _success : _warning,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _buildSummaryRow(
+            _isSplitBill ? 'Share total' : 'Bill total',
+            '${AppConstants.currencySymbol}${target.toStringAsFixed(2)}',
+          ),
+          _buildSummaryRow(
+            'Wallet points deducted',
+            points > 0 ? '$points pts' : 'Select points',
+            valueColor: canSettleWallet ? _primary : _warning,
+          ),
+          _buildSummaryRow(
+            'Wallet value applied',
+            '${AppConstants.currencySymbol}${walletApplied.toStringAsFixed(2)}',
+          ),
+          if (remainder > _currencyEpsilon) ...[
+            _buildSummaryRow(
+              'Remaining by ${_walletRemainderMethod == 'cash' ? 'cash' : 'card'}',
+              '${AppConstants.currencySymbol}${remainder.toStringAsFixed(2)}',
+              valueColor: _warning,
+            ),
+            if (_walletRemainderMethod == 'cash') ...[
+              _buildSummaryRow(
+                'Cash tendered',
+                '${AppConstants.currencySymbol}${cashTendered.toStringAsFixed(2)}',
+              ),
+              _buildSummaryRow(
+                'Cash change',
+                '${AppConstants.currencySymbol}${_walletCashChange.toStringAsFixed(2)}',
+                valueColor: _walletCashChange > 0 ? _success : _textPrimary,
+              ),
+            ],
+          ] else
+            _buildSummaryRow(
+              'Remaining',
+              '${AppConstants.currencySymbol}0.00',
+              valueColor: _success,
+            ),
+          const SizedBox(height: 10),
+          _buildWalletNotice(
+            'Points are held first, then captured after the POS payment is saved.',
+            _primary,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryRow(
+    String label,
+    String value, {
+    Color? valueColor,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(color: _textSecondary, fontSize: 13),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: valueColor ?? _textPrimary,
+                fontWeight: FontWeight.w900,
+                fontSize: 13,
+              ),
+            ),
           ),
         ],
       ),
@@ -1720,7 +2874,43 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   void _setPaymentMethod(String method) {
     setState(() {
       _selectedMethod = method;
+      if (method != 'wallet_points') {
+        _walletRedeemController.clear();
+        _walletCashTenderController.clear();
+      } else if (_walletCashTenderController.text.isEmpty) {
+        _walletCashTenderController.text =
+            _walletRemainderAmount.toStringAsFixed(2);
+      }
       _syncInputWithSelection();
+    });
+  }
+
+  void _useMaxWalletRedemption() {
+    final balance = _walletBalance;
+    if (balance == null) return;
+    final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
+    setState(() {
+      if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
+        _walletRedeemController.text = maxPoints.toString();
+      } else {
+        _walletRedeemController.text = math
+            .min(_walletValueForPoints(maxPoints), _currentTargetAmount)
+            .toStringAsFixed(2);
+      }
+      _walletCashTenderController.text =
+          _walletRemainderAmount.toStringAsFixed(2);
+    });
+  }
+
+  void _useFullWalletRedemption() {
+    final points = _walletPointsForAmount(_currentTargetAmount);
+    setState(() {
+      if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
+        _walletRedeemController.text = points.toString();
+      } else {
+        _walletRedeemController.text = _currentTargetAmount.toStringAsFixed(2);
+      }
+      _walletCashTenderController.clear();
     });
   }
 
@@ -1792,6 +2982,10 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   void _removeCollectedShare(int index) {
     if (index < 0 || index >= _shares.length || !_shares[index].isPaid) return;
+    final holdId = _shares[index].payment?.walletHoldId;
+    if (holdId != null && holdId.isNotEmpty) {
+      _releaseWalletHold(holdId, 'split_share_removed');
+    }
     setState(() {
       _shares = List<_BillShare>.from(_shares)
         ..[index] = _shares[index].copyWith(clearPayment: true);
@@ -1801,6 +2995,12 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   void _resetSplitCollection() {
+    for (final share in _shares) {
+      final holdId = share.payment?.walletHoldId;
+      if (holdId != null && holdId.isNotEmpty) {
+        _releaseWalletHold(holdId, 'split_reset');
+      }
+    }
     setState(() {
       _initializeSplitShares();
       _selectedMethod = 'cash';
@@ -1810,6 +3010,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   void _syncInputWithSelection() {
     if (_selectedMethod == 'cash') {
+      _inputAmount = '';
+    } else if (_selectedMethod == 'wallet_points' && !_isSplitBill) {
       _inputAmount = '';
     } else {
       final target = _currentTargetAmount;
@@ -1855,12 +3057,54 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return (value / to).ceil() * to.toDouble();
   }
 
+  Future<void> _loadWalletBalance({bool automatic = false}) async {
+    final phone = _walletPhoneController.text.trim();
+    if (phone.length < 7) {
+      if (!automatic) {
+        setState(() => _walletError = 'Enter a valid customer phone number.');
+      }
+      return;
+    }
+    if (_walletLoading ||
+        (_walletBalance != null && _walletResolvedPhone == phone)) {
+      return;
+    }
+    setState(() {
+      _walletLoading = true;
+      _walletError = null;
+    });
+    try {
+      final balance = await _walletService.getBalance(
+        phone: phone,
+        name: _walletNameController.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _walletBalance = balance;
+        final displayName = balance.displayName.trim();
+        _walletNameController.text =
+            displayName.isEmpty ? 'Customer' : displayName;
+        _walletNameLocked = true;
+        _walletResolvedPhone = phone;
+        _walletError = balance.isActive ? null : 'This wallet is not active.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _walletBalance = null;
+        _walletError = error.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _walletLoading = false);
+    }
+  }
+
   Future<void> _processPayment({PosPayment? externalPayment}) async {
     if (_isProcessing) return;
 
     if (externalPayment == null && _isSplitBill && !_allSharesCollected) {
       if (!_canCollectCurrentShare) return;
-      _collectCurrentSharePayment();
+      await _collectCurrentSharePayment();
       return;
     }
 
@@ -1868,7 +3112,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
     try {
       final payment = externalPayment ??
-          (_isSplitBill ? _buildSplitSummaryPayment() : _buildSinglePayment());
+          (_isSplitBill
+              ? _buildSplitSummaryPayment()
+              : await _buildSinglePayment());
       final orderId = await _submitPayment(payment);
 
       // C1 FIX: If returnPaymentOnly, _submitPayment already popped the dialog.
@@ -1879,8 +3125,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         setState(() => _isSuccess = true);
         await Future.delayed(const Duration(milliseconds: 1500));
         if (mounted) {
-          Navigator.pop(context, payment);
           widget.onPaymentComplete(orderId);
+          _closeDialog<PosPayment>(payment);
         }
       }
     } catch (e) {
@@ -1895,11 +3141,11 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     }
   }
 
-  void _collectCurrentSharePayment() {
+  Future<void> _collectCurrentSharePayment() async {
     final index = _selectedUnpaidShareIndex;
     if (index < 0) return;
 
-    final payment = _buildPaymentForAmount(
+    final payment = await _buildPaymentForAmount(
       _shares[index].amount,
       label: _shares[index].label,
     );
@@ -1917,12 +3163,18 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     });
   }
 
-  PosPayment _buildSinglePayment() {
+  Future<PosPayment> _buildSinglePayment() {
     return _buildPaymentForAmount(_grandTotal);
   }
 
-  PosPayment _buildPaymentForAmount(double amount, {String? label}) {
+  Future<PosPayment> _buildPaymentForAmount(
+    double amount, {
+    String? label,
+  }) async {
     final roundedAmount = _roundMoney(amount);
+    if (_isWalletMethod) {
+      return _buildWalletPaymentForAmount(roundedAmount, label: label);
+    }
     final tendered = _selectedMethod == 'cash' ? _enteredAmount : roundedAmount;
     final change = _selectedMethod == 'cash'
         ? _roundMoney((tendered - roundedAmount).clamp(0, double.infinity))
@@ -1934,6 +3186,117 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       amount: _roundMoney(tendered),
       change: change,
       appliedAmount: roundedAmount,
+    );
+  }
+
+  Future<PosPayment> _buildWalletPaymentForAmount(
+    double roundedAmount, {
+    String? label,
+  }) async {
+    if (_primaryBranchId.isEmpty) {
+      throw Exception('Select a branch before using wallet payment.');
+    }
+    if (!_walletSettingsUsable || _walletSettingsLoading) {
+      throw Exception(_walletSettingsMessage ??
+          'Wallet settings are not ready. Please retry.');
+    }
+    final balance = _walletBalance;
+    if (balance == null) {
+      throw Exception('Load the customer wallet before collecting payment.');
+    }
+    if (!balance.isActive) {
+      throw Exception('This wallet is not active.');
+    }
+
+    final points = _isSplitBill
+        ? _walletPointsForAmount(roundedAmount)
+        : _parseWalletRedeemPoints(roundedAmount);
+    if (points <= 0 || balance.availablePoints < points) {
+      throw Exception('This wallet does not have enough available points.');
+    }
+
+    final hold = await _createWalletHold(
+      balance: balance,
+      points: points,
+      orderAmount: roundedAmount,
+    );
+    _openWalletHolds.add(hold);
+
+    final walletAppliedAmount = math.min(
+      roundedAmount,
+      _roundMoney(hold.value),
+    );
+    final walletPart = PosPayment(
+      method: 'wallet_points',
+      label: label == null ? 'Wallet Points' : '$label Wallet',
+      amount: walletAppliedAmount,
+      change: 0,
+      appliedAmount: walletAppliedAmount,
+      walletHoldId: hold.holdId,
+      walletAccountId: hold.walletId,
+      walletPoints: hold.points,
+      walletValueMinor: hold.valueMinor,
+      walletRateVersion: hold.rateVersion,
+    );
+
+    final remainder = _roundMoney(
+        (roundedAmount - walletAppliedAmount).clamp(0, double.infinity));
+    if (_isSplitBill || remainder <= _currencyEpsilon) {
+      return PosPayment(
+        method: 'wallet_points',
+        label: label ?? 'Wallet Points',
+        amount: roundedAmount,
+        change: 0,
+        appliedAmount: roundedAmount,
+        walletHoldId: hold.holdId,
+        walletAccountId: hold.walletId,
+        walletPoints: hold.points,
+        walletValueMinor: hold.valueMinor,
+        walletRateVersion: hold.rateVersion,
+      );
+    }
+
+    final remainderTendered = _walletRemainderMethod == 'cash'
+        ? _roundMoney(math.max(_walletCashTendered, remainder))
+        : remainder;
+    final remainderChange = _walletRemainderMethod == 'cash'
+        ? _roundMoney((remainderTendered - remainder).clamp(0, double.infinity))
+        : 0.0;
+    final remainderPart = PosPayment(
+      method: _walletRemainderMethod,
+      label: _walletRemainderMethod == 'cash'
+          ? 'Cash Remainder'
+          : 'Card Remainder',
+      amount: remainderTendered,
+      change: remainderChange,
+      appliedAmount: remainder,
+    );
+
+    return PosPayment(
+      method: 'split',
+      label: 'Wallet + ${_walletRemainderMethod == 'cash' ? 'Cash' : 'Card'}',
+      amount: _roundMoney(walletPart.amount + remainderPart.amount),
+      change: remainderPart.change,
+      appliedAmount: roundedAmount,
+      splits: [walletPart, remainderPart],
+    );
+  }
+
+  Future<WalletHold> _createWalletHold({
+    required WalletBalance balance,
+    required int points,
+    required double orderAmount,
+  }) {
+    return _walletService.createRedemptionHold(
+      operationId:
+          'wallet_hold_${DateTime.now().microsecondsSinceEpoch}_${balance.walletId}',
+      phone: _walletPhoneController.text.trim(),
+      name: _walletNameController.text.trim().isEmpty
+          ? balance.displayName
+          : _walletNameController.text.trim(),
+      points: points,
+      orderAmountMinor: (orderAmount * 100).round(),
+      branchId: _primaryBranchId,
     );
   }
 
@@ -1965,8 +3328,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Future<String?> _submitPayment(PosPayment payment) async {
     if (widget.returnPaymentOnly) {
+      _walletReturnedPaymentOnly = true;
       if (mounted) {
-        Navigator.pop(context, payment);
+        _closeDialog<PosPayment>(payment);
       }
       return null;
     }
@@ -1977,14 +3341,84 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         ? pos.ongoingOrders
         : widget.existingOrders;
 
-    final orderId = await pos.submitOrderWithPayment(
-      userScope: userScope,
-      branchIds: widget.branchIds,
-      payment: payment,
-      existingOrders: liveExistingOrders,
-    );
+    final String orderId;
+    try {
+      orderId = await pos.submitOrderWithPayment(
+        userScope: userScope,
+        branchIds: widget.branchIds,
+        payment: payment,
+        existingOrders: liveExistingOrders,
+      );
+    } catch (_) {
+      final holdIds = _walletHoldIdsFromPayment(payment);
+      if (holdIds.isEmpty) {
+        holdIds.addAll(_openWalletHolds.map((hold) => hold.holdId));
+      }
+      for (final holdId in holdIds) {
+        _releaseWalletHold(holdId, 'pos_write_failed');
+      }
+      rethrow;
+    }
+
+    _walletOrderWriteSucceeded = true;
+    try {
+      await _captureWalletHolds(payment, orderId);
+    } catch (error) {
+      debugPrint(
+        'Wallet capture deferred after POS order write for $orderId: $error',
+      );
+    }
 
     return orderId;
+  }
+
+  Future<void> _captureWalletHolds(PosPayment payment, String? orderId) async {
+    final holdIds = _walletHoldIdsFromPayment(payment);
+    for (final holdId in holdIds) {
+      _openWalletHolds.removeWhere((hold) => hold.holdId == holdId);
+    }
+    await _walletSettlement.capturePayment(
+      payment: payment,
+      branchId: _primaryBranchId,
+      orderId: orderId,
+      orderIds:
+          orderId == null || orderId.trim().isEmpty ? const [] : [orderId],
+      source: 'pos_payment_dialog',
+    );
+  }
+
+  Set<String> _walletHoldIdsFromPayment(PosPayment payment) {
+    final ids = <String>{};
+    final parts = payment.splits.isNotEmpty ? payment.splits : [payment];
+    for (final part in parts) {
+      final holdId = part.walletHoldId?.trim() ?? '';
+      if (holdId.isNotEmpty) ids.add(holdId);
+    }
+    return ids;
+  }
+
+  void _releaseWalletHold(String holdId, String reason) {
+    _openWalletHolds.removeWhere((hold) => hold.holdId == holdId);
+    _walletService
+        .releaseRedemptionHold(
+      operationId: _walletReleaseOperationId(holdId, reason),
+      holdId: holdId,
+      branchId: _primaryBranchId,
+      reason: reason,
+    )
+        .catchError((error) {
+      debugPrint('Unable to release wallet hold $holdId: $error');
+      return <String, dynamic>{};
+    });
+  }
+
+  String _walletReleaseOperationId(String holdId, String reason) {
+    return 'wallet_release_${_safeWalletOperationPart(reason)}_${_safeWalletOperationPart(holdId)}';
+  }
+
+  String _safeWalletOperationPart(String value) {
+    final cleaned = value.trim().replaceAll(RegExp(r'[^a-zA-Z0-9_.:-]'), '_');
+    return cleaned.isEmpty ? 'wallet' : cleaned;
   }
 
   void _showInfo(String message) {

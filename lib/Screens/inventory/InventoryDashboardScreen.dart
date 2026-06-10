@@ -6,11 +6,15 @@ import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/AppCachedImage.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
+import '../../Widgets/LargeScreenSafeSection.dart';
 import '../../main.dart';
 import '../../services/inventory/inventory_service.dart';
+import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
@@ -29,6 +33,7 @@ import 'QuickStockInScreen.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
+import 'InventoryDiagnosticsScreen.dart';
 import 'components/expired_stock_review_panel.dart';
 import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
@@ -40,6 +45,9 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../Widgets/large_kpi_card.dart';
+import '../../theme/app_theme_tokens.dart';
 
 String? _firstInventoryBranch(Iterable<String> branchIds) {
   for (final id in branchIds) {
@@ -105,6 +113,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   List<_InventoryTabSpec> _visibleTabs = const [];
   String _tabSignature = '';
   String? _selectedTabKey;
+  ScreenActionService? _screenActionService;
+  static const String _inventoryChromeOwner = 'inventory_dashboard';
 
   static const List<_InventoryTabSpec> _allTabs = [
     _InventoryTabSpec(
@@ -138,6 +148,11 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       icon: Icons.analytics_outlined,
     ),
     _InventoryTabSpec(
+      routeKey: 'inventory_diagnostics',
+      label: 'Diagnostics',
+      icon: Icons.health_and_safety_outlined,
+    ),
+    _InventoryTabSpec(
       routeKey: 'menu_categories',
       label: 'Categories',
       icon: Icons.category_outlined,
@@ -168,16 +183,24 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
   @override
   void dispose() {
+    _screenActionService?.clearInventoryTabs(_inventoryChromeOwner);
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _screenActionService ??= context.read<ScreenActionService>();
+  }
+
   void _onTabChanged() {
     if (_visibleTabs.isNotEmpty && _tabController.index < _visibleTabs.length) {
       _selectedTabKey = _visibleTabs[_tabController.index].routeKey;
     }
+    _publishInventoryChromeTabs(_visibleTabs);
     if (mounted) setState(() {});
   }
 
@@ -212,6 +235,33 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     _tabController.addListener(_onTabChanged);
     _tabSignature = signature;
     _selectedTabKey = tabs.isEmpty ? null : tabs[safeIndex].routeKey;
+  }
+
+  void _publishInventoryChromeTabs(List<_InventoryTabSpec> tabs) {
+    final service = _screenActionService;
+    if (service == null) return;
+    final selectedKey = tabs.isEmpty
+        ? null
+        : tabs[_tabController.index.clamp(0, tabs.length - 1).toInt()].routeKey;
+    service.setInventoryTabs(
+      owner: _inventoryChromeOwner,
+      tabs: tabs
+          .map(
+            (tab) => ScreenChromeTab(
+              key: tab.routeKey,
+              label: tab.label,
+              icon: tab.icon,
+            ),
+          )
+          .toList(growable: false),
+      selectedKey: selectedKey,
+      onSelected: _selectInventoryChromeTab,
+    );
+  }
+
+  void _selectInventoryChromeTab(String routeKey) {
+    if (!mounted) return;
+    _animateToTab(routeKey, _visibleTabs);
   }
 
   void _showSnackBar(
@@ -547,6 +597,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
 
     // Handle AppBar actions
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _publishInventoryChromeTabs(visibleTabs);
       if (actionService.pendingAction == ScreenAction.quickStockIn) {
         actionService.clearAction();
         final requirement = FeatureAccessMatrix.requirementForScreenAction(
@@ -563,35 +615,32 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       }
     });
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: visibleTabs.isEmpty
+    final isMobile = ResponsiveHelper.isMobile(context);
+    final showBodyInventorySwitcher = !isMobile && visibleTabs.length > 3;
+
+    return ColoredBox(
+      color: context.appColors.pageBackground,
+      child: visibleTabs.isEmpty
           ? _buildFeatureUnavailableState(
               'Inventory is not enabled for this tier.',
             )
           : Column(
               children: [
-                // ─── Tab Bar ───
-                Container(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xFF303134)
-                      : Colors.white,
-                  child: TabBar(
+                if (isMobile)
+                  QoreMobileTabBar(
                     controller: _tabController,
-                    isScrollable: visibleTabs.length > 7,
-                    labelColor: Theme.of(context).colorScheme.primary,
-                    unselectedLabelColor: Colors.grey,
-                    indicatorColor: Theme.of(context).colorScheme.primary,
+                    isScrollable: true,
+                    margin: const EdgeInsets.fromLTRB(16, 14, 16, 10),
                     tabs: List.generate(
                       visibleTabs.length,
                       (i) => Tab(
-                        icon: Icon(visibleTabs[i].icon, size: 20),
+                        icon: Icon(visibleTabs[i].icon, size: 18),
                         text: visibleTabs[i].label,
                       ),
                     ),
-                  ),
-                ),
-                // ─── Tab Content ───────────────────────────────────────────
+                  )
+                else if (showBodyInventorySwitcher)
+                  _buildLargeInventorySwitcher(visibleTabs),
                 Expanded(
                   child: TabBarView(
                     controller: _tabController,
@@ -610,6 +659,88 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                 ),
               ],
             ),
+    );
+  }
+
+  Widget _buildLargeInventorySwitcher(List<_InventoryTabSpec> tabs) {
+    final colors = context.appColors;
+    final theme = Theme.of(context);
+    final selectedIndex = tabs.isEmpty
+        ? 0
+        : _tabController.index.clamp(0, tabs.length - 1).toInt();
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(24, 18, 24, 12),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.border),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          children: List.generate(tabs.length, (i) {
+            final tab = tabs[i];
+            final selected = selectedIndex == i;
+            final foreground = selected ? Colors.white : colors.textSecondary;
+            final background = selected ? colors.primary : Colors.transparent;
+
+            return Padding(
+              padding: EdgeInsets.only(right: i == tabs.length - 1 ? 0 : 8),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => _tabController.animateTo(i),
+                  borderRadius: BorderRadius.circular(14),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    constraints: const BoxConstraints(minHeight: 46),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      color: background,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: selected
+                            ? colors.primary
+                            : colors.border.withValues(alpha: 0.8),
+                      ),
+                      boxShadow:
+                          selected ? colors.panelShadow(blur: 12, y: 4) : null,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(tab.icon, size: 18, color: foreground),
+                        const SizedBox(width: 8),
+                        Text(
+                          tab.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.outfit(
+                            fontSize: 14,
+                            fontWeight:
+                                selected ? FontWeight.w800 : FontWeight.w700,
+                            color: foreground,
+                            letterSpacing: 0,
+                            textStyle: theme.textTheme.labelLarge,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
     );
   }
 
@@ -639,6 +770,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         return const WasteDashboardScreen();
       case 'inventory_audit':
         return const ActualVsTheoreticalScreen();
+      case 'inventory_diagnostics':
+        return const InventoryDiagnosticsScreen();
       case 'menu_categories':
         return _CategoriesManagementTab(searchQuery: currentSearchQuery);
       case 'menu_items':
@@ -998,365 +1131,443 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           );
         }
         if (ingSnap.hasError) {
-          return Center(
-            child: Text(
-              'Inventory insights could not be loaded right now. Refresh the screen and try again.',
-              style: const TextStyle(color: Colors.red),
-            ),
+          return LargeScreenErrorState(
+            title: 'Stock overview could not load',
+            message:
+                'Inventory insights are temporarily unavailable. Refresh Inventory and try again.',
+            source: 'InventoryDashboardScreen.stockOverview.ingredients',
+            error: ingSnap.error,
+            compact: true,
           );
         }
-        final items = ingSnap.data ?? [];
-        final totalValue = items.fold<double>(
-          0,
-          (total, i) =>
-              total + (i.getStockForBranches(branchIds) * i.costPerUnit),
-        );
-        final lowCount =
-            items.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
-        final outCount =
-            items.where((i) => i.isOutOfStockInAnyBranch(branchIds)).length;
-        final expiringCount = items
-            .where((i) =>
-                i.isExpiringSoonForBranches(branchIds) ||
-                i.isExpiredForBranches(branchIds))
-            .length;
-
-        return StreamBuilder<List<Map<String, dynamic>>>(
-          stream: _service.streamRecentMovements(branchIds,
-              limit: 500, isSuperAdmin: userScope.isSuperAdmin),
-          builder: (context, movSnap) {
-            final movements = movSnap.data ?? [];
-            final now = DateTime.now();
-            final from =
-                now.subtract(Duration(days: _rangeDays == 1 ? 1 : _rangeDays));
-            final ranged = movements.where((m) {
-              final dt = (m['createdAt'] as Timestamp?)?.toDate();
-              if (dt == null) return false;
-              return !dt.isBefore(from);
-            }).toList();
-            final received =
-                ranged.where((m) => m['movementType'] == 'receiving').length;
-            final deducted = ranged.where((m) {
-              final t = (m['movementType'] ?? '').toString();
-              return t == 'order_deduction' || t == 'waste';
-            }).length;
-            final adjusted = ranged
-                .where((m) => m['movementType'] == 'manual_adjustment')
+        return _safeStockSection(
+          source: 'InventoryDashboardScreen.stockOverview.ingredientsData',
+          title: 'Stock overview could not refresh',
+          childBuilder: () {
+            final items = ingSnap.data ?? [];
+            final totalValue = items.fold<double>(
+              0,
+              (total, i) =>
+                  total + (i.getStockForBranches(branchIds) * i.costPerUnit),
+            );
+            final lowCount =
+                items.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
+            final outCount =
+                items.where((i) => i.isOutOfStockInAnyBranch(branchIds)).length;
+            final expiringCount = items
+                .where((i) =>
+                    i.isExpiringSoonForBranches(branchIds) ||
+                    i.isExpiredForBranches(branchIds))
                 .length;
-            final quickActions = <Widget>[
-              if (canLogWaste)
-                _actionButton(
-                  icon: Icons.delete_sweep_outlined,
-                  label: 'Log Waste',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const WasteEntryScreenLarge(),
-                    ),
-                  ),
-                ),
-              if (canCreatePurchaseOrder)
-                _actionButton(
-                  icon: Icons.shopping_cart_outlined,
-                  label: 'Purchase Order',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const CreatePurchaseOrderScreen(),
-                    ),
-                  ),
-                ),
-              if (canRunStocktake)
-                _actionButton(
-                  icon: Icons.fact_check_outlined,
-                  label: 'Stocktake',
-                  onTap: widget.onGoStocktake,
-                ),
-            ];
 
-            return ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                // ─── KPI Stats ─────────────────────────────────
-                _kpiGrid(
-                  totalItems: items.length,
-                  totalValue: totalValue,
-                  lowCount: lowCount,
-                  outCount: outCount,
-                  expiringCount: expiringCount,
-                  onTapLow: widget.onGoStockList,
-                  onTapOut: widget.onGoStockList,
-                  onTapExpiring: widget.onGoStockList,
-                ),
-                if (widget.showExpiredWriteOff) ...[
-                  const SizedBox(height: 18),
-                  ExpiredStockReviewPanel(
-                    branchIds: branchIds,
-                    userScope: userScope,
-                    maxRows: 4,
-                  ),
-                ],
-                const SizedBox(height: 24),
-                // ─── AI Reorder + Stock Movement Side-by-Side ──
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (widget.showAiReorder) ...[
-                      Expanded(
-                        flex: 3,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxHeight: 580),
-                          child: _card(
-                            title: 'AI Smart Reorder',
-                            fillContent: true,
-                            trailing: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: [
-                                    Theme.of(context)
-                                        .colorScheme
-                                        .primary
-                                        .withOpacity(0.8),
-                                    Theme.of(context).colorScheme.primary,
-                                  ],
-                                ),
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: const [
-                                  Icon(Icons.auto_awesome,
-                                      color: Colors.white, size: 12),
-                                  SizedBox(width: 4),
-                                  Text('AI Powered',
-                                      style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600)),
-                                ],
-                              ),
+            return StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _service.streamRecentMovements(branchIds,
+                  limit: 500, isSuperAdmin: userScope.isSuperAdmin),
+              builder: (context, movSnap) {
+                return _safeStockSection(
+                  source: 'InventoryDashboardScreen.stockOverview.movementData',
+                  title: 'Stock movement summary could not refresh',
+                  childBuilder: () {
+                    final movements = movSnap.data ?? [];
+                    final now = DateTime.now();
+                    final from = now.subtract(
+                        Duration(days: _rangeDays == 1 ? 1 : _rangeDays));
+                    var malformedMovementCount = 0;
+                    final ranged = movements.where((m) {
+                      final dt = _movementDate(m['createdAt']);
+                      if (dt == null) {
+                        if (m['createdAt'] != null) malformedMovementCount++;
+                        return false;
+                      }
+                      return !dt.isBefore(from);
+                    }).toList();
+                    final movementStreamFailed = movSnap.hasError;
+                    final received = ranged
+                        .where((m) => m['movementType'] == 'receiving')
+                        .length;
+                    final deducted = ranged.where((m) {
+                      final t = (m['movementType'] ?? '').toString();
+                      return t == 'order_deduction' || t == 'waste';
+                    }).length;
+                    final adjusted = ranged
+                        .where((m) => m['movementType'] == 'manual_adjustment')
+                        .length;
+                    final quickActions = <Widget>[
+                      if (canLogWaste)
+                        _actionButton(
+                          icon: Icons.delete_sweep_outlined,
+                          label: 'Log Waste',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const WasteEntryScreenLarge(),
                             ),
-                            child: const ReorderPredictionsPanel(),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 20),
-                    ],
-                    Expanded(
-                      flex: widget.showAiReorder ? 2 : 1,
-                      child: SizedBox(
-                        height: 580,
-                        child: GestureDetector(
-                          onTap: () =>
-                              _showMovementHistoryDialog(context, ranged),
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: _card(
-                              title: 'Stock Movement Summary',
-                              trailing: Icon(Icons.open_in_new,
-                                  size: 14,
-                                  color: Theme.of(context)
-                                      .textTheme
-                                      .bodyMedium
-                                      ?.color
-                                      ?.withOpacity(0.6)),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(child: _rangeChip('Today', 1)),
-                                      const SizedBox(width: 8),
-                                      Expanded(child: _rangeChip('7 Days', 7)),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                          child: _rangeChip('30 Days', 30)),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 14),
-                                  // Side-by-side count tiles
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                          child: _countTile('Received',
-                                              received, Colors.green)),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                          child: _countTile('Deducted',
-                                              deducted, Colors.red)),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                          child: _countTile('Adjusted',
-                                              adjusted, Colors.orange)),
-                                    ],
-                                  ),
-                                  if (movements.isNotEmpty) ...[
-                                    const SizedBox(height: 18),
-                                    Divider(
-                                        color: Theme.of(context).dividerColor,
-                                        height: 1),
-                                    const SizedBox(height: 12),
-                                    Text(
-                                      'Recent Activity',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: Theme.of(context)
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.color
-                                            ?.withOpacity(0.6),
-                                        letterSpacing: 0.4,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    ...ranged.take(5).map((m) {
-                                      final qty =
-                                          (m['quantity'] as num?)?.toDouble() ??
-                                              0.0;
-                                      final isPositive = qty >= 0;
-                                      final name = (m['ingredientName'] ?? '')
-                                          .toString();
-                                      final unit = _movementUnit(m);
-                                      final type = (m['movementType'] ?? '')
-                                          .toString()
-                                          .replaceAll('_', ' ');
-                                      final source = m['sourceBranch'] ??
-                                          m['supplierName'] ??
-                                          m['reference'] ??
-                                          m['notes'];
-                                      final sourceText = source != null &&
-                                              source.toString().isNotEmpty
-                                          ? ' • $source'
-                                          : '';
-                                      final dt = (m['createdAt'] as Timestamp?)
-                                          ?.toDate();
-                                      return Padding(
-                                        padding:
-                                            const EdgeInsets.only(bottom: 10),
+                      if (canCreatePurchaseOrder)
+                        _actionButton(
+                          icon: Icons.shopping_cart_outlined,
+                          label: 'Purchase Order',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const CreatePurchaseOrderScreen(),
+                            ),
+                          ),
+                        ),
+                      if (canRunStocktake)
+                        _actionButton(
+                          icon: Icons.fact_check_outlined,
+                          label: 'Stocktake',
+                          onTap: widget.onGoStocktake,
+                        ),
+                    ];
+
+                    return ListView(
+                      padding: const EdgeInsets.all(24),
+                      children: [
+                        // ─── KPI Stats ─────────────────────────────────
+                        _safeStockSection(
+                          source: 'InventoryDashboardScreen.stockOverview.kpis',
+                          title: 'Stock KPIs could not refresh',
+                          childBuilder: () => _kpiGrid(
+                            totalItems: items.length,
+                            totalValue: totalValue,
+                            lowCount: lowCount,
+                            outCount: outCount,
+                            expiringCount: expiringCount,
+                            onTapLow: widget.onGoStockList,
+                            onTapOut: widget.onGoStockList,
+                            onTapExpiring: widget.onGoStockList,
+                          ),
+                        ),
+                        if (widget.showExpiredWriteOff) ...[
+                          const SizedBox(height: 18),
+                          _safeStockSection(
+                            source:
+                                'InventoryDashboardScreen.stockOverview.expiryReview',
+                            title: 'Expiry review could not refresh',
+                            childBuilder: () => ExpiredStockReviewPanel(
+                              branchIds: branchIds,
+                              userScope: userScope,
+                              maxRows: 4,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 24),
+                        // ─── AI Reorder + Stock Movement Side-by-Side ──
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (widget.showAiReorder) ...[
+                              Expanded(
+                                flex: 3,
+                                child: _safeStockSection(
+                                  source:
+                                      'InventoryDashboardScreen.stockOverview.aiReorder',
+                                  title: 'AI reorder could not refresh',
+                                  childBuilder: () => ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxHeight: 580),
+                                    child: _card(
+                                      title: 'AI Smart Reorder',
+                                      fillContent: true,
+                                      trailing: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          gradient: LinearGradient(
+                                            colors: [
+                                              Theme.of(context)
+                                                  .colorScheme
+                                                  .primary
+                                                  .withOpacity(0.8),
+                                              Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
+                                            ],
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                        ),
                                         child: Row(
-                                          children: [
-                                            Container(
-                                              width: 30,
-                                              height: 30,
-                                              decoration: BoxDecoration(
-                                                color: (isPositive
-                                                        ? Colors.green
-                                                        : Colors.red)
-                                                    .withOpacity(0.1),
-                                                borderRadius:
-                                                    BorderRadius.circular(8),
-                                              ),
-                                              child: Icon(
-                                                isPositive
-                                                    ? Icons.add_rounded
-                                                    : Icons.remove_rounded,
-                                                size: 14,
-                                                color: isPositive
-                                                    ? Colors.green.shade600
-                                                    : Colors.red.shade600,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    name,
-                                                    style: TextStyle(
-                                                      fontSize: 12,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color: Theme.of(context)
-                                                          .textTheme
-                                                          .bodyLarge
-                                                          ?.color,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                  Text(
-                                                    '$type$sourceText',
-                                                    style: TextStyle(
-                                                        fontSize: 12,
-                                                        color: Theme.of(context)
-                                                            .textTheme
-                                                            .bodyMedium
-                                                            ?.color
-                                                            ?.withOpacity(0.6)),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.end,
-                                              children: [
-                                                Text(
-                                                  UnitUtils.formatQuantity(
-                                                      qty, unit,
-                                                      signed: true),
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.bold,
-                                                    color: isPositive
-                                                        ? Colors.green.shade600
-                                                        : Colors.red.shade600,
-                                                  ),
-                                                ),
-                                                if (dt != null)
-                                                  Text(
-                                                    dt
-                                                        .toLocal()
-                                                        .toString()
-                                                        .split(' ')
-                                                        .first,
-                                                    style: TextStyle(
-                                                        fontSize: 12,
-                                                        color: Theme.of(context)
-                                                            .textTheme
-                                                            .bodyMedium
-                                                            ?.color
-                                                            ?.withOpacity(0.6)),
-                                                  ),
-                                              ],
-                                            ),
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: const [
+                                            Icon(Icons.auto_awesome,
+                                                color: Colors.white, size: 12),
+                                            SizedBox(width: 4),
+                                            Text('AI Powered',
+                                                style: TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 11,
+                                                    fontWeight:
+                                                        FontWeight.w600)),
                                           ],
                                         ),
-                                      );
-                                    }),
-                                  ],
-                                ],
+                                      ),
+                                      child: const ReorderPredictionsPanel(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 20),
+                            ],
+                            Expanded(
+                              flex: widget.showAiReorder ? 2 : 1,
+                              child: _safeStockSection(
+                                source:
+                                    'InventoryDashboardScreen.stockOverview.movementSummary',
+                                title:
+                                    'Stock movement summary could not refresh',
+                                childBuilder: () => _buildMovementSummaryCard(
+                                  context: context,
+                                  ranged: ranged,
+                                  movements: movements,
+                                  movementStreamFailed: movementStreamFailed,
+                                  malformedMovementCount:
+                                      malformedMovementCount,
+                                  received: received,
+                                  deducted: deducted,
+                                  adjusted: adjusted,
+                                ),
+                              ),
+                            )
+                          ],
+                        ),
+                        if (quickActions.isNotEmpty) ...[
+                          const SizedBox(height: 20),
+                          // ─── Quick Actions ─────────────────────────────
+                          _safeStockSection(
+                            source:
+                                'InventoryDashboardScreen.stockOverview.quickActions',
+                            title: 'Quick actions could not refresh',
+                            childBuilder: () => _card(
+                              title: 'Quick Actions',
+                              child: Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                children: quickActions,
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    )
-                  ],
-                ),
-                if (quickActions.isNotEmpty) ...[
-                  const SizedBox(height: 20),
-                  // ─── Quick Actions ─────────────────────────────
-                  _card(
-                    title: 'Quick Actions',
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: quickActions,
-                    ),
-                  ),
-                ],
-              ],
+                        ],
+                      ],
+                    );
+                  },
+                );
+              },
             );
           },
         );
       },
+    );
+  }
+
+  Widget _safeStockSection({
+    required String source,
+    required String title,
+    required Widget Function() childBuilder,
+  }) {
+    return LargeScreenSafeSection(
+      source: source,
+      title: title,
+      message:
+          'This stock overview section could not update safely. Refresh Inventory to try again.',
+      childBuilder: childBuilder,
+    );
+  }
+
+  Widget _buildMovementSummaryCard({
+    required BuildContext context,
+    required List<Map<String, dynamic>> ranged,
+    required List<Map<String, dynamic>> movements,
+    required bool movementStreamFailed,
+    required int malformedMovementCount,
+    required int received,
+    required int deducted,
+    required int adjusted,
+  }) {
+    return SizedBox(
+      height: 580,
+      child: GestureDetector(
+        onTap: () => _showMovementHistoryDialog(context, ranged),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: _card(
+            title: 'Stock Movement Summary',
+            trailing: Icon(Icons.open_in_new,
+                size: 14,
+                color: Theme.of(context)
+                    .textTheme
+                    .bodyMedium
+                    ?.color
+                    ?.withOpacity(0.6)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (movementStreamFailed) ...[
+                  _inlineInventoryNotice(
+                    'Stock movement activity could not refresh. KPIs are still available.',
+                    Colors.orange,
+                  ),
+                  const SizedBox(height: 12),
+                ] else if (malformedMovementCount > 0) ...[
+                  _inlineInventoryNotice(
+                    '$malformedMovementCount movement ${malformedMovementCount == 1 ? 'row was' : 'rows were'} skipped because the timestamp was invalid.',
+                    Colors.orange,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                Row(
+                  children: [
+                    Expanded(child: _rangeChip('Today', 1)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _rangeChip('7 Days', 7)),
+                    const SizedBox(width: 8),
+                    Expanded(child: _rangeChip('30 Days', 30)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                        child: _countTile('Received', received, Colors.green)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: _countTile('Deducted', deducted, Colors.red)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: _countTile('Adjusted', adjusted, Colors.orange)),
+                  ],
+                ),
+                if (ranged.isNotEmpty) ...[
+                  const SizedBox(height: 18),
+                  Divider(color: Theme.of(context).dividerColor, height: 1),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Recent Activity',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.color
+                          ?.withOpacity(0.6),
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ...ranged.take(5).map((m) {
+                    final qty = SafeFirestoreValue.number(m['quantity']);
+                    final isPositive = qty >= 0;
+                    final name = SafeFirestoreValue.text(m['ingredientName']);
+                    final unit = _movementUnit(m);
+                    final type = SafeFirestoreValue.text(m['movementType'])
+                        .replaceAll('_', ' ');
+                    final source = m['sourceBranch'] ??
+                        m['supplierName'] ??
+                        m['reference'] ??
+                        m['notes'];
+                    final sourceText =
+                        source != null && source.toString().isNotEmpty
+                            ? ' • $source'
+                            : '';
+                    final dt = _movementDate(m['createdAt']);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 30,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: (isPositive ? Colors.green : Colors.red)
+                                  .withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Icon(
+                              isPositive
+                                  ? Icons.add_rounded
+                                  : Icons.remove_rounded,
+                              size: 14,
+                              color: isPositive
+                                  ? Colors.green.shade600
+                                  : Colors.red.shade600,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  name.isEmpty ? 'Inventory movement' : name,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyLarge
+                                        ?.color,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  '${type.isEmpty ? 'movement' : type}$sourceText',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                UnitUtils.formatQuantity(qty, unit,
+                                    signed: true),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: isPositive
+                                      ? Colors.green.shade600
+                                      : Colors.red.shade600,
+                                ),
+                              ),
+                              if (dt != null)
+                                Text(
+                                  dt.toLocal().toString().split(' ').first,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyMedium
+                                        ?.color
+                                        ?.withOpacity(0.6),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1395,6 +1606,40 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  DateTime? _movementDate(dynamic raw) {
+    return SafeFirestoreValue.timestamp(raw);
+  }
+
+  Widget _inlineInventoryNotice(String message, Color color) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, color: color, size: 16),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1535,139 +1780,65 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     required VoidCallback onTapOut,
     required VoidCallback onTapExpiring,
   }) {
-    final isDesktop = ResponsiveHelper.isDesktop(context);
-    return GridView.count(
-      physics: const NeverScrollableScrollPhysics(),
-      shrinkWrap: true,
-      crossAxisCount: isDesktop ? 5 : 2,
-      crossAxisSpacing: 12,
-      mainAxisSpacing: 12,
-      childAspectRatio: isDesktop ? 1.4 : 1.35,
-      children: [
-        _kpiCard(
-          title: 'Total Items',
+    final colors = context.appColors;
+    final appText =
+        Theme.of(context).textTheme.bodyLarge?.color ?? colors.textPrimary;
+    final appTextVariant = Theme.of(context).hintColor;
+
+    return LargeKpiGrid(
+      cardBg: colors.surface,
+      glassBorder: colors.border,
+      premiumShadow: colors.panelShadow(blur: 32, y: 12),
+      appTextVariant: appTextVariant,
+      appText: appText,
+      metrics: [
+        LargeKpiMetric(
+          label: 'Total Items',
           value: totalItems.toString(),
           icon: Icons.category_outlined,
           color: Theme.of(context).colorScheme.primary,
+          trend: 'Tracked',
+          progress: (totalItems / 500).clamp(0.0, 1.0).toDouble(),
         ),
-        _kpiCard(
-          title: 'Inventory Value',
+        LargeKpiMetric(
+          label: 'Inventory Value',
           value: CurrencyFormatter.format(totalValue),
           icon: Icons.account_balance_wallet_outlined,
           color: Colors.blue,
+          trend: 'Stock value',
+          progress: (totalValue / 50000).clamp(0.0, 1.0).toDouble(),
         ),
-        _kpiCard(
-          title: 'Out of Stock',
+        LargeKpiMetric(
+          label: 'Out of Stock',
           value: '$outCount',
           icon: Icons.highlight_off_rounded,
           color: Colors.red.shade700,
-          isAlert: outCount > 0,
           onTap: onTapOut,
+          tooltip: 'View out-of-stock items',
+          trend: outCount > 0 ? 'Action needed' : 'Clear',
+          progress: (outCount / 20).clamp(0.0, 1.0).toDouble(),
         ),
-        _kpiCard(
-          title: 'Low Stock',
+        LargeKpiMetric(
+          label: 'Low Stock',
           value: '$lowCount',
           icon: Icons.warning_amber_rounded,
           color: Colors.orange,
-          isAlert: lowCount > 0,
           onTap: onTapLow,
+          tooltip: 'View low-stock items',
+          trend: lowCount > 0 ? 'Refill soon' : 'Healthy',
+          progress: (lowCount / 30).clamp(0.0, 1.0).toDouble(),
         ),
-        _kpiCard(
-          title: 'Expiring Soon',
+        LargeKpiMetric(
+          label: 'Expiring Soon',
           value: '$expiringCount',
           icon: Icons.event_busy_outlined,
           color: Colors.orange.shade700,
           onTap: onTapExpiring,
+          tooltip: 'Review expiring stock',
+          trend: expiringCount > 0 ? 'Review' : 'Clear',
+          progress: (expiringCount / 30).clamp(0.0, 1.0).toDouble(),
         ),
       ],
-    );
-  }
-
-  Widget _kpiCard({
-    required String title,
-    required String value,
-    required IconData icon,
-    required Color color,
-    bool isAlert = false,
-    VoidCallback? onTap,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
-    final premiumShadow = [
-      BoxShadow(
-        color: isDark
-            ? Colors.black.withOpacity(0.25)
-            : Colors.black.withOpacity(0.06),
-        blurRadius: 32,
-        spreadRadius: -4,
-        offset: const Offset(0, 12),
-      ),
-    ];
-    final statusColor = isAlert ? Colors.red : color;
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(24),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: isDark
-                  ? const Color(0xFF3C4043).withOpacity(0.15)
-                  : statusColor.withOpacity(0.15),
-              width: 1,
-            ),
-            boxShadow: premiumShadow,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.10),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: color, size: 20),
-              ),
-              const Spacer(),
-              Text(
-                title,
-                style: TextStyle(
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.6),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                value,
-                style: TextStyle(
-                  color: isAlert
-                      ? Colors.red
-                      : Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 26,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: -1.0,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -2298,11 +2469,13 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                 );
               }
               if (snapshot.hasError) {
-                return Center(
-                  child: Text(
-                    'Unable to load categories: ${snapshot.error}',
-                    style: const TextStyle(color: Colors.red),
-                  ),
+                return LargeScreenErrorState(
+                  title: 'Categories could not load',
+                  message:
+                      'Refresh Inventory. If categories still do not load, contact an admin.',
+                  source: 'InventoryDashboardScreen.menuCategories',
+                  error: snapshot.error,
+                  compact: true,
                 );
               }
               final docs = snapshot.data?.docs ?? [];
@@ -2763,11 +2936,13 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                 );
               }
               if (snapshot.hasError) {
-                return Center(
-                  child: Text(
-                    'Unable to load menu items: ${snapshot.error}',
-                    style: const TextStyle(color: Colors.red),
-                  ),
+                return LargeScreenErrorState(
+                  title: 'Menu items could not load',
+                  message:
+                      'Refresh Inventory. If menu items still do not load, contact an admin.',
+                  source: 'InventoryDashboardScreen.menuItems',
+                  error: snapshot.error,
+                  compact: true,
                 );
               }
               final docs = snapshot.data?.docs ?? [];
@@ -2938,34 +3113,28 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                         final visibleBranchIds = filterBranchIds.isNotEmpty
                             ? filterBranchIds
                             : userScope.branchIds;
-                        final manualOutBranches = MenuItemStockAssessmentService
-                            .manualOutOfStockBranches(data);
-                        final computedOutBranches =
-                            MenuItemStockAssessmentService
-                                .computedIngredientOutOfStockBranches(data);
-                        final legacyOutBranches = MenuItemStockAssessmentService
-                            .legacyOutOfStockBranches(data);
-                        bool appliesToVisibleBranch(List<String> branches) {
-                          if (branches.isEmpty) return false;
-                          if (visibleBranchIds.isEmpty) return true;
-                          return visibleBranchIds
-                              .any((branchId) => branches.contains(branchId));
-                        }
 
-                        final isManuallyOut =
-                            appliesToVisibleBranch(manualOutBranches) ||
-                                (manualOutBranches.isEmpty &&
-                                    data['outOfStockOverrideSource'] ==
-                                        'manual' &&
-                                    appliesToVisibleBranch(legacyOutBranches));
-                        final isIngredientOut =
-                            appliesToVisibleBranch(computedOutBranches) ||
-                                (computedOutBranches.isEmpty &&
-                                    data['outOfStockOverrideSource'] !=
-                                        'manual' &&
-                                    appliesToVisibleBranch(legacyOutBranches));
+                        // Only use ingredient-computed OOS if the menu inventory
+                        // integration feature is enabled for this tier. On basic tiers
+                        // (stock_management disabled), stale computed fields should be
+                        // ignored so only manual OOS overrides are respected.
+                        final menuInvEnabled = FeatureAccessMatrix
+                            .menuInventoryIntegration
+                            .allowsOperational(
+                                context.read<AppFeatureService>());
+
+                        // Use OutOfStockResolver as the single source of truth for branch OOS states
+                        final oosReason = OutOfStockResolver.resolve(
+                          data,
+                          fallbackBranchIds: visibleBranchIds,
+                          ingredientTrackingEnabled: menuInvEnabled,
+                        );
+
                         final isOutOfStock =
-                            isActive && (isManuallyOut || isIngredientOut);
+                            isActive && (oosReason != OutOfStockReason.none);
+                        final isManuallyOut =
+                            oosReason == OutOfStockReason.manual;
+
                         final statusLabel = !isActive
                             ? 'Inactive'
                             : isOutOfStock
@@ -2987,12 +3156,18 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                           child: Material(
                             color: Colors.transparent,
                             child: InkWell(
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) =>
-                                      DishEditScreenLarge(doc: item),
-                                ),
+                              onTap: () => Future.microtask(
+                                () {
+                                  if (context.mounted) {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            DishEditScreenLarge(doc: item),
+                                      ),
+                                    );
+                                  }
+                                },
                               ),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(

@@ -30,6 +30,174 @@ enum ExpenseStatus {
   completed // one-time expense paid
 }
 
+enum ExpenseSourceType {
+  manual,
+  purchaseOrder,
+  payroll,
+  directReceive,
+  unknownLinked,
+}
+
+class ExpenseMutationPolicy {
+  final ExpenseSourceType sourceType;
+  final bool hasPayments;
+  final bool isCancelledOrVoided;
+  final bool isManagerReviewRequired;
+  final double paidAmount;
+  final double balanceDue;
+
+  const ExpenseMutationPolicy({
+    required this.sourceType,
+    required this.hasPayments,
+    required this.isCancelledOrVoided,
+    required this.isManagerReviewRequired,
+    required this.paidAmount,
+    required this.balanceDue,
+  });
+
+  factory ExpenseMutationPolicy.fromExpense(ExpenseModel expense) {
+    final sourceType = _sourceTypeFor(expense);
+    final paidAmount = expense.paymentHistory.fold<double>(
+      0.0,
+      (sum, payment) => sum + payment.amount,
+    );
+    final explicitPaid = _doubleFromValue(expense.extraFields['paidAmount']);
+    final payableStatus =
+        _clean(expense.extraFields['payableStatus']).toLowerCase();
+    final status = expense.status;
+    final hasPayments = expense.paymentHistory.isNotEmpty ||
+        (explicitPaid != null && explicitPaid > 0.01);
+    final balanceDue = _doubleFromValue(expense.extraFields['balanceDue']) ??
+        (expense.amount - paidAmount).clamp(0.0, double.infinity).toDouble();
+    final isCancelledOrVoided = status == ExpenseStatus.cancelled ||
+        payableStatus == 'cancelled' ||
+        payableStatus == 'canceled' ||
+        payableStatus == 'void' ||
+        payableStatus == 'voided' ||
+        payableStatus == 'deleted' ||
+        expense.extraFields['voidedAt'] != null ||
+        expense.extraFields['cancelledAt'] != null;
+
+    return ExpenseMutationPolicy(
+      sourceType: sourceType,
+      hasPayments: hasPayments,
+      isCancelledOrVoided: isCancelledOrVoided,
+      isManagerReviewRequired: payableStatus == 'manager_review_required',
+      paidAmount: paidAmount,
+      balanceDue: balanceDue,
+    );
+  }
+
+  bool get isManual => sourceType == ExpenseSourceType.manual;
+  bool get isSourceLinked => sourceType != ExpenseSourceType.manual;
+  bool get canHardDelete => isManual && !hasPayments && !isCancelledOrVoided;
+  bool get canVoidFromExpenses =>
+      isManual && hasPayments && !isCancelledOrVoided;
+  bool get canEditCoreFields => isManual && !isCancelledOrVoided;
+  bool get canEditNotesAndAttachments => !isCancelledOrVoided;
+
+  bool canRecordPaymentFor(ExpenseModel expense) {
+    if (isCancelledOrVoided || isManagerReviewRequired) return false;
+    if (expense.status == ExpenseStatus.paused) return false;
+    if (expense.status == ExpenseStatus.completed) return false;
+    if (balanceDue <= 0.01 && _isPayableLike(expense)) return false;
+    return true;
+  }
+
+  String get sourceLabel {
+    switch (sourceType) {
+      case ExpenseSourceType.manual:
+        return 'Manual expense';
+      case ExpenseSourceType.purchaseOrder:
+        return 'Purchase order payable';
+      case ExpenseSourceType.payroll:
+        return 'Payroll payable';
+      case ExpenseSourceType.directReceive:
+        return 'Supplier receiving payable';
+      case ExpenseSourceType.unknownLinked:
+        return 'Linked payable';
+    }
+  }
+
+  String get protectedActionLabel {
+    switch (sourceType) {
+      case ExpenseSourceType.purchaseOrder:
+        return 'Open Purchase Orders to cancel or reverse this payable.';
+      case ExpenseSourceType.payroll:
+        return 'Open Payroll to adjust or reverse this salary payable.';
+      case ExpenseSourceType.directReceive:
+        return 'Open Procurement to review this supplier receiving payable.';
+      case ExpenseSourceType.unknownLinked:
+        return 'Review the source module before changing this payable.';
+      case ExpenseSourceType.manual:
+        return 'This manual expense can be managed here.';
+    }
+  }
+
+  String get destructiveActionLabel {
+    if (canHardDelete) return 'Delete';
+    if (canVoidFromExpenses) return 'Void';
+    if (isCancelledOrVoided) return 'Voided';
+    return 'Protected';
+  }
+
+  static ExpenseSourceType _sourceTypeFor(ExpenseModel expense) {
+    final sourceType = _clean(expense.extraFields['sourceType']).toLowerCase();
+    final payableSource =
+        _clean(expense.extraFields['payableSource']).toLowerCase();
+    final tags = expense.tags.map((tag) => tag.toLowerCase()).toSet();
+    final id = expense.id.toLowerCase();
+
+    if (sourceType == 'purchase_order' ||
+        payableSource == 'procurement' ||
+        tags.contains('purchase_order') ||
+        tags.contains('supplier') ||
+        _clean(expense.extraFields['linkedPurchaseOrderId']).isNotEmpty ||
+        _clean(expense.extraFields['linkedPurchaseOrderNumber']).isNotEmpty ||
+        id.startsWith('po_')) {
+      return ExpenseSourceType.purchaseOrder;
+    }
+    if (sourceType == 'payroll' ||
+        payableSource == 'payroll' ||
+        tags.contains('payroll') ||
+        _clean(expense.extraFields['linkedPayrollRunId']).isNotEmpty ||
+        expense.extraFields['isSystemGenerated'] == true ||
+        id.startsWith('payroll_')) {
+      return ExpenseSourceType.payroll;
+    }
+    if (sourceType == 'direct_receive' ||
+        sourceType == 'supplier_direct_receive' ||
+        _clean(expense.extraFields['linkedDirectReceiveId']).isNotEmpty ||
+        id.startsWith('direct_receive_')) {
+      return ExpenseSourceType.directReceive;
+    }
+    if (sourceType.isNotEmpty ||
+        payableSource.isNotEmpty ||
+        _clean(expense.extraFields['payableStatus']).isNotEmpty) {
+      return ExpenseSourceType.unknownLinked;
+    }
+    return ExpenseSourceType.manual;
+  }
+
+  static bool _isPayableLike(ExpenseModel expense) =>
+      _sourceTypeFor(expense) != ExpenseSourceType.manual ||
+      _clean(expense.extraFields['payableStatus']).isNotEmpty ||
+      _clean(expense.extraFields['payableSource']).isNotEmpty;
+
+  static String _clean(dynamic value) {
+    final text = value?.toString().trim() ?? '';
+    return text.toLowerCase() == 'null' ? '' : text;
+  }
+
+  static double? _doubleFromValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.replaceAll(',', '').trim());
+    }
+    return null;
+  }
+}
+
 class ExpenseModel {
   final String id;
   final String title; // "Monthly Rent - Branch 2"

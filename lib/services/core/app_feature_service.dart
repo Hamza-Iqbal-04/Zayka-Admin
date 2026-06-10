@@ -126,10 +126,18 @@ class AppFeatureService extends ChangeNotifier {
   int _revision = 0;
   int? _cacheWrittenAtMs;
   String _lastNotifySignature = '';
+  DateTime? _subscriptionEndDate;
   final List<AppFeatureDiagnosticLog> _diagnosticLogs = [];
   final ValueNotifier<int> diagnosticRevision = ValueNotifier<int>(0);
   final SafeChangeNotifierDispatch _notifyDispatch =
       SafeChangeNotifierDispatch();
+
+  String? _cachedPresetName;
+
+  void _updateFeatures(Map<String, dynamic> newFeatures) {
+    _features = newFeatures;
+    _cachedPresetName = null;
+  }
 
   bool get isLoaded => isReadyForUi;
   bool get isReadyForUi => _hasResolvedFeatureState;
@@ -158,9 +166,9 @@ class AppFeatureService extends ChangeNotifier {
   String get lastUpdatedBy => _lastUpdatedBy;
   String get lastUpdatedByUid => _lastUpdatedByUid;
   String get activeTier {
-    final matched = matchedPresetName(_features);
-    if (matched != 'custom') return matched;
-    return _activeTier == 'custom' ? 'custom' : matched;
+    _cachedPresetName ??= matchedPresetName(_features);
+    if (_cachedPresetName != 'custom') return _cachedPresetName!;
+    return _activeTier == 'custom' ? 'custom' : _cachedPresetName!;
   }
 
   String get lastAppliedPreset => _lastAppliedPreset;
@@ -172,9 +180,40 @@ class AppFeatureService extends ChangeNotifier {
     return _customTierName.trim().isEmpty ? 'Custom' : _customTierName.trim();
   }
 
+  DateTime? get subscriptionEndDate => _subscriptionEndDate;
+
+  bool get isSubscriptionExpired {
+    if (_subscriptionEndDate == null) return false;
+    final now = DateTime.now();
+    // Clock-tampering protection: if device clock is set before the last known server update or cache write time, lock subscription access
+    if (_lastUpdatedAt != null && now.isBefore(_lastUpdatedAt!)) {
+      return true;
+    }
+    if (_cacheWrittenAtMs != null &&
+        now.millisecondsSinceEpoch < _cacheWrittenAtMs!) {
+      return true;
+    }
+    return _subscriptionEndDate!.isBefore(now);
+  }
+
+  bool get isSubscriptionExpiringSoon {
+    if (_subscriptionEndDate == null) return false;
+    if (isSubscriptionExpired) return false;
+    final remaining = _subscriptionEndDate!.difference(DateTime.now()).inDays;
+    return remaining <= 7;
+  }
+
+  int? get subscriptionDaysRemaining {
+    if (_subscriptionEndDate == null) return null;
+    final remaining = _subscriptionEndDate!.difference(DateTime.now()).inDays;
+    return remaining >= 0 ? remaining : 0;
+  }
+
   int get revision => _revision;
   List<AppFeatureModule> get modules => featureModules;
   Map<String, dynamic> get allModules => _deepCopy(_features);
+  Map<String, dynamic> get operationalModules =>
+      _normalizeFeatureMapStrict(_lastRaw.isEmpty ? _features : _lastRaw);
   String get accessSignature {
     if (!isReadyForUi) return 'pending';
     return _buildAccessSignature(_features);
@@ -209,7 +248,7 @@ class AppFeatureService extends ChangeNotifier {
     return '$module:${subFeature ?? 'enabled'}:${value ? '1' : '0'}';
   }
 
-  String get matchedTier => matchedPresetName(_features);
+  String get matchedTier => activeTier;
   List<String> get tierWarnings => customConfigWarnings(_features);
   List<AppFeatureDiagnosticLog> get diagnosticLogs =>
       List.unmodifiable(_diagnosticLogs);
@@ -312,7 +351,7 @@ class AppFeatureService extends ChangeNotifier {
         return;
       }
       _lastRaw = <String, dynamic>{};
-      _features = _deepCopy(defaultFeatureMap);
+      _updateFeatures(_deepCopy(defaultFeatureMap));
       _lastUpdatedAt = null;
       _lastUpdatedBy = '';
       _lastUpdatedByUid = '';
@@ -336,7 +375,7 @@ class AppFeatureService extends ChangeNotifier {
     }
 
     _lastRaw = _deepCopy(data);
-    _features = _normalizeFeatureMap(data);
+    _updateFeatures(_normalizeFeatureMap(data));
     _lastUpdatedAt = _dateValue(data['updatedAt']);
     _lastUpdatedBy = (data['updatedBy'] ?? '').toString();
     _lastUpdatedByUid = (data['updatedByUid'] ?? '').toString();
@@ -358,6 +397,7 @@ class AppFeatureService extends ChangeNotifier {
       allowCustom: false,
     );
     _revision = _intValue(data['revision']);
+    _subscriptionEndDate = _dateValue(data['subscriptionEndDate']);
     _bootstrapState = snapshot.metadata.isFromCache
         ? AppFeatureBootstrapState.readyFromCache
         : AppFeatureBootstrapState.readyFromServer;
@@ -382,6 +422,14 @@ class AppFeatureService extends ChangeNotifier {
     return _boolValue(moduleData['enabled'], fallback: true);
   }
 
+  bool isEnabledStrict(String module) {
+    if (!isReadyForUi) return false;
+    final normalized = operationalModules;
+    final moduleData = normalized[module];
+    if (moduleData is! Map) return false;
+    return moduleData['enabled'] == true;
+  }
+
   bool isSubFeatureEnabled(String module, String subFeature) {
     if (!isReadyForUi) return false;
     if (!isEnabled(module)) return false;
@@ -390,11 +438,27 @@ class AppFeatureService extends ChangeNotifier {
     return _boolValue(moduleData[subFeature], fallback: true);
   }
 
+  bool isSubFeatureEnabledStrict(String module, String subFeature) {
+    if (!isReadyForUi) return false;
+    if (!isEnabledStrict(module)) return false;
+    final normalized = operationalModules;
+    final moduleData = normalized[module];
+    if (moduleData is! Map) return false;
+    return moduleData[subFeature] == true;
+  }
+
   bool isFeatureAllowed(String module, [String? subFeature]) {
     if (subFeature == null || subFeature.trim().isEmpty) {
       return isEnabled(module);
     }
     return isSubFeatureEnabled(module, subFeature);
+  }
+
+  bool isFeatureAllowedStrict(String module, [String? subFeature]) {
+    if (subFeature == null || subFeature.trim().isEmpty) {
+      return isEnabledStrict(module);
+    }
+    return isSubFeatureEnabledStrict(module, subFeature);
   }
 
   Future<bool> waitUntilReadyForUi({
@@ -429,7 +493,7 @@ class AppFeatureService extends ChangeNotifier {
     if (cleanModule.isEmpty) {
       throw Exception('Feature module is required.');
     }
-    _assertDevAdminWrite();
+    await _assertDevAdminWrite();
     _assertKnownFeature(cleanModule, cleanSubFeature);
     if (_isOffline) {
       _logDiagnostic(
@@ -478,7 +542,7 @@ class AppFeatureService extends ChangeNotifier {
         'Feature preset "$presetName" is invalid: ${presetErrors.join(', ')}',
       );
     }
-    _assertDevAdminWrite();
+    await _assertDevAdminWrite();
     if (_isOffline) {
       _logDiagnostic(
         'Blocked preset apply while offline',
@@ -519,7 +583,7 @@ class AppFeatureService extends ChangeNotifier {
       throw Exception(
           'Custom tier description must be 240 characters or less.');
     }
-    _assertDevAdminWrite();
+    await _assertDevAdminWrite();
     if (_isOffline) {
       _logDiagnostic(
         'Blocked custom tier save while offline',
@@ -539,6 +603,30 @@ class AppFeatureService extends ChangeNotifier {
         current['customTierName'] = cleanName;
         current['customTierDescription'] = cleanDescription;
         current['customTierBase'] = _baseTierForCustom(current);
+        return const <AppFeatureChange>[];
+      },
+    );
+  }
+
+  Future<void> updateSubscriptionEndDate(DateTime? newDate) async {
+    await _assertDevAdminWrite();
+    if (_isOffline) {
+      _logDiagnostic(
+        'Blocked subscription end date update while offline',
+        level: 'warning',
+      );
+      throw Exception('Feature changes require internet connection.');
+    }
+    await _runFeatureTransaction(
+      action: 'update_subscription_date',
+      presetName: null,
+      expectedRevision: _revision,
+      mutate: (current) {
+        if (newDate == null) {
+          current.remove('subscriptionEndDate');
+        } else {
+          current['subscriptionEndDate'] = Timestamp.fromDate(newDate);
+        }
         return const <AppFeatureChange>[];
       },
     );
@@ -573,7 +661,8 @@ class AppFeatureService extends ChangeNotifier {
       if (featuresRaw is! Map) return;
       if (_disposed || _serverResolved) return;
 
-      _features = _normalizeFeatureMap(Map<String, dynamic>.from(featuresRaw));
+      _updateFeatures(
+          _normalizeFeatureMap(Map<String, dynamic>.from(featuresRaw)));
       _lastRaw = _deepCopy(_features);
       _revision = _intValue(payload['revision']);
       _lastUpdatedAt = _dateValue(payload['updatedAtMs']);
@@ -597,7 +686,24 @@ class AppFeatureService extends ChangeNotifier {
         fallback: '',
         allowCustom: false,
       );
-      _cacheWrittenAtMs = _intValue(payload['cachedAtMs']);
+
+      final cachedAt = _intValue(payload['cachedAtMs']);
+      final subscriptionEnd = _dateValue(payload['subscriptionEndDateMs']);
+      if (cachedAt > 0 && subscriptionEnd != null) {
+        final age = DateTime.now().millisecondsSinceEpoch - cachedAt;
+        if (age > 24 * 60 * 60 * 1000) {
+          _subscriptionEndDate = DateTime.fromMillisecondsSinceEpoch(0);
+          _logDiagnostic(
+            'Cached subscription state expired (>24h age check)',
+            level: 'warning',
+          );
+        } else {
+          _subscriptionEndDate = subscriptionEnd;
+        }
+      } else {
+        _subscriptionEndDate = subscriptionEnd;
+      }
+      _cacheWrittenAtMs = cachedAt;
       _hasCachedFeatureConfig = true;
       _hasResolvedFeatureState = true;
       _bootstrapState = _lastError == null
@@ -638,6 +744,7 @@ class AppFeatureService extends ChangeNotifier {
           'customTierBase': _customTierBase,
           'cachedAtMs': cachedAtMs,
           'features': _features,
+          'subscriptionEndDateMs': _subscriptionEndDate?.millisecondsSinceEpoch,
         }),
       );
       _cacheWrittenAtMs = cachedAtMs;
@@ -767,13 +874,23 @@ class AppFeatureService extends ChangeNotifier {
     }
   }
 
-  void _assertDevAdminWrite() {
-    final uid = _auth.currentUser?.uid;
-    if (uid != devAdminUid) {
+  Future<void> _assertDevAdminWrite() async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw Exception('Only the developer administrator can change features.');
+    }
+    try {
+      final idTokenResult = await user.getIdTokenResult();
+      final role = idTokenResult.claims?['role']?.toString();
+      if (role == 'dev_admin') {
+        return;
+      }
+    } catch (_) {}
+    if (user.uid != devAdminUid) {
       _logDiagnostic(
         'Feature write denied',
         level: 'warning',
-        details: 'uid=${uid ?? 'none'}',
+        details: 'uid=${user.uid}',
       );
       throw Exception('Only the developer administrator can change features.');
     }
@@ -1064,13 +1181,64 @@ class AppFeatureService extends ChangeNotifier {
         fallback: '',
         allowCustom: false,
       ),
+      'subscriptionEndDate': raw['subscriptionEndDate'],
     };
   }
 
   static bool _mapsEqual(Map<String, dynamic> a, Map<String, dynamic> b) {
     if (a.length != b.length) return false;
     for (final entry in a.entries) {
-      if (b[entry.key] != entry.value) return false;
+      final valA = entry.value;
+      final valB = b[entry.key];
+      if (valA is Map && valB is Map) {
+        if (!_mapsEqual(
+          Map<String, dynamic>.from(valA),
+          Map<String, dynamic>.from(valB),
+        )) {
+          return false;
+        }
+      } else if (valA is List && valB is List) {
+        if (!_listsEqual(valA, valB)) return false;
+      } else if (valA is Timestamp && valB is Timestamp) {
+        if (valA.microsecondsSinceEpoch != valB.microsecondsSinceEpoch) {
+          return false;
+        }
+      } else if (valA is DateTime && valB is DateTime) {
+        if (valA.millisecondsSinceEpoch != valB.millisecondsSinceEpoch) {
+          return false;
+        }
+      } else {
+        if (valA != valB) return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _listsEqual(List a, List b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      final valA = a[i];
+      final valB = b[i];
+      if (valA is Map && valB is Map) {
+        if (!_mapsEqual(
+          Map<String, dynamic>.from(valA),
+          Map<String, dynamic>.from(valB),
+        )) {
+          return false;
+        }
+      } else if (valA is List && valB is List) {
+        if (!_listsEqual(valA, valB)) return false;
+      } else if (valA is Timestamp && valB is Timestamp) {
+        if (valA.microsecondsSinceEpoch != valB.microsecondsSinceEpoch) {
+          return false;
+        }
+      } else if (valA is DateTime && valB is DateTime) {
+        if (valA.millisecondsSinceEpoch != valB.millisecondsSinceEpoch) {
+          return false;
+        }
+      } else {
+        if (valA != valB) return false;
+      }
     }
     return true;
   }
@@ -1147,17 +1315,42 @@ class AppFeatureService extends ChangeNotifier {
   ) =>
       _normalizeRawForWrite(raw);
 
+  static Map<String, dynamic> _featureRootMap(Map<String, dynamic> raw) {
+    final nested = raw['features'];
+    if (nested is Map) return Map<String, dynamic>.from(nested);
+    return raw;
+  }
+
   static Map<String, dynamic> _normalizeFeatureMap(Map<String, dynamic> raw) {
+    final root = _featureRootMap(raw);
     final normalized = <String, dynamic>{};
     for (final module in featureModules) {
-      final moduleMap = _moduleMap(raw, module.key);
+      final moduleMap = _moduleMap(root, module.key);
       normalized[module.key] = {
         'enabled': _boolValue(moduleMap['enabled'], fallback: true),
         for (final sub in module.subFeatures)
           sub.key: _boolValue(
             moduleMap[sub.key],
-            fallback: _defaultSubFeatureValueFor(raw, module.key, sub.key),
+            fallback: _defaultSubFeatureValueFor(root, module.key, sub.key),
           ),
+      };
+    }
+    return normalized;
+  }
+
+  static Map<String, dynamic> _normalizeFeatureMapStrict(
+    Map<String, dynamic> raw,
+  ) {
+    final root = _featureRootMap(raw);
+    final normalized = <String, dynamic>{};
+    for (final module in featureModules) {
+      final moduleMap = _moduleMap(root, module.key);
+      normalized[module.key] = {
+        'enabled': moduleMap['enabled'] == true,
+        for (final sub in module.subFeatures)
+          sub.key: moduleMap.containsKey(sub.key)
+              ? moduleMap[sub.key] == true
+              : _defaultSubFeatureValueFor(root, module.key, sub.key),
       };
     }
     return normalized;
@@ -1168,6 +1361,25 @@ class AppFeatureService extends ChangeNotifier {
     String module,
     String subFeature,
   ) {
+    if (module == 'finance' && subFeature == 'wallet') {
+      final moduleMap = _moduleMap(raw, module);
+      if (!moduleMap.containsKey(subFeature)) {
+        final tier = _tierValue(
+          raw['activeTier'],
+          fallback: _tierValue(
+            raw['lastAppliedPreset'],
+            fallback: _tierValue(
+              raw['customTierBase'],
+              fallback: '',
+              allowCustom: false,
+            ),
+            allowCustom: false,
+          ),
+          allowCustom: false,
+        );
+        if (tier == 'basic') return false;
+      }
+    }
     if (module == 'ai' &&
         (subFeature == 'ai_reorder' || subFeature == 'ai_trending')) {
       final moduleMap = _moduleMap(raw, module);
@@ -1196,6 +1408,11 @@ class AppFeatureService extends ChangeNotifier {
   static Map<String, dynamic> normalizeFeatureMap(Map<String, dynamic> raw) =>
       _normalizeFeatureMap(raw);
 
+  static Map<String, dynamic> normalizeFeatureMapStrict(
+    Map<String, dynamic> raw,
+  ) =>
+      _normalizeFeatureMapStrict(raw);
+
   static String accessSignatureForTesting(Map<String, dynamic> raw) =>
       _buildAccessSignature(_normalizeFeatureMap(raw));
 
@@ -1204,6 +1421,12 @@ class AppFeatureService extends ChangeNotifier {
     Map<String, dynamic> raw,
   ) =>
       _normalizeFeatureMap(raw);
+
+  @visibleForTesting
+  static Map<String, dynamic> normalizeFeatureMapStrictForTesting(
+    Map<String, dynamic> raw,
+  ) =>
+      _normalizeFeatureMapStrict(raw);
 
   static void _mergeKnownFeatures(
     Map<String, dynamic> target,
@@ -1276,7 +1499,13 @@ class AppFeatureService extends ChangeNotifier {
         return MapEntry(key, _deepCopy(Map<String, dynamic>.from(value)));
       }
       if (value is List) {
-        return MapEntry(key, List<dynamic>.from(value));
+        return MapEntry(
+          key,
+          value
+              .map(
+                  (e) => e is Map ? _deepCopy(Map<String, dynamic>.from(e)) : e)
+              .toList(),
+        );
       }
       return MapEntry(key, value);
     });
@@ -1314,6 +1543,7 @@ class AppFeatureService extends ChangeNotifier {
       'custom=$_customTierName|$_customTierDescription|$_customTierBase',
       'updated=${_lastUpdatedAt?.millisecondsSinceEpoch ?? 0}',
       'by=$_lastUpdatedByUid',
+      'sub=${_subscriptionEndDate?.millisecondsSinceEpoch ?? 0}',
       'features=${_buildAccessSignature(_features)}',
     ].join('||');
   }
@@ -1460,7 +1690,8 @@ class AppFeatureService extends ChangeNotifier {
         AppFeatureSubFeature(
           key: 'sendit_integration',
           label: 'Sendit Aggregator Integration',
-          description: 'Allow restaurant owners to access and configure the Sendit fleet aggregator settings.',
+          description:
+              'Allow restaurant owners to access and configure the Sendit fleet aggregator settings.',
         ),
       ],
     ),
@@ -1542,6 +1773,12 @@ class AppFeatureService extends ChangeNotifier {
           key: 'payroll',
           label: 'Payroll',
           description: 'Payroll runs, payslips, and payroll settings.',
+        ),
+        AppFeatureSubFeature(
+          key: 'wallet',
+          label: 'Wallet',
+          description:
+              'Customer points wallet, redemption, and ledger controls.',
         ),
       ],
     ),
@@ -1737,7 +1974,7 @@ class AppFeatureService extends ChangeNotifier {
       'actual_vs_theoretical': false,
       'global_stock_visibility': false,
     });
-    _set(map, 'finance', {'payroll': false});
+    _set(map, 'finance', {'payroll': false, 'wallet': false});
     _set(map, 'reports', {
       'finance_report': false,
       'operations_report': false,

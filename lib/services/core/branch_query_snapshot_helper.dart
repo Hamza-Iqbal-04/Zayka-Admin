@@ -16,6 +16,13 @@ typedef BranchDocComparator = int Function(
 class BranchQuerySnapshotHelper {
   const BranchQuerySnapshotHelper._();
 
+  /// Forces the Dart Web compiler to retain the type recipe for SafeQuerySnapshot.
+  static void registerTypeRecipes() {
+    final dynamic mock = const SafeQuerySnapshot.empty();
+    final _ = mock is QuerySnapshot<Map<String, dynamic>>;
+    final __ = mock is SafeQuerySnapshot;
+  }
+
   static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
     return ids
         .map((id) => id.toString().trim())
@@ -58,8 +65,9 @@ class BranchQuerySnapshotHelper {
   }) {
     final normalized = normalizeBranchIds(branchIds);
     if (normalized.isEmpty && !isSuperAdmin) {
-      return Stream.value(const _SafeQuerySnapshot.empty())
-          .asBroadcastStream();
+      return FirebaseFirestore.instance
+          .collection('non_existent_placeholder')
+          .snapshots();
     }
     if (normalized.isEmpty) {
       return baseQuery.snapshots().map((snap) {
@@ -70,10 +78,10 @@ class BranchQuerySnapshotHelper {
           filter,
           sort,
         );
-        return _SafeQuerySnapshot(docs, snap.metadata);
+        return SafeQuerySnapshot(docs, snap.metadata);
       }).onErrorReturnWith((error, stackTrace) {
         debugPrint('Branch query failed for $operation: $error');
-        return const _SafeQuerySnapshot.empty();
+        return const SafeQuerySnapshot.empty();
       }).asBroadcastStream();
     }
 
@@ -82,7 +90,7 @@ class BranchQuerySnapshotHelper {
           ? baseQuery.where(field, arrayContains: chunk.first)
           : baseQuery.where(field, arrayContainsAny: chunk);
       return query.snapshots().map((snap) {
-        return _SafeQuerySnapshot(
+        return SafeQuerySnapshot(
           _filteredSortedDocs(
             snap.docs,
             normalized,
@@ -94,7 +102,7 @@ class BranchQuerySnapshotHelper {
         );
       }).onErrorReturnWith((error, stackTrace) {
         debugPrint('Branch query chunk failed for $operation: $error');
-        return const _SafeQuerySnapshot.empty();
+        return const SafeQuerySnapshot.empty();
       });
     }).toList();
 
@@ -116,7 +124,7 @@ class BranchQuerySnapshotHelper {
         filter,
         sort,
       );
-      return _SafeQuerySnapshot(docs, metadata);
+      return SafeQuerySnapshot(docs, metadata);
     }).asBroadcastStream();
   }
 
@@ -191,12 +199,12 @@ class BranchQuerySnapshotHelper {
   }
 }
 
-class _SafeQuerySnapshot implements QuerySnapshot<Map<String, dynamic>> {
+class SafeQuerySnapshot implements QuerySnapshot<Map<String, dynamic>> {
   final List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs;
   final SnapshotMetadata? _metadata;
 
-  const _SafeQuerySnapshot(this._docs, this._metadata);
-  const _SafeQuerySnapshot.empty()
+  const SafeQuerySnapshot(this._docs, this._metadata);
+  const SafeQuerySnapshot.empty()
       : _docs = const [],
         _metadata = null;
 

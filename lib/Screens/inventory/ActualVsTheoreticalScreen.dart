@@ -21,9 +21,16 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   Map<String, String> _branchNames = {};
   String? _selectedBranchId;
+  // FIX H16: track which branch+period the current report was loaded for so
+  // we only call _loadReport when something actually changes, not on every
+  // rebuild caused by an ancestor setState.
+  String? _reportBranchId;
+  String _reportPeriod = '';
   String _selectedPeriod = '7d';
   bool _isLoading = false;
   Map<String, dynamic>? _report;
+  // FIX H15: store the last error so we can show a retry button
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -65,7 +72,14 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   Future<void> _loadReport() async {
     if (_selectedBranchId == null || _selectedBranchId!.isEmpty) return;
-    setState(() => _isLoading = true);
+    // FIX H16: skip if we already have a report for this branch+period
+    final key = '$_selectedBranchId|$_selectedPeriod';
+    if (_reportBranchId == key && !_isLoading) return;
+    _reportBranchId = key;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null; // FIX H15: clear previous error
+    });
     try {
       final range = _getDateRange();
       final report = await _varianceService.getVarianceSummary(
@@ -79,7 +93,16 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           _isLoading = false;
         });
     } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
+      // FIX H15: expose the error so the user can see what went wrong
+      // and retry, instead of showing a blank screen silently.
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _reportBranchId = null; // allow retry
+          _errorMessage =
+              'Report could not load. Check your connection and try again.';
+        });
+      }
     }
   }
 
@@ -97,6 +120,8 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         .toList();
     if (branchIds.isNotEmpty &&
         (_selectedBranchId == null || !branchIds.contains(_selectedBranchId))) {
+      // FIX H16: only schedule this once; _loadReport itself guards against
+      // duplicate calls via _reportBranchId so repeated builds are safe.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         setState(() => _selectedBranchId = branchIds.first);
@@ -182,7 +207,12 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                         selected: _selectedPeriod == p,
                         selectedColor: primary,
                         onSelected: (_) {
-                          _selectedPeriod = p;
+                          // FIX M10: setState so the chip highlight updates
+                          // immediately, before the async _loadReport completes.
+                          setState(() {
+                            _selectedPeriod = p;
+                            _reportBranchId = null; // force reload
+                          });
                           _loadReport();
                         },
                         visualDensity: VisualDensity.compact,
@@ -200,25 +230,53 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         Expanded(
           child: _isLoading
               ? Center(child: CircularProgressIndicator(color: primary))
-              : _report == null
+              // FIX H15: show error state with a retry button
+              : _errorMessage != null
                   ? Center(
-                      child: Text('Select a branch to view audit report',
-                          style: TextStyle(
-                              color: theme.textTheme.bodySmall?.color)))
-                  : _buildReport(theme, isDark, primary),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.error_outline,
+                              size: 48, color: Colors.red.shade300),
+                          const SizedBox(height: 12),
+                          Text(_errorMessage!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                  color: theme.textTheme.bodyMedium?.color)),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: () {
+                              setState(() => _reportBranchId = null);
+                              _loadReport();
+                            },
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    )
+                  : _report == null
+                      ? Center(
+                          child: Text('Select a branch to view audit report',
+                              style: TextStyle(
+                                  color: theme.textTheme.bodySmall?.color)))
+                      : _buildReport(theme, isDark, primary),
         ),
       ],
     );
   }
 
   Widget _buildReport(ThemeData theme, bool isDark, Color primary) {
-    final critical = _report!['critical'] as int;
-    final concerning = _report!['concerning'] as int;
-    final items = _report!['report'] as List<StockVariance>;
+    // FIX H17: safe-cast every key with a fallback so missing or
+    // differently-typed keys never throw a CastError.
+    final critical = (_report!['critical'] as int?) ?? 0;
+    final concerning = (_report!['concerning'] as int?) ?? 0;
+    final items =
+        (_report!['report'] as List<StockVariance>?) ?? <StockVariance>[];
     final acceptable =
         items.where((v) => v.varianceCategory == 'acceptable').length;
-    final total = _report!['totalItems'] as int;
-    final avgVariance = _report!['avgVariancePercent'] as double;
+    final total = (_report!['totalItems'] as int?) ?? items.length;
+    final avgVariance = (_report!['avgVariancePercent'] as double?) ?? 0.0;
 
     return ListView(
       padding: const EdgeInsets.all(20),

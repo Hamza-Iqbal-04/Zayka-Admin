@@ -15,6 +15,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
+import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
 
 class StaffManagementScreenLarge extends StatefulWidget {
@@ -332,215 +333,85 @@ class _MetricBentoGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cards = <Widget>[
-      _StreamMetricCard(
-        stream: activeStaffStream,
-        totalStream: totalStaffStream,
-        label: 'Active Staff',
-        icon: Icons.groups,
-        primaryColor: primaryColor,
-        formatValue: (active, total) => '$active',
-        formatSub: (active, total) => ' / $total',
-      ),
-      if (attendanceEnabled && clockedInTodayStream != null)
-        _StreamMetricCard(
-          stream: clockedInTodayStream!,
-          label: 'Clocked In Today',
-          icon: Icons.login,
-          primaryColor: primaryColor,
-          formatValue: (v, _) => '$v',
-          statusLabel: 'LIVE',
-          statusColor: Colors.green,
-        ),
-      if (attendanceEnabled && shiftsTodayStream != null)
-        _StreamMetricCard(
-          stream: shiftsTodayStream!,
-          label: 'Shifts Today',
-          icon: Icons.schedule,
-          primaryColor: primaryColor,
-          formatValue: (v, _) => '$v',
-          statusLabel: 'SCHEDULED',
-          statusColor: Colors.blue,
-        ),
-      if (attendanceEnabled)
-        _buildStaticCard(
-            'Shift System', 'ACTIVE', Icons.verified, Colors.green, context),
-    ];
-    return GridView.count(
-      shrinkWrap: true,
-      crossAxisCount: cards.length.clamp(1, 4).toInt(),
-      crossAxisSpacing: 16,
-      mainAxisSpacing: 16,
-      childAspectRatio: 2.1,
-      physics: const NeverScrollableScrollPhysics(),
-      children: cards,
-    );
-  }
-
-  Widget _buildStaticCard(String label, String value, IconData icon,
-      Color statusColor, BuildContext context) {
     final colors = context.appColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color cardBg = colors.surface;
-    final Color glassBorder = colors.border;
-    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
+    final appText =
+        Theme.of(context).textTheme.bodyLarge?.color ?? colors.textPrimary;
+    final appTextVariant = Theme.of(context).hintColor;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-      child: Stack(children: [
-        Positioned(
-            top: 0,
-            right: 0,
-            child: Icon(icon,
-                color: statusColor.withValues(alpha: isDark ? 0.18 : 0.05),
-                size: 48)),
-        Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(label.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: colors.textMuted,
-                      letterSpacing: 0)),
-              Text(value,
-                  style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w900,
-                      color: colors.textPrimary)),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(8)),
-                child: Text('OPERATIONAL',
-                    style: TextStyle(
-                        color: statusColor,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900)),
-              ),
-            ]),
-      ]),
-    );
-  }
-}
-
-class _StreamMetricCard extends StatelessWidget {
-  final Stream<int> stream;
-  final Stream<int>? totalStream;
-  final String label;
-  final IconData icon;
-  final Color primaryColor;
-  final String Function(int value, int? total) formatValue;
-  final String Function(int value, int? total)? formatSub;
-  final String? statusLabel;
-  final Color? statusColor;
-
-  const _StreamMetricCard(
-      {required this.stream,
-      this.totalStream,
-      required this.label,
-      required this.icon,
-      required this.primaryColor,
-      required this.formatValue,
-      this.formatSub,
-      this.statusLabel,
-      this.statusColor});
-
-  @override
-  Widget build(BuildContext context) {
     return StreamBuilder<int>(
-      stream: stream,
-      builder: (context, snap) {
-        final value = snap.data ?? 0;
-        if (totalStream != null) {
-          return StreamBuilder<int>(
-              stream: totalStream,
-              builder: (ctx, totalSnap) {
-                final total = totalSnap.data ?? 0;
-                return _card(value, total, ctx);
-              });
-        }
-        return _card(value, null, context);
+      stream: activeStaffStream,
+      builder: (context, activeSnap) {
+        return StreamBuilder<int>(
+          stream: totalStaffStream,
+          builder: (context, totalSnap) {
+            return StreamBuilder<int>(
+              stream: clockedInTodayStream,
+              builder: (context, clockedSnap) {
+                return StreamBuilder<int>(
+                  stream: shiftsTodayStream,
+                  builder: (context, shiftsSnap) {
+                    final active = activeSnap.data ?? 0;
+                    final total = totalSnap.data ?? 0;
+                    final clockedIn = clockedSnap.data ?? 0;
+                    final shifts = shiftsSnap.data ?? 0;
+                    final activeProgress =
+                        total > 0 ? active / total : (active > 0 ? 1.0 : 0.0);
+
+                    final metrics = <LargeKpiMetric>[
+                      LargeKpiMetric(
+                        label: 'Active Staff',
+                        value: '$active / $total',
+                        trend: activeSnap.hasError ? 'Unavailable' : 'Live',
+                        icon: Icons.groups,
+                        color: primaryColor,
+                        progress: activeProgress.clamp(0.0, 1.0).toDouble(),
+                      ),
+                      if (attendanceEnabled && clockedInTodayStream != null)
+                        LargeKpiMetric(
+                          label: 'Clocked In Today',
+                          value: '$clockedIn',
+                          trend:
+                              clockedSnap.hasError ? 'Unavailable' : 'On shift',
+                          icon: Icons.login,
+                          color: Colors.green,
+                          progress: (clockedIn / 50).clamp(0.0, 1.0).toDouble(),
+                        ),
+                      if (attendanceEnabled && shiftsTodayStream != null)
+                        LargeKpiMetric(
+                          label: 'Shifts Today',
+                          value: '$shifts',
+                          trend:
+                              shiftsSnap.hasError ? 'Unavailable' : 'Scheduled',
+                          icon: Icons.schedule,
+                          color: Colors.blue,
+                          progress: (shifts / 50).clamp(0.0, 1.0).toDouble(),
+                        ),
+                      if (attendanceEnabled)
+                        const LargeKpiMetric(
+                          label: 'Shift System',
+                          value: 'Active',
+                          trend: 'Operational',
+                          icon: Icons.verified,
+                          color: Colors.green,
+                          progress: 1,
+                        ),
+                    ];
+
+                    return LargeKpiGrid(
+                      cardBg: colors.surface,
+                      glassBorder: colors.border,
+                      premiumShadow: colors.panelShadow(blur: 32, y: 12),
+                      appTextVariant: appTextVariant,
+                      appText: appText,
+                      metrics: metrics,
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
       },
-    );
-  }
-
-  Widget _card(int value, int? total, BuildContext context) {
-    final colors = context.appColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Color cardBg = colors.surface;
-    final Color glassBorder = colors.border;
-    final List<BoxShadow> premiumShadow = colors.panelShadow(blur: 32, y: 12);
-
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-      child: Stack(children: [
-        Positioned(
-          top: 0,
-          right: 0,
-          child: Icon(
-            icon,
-            color: (statusColor ?? primaryColor)
-                .withValues(alpha: isDark ? 0.18 : 0.05),
-            size: 48,
-          ),
-        ),
-        Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(label.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      color: colors.textMuted,
-                      letterSpacing: 0)),
-              RichText(
-                  text: TextSpan(children: [
-                TextSpan(
-                    text: formatValue(value, total),
-                    style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
-                        color: colors.textPrimary)),
-                if (formatSub != null)
-                  TextSpan(
-                      text: formatSub!(value, total),
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: colors.textMuted)),
-              ])),
-              if (statusLabel != null)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                      color: (statusColor ?? colors.success)
-                          .withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8)),
-                  child: Text(statusLabel!,
-                      style: TextStyle(
-                          color: statusColor ?? colors.success,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900)),
-                ),
-            ]),
-      ]),
     );
   }
 }
@@ -599,23 +470,20 @@ class _StaffDirectoryTable extends StatelessWidget {
       ),
       child: Column(children: [
         Padding(
-          padding: const EdgeInsets.all(24),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            runSpacing: 16,
-            spacing: 16,
-            children: [
-              Row(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 720;
+              final titleCluster = Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text('TEAM DIRECTORY',
                       style: TextStyle(
-                          fontSize: 16,
+                          fontSize: 15,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 0,
                           color: colors.textPrimary)),
-                  const SizedBox(width: 16),
+                  const SizedBox(width: 12),
                   StreamBuilder<int>(
                     stream: activeDriverStream,
                     builder: (context, activeSnap) {
@@ -650,9 +518,12 @@ class _StaffDirectoryTable extends StatelessWidget {
                     },
                   ),
                 ],
-              ),
-              SizedBox(
-                width: 240,
+              );
+              final search = SizedBox(
+                width: compact
+                    ? constraints.maxWidth
+                    : constraints.maxWidth.clamp(320.0, 420.0).toDouble(),
+                height: 40,
                 child: TextField(
                   onChanged: onSearchChanged,
                   decoration: InputDecoration(
@@ -670,8 +541,27 @@ class _StaffDirectoryTable extends StatelessWidget {
                   ),
                   style: TextStyle(fontSize: 13, color: colors.textPrimary),
                 ),
-              ),
-            ],
+              );
+
+              if (compact) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    titleCluster,
+                    const SizedBox(height: 10),
+                    search,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  titleCluster,
+                  const Spacer(),
+                  search,
+                ],
+              );
+            },
           ),
         ),
         StreamBuilder<QuerySnapshot>(

@@ -9,12 +9,15 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_app_check/firebase_app_check.dart'; // ✅ App Check for security
+import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
+import 'package:universal_html/html.dart' as html;
 import 'Screens/core/ConnectionUtils.dart';
 import 'Screens/core/MainScreen.dart';
 import 'Screens/core/SplashScreen.dart';
 import 'Widgets/Authorization.dart';
 import 'Widgets/AppErrorDialog.dart';
+import 'Widgets/QoreLoadingScreen.dart';
 import 'Widgets/RestaurantStatusService.dart';
 import 'Widgets/notification.dart';
 import 'Widgets/QrServiceRequestNotificationService.dart';
@@ -52,14 +55,17 @@ import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
 import 'services/core/app_feature_service.dart';
+import 'services/core/critical_modal_service.dart';
 import 'services/core/workspace_bootstrap_error.dart';
+import 'services/core/branch_query_snapshot_helper.dart';
 import 'services/firestore_index_logger.dart';
+import 'services/export/report_export_queue_service.dart';
 import 'theme/app_theme_tokens.dart';
+import 'utils/responsive_helper.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
-
+bool firestoreOfflinePersistenceAvailable = true;
 const Color _darkNavBar = Color(0xFF1A1A1A);
-
 TextTheme _adminTextTheme(TextTheme base, AppThemeColors colors) {
   return base.copyWith(
     displayLarge: base.displayLarge?.copyWith(color: colors.textPrimary),
@@ -99,19 +105,14 @@ TextTheme _adminTextTheme(TextTheme base, AppThemeColors colors) {
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   debugPrint("Handling a background message: ${message.messageId}");
-
   final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
       FlutterLocalNotificationsPlugin();
-
   const AndroidInitializationSettings initializationSettingsAndroid =
       AndroidInitializationSettings('@mipmap/ic_launcher');
-
   const InitializationSettings initializationSettings = InitializationSettings(
     android: initializationSettingsAndroid,
   );
-
   await flutterLocalNotificationsPlugin.initialize(initializationSettings);
-
   const AndroidNotificationChannel channel = AndroidNotificationChannel(
     'high_importance_channel',
     'New Order Notifications',
@@ -119,19 +120,16 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     importance: Importance.max,
     playSound: true,
   );
-
   await flutterLocalNotificationsPlugin
       .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>()
       ?.createNotificationChannel(channel);
-
   String title = message.data['title'] ??
       message.notification?.title ??
       "New Order Received";
   String body = message.data['body'] ??
       message.notification?.body ??
       "Open app to view details";
-
   await flutterLocalNotificationsPlugin.show(
     message.hashCode,
     title,
@@ -169,15 +167,25 @@ bool _isDropdownValueAssertion(Object exception) {
 Future<void> _configureFirestoreOfflinePersistence() async {
   try {
     if (kIsWeb) {
-      FirebaseFirestore.instance.settings = const Settings(
-        persistenceEnabled: false,
+      // 1. Prevent re-configuring settings on hot restart (avoids poisoning the JS SDK instance)
+      if (html.window.sessionStorage['firestoreSettingsConfigured'] == 'true') {
+        debugPrint(
+            'ℹ️ [DIAGNOSTIC] Firestore settings already configured in this session, skipping configuration.');
+        return;
+      }
+      // 2. Disable IndexedDB persistence in debug mode to avoid IndexedDB lock/restart conflicts.
+      // Firebase Auth session persistence is unaffected by this.
+      final bool enableWebPersistence = !kDebugMode;
+      FirebaseFirestore.instance.settings = Settings(
+        persistenceEnabled: enableWebPersistence,
+        cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
         ignoreUndefinedProperties: true,
       );
+      html.window.sessionStorage['firestoreSettingsConfigured'] = 'true';
       debugPrint(
-          '✅ [DIAGNOSTIC] Firestore web memory cache enabled for stable relogin');
+          '✅ [DIAGNOSTIC] Firestore web settings applied (persistenceEnabled: $enableWebPersistence)');
       return;
     }
-
     FirebaseFirestore.instance.settings = const Settings(
       persistenceEnabled: true,
       cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
@@ -185,6 +193,7 @@ Future<void> _configureFirestoreOfflinePersistence() async {
     );
     debugPrint('✅ [DIAGNOSTIC] Firestore offline persistence enabled');
   } catch (e) {
+    firestoreOfflinePersistenceAvailable = false;
     debugPrint('⚠️ [DIAGNOSTIC] Firestore offline persistence not enabled: $e');
   }
 }
@@ -200,17 +209,27 @@ void main() async {
       debugPrint('🚀 [DIAGNOSTIC] main() started');
       WidgetsFlutterBinding.ensureInitialized();
       debugPrint('🚀 [DIAGNOSTIC] WidgetsFlutterBinding initialized');
-
       await Firebase.initializeApp(
         options: DefaultFirebaseOptions.currentPlatform,
       );
       debugPrint('🚀 [DIAGNOSTIC] Firebase initialized');
       await _configureFirestoreOfflinePersistence();
-
       // ✅ Initialize Firebase App Check for security
       try {
         debugPrint('🚀 [DIAGNOSTIC] Initializing Firebase App Check...');
-        if (!kIsWeb) {
+        if (kIsWeb) {
+          const webRecaptchaKey =
+              String.fromEnvironment('FIREBASE_APPCHECK_RECAPTCHA_KEY');
+          if (webRecaptchaKey.trim().isNotEmpty) {
+            await FirebaseAppCheck.instance.activate(
+              webProvider: ReCaptchaV3Provider(webRecaptchaKey.trim()),
+            );
+            debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized for Web');
+          } else {
+            debugPrint(
+                'ℹ️ [DIAGNOSTIC] App Check Web monitor skipped: pass --dart-define=FIREBASE_APPCHECK_RECAPTCHA_KEY=...');
+          }
+        } else {
           await FirebaseAppCheck.instance.activate(
             androidProvider: kDebugMode
                 ? AndroidProvider.debug
@@ -219,14 +238,10 @@ void main() async {
                 kDebugMode ? AppleProvider.debug : AppleProvider.appAttest,
           );
           debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized');
-        } else {
-          debugPrint(
-              'ℹ️ [DIAGNOSTIC] App Check skipped for Web (needs ReCaptcha configuration)');
         }
       } catch (e) {
         debugPrint('⚠️ [DIAGNOSTIC] App Check not configured: $e');
       }
-
       // Initialize Crashlytics for error reporting
       FlutterError.onError = (errorDetails) {
         if (_isDropdownValueAssertion(errorDetails.exception)) {
@@ -242,6 +257,9 @@ void main() async {
           operation: 'FlutterError',
           stackTrace: errorDetails.stack,
         );
+        if (!kIsWeb) {
+          FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
+        }
         debugPrint(
             '🔴 [DIAGNOSTIC] Flutter Error: ${errorDetails.exceptionAsString()}');
         AppErrorDialog.showGlobal(
@@ -249,7 +267,6 @@ void main() async {
           stackTrace: errorDetails.stack,
         );
       };
-
       ErrorWidget.builder = (FlutterErrorDetails details) {
         if (_isDropdownValueAssertion(details.exception)) {
           return const SizedBox.shrink();
@@ -258,25 +275,23 @@ void main() async {
           child: ProfessionalErrorWidget(
             title: 'Something went wrong',
             message:
-                'This screen could not render safely. Please refresh or try again.',
+                'This section could not refresh safely. Please refresh or try again.',
             icon: Icons.error_outline_rounded,
           ),
         );
       };
-
       FirebaseMessaging.onBackgroundMessage(
         _firebaseMessagingBackgroundHandler,
       );
-
       // ✅ Initialize DashboardThemeService before runApp
       final dashboardThemeService = DashboardThemeService();
       await dashboardThemeService.initialize();
-
       // ✅ Start listening for force-update signals (web only)
       final appUpdateService = AppUpdateService();
       await appUpdateService.startListening();
       debugPrint('🚀 [DIAGNOSTIC] AppUpdateService initialized');
-
+      // ✅ Register type recipes for Firestore SafeQuerySnapshot (Web RTI compiler tree-shaking workaround)
+      BranchQuerySnapshotHelper.registerTypeRecipes();
       debugPrint('🚀 [DIAGNOSTIC] Calling runApp(MyApp())');
       runApp(MyApp(dashboardThemeService: dashboardThemeService));
       debugPrint('🚀 [DIAGNOSTIC] runApp() executed');
@@ -296,23 +311,27 @@ void main() async {
         operation: 'Unhandled async error',
         stackTrace: stackTrace,
       );
+      if (!kIsWeb) {
+        FirebaseCrashlytics.instance.recordError(
+          error,
+          stackTrace,
+          fatal: true,
+          reason: 'Unhandled async error',
+        );
+      }
       debugPrint('🔴 Unhandled Error: $error');
       debugPrint('Stack trace: $stackTrace');
       AppErrorDialog.showGlobal(
         error,
         stackTrace: stackTrace,
       );
-      // In production, send to Crashlytics:
-      // FirebaseCrashlytics.instance.recordError(error, stackTrace, fatal: true);
     },
   );
 }
 
 class MyApp extends StatelessWidget {
   final DashboardThemeService dashboardThemeService;
-
   const MyApp({super.key, required this.dashboardThemeService});
-
   @override
   Widget build(BuildContext context) {
     return MultiProvider(
@@ -345,6 +364,7 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflinePosSyncService>(
+          lazy: false,
           create: (_) => OfflinePosSyncService(),
           update: (_, connectivity, userScope, service) {
             final syncService = service ?? OfflinePosSyncService();
@@ -361,6 +381,7 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflineInventorySyncService>(
+          lazy: false,
           create: (_) => OfflineInventorySyncService(),
           update: (_, connectivity, userScope, service) {
             final syncService = service ?? OfflineInventorySyncService();
@@ -377,6 +398,7 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflineAttendanceSyncService>(
+          lazy: false,
           create: (_) => OfflineAttendanceSyncService(),
           update: (_, connectivity, userScope, service) {
             final syncService = service ?? OfflineAttendanceSyncService();
@@ -393,6 +415,9 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<OrderNotificationService>(
           create: (_) => OrderNotificationService(),
+        ),
+        ChangeNotifierProvider<CriticalModalService>(
+          create: (_) => CriticalModalService(),
         ),
         ChangeNotifierProvider<QrServiceRequestNotificationService>(
           create: (_) => QrServiceRequestNotificationService(),
@@ -453,6 +478,9 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider<ScreenActionService>(
           create: (_) => ScreenActionService(),
         ),
+        ChangeNotifierProvider<ReportExportQueueService>(
+          create: (_) => ReportExportQueueService(),
+        ),
       ],
       builder: (context, child) {
         final themeService = context.watch<DashboardThemeService>();
@@ -463,6 +491,7 @@ class MyApp extends StatelessWidget {
         return MaterialApp(
           themeMode: themeService.isDarkMode ? ThemeMode.dark : ThemeMode.light,
           navigatorKey: navigatorKey,
+          scaffoldMessengerKey: reportExportMessengerKey,
           theme: ThemeData(
             useMaterial3: true,
             brightness: Brightness.light,
@@ -874,7 +903,13 @@ class MyApp extends StatelessWidget {
             ),
           ),
           builder: (context, child) {
-            return OfflineBanner(child: child!);
+            final appChild = child ?? const SizedBox.shrink();
+            return AppDisplayScaler(
+              uiScale: themeService.uiScale,
+              textScale: themeService.textScale,
+              autoScale: themeService.isAutoDisplayScale,
+              child: OfflineBanner(child: appChild),
+            );
           },
           home: const SplashScreen(),
           debugShowCheckedModeBanner: false,
@@ -887,7 +922,6 @@ class MyApp extends StatelessWidget {
 class ScopeLoader extends StatefulWidget {
   final User user;
   const ScopeLoader({super.key, required this.user});
-
   @override
   State<ScopeLoader> createState() => _ScopeLoaderState();
 }
@@ -897,7 +931,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   bool _isPermissionBannerDismissed = false;
   bool _isLoadingScope = false;
   bool _isEnablingNotifications = false;
-
   @override
   void initState() {
     super.initState();
@@ -936,24 +969,23 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     _isLoadingScope = true;
     final loadingUser = widget.user;
     final scopeService = context.read<UserScopeService>();
+    final branchFilterService = context.read<BranchFilterService>();
     final notificationService = context.read<OrderNotificationService>();
     final qrNotificationService =
         context.read<QrServiceRequestNotificationService>();
+    final criticalModalService = context.read<CriticalModalService>();
     final appNotificationService = context.read<AppNotificationService>();
     final appFeatureService = context.read<AppFeatureService>();
     final statusService = context.read<RestaurantStatusService>();
     final authService = context.read<AuthService>();
-
     try {
       final bool isSuccess = await scopeService.loadUserScope(
         loadingUser,
         authService,
       );
-
       if (!isSuccess || !mounted || loadingUser.uid != widget.user.uid) {
         return;
       }
-
       try {
         appFeatureService.startListening();
       } catch (e) {
@@ -966,7 +998,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
           '⚠️ Operational listeners paused until feature config is available.',
         );
       }
-
       if (scopeService.branchIds.isNotEmpty) {
         try {
           String restaurantName = "Branch ${scopeService.branchIds.first}";
@@ -982,43 +1013,44 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
           debugPrint('⚠️ Restaurant status initialization skipped: $e');
         }
       }
-
       if (featureConfigReady) {
         try {
           notificationService.init(
             scopeService,
             navigatorKey,
             featureService: appFeatureService,
+            criticalModalService: criticalModalService,
+            branchFilterService: branchFilterService,
           );
         } catch (e) {
           debugPrint('⚠️ Order notification initialization skipped: $e');
         }
       }
-
       if (featureConfigReady) {
         try {
           qrNotificationService.init(
             scopeService,
             navigatorKey,
             featureService: appFeatureService,
+            criticalModalService: criticalModalService,
+            branchFilterService: branchFilterService,
           );
         } catch (e) {
           debugPrint('⚠️ QR request notification initialization skipped: $e');
         }
       }
-
       if (featureConfigReady) {
         try {
           appNotificationService.init(
             scopeService,
             featureService: appFeatureService,
+            branchFilterService: branchFilterService,
           );
           AppErrorDialog.notificationRecorder = null;
         } catch (e) {
           debugPrint('⚠️ App notification initialization skipped: $e');
         }
       }
-
       try {
         await FcmService().init(
           scopeService.userIdentifier,
@@ -1027,7 +1059,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
       } catch (e) {
         debugPrint('⚠️ FCM initialization skipped: $e');
       }
-
       // ✅ CRITICAL FIX: Process any pending notification from cold start
       // This handles the case where user tapped notification while app was terminated
       if (featureConfigReady && FcmService.hasPendingNotification) {
@@ -1045,9 +1076,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
           debugPrint('⚠️ Pending notification processing skipped: $e');
         }
       }
-
       await _requestInitialPermissions();
-
       debugPrint('🎯 SYSTEM READY: FCM-Only Mode Active');
     } finally {
       _isLoadingScope = false;
@@ -1078,7 +1107,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
       }
       return;
     }
-
     PermissionStatus status;
     try {
       status = await Permission.notification.status;
@@ -1086,12 +1114,10 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
       debugPrint('⚠️ Notification permission status unavailable: $e');
       return;
     }
-
     if (status.isGranted) {
       if (mounted) setState(() => _showPermissionBanner = false);
       return;
     }
-
     if (!status.isPermanentlyDenied) {
       try {
         status = await Permission.notification.request();
@@ -1100,7 +1126,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
         return;
       }
     }
-
     if (mounted) {
       setState(() {
         _showPermissionBanner = !status.isGranted;
@@ -1128,7 +1153,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
       }
       return;
     }
-
     PermissionStatus status;
     try {
       status = await Permission.notification.status;
@@ -1149,7 +1173,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   Future<void> _enableNotificationsFromBanner() async {
     if (_isEnablingNotifications) return;
     setState(() => _isEnablingNotifications = true);
-
     try {
       if (kIsWeb) {
         final scopeService = context.read<UserScopeService>();
@@ -1157,14 +1180,12 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
           scopeService.userIdentifier,
           staffDocumentId: scopeService.staffDocumentId,
         );
-
         final allowed = FcmService.isPermissionAllowed(settings);
         if (!mounted) return;
         setState(() {
           _showPermissionBanner = !allowed;
           if (allowed) _isPermissionBannerDismissed = false;
         });
-
         if (allowed) {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
             const SnackBar(
@@ -1181,7 +1202,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
         }
         return;
       }
-
       var status = await Permission.notification.request();
       if (status.isPermanentlyDenied) {
         await openAppSettings();
@@ -1206,17 +1226,45 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   }
 
   Widget _buildPermissionBanner() {
+    final colors = context.appColors;
+    final accent = colors.warning;
     return Container(
-      color: Colors.orange[50],
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(
+          bottom: BorderSide(color: colors.border, width: 1),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
       child: Row(
         children: [
-          const Icon(Icons.notification_important, color: Colors.orange),
-          const SizedBox(width: 12),
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: accent.withValues(alpha: 0.2)),
+            ),
+            child: Icon(
+              Icons.notifications_active_rounded,
+              color: accent,
+              size: 16,
+            ),
+          ),
+          const SizedBox(width: 10),
           Expanded(
-            child: const Text(
+            child: Text(
               "Notifications are required to receive orders.",
-              style: TextStyle(fontSize: 13, color: Colors.brown),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.25,
+                color: colors.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -1225,20 +1273,31 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
                 ? null
                 : _enableNotificationsFromBanner,
             style: TextButton.styleFrom(
-              backgroundColor: Colors.orange,
+              backgroundColor: accent,
               foregroundColor: Colors.white,
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               visualDensity: VisualDensity.compact,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
             ),
             child: _isEnablingNotifications
                 ? const SizedBox(
-                    width: 16,
-                    height: 16,
+                    width: 14,
+                    height: 14,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
                       color: Colors.white,
                     ),
                   )
-                : const Text("Enable"),
+                : const Text(
+                    "Enable",
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
           ),
           IconButton(
             onPressed: () {
@@ -1246,7 +1305,9 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
                 _isPermissionBannerDismissed = true;
               });
             },
-            icon: const Icon(Icons.close, size: 18, color: Colors.grey),
+            icon: Icon(Icons.close_rounded, size: 18, color: colors.textMuted),
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
             visualDensity: VisualDensity.compact,
             tooltip: 'Dismiss',
           ),
@@ -1264,7 +1325,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     final message = scopeService.errorMessage.isNotEmpty
         ? scopeService.errorMessage
         : 'Workspace data could not be loaded right now. Please try again.';
-
     return Scaffold(
       body: Center(
         child: Padding(
@@ -1359,7 +1419,6 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final scopeService = context.watch<UserScopeService>();
-
     // ✅ FIX: Handle missing account cleanly without infinite logout loops
     if (scopeService.isAccountMissing) {
       final message = scopeService.errorMessage.isNotEmpty
@@ -1403,26 +1462,16 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
         ),
       );
     }
-
     if (!scopeService.isLoaded) {
       if (scopeService.errorMessage.isNotEmpty) {
         return _buildScopeLoadError(scopeService);
       }
-
-      return const Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 16),
-              Text("Verifying credentials..."),
-            ],
-          ),
-        ),
+      return const QoreLoadingScreen(
+        title: 'Qore Admin',
+        message: 'Preparing your workspace',
+        status: 'Verifying credentials',
       );
     }
-
     return Scaffold(
       body: Column(
         children: [
@@ -1442,7 +1491,6 @@ class UserScopeService with ChangeNotifier {
   StreamSubscription? _branchSubscription;
   List<String> _explicitBranchIds = [];
   String _staffDocumentId = '';
-
   String _role = 'unknown';
   List<String> _branchIds = [];
   Map<String, bool> _permissions = {};
@@ -1458,7 +1506,6 @@ class UserScopeService with ChangeNotifier {
   String _profileImageUrl = '';
   String _qid = '';
   String _passportNumber = '';
-
   String get role => _role;
   List<String> get branchIds => _branchIds;
   String get userEmail => _userEmail;
@@ -1499,7 +1546,6 @@ class UserScopeService with ChangeNotifier {
     _scopeSubscription = null;
     await _branchSubscription?.cancel();
     _branchSubscription = null;
-
     _isLoaded = false;
     _isAccountMissing = false;
     _isRecoverableScopeError = false;
@@ -1518,7 +1564,6 @@ class UserScopeService with ChangeNotifier {
     _userEmail = _normalizeEmail(user.email);
     _userIdentifier = nextIdentifier;
     notifyListeners();
-
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops
@@ -1527,16 +1572,12 @@ class UserScopeService with ChangeNotifier {
             Duration(milliseconds: attempt == 0 ? 900 : 650),
           );
         }
-
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
-
         if (_userIdentifier.isEmpty) {
           throw Exception('User identifier (email or phone) is null.');
         }
-
         final staffSnap = await _findStaffDocument(user);
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
-
         if (staffSnap == null || !staffSnap.exists) {
           _markAccountMissing(
             'No staff profile was found for ${_userEmail.isNotEmpty ? _userEmail : _userIdentifier}. '
@@ -1544,7 +1585,6 @@ class UserScopeService with ChangeNotifier {
           );
           return false;
         }
-
         final data = staffSnap.data();
         if (data?['isActive'] != true) {
           _markAccountMissing(
@@ -1552,18 +1592,15 @@ class UserScopeService with ChangeNotifier {
           );
           return false;
         }
-
         _staffDocumentId = staffSnap.id;
         await _applyData(data, notify: false);
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
-
         if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
           _markAccountMissing(
             'This staff account is active but has no branch assignment. Assign at least one branch and try again.',
           );
           return false;
         }
-
         try {
           _scopeSubscription = staffSnap.reference.snapshots().listen(
                 (snapshot) => _handleScopeUpdate(snapshot, authService),
@@ -1573,7 +1610,6 @@ class UserScopeService with ChangeNotifier {
           debugPrint(
               '⚠️ [UserScopeService] Ignored listener attachment error (likely hot restart): $e');
         }
-
         _isLoaded = true;
         _isAccountMissing = false;
         _isRecoverableScopeError = false;
@@ -1588,7 +1624,6 @@ class UserScopeService with ChangeNotifier {
               '⚠️ [UserScopeService] Transient scope load failure, retrying once: $e');
           continue;
         }
-
         debugPrint('Error loading user scope: $e');
         await _scopeSubscription?.cancel();
         _scopeSubscription = null;
@@ -1617,7 +1652,6 @@ class UserScopeService with ChangeNotifier {
 
   bool _isCurrentScopeLoad(int generation, String identifier) =>
       _scopeLoadGeneration == generation && _userIdentifier == identifier;
-
   String _authIdentifier(User user) {
     final email = _normalizeEmail(user.email);
     if (email.isNotEmpty) return email;
@@ -1625,6 +1659,13 @@ class UserScopeService with ChangeNotifier {
   }
 
   String _normalizeEmail(String? value) => (value ?? '').trim().toLowerCase();
+  String _safeDocIdSegment(String value) {
+    final sanitized = value
+        .trim()
+        .replaceAll('/', '_')
+        .replaceAll(RegExp(r'[^A-Za-z0-9@._-]'), '_');
+    return sanitized.isEmpty ? 'unknown' : sanitized;
+  }
 
   Future<DocumentSnapshot<Map<String, dynamic>>?> _findStaffDocument(
       User user) async {
@@ -1632,10 +1673,8 @@ class UserScopeService with ChangeNotifier {
     final rawEmail = (user.email ?? '').trim();
     final uid = user.uid.trim();
     final phone = (user.phoneNumber ?? '').trim();
-
     final candidates = <_StaffDocCandidate>[];
     final seen = <String>{};
-
     void addCandidate(String collection, String id) {
       final clean = id.trim();
       if (clean.isEmpty) return;
@@ -1647,11 +1686,12 @@ class UserScopeService with ChangeNotifier {
 
     for (final collection in const [AppConstants.collectionStaff, 'Staff']) {
       addCandidate(collection, email);
+      addCandidate(collection, _safeDocIdSegment(email));
       addCandidate(collection, rawEmail);
+      addCandidate(collection, _safeDocIdSegment(rawEmail));
       addCandidate(collection, uid);
       addCandidate(collection, phone);
     }
-
     FirebaseException? permissionError;
     for (final candidate in candidates) {
       try {
@@ -1669,7 +1709,6 @@ class UserScopeService with ChangeNotifier {
         rethrow;
       }
     }
-
     for (final collection in const [AppConstants.collectionStaff, 'Staff']) {
       final byEmail = await _queryStaffByField(
         collection: collection,
@@ -1678,7 +1717,6 @@ class UserScopeService with ChangeNotifier {
         user: user,
       );
       if (byEmail != null) return byEmail;
-
       if (rawEmail.isNotEmpty && rawEmail != email) {
         final byRawEmail = await _queryStaffByField(
           collection: collection,
@@ -1688,7 +1726,6 @@ class UserScopeService with ChangeNotifier {
         );
         if (byRawEmail != null) return byRawEmail;
       }
-
       final byEmailLowercase = await _queryStaffByField(
         collection: collection,
         field: 'emailLowercase',
@@ -1696,7 +1733,6 @@ class UserScopeService with ChangeNotifier {
         user: user,
       );
       if (byEmailLowercase != null) return byEmailLowercase;
-
       if (phone.isNotEmpty) {
         final byPhone = await _queryStaffByField(
           collection: collection,
@@ -1707,7 +1743,6 @@ class UserScopeService with ChangeNotifier {
         if (byPhone != null) return byPhone;
       }
     }
-
     if (permissionError != null) {
       throw permissionError;
     }
@@ -1729,7 +1764,6 @@ class UserScopeService with ChangeNotifier {
           .get()
           .timeout(_scopeLookupTimeout);
       if (snap.docs.isEmpty) return null;
-
       final matches = snap.docs
           .where((doc) => _staffDataMatchesAuth(doc.data(), user))
           .toList();
@@ -1752,14 +1786,12 @@ class UserScopeService with ChangeNotifier {
     final authEmail = _normalizeEmail(user.email);
     final authPhone = (user.phoneNumber ?? '').trim();
     final uid = user.uid.trim();
-
     final staffEmail = _normalizeEmail(data['email']?.toString());
     final staffEmailLower = _normalizeEmail(data['emailLowercase']?.toString());
     final staffPhone = (data['phone'] ?? '').toString().trim();
     final staffUid = (data['uid'] ?? data['authUid'] ?? data['userId'] ?? '')
         .toString()
         .trim();
-
     return (authEmail.isNotEmpty &&
             (staffEmail == authEmail || staffEmailLower == authEmail)) ||
         (authPhone.isNotEmpty && staffPhone == authPhone) ||
@@ -1803,7 +1835,6 @@ class UserScopeService with ChangeNotifier {
   Future<void> _applyData(Map<String, dynamic>? data,
       {bool notify = true}) async {
     if (data == null) return;
-
     _role = _normalizeRole(data['role']?.toString());
     _permissions = _normalizePermissions(data['permissions']);
     _displayName = (data['name'] ?? '').toString().trim();
@@ -1817,9 +1848,7 @@ class UserScopeService with ChangeNotifier {
         .trim();
     _qid = (data['qid'] ?? '').toString().trim();
     _passportNumber = (data['passportNumber'] ?? '').toString().trim();
-
     _explicitBranchIds = _normalizeStringList(data['branchIds']);
-
     if (_isSuperAdminRole(_role) || _isDevAdminRole(_role)) {
       _startBranchListener();
     } else {
@@ -1828,7 +1857,6 @@ class UserScopeService with ChangeNotifier {
       _branchSubscription = null;
       _branchIds = await _resolveBranchIds(_explicitBranchIds);
     }
-
     if (notify) notifyListeners();
   }
 
@@ -1886,7 +1914,6 @@ class UserScopeService with ChangeNotifier {
         }
       });
     }
-
     _permissionAliases.forEach((canonical, aliases) {
       final hasAlias = aliases.any((alias) => normalized[alias] == true);
       if (hasAlias && normalized[canonical] != true) {
@@ -1953,7 +1980,6 @@ class UserScopeService with ChangeNotifier {
     ],
     Permissions.canManageStaff: ['staff', 'hr', 'employees'],
   };
-
   Future<List<String>> _resolveBranchIds(List<String> rawIds) async {
     final cleaned = rawIds
         .map((id) => id.trim())
@@ -1961,7 +1987,6 @@ class UserScopeService with ChangeNotifier {
         .toSet()
         .toList();
     if (cleaned.isEmpty) return [];
-
     try {
       final branchSnap = await _db
           .collection(AppConstants.collectionBranch)
@@ -2002,7 +2027,6 @@ class UserScopeService with ChangeNotifier {
       final allIds = snapshot.docs.map((doc) => doc.id).toSet();
       final combined = _explicitBranchIds.toSet()..addAll(allIds);
       final newList = combined.toList();
-
       // Only notify if the set of branch IDs actually changed
       if (newList.length != _branchIds.length ||
           !newList.toSet().containsAll(_branchIds)) {
@@ -2025,7 +2049,6 @@ class UserScopeService with ChangeNotifier {
       _isLoaded = false;
       return;
     }
-
     final data = snapshot.data() as Map<String, dynamic>?;
     if (data?['isActive'] != true) {
       _markAccountMissing(
@@ -2034,7 +2057,6 @@ class UserScopeService with ChangeNotifier {
       _isLoaded = false;
       return;
     }
-
     _isLoaded = true;
     _isAccountMissing = false;
     _errorMessage = '';
@@ -2084,6 +2106,5 @@ class UserScopeService with ChangeNotifier {
 class _StaffDocCandidate {
   final String collection;
   final String id;
-
   const _StaffDocCandidate(this.collection, this.id);
 }

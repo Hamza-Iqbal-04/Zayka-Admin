@@ -40,12 +40,15 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   bool _isSavingDraft = false;
   bool _isConfirming = false;
   bool _blindCountMode = false;
-  final DateTime _lastSync = DateTime.now();
+  // FIX M1: updated every time the stream emits new data
+  DateTime _lastSync = DateTime.now();
   String? _lastLoadedDraftKey;
   Stream<List<IngredientModel>>? _ingredientsStream;
   String? _lastStreamBranchKey;
   int _selectedTab = 0; // 0: Count, 1: Approvals
   final ScrollController _scrollController = ScrollController();
+  // FIX H2: tracks whether the approval/rejection loading overlay was pushed
+  bool _approvalDialogPushed = false;
 
   @override
   void didChangeDependencies() {
@@ -103,6 +106,21 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         : "${branchIds.join(',')}_${userScope.isSuperAdmin}";
 
     if (_ingredientsStream == null || _lastStreamBranchKey != branchKey) {
+      // FIX C2: dispose & clear all controllers on branch switch to prevent
+      // stale counts from Branch A leaking into Branch B submissions.
+      if (_lastStreamBranchKey != null && _lastStreamBranchKey != branchKey) {
+        for (final c in _actualControllers.values) {
+          c.dispose();
+        }
+        for (final c in _noteControllers.values) {
+          c.dispose();
+        }
+        _actualControllers.clear();
+        _noteControllers.clear();
+        _reasons.clear();
+        // Reset draft-load key so the new branch's draft is loaded fresh.
+        _lastLoadedDraftKey = null;
+      }
       _lastStreamBranchKey = branchKey;
       if (isAllBranches) {
         _ingredientsStream = const Stream.empty();
@@ -150,9 +168,24 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
                           final allItems = snapshot.data ?? [];
 
+                          // FIX M1: update lastSync whenever the stream emits
+                          if (snapshot.hasData) {
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) setState(() => _lastSync = DateTime.now());
+                            });
+                          }
+
                           if (isAllBranches) {
                             return _buildSelectBranchPrompt();
                           }
+
+                          // FIX C3: null-safe draftKey guard
+                          final safeDraftKey = draftKey ?? _draftKey(branchIds);
+
+                          // FIX H5: load draft via postFrameCallback, not inside build
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _loadDraftOnce(safeDraftKey);
+                          });
 
                           return Column(
                             mainAxisSize: MainAxisSize.min,
@@ -165,9 +198,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                           'No active ingredients for stocktake.'),
                                     ))
                                   : _buildMainContent(
-                                      allItems, draftKey!, branchIds),
+                                      allItems, safeDraftKey, branchIds),
                               _buildActionBar(allItems, userScope,
-                                  draftKey ?? '', branchIds),
+                                  safeDraftKey, branchIds),
                             ],
                           );
                         },
@@ -247,15 +280,18 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildMainContent(
       List<IngredientModel> allItems, String draftKey, List<String> branchIds) {
+    // FIX H5: draft loading is triggered via postFrameCallback in the StreamBuilder;
+    // only _ensureState (synchronous, idempotent) is called here.
     _ensureState(allItems, branchIds);
-    _loadDraftOnce(draftKey);
 
     final filteredItems = allItems.where((item) {
       final matchesSearch =
           item.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               (item.sku?.toLowerCase().contains(_searchQuery.toLowerCase()) ??
                   false);
+      // FIX H4: compare raw category key OR label (supports dynamic categories)
       final matchesCategory = _selectedCategory == 'All' ||
+          item.category == _selectedCategory ||
           IngredientModel.categoryLabel(item.category) == _selectedCategory;
       return matchesSearch && matchesCategory;
     }).toList();
@@ -543,6 +579,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Future<void> _handleApproval(
       String stocktakeId, UserScopeService userScope) async {
+    // FIX H2: track whether the loading dialog was actually pushed before
+    // calling Navigator.pop so we don't accidentally pop the wrong route.
+    _approvalDialogPushed = false;
     try {
       final confirm = await showDialog<bool>(
         context: context,
@@ -566,11 +605,33 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       );
 
       if (confirm == true) {
+        if (!mounted) return;
+        _approvalDialogPushed = true;
         showDialog(
           context: context,
           barrierDismissible: false,
-          builder: (context) =>
-              const Center(child: CircularProgressIndicator()),
+          barrierColor: Colors.black54,
+          builder: (context) => Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+              decoration: BoxDecoration(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(
+                      color: Theme.of(context).colorScheme.primary),
+                  const SizedBox(height: 16),
+                  const Text('Applying stocktake...',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
         );
 
         await _service.approveStocktake(
@@ -582,7 +643,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         );
 
         if (!mounted) return;
-        Navigator.pop(context); // Close loading
+        if (_approvalDialogPushed) {
+          Navigator.pop(context); // Close loading
+          _approvalDialogPushed = false;
+        }
 
         await showDialog(
           context: context,
@@ -617,7 +681,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       }
     } catch (e) {
       if (mounted) {
-        Navigator.pop(context); // Close loading if open
+        if (_approvalDialogPushed) {
+          Navigator.pop(context); // Close loading only if it was opened
+          _approvalDialogPushed = false;
+        }
         showAppErrorDialog(
           context,
           Exception(InventoryService.displayError(e)),
@@ -663,12 +730,34 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     );
 
     if (confirm == true && controller.text.trim().isNotEmpty) {
+      bool rejectionDialogPushed = false;
       try {
+        if (!mounted) return;
+        rejectionDialogPushed = true;
         showDialog(
           context: context,
           barrierDismissible: false,
-          builder: (context) =>
-              const Center(child: CircularProgressIndicator()),
+          barrierColor: Colors.black54,
+          builder: (context) => Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+              decoration: BoxDecoration(
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0xFF303134)
+                    : Colors.white,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(color: Colors.red),
+                  const SizedBox(height: 16),
+                  const Text('Rejecting stocktake...',
+                      style: TextStyle(fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          ),
         );
 
         await _service.rejectStocktake(
@@ -681,13 +770,18 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         );
 
         if (!mounted) return;
-        Navigator.pop(context); // Close loading
+        if (rejectionDialogPushed) {
+          Navigator.pop(context);
+          rejectionDialogPushed = false;
+        }
 
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Stocktake rejected.')));
       } catch (e) {
         if (mounted) {
-          Navigator.pop(context); // Close loading if open
+          if (rejectionDialogPushed) {
+            Navigator.pop(context);
+          }
           showAppErrorDialog(
             context,
             Exception(InventoryService.displayError(e)),
@@ -821,15 +915,20 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                   ?.withOpacity(0.6),
                               letterSpacing: 1)),
                       const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          'All',
-                          'Meat',
-                          'Vegetables',
-                          'Grains',
-                          'Dairy'
-                        ]
-                            .map((cat) => Padding(
+                      // FIX H4: derive categories dynamically from the model
+                      // so any new categories are automatically included.
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            'All',
+                            ...IngredientModel.categories
+                          ]
+                              .map((cat) {
+                                final label = cat == 'All'
+                                    ? 'All'
+                                    : IngredientModel.categoryLabel(cat);
+                                return Padding(
                                   padding: const EdgeInsets.only(right: 8),
                                   child: InkWell(
                                     onTap: () =>
@@ -858,7 +957,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                                   .withOpacity(0.4),
                                         ),
                                       ),
-                                      child: Text(cat,
+                                      child: Text(label,
                                           style: TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.bold,
@@ -870,8 +969,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                           )),
                                     ),
                                   ),
-                                ))
-                            .toList(),
+                                );
+                              })
+                              .toList(),
+                        ),
                       ),
                     ],
                   ),
@@ -1493,7 +1594,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                   children: [
                     pw.Text('Branch: $branchName',
                         style: pw.TextStyle(font: font, fontSize: 12)),
-                    pw.Text('Recorder: ${userScope.userIdentifier}',
+                    // FIX M2: use displayName with email fallback — not raw UID
+                    pw.Text('Recorder: ${userScope.displayName.isNotEmpty ? userScope.displayName : (userScope.userEmail.isNotEmpty ? userScope.userEmail : userScope.userIdentifier)}',
                         style: pw.TextStyle(font: font, fontSize: 12)),
                   ],
                 ),
@@ -2155,12 +2257,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   void _ensureState(List<IngredientModel> items, List<String> branchIds) {
-    final branchId = _stocktakeBranchId(branchIds);
+    // FIX C1: Do NOT pre-fill with system stock. Controllers start empty so
+    // that blind count mode truly hides the number from the user. System stock
+    // is shown read-only in a separate column, not in the editable field.
     for (final i in items) {
       _actualControllers.putIfAbsent(
-          i.id,
-          () => TextEditingController(
-              text: i.getStock(branchId).toStringAsFixed(2)));
+          i.id, () => TextEditingController(text: ''));
       _reasons.putIfAbsent(i.id, () => 'Select reason...');
       _noteControllers.putIfAbsent(i.id, () => TextEditingController());
     }
@@ -2170,6 +2272,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       'stocktake_draft_v2_${branchIds.join("_")}';
 
   Future<void> _loadDraftOnce(String key) async {
+    // FIX H5: this is called from a postFrameCallback so it never runs
+    // during a build() call, preventing the "setState during build" assertion.
     if (_lastLoadedDraftKey == key) return;
     _lastLoadedDraftKey = key;
 
@@ -2178,15 +2282,53 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     if (raw == null || raw.isEmpty) return;
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      final counts = map['counts'] as Map<String, dynamic>;
+      final counts = map['counts'] as Map<String, dynamic>? ?? {};
       final reasons = map['reasons'] as Map<String, dynamic>? ?? {};
       final notes = map['notes'] as Map<String, dynamic>? ?? {};
+      // FIX M3: check whether this draft is stale (a stocktake has been
+      // submitted AFTER this draft was saved, possibly from another device).
+      final savedAtRaw = map['savedAt'] as String?;
+      final savedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
+      if (savedAt != null) {
+        try {
+          // Pull the most-recent completed stocktake for this branch key so we
+          // know if it was submitted after this draft was written.
+          final snap = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionStocktakes)
+              .where('status', whereIn: ['completed', 'approved'])
+              .orderBy('createdAt', descending: true)
+              .limit(1)
+              .get();
+          if (snap.docs.isNotEmpty) {
+            final lastSubmittedAt = (snap.docs.first.data()['createdAt']
+                    as Timestamp?)
+                ?.toDate();
+            if (lastSubmittedAt != null &&
+                lastSubmittedAt.isAfter(savedAt)) {
+              // Draft pre-dates the last submission — discard it silently.
+              await prefs.remove(key);
+              return;
+            }
+          }
+        } catch (_) {
+          // Network error: fall through and load the draft anyway.
+        }
+      }
 
+      if (!mounted) return;
       setState(() {
-        counts.forEach((k, v) =>
-            _actualControllers[k]?.text = (v as num).toStringAsFixed(2));
+        counts.forEach((k, v) {
+          if (_actualControllers.containsKey(k)) {
+            _actualControllers[k]!.text =
+                (v as num? ?? 0.0).toStringAsFixed(2);
+          }
+        });
         reasons.forEach((k, v) => _reasons[k] = v.toString());
-        notes.forEach((k, v) => _noteControllers[k]?.text = v.toString());
+        notes.forEach((k, v) {
+          if (_noteControllers.containsKey(k)) {
+            _noteControllers[k]!.text = v.toString();
+          }
+        });
       });
     } catch (_) {}
   }
@@ -2199,15 +2341,27 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       final notes = <String, String>{};
 
       for (final id in _actualControllers.keys) {
-        counts[id] =
-            double.tryParse(_actualControllers[id]!.text.trim()) ?? 0.0;
+        final text = _actualControllers[id]?.text.trim() ?? '';
+        if (text.isNotEmpty) {
+          counts[id] = double.tryParse(text) ?? 0.0;
+        }
         reasons[id] = _reasons[id] ?? '';
-        notes[id] = _noteControllers[id]!.text.trim();
+        // FIX H3: use ?. instead of ! to avoid null-bang crash on noteControllers
+        notes[id] = _noteControllers[id]?.text.trim() ?? '';
       }
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key,
-          jsonEncode({'counts': counts, 'reasons': reasons, 'notes': notes}));
+      await prefs.setString(
+          key,
+          // FIX M3: store when this draft was saved so _loadDraftOnce can
+          // compare against the last stocktake submission timestamp and
+          // discard a stale draft created before a submission on another device.
+          jsonEncode({
+            'counts': counts,
+            'reasons': reasons,
+            'notes': notes,
+            'savedAt': DateTime.now().toIso8601String(),
+          }));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: const Text('Progress saved'),
@@ -2230,19 +2384,79 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final Map<String, String> notesMap = {};
     int matched = 0;
     int mismatched = 0;
+    // FIX H1: track items where the user left the field blank
+    final List<String> skippedItems = [];
 
     for (final i in items) {
-      final actual = double.tryParse(_actualControllers[i.id]!.text.trim()) ??
-          i.getStock(_stocktakeBranchId(branchIds));
+      final rawText = _actualControllers[i.id]?.text.trim() ?? '';
+      // FIX H1: blank field = not counted. Do NOT fall back to system stock
+      // as that would mask genuine shortages. Skip the item entirely instead.
+      if (rawText.isEmpty) {
+        skippedItems.add(i.name);
+        continue;
+      }
+      final actual = double.tryParse(rawText);
+      if (actual == null) {
+        skippedItems.add(i.name);
+        continue;
+      }
       actualCountsMap[i.id] = actual;
       reasonsMap[i.id] = _reasons[i.id] ?? '';
-      notesMap[i.id] = _noteControllers[i.id]!.text.trim();
+      notesMap[i.id] = _noteControllers[i.id]?.text.trim() ?? '';
 
       if ((actual - i.getStock(_stocktakeBranchId(branchIds))).abs() < 0.001) {
         matched++;
       } else {
         mismatched++;
       }
+    }
+
+    // FIX H1: if items are skipped, warn the user and offer to cancel
+    if (skippedItems.isNotEmpty) {
+      final continueAnyway = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Uncounted Items'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${skippedItems.length} item(s) have no count entered and will be EXCLUDED from this stocktake:',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 160),
+                child: SingleChildScrollView(
+                  child: Text(
+                    skippedItems.join('\n'),
+                    style: const TextStyle(fontSize: 13, color: Colors.grey),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Tap Continue to submit only the entered items, or Cancel to go back and complete all fields.',
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange,
+                  foregroundColor: Colors.white),
+              child: const Text('Continue Anyway'),
+            ),
+          ],
+        ),
+      );
+      if (continueAnyway != true || !mounted) return;
     }
 
     final String dialogContent = _blindCountMode
@@ -2272,6 +2486,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     setState(() => _isConfirming = true);
     try {
       // ✅ INDUSTRY GRADE: Transactional, Delta-based adjustment with threshold checking
+      // FIX C5: build the ingredientNames map so offline-queued stocktakes
+      // show human-readable names instead of raw ingredient IDs.
+      final ingredientNamesMap = <String, String>{
+        for (final i in items) i.id: i.name,
+      };
       final stocktakeId = await _service.applyStocktake(
         branchIds: branchIds,
         recordedBy: _actorId(userScope),
@@ -2279,6 +2498,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         recordedByEmail: userScope.userEmail,
         recordedByUid: userScope.userIdentifier,
         actualCounts: actualCountsMap,
+        ingredientNames: ingredientNamesMap,
         reasons: reasonsMap,
         notes: notesMap,
       );

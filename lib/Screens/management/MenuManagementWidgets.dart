@@ -3,12 +3,17 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart' as intl;
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import 'BranchManagement.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
@@ -829,6 +834,10 @@ class _CategoryDialogState extends State<CategoryDialog> {
                             setState(() => _selectedBranchIds = selected),
                       ),
                     ],
+                    if (_isEdit) ...[
+                      const SizedBox(height: 16),
+                      _buildActiveOffersCard(context),
+                    ],
                   ],
                 ),
               ),
@@ -866,6 +875,210 @@ class _CategoryDialogState extends State<CategoryDialog> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildActiveOffersCard(BuildContext context) {
+    if (!_isEdit || widget.doc == null) return const SizedBox.shrink();
+
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    final userScope = context.watch<UserScopeService>();
+    final filterService = context.watch<BranchFilterService>();
+    final currentBranch = filterService.selectedBranchId ??
+        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+
+    return StreamBuilder<QuerySnapshot>(
+      stream: FirebaseFirestore.instance
+          .collection('promoSales')
+          .where('isActive', isEqualTo: true)
+          .snapshots(),
+      builder: (context, salesSnapshot) {
+        if (salesSnapshot.connectionState == ConnectionState.waiting) {
+          return const Center(
+            child: SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          );
+        }
+
+        final now = TimeUtils.nowQatar();
+        final activeSales = <Map<String, dynamic>>[];
+
+        if (salesSnapshot.hasData) {
+          for (var doc in salesSnapshot.data!.docs) {
+            final data = doc.data() as Map<String, dynamic>;
+            final startDate = (data['startDate'] as Timestamp?)?.toDate();
+            final endDate = (data['endDate'] as Timestamp?)?.toDate();
+
+            // 1. Time range check
+            if (startDate != null && now.isBefore(startDate)) continue;
+            if (endDate != null && now.isAfter(endDate)) continue;
+
+            // 2. Branch overlap check
+            final promoBranchIds = List<String>.from(
+                data['branchIds'] ?? data['branchids'] ?? []);
+            final categoryBranchIds = _selectedBranchIds;
+
+            bool branchMatch = false;
+            if (currentBranch.isNotEmpty) {
+              if (promoBranchIds.isEmpty ||
+                  promoBranchIds.contains(currentBranch)) {
+                branchMatch = true;
+              }
+            } else {
+              if (promoBranchIds.isEmpty || categoryBranchIds.isEmpty) {
+                branchMatch = true;
+              } else {
+                branchMatch = promoBranchIds
+                    .any((bid) => categoryBranchIds.contains(bid));
+              }
+            }
+            if (!branchMatch) continue;
+
+            // 3. Target scope check: applies to category or all
+            final targetType = data['targetType']?.toString() ?? 'all';
+            bool targetMatch = false;
+            if (targetType == 'all') {
+              targetMatch = true;
+            } else if (targetType == 'category') {
+              final targetCategoryIds =
+                  List<String>.from(data['targetCategoryIds'] ?? []);
+              if (targetCategoryIds.contains(widget.doc!.id)) {
+                targetMatch = true;
+              }
+            }
+            if (!targetMatch) continue;
+
+            activeSales.add({
+              'id': doc.id,
+              'name': data['name'] ?? 'Campaign',
+              'discountType': data['discountType'] ?? 'percentage',
+              'discountValue':
+                  (data['discountValue'] as num?)?.toDouble() ?? 0.0,
+              'endDate': endDate,
+            });
+          }
+        }
+
+        if (activeSales.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: isDark
+                  ? [
+                      const Color(0xFF4527A0).withOpacity(0.25),
+                      const Color(0xFF673AB7).withOpacity(0.15),
+                    ]
+                  : [
+                      const Color(0xFFF3E5F5),
+                      const Color(0xFFEDE7F6),
+                    ],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isDark
+                  ? const Color(0xFF673AB7).withOpacity(0.4)
+                  : const Color(0xFFD1C4E9),
+              width: 1.5,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.campaign_rounded,
+                    color: isDark
+                        ? const Color(0xFFB39DDB)
+                        : const Color(0xFF5E35B1),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Active Category Offers',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: isDark
+                          ? const Color(0xFFEDE7F6)
+                          : const Color(0xFF4527A0),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ...activeSales.map((sale) {
+                final discountVal = sale['discountValue'];
+                final isPercentage = sale['discountType'] == 'percentage';
+                final discountStr = isPercentage
+                    ? '${discountVal.toStringAsFixed(0)}% OFF'
+                    : 'QAR ${discountVal.toStringAsFixed(2)} OFF';
+                final endDate = sale['endDate'] as DateTime?;
+                final expiryText = endDate != null
+                    ? 'Ends ${intl.DateFormat('MMM dd').format(endDate)}'
+                    : 'Ongoing';
+
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6.0),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        size: 6,
+                        color: isDark ? Colors.amber.shade300 : Colors.amber.shade700,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: RichText(
+                          text: TextSpan(
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.textPrimary,
+                            ),
+                            children: [
+                              TextSpan(
+                                text: '${sale['name']}: ',
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              TextSpan(
+                                text: discountStr,
+                                style: TextStyle(
+                                  color: isDark
+                                      ? const Color(0xFFB2FF59)
+                                      : const Color(0xFF2E7D32),
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              TextSpan(
+                                text: ' ($expiryText)',
+                                style: TextStyle(
+                                  color: colors.textSecondary,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -912,17 +1125,22 @@ class MenuItemCard extends StatelessWidget {
     final tags = data['tags'] as Map? ?? {};
 
     final userScope = context.read<UserScopeService>();
-    final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        userScope.branchIds.any((branchId) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              branchId,
-            ) ||
-            MenuItemStockAssessmentService
-                .isComputedIngredientOutOfStockForBranch(
-              data,
-              branchId,
-            ));
+    final branchFilter = context.watch<BranchFilterService>();
+    final selectedBranchId = branchFilter.selectedBranchId;
+    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.watch<AppFeatureService>());
+
+    // ── Tier-aware OOS resolution ─────────────────────────────────────────
+    // OutOfStockResolver is the single source of truth. Basic / Intermediate
+    // tiers suppress ingredient-based OOS even if stale computed fields exist.
+    final oosReason = OutOfStockResolver.resolve(
+      data,
+      selectedBranchId: selectedBranchId,
+      fallbackBranchIds: userScope.branchIds,
+      ingredientTrackingEnabled: menuInventoryIntegrationEnabled,
+    );
+    final isOutOfStock = oosReason != OutOfStockReason.none;
 
     return Container(
       decoration: BoxDecoration(
@@ -1154,32 +1372,7 @@ class MenuItemCard extends StatelessWidget {
                         ),
                       ),
                     if (isOutOfStock)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(16),
-                          border:
-                              Border.all(color: Colors.orange.withOpacity(0.2)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.inventory_2,
-                                size: 12, color: Colors.orange.shade700),
-                            const SizedBox(width: 4),
-                            Text(
-                              'OUT OF STOCK',
-                              style: TextStyle(
-                                color: Colors.orange.shade700,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _OosChip(reason: oosReason),
                   ],
                 ),
               const SizedBox(height: 16),
@@ -1345,17 +1538,19 @@ class MenuItemCard extends StatelessWidget {
             : 'Not assigned';
 
     final userScope = context.read<UserScopeService>();
-    final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        userScope.branchIds.any((branchId) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              branchId,
-            ) ||
-            MenuItemStockAssessmentService
-                .isComputedIngredientOutOfStockForBranch(
-              data,
-              branchId,
-            ));
+    final branchFilter = context.read<BranchFilterService>();
+    final selectedBranchId = branchFilter.selectedBranchId;
+    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.read<AppFeatureService>());
+
+    // ── Tier-aware OOS resolution ─────────────────────────────────────────
+    final isOutOfStock = OutOfStockResolver.isOutOfStock(
+      data,
+      selectedBranchId: selectedBranchId,
+      fallbackBranchIds: userScope.branchIds,
+      ingredientTrackingEnabled: menuInventoryIntegrationEnabled,
+    );
 
     showDialog(
       context: context,
@@ -2009,6 +2204,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   late bool _isOutOfStock;
   bool _isAutoOutOfStock = false;
   String? _autoOutOfStockReason;
+  bool _menuInventoryIntegrationEnabled = false;
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -2021,7 +2217,9 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   final ImageUploadService _imageUploadService = ImageUploadService();
   UploadedImageResult? _uploadedImageResult;
 
-  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
+  bool get _effectiveAutoOutOfStock =>
+      _menuInventoryIntegrationEnabled && _isAutoOutOfStock;
+  bool get _effectiveOutOfStock => _isOutOfStock || _effectiveAutoOutOfStock;
 
   // Preparation time options in 5-minute intervals
   static const List<int> _prepTimeOptions = [
@@ -2105,24 +2303,46 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
       _tags[key] = tagsData[key] ?? false;
     });
 
+    _menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.read<AppFeatureService>());
+    _refreshAutoOutOfStockState();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = FeatureAccessMatrix.menuInventoryIntegration
+        .allowsOperational(Provider.of<AppFeatureService>(context));
+    if (_menuInventoryIntegrationEnabled != enabled) {
+      _menuInventoryIntegrationEnabled = enabled;
+      _refreshAutoOutOfStockState();
+    }
+  }
+
+  void _refreshAutoOutOfStockState() {
+    final data = widget.doc?.data() as Map<String, dynamic>? ?? {};
     final userScope = context.read<UserScopeService>();
-    final currentBranch = _firstScopedBranch(userScope);
+    final filterService = context.read<BranchFilterService>();
+    final currentBranch = filterService.selectedBranchId ?? _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
-        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-          data,
-          currentBranch,
-        );
+        OutOfStockResolver.isManualOOS(data, currentBranch);
+    // Ingredient OOS is gated by the feature flag via OutOfStockResolver:
+    // when _menuInventoryIntegrationEnabled is false (Basic tier), this
+    // always returns false regardless of stale Firestore computed fields.
     _isAutoOutOfStock = currentBranch != null &&
-        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+        OutOfStockResolver.isIngredientOOS(
           data,
           currentBranch,
+          ingredientTrackingEnabled: _menuInventoryIntegrationEnabled,
         );
-    _autoOutOfStockReason = currentBranch != null
-        ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
-            data,
-            currentBranch,
-          )
-        : null;
+    _autoOutOfStockReason =
+        _menuInventoryIntegrationEnabled && currentBranch != null
+            ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+                data,
+                currentBranch,
+              )
+            : null;
   }
 
   @override
@@ -2221,9 +2441,15 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
 
     try {
       if (_isEdit) {
-        if (branchIdsToSave.isNotEmpty) {
+        final filterService = context.read<BranchFilterService>();
+        final currentBranch = filterService.selectedBranchId;
+        final oosBranchIds = (currentBranch != null && currentBranch.isNotEmpty)
+            ? [currentBranch]
+            : branchIdsToSave;
+
+        if (oosBranchIds.isNotEmpty) {
           data.addAll(MenuItemStockAssessmentService.manualOutOfStockUpdate(
-            branchIds: branchIdsToSave,
+            branchIds: oosBranchIds,
             isOutOfStock: _isOutOfStock,
             updatedBy: userScope.userIdentifier,
           ));
@@ -3139,14 +3365,14 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _effectiveOutOfStock
-                                  ? (_isAutoOutOfStock
+                                  ? (_effectiveAutoOutOfStock
                                       ? Colors.red[50]
                                       : Colors.orange[50])
                                   : Colors.grey[50],
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
                                 color: _effectiveOutOfStock
-                                    ? (_isAutoOutOfStock
+                                    ? (_effectiveAutoOutOfStock
                                         ? Colors.red
                                         : Colors.orange)
                                     : Colors.grey[300]!,
@@ -3159,7 +3385,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                   Icon(
                                     Icons.inventory_2,
                                     color: _effectiveOutOfStock
-                                        ? (_isAutoOutOfStock
+                                        ? (_effectiveAutoOutOfStock
                                             ? Colors.red
                                             : Colors.orange)
                                         : Colors.grey[600],
@@ -3176,14 +3402,14 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
                                             color: _effectiveOutOfStock
-                                                ? (_isAutoOutOfStock
+                                                ? (_effectiveAutoOutOfStock
                                                     ? Colors.red
                                                     : Colors.orange)
                                                 : Colors.grey[800],
                                           ),
                                         ),
                                         Text(
-                                          _isAutoOutOfStock
+                                          _effectiveAutoOutOfStock
                                               ? (_autoOutOfStockReason
                                                           ?.isNotEmpty ==
                                                       true
@@ -3195,7 +3421,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: _effectiveOutOfStock
-                                                ? (_isAutoOutOfStock
+                                                ? (_effectiveAutoOutOfStock
                                                     ? Colors.red[700]
                                                     : Colors.orange[700])
                                                 : Colors.grey[600],
@@ -3210,7 +3436,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                               ),
                               value: _effectiveOutOfStock,
                               onChanged: (val) {
-                                if (!val && _isAutoOutOfStock) {
+                                if (!val && _effectiveAutoOutOfStock) {
                                   final hadManualOverride = _isOutOfStock;
                                   setState(() => _isOutOfStock = false);
                                   ScaffoldMessenger.of(context).showSnackBar(
@@ -3336,6 +3562,56 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// _OosChip
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Pill-shaped OOS indicator used inside menu item card tag rows.
+///
+/// Colour coding:
+/// - Orange  → manually marked out of stock by staff (all tiers)
+/// - Red     → ingredient-based auto-OOS (Elite / Custom tier only)
+class _OosChip extends StatelessWidget {
+  final OutOfStockReason reason;
+
+  const _OosChip({required this.reason});
+
+  @override
+  Widget build(BuildContext context) {
+    if (reason == OutOfStockReason.none) return const SizedBox.shrink();
+
+    final isManual = reason == OutOfStockReason.manual;
+    final color = isManual ? Colors.orange.shade700 : Colors.red;
+    final label = isManual ? 'OUT OF STOCK' : 'OUT OF STOCK \u00b7 AUTO';
+    final icon =
+        isManual ? Icons.do_not_disturb_on_outlined : Icons.inventory_2;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.25)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
       ),
     );
   }

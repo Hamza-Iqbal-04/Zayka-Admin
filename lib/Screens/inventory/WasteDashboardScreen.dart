@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
 import 'WasteEntryScreenLarge.dart';
@@ -118,9 +119,36 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
+    // FIX H20: determine the start of the *previous* period first so we can
+    // pass it as startDate to the stream and avoid fetching thousands of docs.
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    DateTime startCurrent = DateTime(now.year, now.month, 1);
+    DateTime endCurrent = todayEnd;
+    if (_range != null) {
+      startCurrent = _range!.start;
+      endCurrent = _range!.end;
+    }
+    final rangeDurationDays =
+        endCurrent.difference(startCurrent).inDays > 0
+            ? endCurrent.difference(startCurrent).inDays
+            : 1;
+    final endPrev = startCurrent.subtract(const Duration(seconds: 1));
+    final startPrev = _datePreset == 'all'
+        ? null // all-time: no lower bound for prev period
+        : endPrev.subtract(Duration(days: rangeDurationDays));
+
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _service.streamWasteEntries(branchIds,
-          limit: 400, isSuperAdmin: userScope.isSuperAdmin),
+      stream: _service.streamWasteEntries(
+        branchIds,
+        limit: 400,
+        isSuperAdmin: userScope.isSuperAdmin,
+        // FIX H20: push the date range into Firestore so we only
+        // fetch documents relevant to the current+previous window.
+        startDate: startPrev,
+        endDate: _datePreset == 'all' ? null : endCurrent,
+      ),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Center(
@@ -128,11 +156,12 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           );
         }
         if (snapshot.hasError) {
-          return Center(
-            child: Text(
-              'Failed to load waste data: ${snapshot.error}',
-              style: TextStyle(color: _WColors.danger(context)),
-            ),
+          return LargeScreenErrorState(
+            title: 'Waste data could not load',
+            message:
+                'Refresh Waste. If the list still does not load, contact an admin.',
+            source: 'WasteDashboardScreen.wasteEntries',
+            error: snapshot.error,
           );
         }
 
@@ -163,38 +192,40 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         }
 
         final entries = snapshot.data ?? [];
-        final now = DateTime.now();
-        DateTime startCurrent = DateTime(now.year, now.month, 1);
-        DateTime endCurrent =
-            DateTime(now.year, now.month, now.day, 23, 59, 59);
 
-        // Define baseline ranges
-        if (_range != null) {
-          startCurrent = _range!.start;
-          endCurrent = _range!.end;
-        } else if (_datePreset == 'all') {
-          // For 'all time', let's say "startCurrent" is 10 years ago so everything matches current period
-          startCurrent = DateTime(now.year - 10);
-        }
-
-        // Calculate a 'previous' period of equal length for comparison Delta
-        final rangeDurationDays = endCurrent.difference(startCurrent).inDays > 0
-            ? endCurrent.difference(startCurrent).inDays
-            : 1;
-        final endPrev = startCurrent.subtract(const Duration(seconds: 1));
-        final startPrev = endPrev.subtract(Duration(days: rangeDurationDays));
+        // Recalculate current/end based on applied preset (range already set above)
+        final effectiveStart = _range != null ? _range!.start : startCurrent;
+        final effectiveEnd = _range != null ? _range!.end : endCurrent;
 
         final currentWindow = entries.where((e) {
           final dt = (e['wasteDate'] as Timestamp?)?.toDate();
           if (dt == null) return false;
-          return !dt.isBefore(startCurrent) && !dt.isAfter(endCurrent);
+          if (_datePreset == 'all') return true; // all entries
+          return !dt.isBefore(effectiveStart) && !dt.isAfter(effectiveEnd);
         }).toList();
 
-        final prevWindow = entries.where((e) {
-          final dt = (e['wasteDate'] as Timestamp?)?.toDate();
-          if (dt == null) return false;
-          return !dt.isBefore(startPrev) && !dt.isAfter(endPrev);
-        }).toList();
+        // FIX H21: for 'all time', compare against the first half vs second half
+        // of the entire dataset rather than using a 10-year-ago anchor.
+        List<Map<String, dynamic>> prevWindow;
+        if (_datePreset == 'all') {
+          // Sort to find earliest date, then split in two equal halves
+          final sorted = [...entries]
+            ..sort((a, b) {
+              final da =
+                  (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime.now();
+              final db =
+                  (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime.now();
+              return da.compareTo(db);
+            });
+          final half = (sorted.length / 2).floor();
+          prevWindow = half == 0 ? [] : sorted.take(half).toList();
+        } else {
+          prevWindow = entries.where((e) {
+            final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+            if (dt == null) return false;
+            return !dt.isBefore(startPrev!) && !dt.isAfter(endPrev);
+          }).toList();
+        }
 
         final currentLoss = _sumLoss(currentWindow);
         final prevLoss = _sumLoss(prevWindow);
@@ -204,14 +235,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         final reasonBreakdown = _groupByReason(currentWindow);
         final trendPoints = _buildTrendData(currentWindow, mode: _trendMode);
         final topItems = _topItems(currentWindow);
-        final recent = entries
-            .where((e) {
-              final dt = (e['wasteDate'] as Timestamp?)?.toDate();
-              if (dt == null) return false;
-              return !dt.isBefore(startCurrent) && !dt.isAfter(endCurrent);
-            })
-            .take(5)
-            .toList();
+        final recent = currentWindow.take(5).toList();
 
         return ListView(
           padding: const EdgeInsets.all(24),
@@ -779,23 +803,33 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
 
   Widget _reasonBadge(String reason) {
     Color color;
+    // FIX M13: match against the actual stored reason codes used when
+    // waste entries are created (from WasteEntryScreen / WasteLoggingScannerScreen),
+    // not localised display strings.
     switch (reason.toLowerCase()) {
-      case 'expired / spoilage':
       case 'expired':
       case 'spoilage':
         color = _WColors.danger(context);
         break;
-      case 'preparation error':
-      case 'prep error':
-        color = _WColors.warning(context);
-        break;
-      case 'spilled / dropped':
       case 'spilled':
         color = _WColors.info(context);
         break;
-      case 'customer return':
+      case 'damaged':
+        color = Colors.brown.shade400;
+        break;
+      case 'overproduction':
         color = _WColors.warning(context);
         break;
+      case 'returned':
+        color = _WColors.warning(context);
+        break;
+      case 'quality':
+        color = Colors.purple.shade300;
+        break;
+      case 'contamination':
+        color = Colors.deepOrange.shade400;
+        break;
+      case 'other':
       default:
         color = _WColors.textMuted(context);
     }

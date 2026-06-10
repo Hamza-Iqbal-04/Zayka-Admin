@@ -187,6 +187,8 @@ class PosOrderQueryService {
           toFirestore: (value, _) => value,
         );
     final queries = <Query<Map<String, dynamic>>>[];
+    final startOfShift = TimeUtils.getBusinessStartTimestamp();
+    final endOfShift = TimeUtils.getBusinessEndTimestamp();
     for (final branchChunk in chunks(cleanBranchIds, 10)) {
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
@@ -197,6 +199,16 @@ class PosOrderQueryService {
           AppConstants.statusPrepared,
           AppConstants.statusServed,
         ]),
+      );
+      queries.add(
+        applyBranchFilter(ordersRef, branchChunk)
+            .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
+            .where('status', whereIn: const [
+              AppConstants.statusPaid,
+              'completed',
+            ])
+            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+            .where('timestamp', isLessThan: endOfShift),
       );
     }
     return mergeQueryStreams(
@@ -224,6 +236,9 @@ class PosOrderQueryService {
         );
     final queries = <Query<Map<String, dynamic>>>[];
     for (final branchChunk in chunks(cleanBranchIds, 10)) {
+      // Q1: Active orders within the selected date range.
+      // A "pending" order from yesterday appears in "Yesterday" view here,
+      // not in "Today" — respects the date filter the user selected.
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
             .where('status', whereIn: const [
@@ -231,9 +246,46 @@ class PosOrderQueryService {
           AppConstants.statusPreparing,
           AppConstants.statusPrepared,
           AppConstants.statusServed,
-          AppConstants.statusCancelled,
           AppConstants.statusNeedsAssignment,
           'placed',
+          'accepted',
+          'waiting_payment',
+          'open',
+          'ready',
+        ]).where(
+          'timestamp',
+          isGreaterThanOrEqualTo: Timestamp.fromDate(dateStart),
+        ),
+      );
+      // Q1_stale: Safety net — catches any active (unresolved) order that is
+      // OLDER than the current dateStart window.  Without this, a 10-day-old
+      // "pending" order would be invisible in every date-filter tab and staff
+      // would have no way to cancel it or free the table.
+      // mergeQueryStreams deduplicates by doc ID so there is no double-display.
+      queries.add(
+        applyBranchFilter(ordersRef, branchChunk)
+            .where('status', whereIn: const [
+          AppConstants.statusPending,
+          AppConstants.statusPreparing,
+          AppConstants.statusPrepared,
+          AppConstants.statusServed,
+          AppConstants.statusNeedsAssignment,
+          'placed',
+          'accepted',
+          'waiting_payment',
+          'open',
+          'ready',
+        ]).where(
+          'timestamp',
+          isLessThan: Timestamp.fromDate(dateStart),
+        ),
+      );
+      // Q2: Served or Cancelled orders from the selected date range (history).
+      queries.add(
+        applyBranchFilter(ordersRef, branchChunk)
+            .where('status', whereIn: const [
+          AppConstants.statusServed,
+          AppConstants.statusCancelled,
         ]).where(
           'timestamp',
           isGreaterThanOrEqualTo: Timestamp.fromDate(dateStart),

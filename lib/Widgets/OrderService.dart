@@ -20,7 +20,8 @@ class OrderService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   @Deprecated(
-      'Use getOrdersStreamMerged instead. This method returns empty stream.')
+    'Use getOrdersStreamMerged instead. This method returns empty stream.',
+  )
   Stream<QuerySnapshot<Map<String, dynamic>>> getOrdersStream({
     required String orderType,
     required String status,
@@ -44,11 +45,9 @@ class OrderService {
       final currentOpt = snap.data()?['counter'] as int?;
       final nextOrderNumber = (currentOpt ?? 0) + 1;
 
-      transaction.set(
-        counterRef,
-        {'counter': nextOrderNumber},
-        SetOptions(merge: true),
-      );
+      transaction.set(counterRef, {
+        'counter': nextOrderNumber,
+      }, SetOptions(merge: true));
 
       return nextOrderNumber;
     });
@@ -57,7 +56,7 @@ class OrderService {
   /// Returns merged stream of order documents (handles both branchId and branchIds)
   /// Industry Grade: Added [activeOnly] flag to heavily reduce memory usage on POS/KDS devices
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      getOrdersStreamMerged({
+  getOrdersStreamMerged({
     String? orderType, // Nullable to fetch all types if needed (useful for KDS)
     required String status,
     required UserScopeService userScope,
@@ -70,8 +69,9 @@ class OrderService {
       return Stream.value([]);
     }
 
-    Query<Map<String, dynamic>> arrayQuery =
-        _db.collection(AppConstants.collectionOrders);
+    Query<Map<String, dynamic>> arrayQuery = _db.collection(
+      AppConstants.collectionOrders,
+    );
 
     if (orderType != null && orderType != 'all') {
       arrayQuery = arrayQuery.where('Order_type', isEqualTo: orderType);
@@ -80,15 +80,18 @@ class OrderService {
     // Performance Optimization for KDS/POS: Only fetch actively moving tickets
     if (activeOnly) {
       arrayQuery = arrayQuery
-          .where('status', whereIn: [
-            AppConstants.statusPending,
-            AppConstants.statusPreparing,
-            AppConstants.statusPrepared,
-            AppConstants.statusServed,
-            AppConstants.statusNeedsAssignment,
-            AppConstants.statusRiderAssigned,
-            AppConstants.statusPickedUp,
-          ])
+          .where(
+            'status',
+            whereIn: [
+              AppConstants.statusPending,
+              AppConstants.statusPreparing,
+              AppConstants.statusPrepared,
+              AppConstants.statusServed,
+              AppConstants.statusNeedsAssignment,
+              AppConstants.statusRiderAssigned,
+              AppConstants.statusPickedUp,
+            ],
+          )
           .orderBy('timestamp', descending: false) // Oldest first for KDS
           .limit(1000); // Keep stale/abandoned active orders visible.
 
@@ -132,7 +135,8 @@ class OrderService {
           return docs.where((doc) {
             final docData = doc.data();
             final docStatus = AppConstants.normalizeStatus(
-                (docData['status'] ?? '').toString());
+              (docData['status'] ?? '').toString(),
+            );
             return docStatus == normalizedStatus;
           }).toList();
         }
@@ -146,19 +150,21 @@ class OrderService {
     List<String>? filterBranchIds,
   }) {
     final startOfShift = TimeUtils.getBusinessStartTimestamp();
-    Query<Map<String, dynamic>> query =
-        _db.collection(AppConstants.collectionOrders);
+    Query<Map<String, dynamic>> query = _db.collection(
+      AppConstants.collectionOrders,
+    );
     query = _applyBranchFilter(query, userScope, filterBranchIds);
     return query
         .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
         .orderBy('timestamp', descending: true)
         .limit(
-            500) // Safety net: prevent bad timestamps from pulling unbounded docs
+          500,
+        ) // Safety net: prevent bad timestamps from pulling unbounded docs
         .snapshots();
   }
 
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      getTodayOrderDocsStream({
+  getTodayOrderDocsStream({
     required UserScopeService userScope,
     List<String>? filterBranchIds,
   }) {
@@ -193,7 +199,7 @@ class OrderService {
   }
 
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      getActiveRiderDocsStream({
+  getActiveRiderDocsStream({
     required UserScopeService userScope,
     List<String>? filterBranchIds,
   }) {
@@ -217,14 +223,16 @@ class OrderService {
     required UserScopeService userScope,
     List<String>? filterBranchIds,
   }) {
-    Query<Map<String, dynamic>> query =
-        _db.collection(AppConstants.collectionMenuItems);
+    Query<Map<String, dynamic>> query = _db.collection(
+      AppConstants.collectionMenuItems,
+    );
     query = _applyBranchFilter(query, userScope, filterBranchIds);
     return query.where('isAvailable', isEqualTo: true).snapshots();
   }
 
   static double calculateRevenue(
-      List<QueryDocumentSnapshot<Map<String, dynamic>>> docs) {
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
     double totalRevenue = 0;
     final billableStatuses = {
       AppConstants.statusDelivered,
@@ -268,8 +276,10 @@ class OrderService {
       // If more than 10, and user is SuperAdmin, showing all is better than failing
       if (userScope.isSuperAdmin) return query;
       // For non-super admins, we have to limit to 10 due to Firestore restrictions
-      return query.where('branchIds',
-          arrayContainsAny: filterBranchIds.take(10).toList());
+      return query.where(
+        'branchIds',
+        arrayContainsAny: filterBranchIds.take(10).toList(),
+      );
     }
 
     // 2. No filter selected - use user's scope
@@ -280,12 +290,16 @@ class OrderService {
 
     if (userScope.branchIds.isNotEmpty) {
       if (userScope.branchIds.length == 1) {
-        return query.where('branchIds',
-            arrayContains: userScope.branchIds.first);
+        return query.where(
+          'branchIds',
+          arrayContains: userScope.branchIds.first,
+        );
       } else {
         // Limit to 10 for Firestore compatibility
-        return query.where('branchIds',
-            arrayContainsAny: userScope.branchIds.take(10).toList());
+        return query.where(
+          'branchIds',
+          arrayContainsAny: userScope.branchIds.take(10).toList(),
+        );
       }
     }
 
@@ -293,7 +307,7 @@ class OrderService {
   }
 
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
-      _mergeBranchScopedQueries(
+  _mergeBranchScopedQueries(
     Query<Map<String, dynamic>> baseQuery,
     UserScopeService userScope,
     List<String>? filterBranchIds, {
@@ -302,7 +316,8 @@ class OrderService {
     int Function(
       QueryDocumentSnapshot<Map<String, dynamic>>,
       QueryDocumentSnapshot<Map<String, dynamic>>,
-    )? sort,
+    )?
+    sort,
   }) {
     final queries = _branchScopedQueries(
       baseQuery,
@@ -422,7 +437,10 @@ class OrderService {
   /// INDUSTRY GRADE FIX: Atomic Exchange Transaction.
   /// Prevents data corruption if a user clicks "Exchange" twice rapidly.
   Future<void> processExchange(
-      String orderId, String reason, String adminEmail) async {
+    String orderId,
+    String reason,
+    String adminEmail,
+  ) async {
     await ConnectionUtils.requireOnline(action: 'process exchanges');
     final sanitizedOrderId = InputSanitizer.sanitizeDocumentId(orderId);
     final orderRef =
@@ -453,11 +471,17 @@ class OrderService {
   }
 
   Future<void> updateOrderStatus(
-      BuildContext context, String orderId, String newStatus,
-      {String? reason, String? currentUserEmail}) async {
+    BuildContext context,
+    String orderId,
+    String newStatus, {
+    String? reason,
+    String? currentUserEmail,
+  }) async {
     await ConnectionUtils.requireOnline(action: 'update order status');
-    final orderIdError =
-        InputValidator.validateDocumentId(orderId, fieldName: 'Order ID');
+    final orderIdError = InputValidator.validateDocumentId(
+      orderId,
+      fieldName: 'Order ID',
+    );
     if (orderIdError != null) throw Exception('Invalid order ID format');
 
     final sanitizedOrderId = InputSanitizer.sanitizeDocumentId(orderId);
@@ -471,8 +495,9 @@ class OrderService {
         ? InputSanitizer.sanitizeEmail(currentUserEmail)
         : 'Admin';
 
-    final orderRef =
-        _db.collection(AppConstants.collectionOrders).doc(sanitizedOrderId);
+    final orderRef = _db
+        .collection(AppConstants.collectionOrders)
+        .doc(sanitizedOrderId);
     final loadAggregatorConfigs = {
       AppConstants.statusPreparing,
       AppConstants.statusPrepared,
@@ -490,52 +515,60 @@ class OrderService {
     while (true) {
       try {
         if (newStatus == AppConstants.statusCancelled) {
-          await _db.runTransaction((transaction) async {
-            final snapshot = await transaction.get(orderRef);
-            if (!snapshot.exists) throw Exception("Order does not exist!");
+          await _db
+              .runTransaction((transaction) async {
+                final snapshot = await transaction.get(orderRef);
+                if (!snapshot.exists) throw Exception("Order does not exist!");
 
-            final data = snapshot.data() as Map<String, dynamic>;
-            final currentStatus = AppConstants.normalizeStatus(data['status']);
+                final data = snapshot.data() as Map<String, dynamic>;
+                final currentStatus = AppConstants.normalizeStatus(
+                  data['status'],
+                );
 
-            if (AppConstants.isTerminalStatus(currentStatus)) {
-              throw Exception(
-                  "Cannot cancel an order that is already completed!");
-            }
-
-            final Map<String, dynamic> updates = {
-              'status': AppConstants.statusCancelled,
-              'timestamps.cancelled': FieldValue.serverTimestamp(),
-              'riderId': FieldValue.delete(),
-              // Always append to statusHistory for audit
-              'statusHistory': FieldValue.arrayUnion([
-                {
-                  'status': AppConstants.statusCancelled,
-                  'timestamp': Timestamp.now(),
-                  'by': sanitizedEmail,
-                  if (sanitizedReason != null) 'reason': sanitizedReason,
+                if (AppConstants.isTerminalStatus(currentStatus)) {
+                  throw Exception(
+                    "Cannot cancel an order that is already completed!",
+                  );
                 }
-              ]),
-            };
 
-            if (sanitizedReason != null)
-              updates['cancellationReason'] = sanitizedReason;
-            updates['cancelledBy'] = sanitizedEmail;
+                final Map<String, dynamic> updates = {
+                  'status': AppConstants.statusCancelled,
+                  'orderStatus': AppConstants.statusCancelled,
+                  'timestamps.cancelled': FieldValue.serverTimestamp(),
+                  'riderId': FieldValue.delete(),
+                  // Always append to statusHistory for audit
+                  'statusHistory': FieldValue.arrayUnion([
+                    {
+                      'status': AppConstants.statusCancelled,
+                      'timestamp': Timestamp.now(),
+                      'by': sanitizedEmail,
+                      if (sanitizedReason != null) 'reason': sanitizedReason,
+                    },
+                  ]),
+                };
 
-            transaction.update(orderRef, updates);
+                if (sanitizedReason != null) {
+                  updates['cancellationReason'] = sanitizedReason;
+                }
+                updates['cancelledBy'] = sanitizedEmail;
 
-            final String? riderId = data['riderId'];
-            if (riderId != null && riderId.isNotEmpty) {
-              final driverRef =
-                  _db.collection(AppConstants.collectionStaff).doc(riderId);
-              final driverDoc = await transaction.get(driverRef);
-              if (driverDoc.exists) {
-                transaction.update(driverRef, {
-                  'assignedOrderId': '',
-                  'isAvailable': true,
-                });
-              }
-            }
-          }).timeout(AppConstants.firestoreWriteTimeout);
+                transaction.update(orderRef, updates);
+
+                final String? riderId = data['riderId'];
+                if (riderId != null && riderId.isNotEmpty) {
+                  final driverRef = _db
+                      .collection(AppConstants.collectionStaff)
+                      .doc(riderId);
+                  final driverDoc = await transaction.get(driverRef);
+                  if (driverDoc.exists) {
+                    transaction.update(driverRef, {
+                      'assignedOrderId': '',
+                      'isAvailable': true,
+                    });
+                  }
+                }
+              })
+              .timeout(AppConstants.firestoreWriteTimeout);
 
           await RiderAssignmentService.cancelAutoAssignment(sanitizedOrderId);
           try {
@@ -543,240 +576,286 @@ class OrderService {
             if (finalSnap.exists) {
               final finalData = finalSnap.data() as Map<String, dynamic>;
               final isDineIn = AppConstants.isDineInOrder(
-                  finalData['Order_type'] ?? finalData['orderType']);
+                finalData['Order_type'] ?? finalData['orderType'],
+              );
               final tableId = finalData['tableId']?.toString() ?? '';
+              final qrSessionId =
+                  finalData['qrSessionId']?.toString().trim() ?? '';
+
+              if (qrSessionId.isNotEmpty) {
+                unawaited(
+                  _db.collection('qr_sessions').doc(qrSessionId).update({
+                    'lastOrderUpdateAt': FieldValue.serverTimestamp(),
+                    'lastActivityAt': FieldValue.serverTimestamp(),
+                    'qrSessionRevision': FieldValue.increment(1),
+                  }).catchError((e) {
+                    debugPrint(
+                      '⚠️ OrderService: QR session revision bump failed after cancellation: $e',
+                    );
+                  }),
+                );
+              }
 
               if (isDineIn && tableId.isNotEmpty) {
                 final branchIds = finalData['branchIds'] is List
                     ? List<String>.from(finalData['branchIds'])
                     : finalData['branchId'] != null
-                        ? [finalData['branchId'].toString()]
-                        : <String>[];
+                    ? [finalData['branchId'].toString()]
+                    : <String>[];
 
-                unawaited(PosService.cleanupTableIfEmpty(
-                  branchIds: branchIds,
-                  tableId: tableId,
-                ).catchError((e) {
-                  debugPrint(
-                      '⚠️ OrderService: Table cleanup after cancellation failed: $e');
-                }));
+                unawaited(
+                  PosService.cleanupTableIfEmpty(
+                    branchIds: branchIds,
+                    tableId: tableId,
+                  ).catchError((e) {
+                    debugPrint(
+                      '⚠️ OrderService: Table cleanup after cancellation failed: $e',
+                    );
+                  }),
+                );
               }
             }
           } catch (e) {
             debugPrint(
-                '⚠️ OrderService: Table cleanup after cancellation failed: $e');
+              '⚠️ OrderService: Table cleanup after cancellation failed: $e',
+            );
           }
         } else {
           bool needsInventoryDeduction = false;
           List<String> deductionBranchIds = [];
 
-          await _db.runTransaction((transaction) async {
-            final snapshot = await transaction.get(orderRef);
-            if (!snapshot.exists) throw Exception("Order does not exist!");
+          await _db
+              .runTransaction((transaction) async {
+                final snapshot = await transaction.get(orderRef);
+                if (!snapshot.exists) throw Exception("Order does not exist!");
 
-            final data = snapshot.data() as Map<String, dynamic>;
-            final currentStatus = AppConstants.normalizeStatus(data['status']);
-            final aggregatorCharge = AggregatorService.calculateOrderCharge(
-              data,
-              configs: aggregatorConfigs,
-            );
-            final isThirdPartyRiderOrder =
-                aggregatorCharge.isThirdPartyRiderFlow;
-            final normalizedNewStatus = AppConstants.normalizeStatus(newStatus);
+                final data = snapshot.data() as Map<String, dynamic>;
+                final currentStatus = AppConstants.normalizeStatus(
+                  data['status'],
+                );
+                final aggregatorCharge = AggregatorService.calculateOrderCharge(
+                  data,
+                  configs: aggregatorConfigs,
+                );
+                final isThirdPartyRiderOrder =
+                    aggregatorCharge.isThirdPartyRiderFlow;
+                final normalizedNewStatus = AppConstants.normalizeStatus(
+                  newStatus,
+                );
 
-            final isRecallToKitchen =
-                newStatus == AppConstants.statusPreparing &&
+                final isRecallToKitchen =
+                    newStatus == AppConstants.statusPreparing &&
                     currentStatus != AppConstants.statusPending &&
                     currentStatus != AppConstants.statusPreparing &&
                     currentStatus != AppConstants.statusCancelled;
 
-            if (AppConstants.isTerminalStatus(currentStatus) &&
-                !isRecallToKitchen &&
-                newStatus != AppConstants.statusRefunded) {
-              throw Exception(
-                  "Cannot update order - it is already $currentStatus");
-            }
-
-            final Map<String, dynamic> updateData = {
-              'status': newStatus,
-              'orderStatus': newStatus,
-              'lastUpdated': FieldValue.serverTimestamp(),
-            };
-
-            if (isThirdPartyRiderOrder) {
-              const internalRiderStatuses = {
-                AppConstants.statusNeedsAssignment,
-                AppConstants.statusRiderAssigned,
-                AppConstants.statusPickedUp,
-              };
-              if (internalRiderStatuses.contains(normalizedNewStatus)) {
-                throw Exception(
-                    'This aggregator order uses the aggregator rider. Internal rider status is not allowed.');
-              }
-              updateData['riderId'] = FieldValue.delete();
-              updateData['autoAssignStarted'] = FieldValue.delete();
-              updateData['assignmentNotes'] =
-                  'Aggregator rider order - handled by third party';
-              if (normalizedNewStatus == AppConstants.statusPrepared) {
-                updateData['aggregatorHandoffStatus'] = 'handed_to_aggregator';
-                updateData['aggregatorHandedAt'] = FieldValue.serverTimestamp();
-              } else if (normalizedNewStatus == AppConstants.statusDelivered) {
-                updateData['aggregatorDeliveredAt'] =
-                    FieldValue.serverTimestamp();
-              }
-            }
-
-            // Always append to statusHistory for audit
-            updateData['statusHistory'] = FieldValue.arrayUnion([
-              {
-                'status': newStatus,
-                'timestamp': Timestamp.now(),
-                'by': sanitizedEmail,
-                if (sanitizedReason != null) 'reason': sanitizedReason,
-              }
-            ]);
-
-            // INDUSTRY GRADE FIX: Auto-Assignment Loop Bug
-            // If KDS recalls an order, instantly strip the old rider to prevent ghost dispatching.
-            if (isRecallToKitchen) {
-              updateData['riderId'] = FieldValue.delete();
-              updateData['autoAssignStarted'] = FieldValue.delete();
-
-              final String? oldRiderId = data['riderId'];
-              if (oldRiderId != null && oldRiderId.isNotEmpty) {
-                final driverRef = _db
-                    .collection(AppConstants.collectionStaff)
-                    .doc(oldRiderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': '',
-                    'isAvailable': true,
-                  });
+                if (AppConstants.isTerminalStatus(currentStatus) &&
+                    !isRecallToKitchen &&
+                    newStatus != AppConstants.statusRefunded) {
+                  throw Exception(
+                    "Cannot update order - it is already $currentStatus",
+                  );
                 }
-              }
-            }
 
-            if (newStatus == AppConstants.statusPreparing &&
-                !isRecallToKitchen) {
-              final String orderType =
-                  (data['Order_type'] ?? data['orderType'] ?? '').toString();
-              final String? existingRiderId = data['riderId'];
-              final bool hasAutoAssignStarted =
-                  data['autoAssignStarted'] != null;
+                final Map<String, dynamic> updateData = {
+                  'status': newStatus,
+                  'orderStatus': newStatus,
+                  'lastUpdated': FieldValue.serverTimestamp(),
+                };
 
-              if (AppConstants.isDeliveryOrder(orderType) &&
-                  aggregatorCharge.requiresOwnRider &&
-                  (existingRiderId == null || existingRiderId.isEmpty) &&
-                  !hasAutoAssignStarted) {
-                updateData['autoAssignStarted'] = FieldValue.serverTimestamp();
-                updateData['lastAssignmentUpdate'] =
-                    FieldValue.serverTimestamp();
-              }
-
-              // KDS Sync: Add acceptance and preparing timestamps
-              updateData['preparingAt'] = FieldValue.serverTimestamp();
-              updateData['acceptedAt'] = FieldValue.serverTimestamp();
-              updateData['acceptedBy'] = sanitizedEmail;
-              updateData['kitchenDecisionStatus'] = 'accepted';
-              updateData['kitchenDecisionAt'] = FieldValue.serverTimestamp();
-              updateData['kitchenDecisionBy'] = sanitizedEmail;
-              updateData['timestamps.${AppConstants.statusPreparing}'] =
-                  FieldValue.serverTimestamp();
-            }
-
-            if (newStatus == AppConstants.statusDelivered) {
-              updateData['timestamps.delivered'] = FieldValue.serverTimestamp();
-              updateData['deliveredAt'] = FieldValue.serverTimestamp();
-            } else if (AppConstants.statusEquals(
-                newStatus, AppConstants.statusPickedUp)) {
-              updateData['timestamps.pickedUp'] = FieldValue.serverTimestamp();
-              updateData['pickedUpAt'] = FieldValue.serverTimestamp();
-              final String? riderId = data['riderId'] as String?;
-              if (riderId != null && riderId.isNotEmpty) {
-                final driverRef =
-                    _db.collection(AppConstants.collectionStaff).doc(riderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': sanitizedOrderId,
-                    'isAvailable': false,
-                    'status': 'on_delivery',
-                  });
+                if (isThirdPartyRiderOrder) {
+                  const internalRiderStatuses = {
+                    AppConstants.statusNeedsAssignment,
+                    AppConstants.statusRiderAssigned,
+                    AppConstants.statusPickedUp,
+                  };
+                  if (internalRiderStatuses.contains(normalizedNewStatus)) {
+                    throw Exception(
+                      'This aggregator order uses the aggregator rider. Internal rider status is not allowed.',
+                    );
+                  }
+                  updateData['riderId'] = FieldValue.delete();
+                  updateData['autoAssignStarted'] = FieldValue.delete();
+                  updateData['assignmentNotes'] =
+                      'Aggregator rider order - handled by third party';
+                  if (normalizedNewStatus == AppConstants.statusPrepared) {
+                    updateData['aggregatorHandoffStatus'] =
+                        'handed_to_aggregator';
+                    updateData['aggregatorHandedAt'] =
+                        FieldValue.serverTimestamp();
+                  } else if (normalizedNewStatus ==
+                      AppConstants.statusDelivered) {
+                    updateData['aggregatorDeliveredAt'] =
+                        FieldValue.serverTimestamp();
+                  }
                 }
-              }
-            } else if (newStatus == AppConstants.statusRiderAssigned) {
-              updateData['timestamps.riderAssigned'] =
-                  FieldValue.serverTimestamp();
-              updateData['riderAssignedAt'] = FieldValue.serverTimestamp();
-            } else if (newStatus == AppConstants.statusPrepared) {
-              updateData['timestamps.prepared'] = FieldValue.serverTimestamp();
-              updateData['preparedAt'] = FieldValue.serverTimestamp();
-            } else if (newStatus == AppConstants.statusServed) {
-              updateData['timestamps.served'] = FieldValue.serverTimestamp();
-              updateData['servedAt'] = FieldValue.serverTimestamp();
-            } else if (newStatus == AppConstants.statusCollected) {
-              updateData['timestamps.collected'] = FieldValue.serverTimestamp();
-              updateData['collectedAt'] = FieldValue.serverTimestamp();
-            } else if (newStatus == AppConstants.statusPaid) {
-              updateData['timestamps.paid'] = FieldValue.serverTimestamp();
-              updateData['paidAt'] = FieldValue.serverTimestamp();
-            } else if (newStatus == AppConstants.statusRefunded) {
-              updateData['timestamps.refunded'] = FieldValue.serverTimestamp();
-              if (sanitizedReason != null)
-                updateData['refundReason'] = sanitizedReason;
-            }
 
-            transaction.update(orderRef, updateData);
+                // Always append to statusHistory for audit
+                updateData['statusHistory'] = FieldValue.arrayUnion([
+                  {
+                    'status': newStatus,
+                    'timestamp': Timestamp.now(),
+                    'by': sanitizedEmail,
+                    if (sanitizedReason != null) 'reason': sanitizedReason,
+                  },
+                ]);
 
-            const terminalForDeduction = {
-              AppConstants.statusDelivered,
-              AppConstants.statusPaid,
-              AppConstants.statusCollected,
-            };
-            if (terminalForDeduction.contains(newStatus) &&
-                data['inventoryDeducted'] != true) {
-              needsInventoryDeduction = true;
-              deductionBranchIds = data['branchIds'] is List
-                  ? List<String>.from(data['branchIds'])
-                  : <String>[];
-            }
+                // INDUSTRY GRADE FIX: Auto-Assignment Loop Bug
+                // If KDS recalls an order, instantly strip the old rider to prevent ghost dispatching.
+                if (isRecallToKitchen) {
+                  updateData['riderId'] = FieldValue.delete();
+                  updateData['autoAssignStarted'] = FieldValue.delete();
 
-            if (newStatus == AppConstants.statusDelivered) {
-              final String orderType =
-                  (data['Order_type'] as String?)?.toLowerCase() ?? '';
-              final String? riderId = data['riderId'] as String?;
-
-              if (orderType == 'delivery' &&
-                  riderId != null &&
-                  riderId.isNotEmpty) {
-                final driverRef =
-                    _db.collection(AppConstants.collectionStaff).doc(riderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': '',
-                    'isAvailable': true,
-                    'status': 'online',
-                  });
+                  final String? oldRiderId = data['riderId'];
+                  if (oldRiderId != null && oldRiderId.isNotEmpty) {
+                    final driverRef = _db
+                        .collection(AppConstants.collectionStaff)
+                        .doc(oldRiderId);
+                    final driverDoc = await transaction.get(driverRef);
+                    if (driverDoc.exists) {
+                      transaction.update(driverRef, {
+                        'assignedOrderId': '',
+                        'isAvailable': true,
+                      });
+                    }
+                  }
                 }
-              }
-            }
-          }).timeout(AppConstants.firestoreWriteTimeout);
+
+                if (newStatus == AppConstants.statusPreparing &&
+                    !isRecallToKitchen) {
+                  final String orderType =
+                      (data['Order_type'] ?? data['orderType'] ?? '')
+                          .toString();
+                  final String? existingRiderId = data['riderId'];
+                  final bool hasAutoAssignStarted =
+                      data['autoAssignStarted'] != null;
+
+                  if (AppConstants.isDeliveryOrder(orderType) &&
+                      aggregatorCharge.requiresOwnRider &&
+                      (existingRiderId == null || existingRiderId.isEmpty) &&
+                      !hasAutoAssignStarted) {
+                    updateData['autoAssignStarted'] =
+                        FieldValue.serverTimestamp();
+                    updateData['lastAssignmentUpdate'] =
+                        FieldValue.serverTimestamp();
+                  }
+
+                  // KDS Sync: Add acceptance and preparing timestamps
+                  updateData['preparingAt'] = FieldValue.serverTimestamp();
+                  updateData['acceptedAt'] = FieldValue.serverTimestamp();
+                  updateData['acceptedBy'] = sanitizedEmail;
+                  updateData['kitchenDecisionStatus'] = 'accepted';
+                  updateData['kitchenDecisionAt'] =
+                      FieldValue.serverTimestamp();
+                  updateData['kitchenDecisionBy'] = sanitizedEmail;
+                  updateData['timestamps.${AppConstants.statusPreparing}'] =
+                      FieldValue.serverTimestamp();
+                }
+
+                if (newStatus == AppConstants.statusDelivered) {
+                  updateData['timestamps.delivered'] =
+                      FieldValue.serverTimestamp();
+                  updateData['deliveredAt'] = FieldValue.serverTimestamp();
+                } else if (AppConstants.statusEquals(
+                  newStatus,
+                  AppConstants.statusPickedUp,
+                )) {
+                  updateData['timestamps.pickedUp'] =
+                      FieldValue.serverTimestamp();
+                  updateData['pickedUpAt'] = FieldValue.serverTimestamp();
+                  final String? riderId = data['riderId'] as String?;
+                  if (riderId != null && riderId.isNotEmpty) {
+                    final driverRef = _db
+                        .collection(AppConstants.collectionStaff)
+                        .doc(riderId);
+                    final driverDoc = await transaction.get(driverRef);
+                    if (driverDoc.exists) {
+                      transaction.update(driverRef, {
+                        'assignedOrderId': sanitizedOrderId,
+                        'isAvailable': false,
+                        'status': 'on_delivery',
+                      });
+                    }
+                  }
+                } else if (newStatus == AppConstants.statusRiderAssigned) {
+                  updateData['timestamps.riderAssigned'] =
+                      FieldValue.serverTimestamp();
+                  updateData['riderAssignedAt'] = FieldValue.serverTimestamp();
+                } else if (newStatus == AppConstants.statusPrepared) {
+                  updateData['timestamps.prepared'] =
+                      FieldValue.serverTimestamp();
+                  updateData['preparedAt'] = FieldValue.serverTimestamp();
+                } else if (newStatus == AppConstants.statusServed) {
+                  updateData['timestamps.served'] =
+                      FieldValue.serverTimestamp();
+                  updateData['servedAt'] = FieldValue.serverTimestamp();
+                } else if (newStatus == AppConstants.statusCollected) {
+                  updateData['timestamps.collected'] =
+                      FieldValue.serverTimestamp();
+                  updateData['collectedAt'] = FieldValue.serverTimestamp();
+                } else if (newStatus == AppConstants.statusPaid) {
+                  updateData['timestamps.paid'] = FieldValue.serverTimestamp();
+                  updateData['paidAt'] = FieldValue.serverTimestamp();
+                } else if (newStatus == AppConstants.statusRefunded) {
+                  updateData['timestamps.refunded'] =
+                      FieldValue.serverTimestamp();
+                  if (sanitizedReason != null)
+                    updateData['refundReason'] = sanitizedReason;
+                }
+
+                transaction.update(orderRef, updateData);
+
+                const terminalForDeduction = {
+                  AppConstants.statusDelivered,
+                  AppConstants.statusPaid,
+                  AppConstants.statusCollected,
+                };
+                if (terminalForDeduction.contains(newStatus) &&
+                    data['inventoryDeducted'] != true) {
+                  needsInventoryDeduction = true;
+                  deductionBranchIds = data['branchIds'] is List
+                      ? List<String>.from(data['branchIds'])
+                      : <String>[];
+                }
+
+                if (newStatus == AppConstants.statusDelivered) {
+                  final String orderType =
+                      (data['Order_type'] as String?)?.toLowerCase() ?? '';
+                  final String? riderId = data['riderId'] as String?;
+
+                  if (orderType == 'delivery' &&
+                      riderId != null &&
+                      riderId.isNotEmpty) {
+                    final driverRef = _db
+                        .collection(AppConstants.collectionStaff)
+                        .doc(riderId);
+                    final driverDoc = await transaction.get(driverRef);
+                    if (driverDoc.exists) {
+                      transaction.update(driverRef, {
+                        'assignedOrderId': '',
+                        'isAvailable': true,
+                        'status': 'online',
+                      });
+                    }
+                  }
+                }
+              })
+              .timeout(AppConstants.firestoreWriteTimeout);
 
           if (needsInventoryDeduction) {
             // Deduct inventory OUTSIDE the transaction to prevent 10-second timeout
             // InventoryService handles its own internal transaction for atomicity.
             InventoryService()
                 .deductForOrder(
-              orderId: sanitizedOrderId,
-              branchIds: deductionBranchIds,
-              recordedBy: sanitizedEmail,
-            )
+                  orderId: sanitizedOrderId,
+                  branchIds: deductionBranchIds,
+                  recordedBy: sanitizedEmail,
+                )
                 .catchError((e) {
-              debugPrint(
-                  '⚠️ OrderService: Background inventory deduction failed: $e');
-            });
+                  debugPrint(
+                    '⚠️ OrderService: Background inventory deduction failed: $e',
+                  );
+                });
           }
 
           // ── New Table Clearing Logic for Dashboard Status Updates ──
@@ -785,7 +864,8 @@ class OrderService {
             if (finalSnap.exists) {
               final finalData = finalSnap.data() as Map<String, dynamic>;
               final isDineIn = AppConstants.isDineInOrder(
-                  finalData['Order_type'] ?? finalData['orderType']);
+                finalData['Order_type'] ?? finalData['orderType'],
+              );
               final tableId = finalData['tableId']?.toString() ?? '';
 
               final shouldCheckTable = {
@@ -801,18 +881,22 @@ class OrderService {
                     ? List<String>.from(finalData['branchIds'])
                     : <String>[];
 
-                unawaited(PosService.cleanupTableIfEmpty(
-                  branchIds: branchIds,
-                  tableId: tableId,
-                ).catchError((e) {
-                  debugPrint(
-                      '⚠️ OrderService: Table cleanup after status update failed: $e');
-                }));
+                unawaited(
+                  PosService.cleanupTableIfEmpty(
+                    branchIds: branchIds,
+                    tableId: tableId,
+                  ).catchError((e) {
+                    debugPrint(
+                      '⚠️ OrderService: Table cleanup after status update failed: $e',
+                    );
+                  }),
+                );
               }
             }
           } catch (e) {
             debugPrint(
-                '⚠️ OrderService: Table cleanup after status update failed: $e');
+              '⚠️ OrderService: Table cleanup after status update failed: $e',
+            );
           }
         }
         break; // Success, exit retry loop
@@ -820,14 +904,17 @@ class OrderService {
         retryCount++;
         if (retryCount > maxRetries) {
           debugPrint(
-              "Timeout updating order: $orderId after $maxRetries retries");
+            "Timeout updating order: $orderId after $maxRetries retries",
+          );
           throw Exception(
-              "Network timeout. Please check your connection and try again.");
+            "Network timeout. Please check your connection and try again.",
+          );
         }
         await Future.delayed(Duration(milliseconds: 500 * retryCount));
       } catch (e, stack) {
         // Retry only on transient Firestore/network errors
-        final isTransient = e.toString().contains('UNAVAILABLE') ||
+        final isTransient =
+            e.toString().contains('UNAVAILABLE') ||
             e.toString().contains('timeout') ||
             e.toString().contains('network');
         if (isTransient && retryCount < maxRetries) {
@@ -837,8 +924,11 @@ class OrderService {
         }
         debugPrint("Error updating order: $e");
         if (!kIsWeb) {
-          FirebaseCrashlytics.instance.recordError(e, stack,
-              reason: 'Order Status Update Failed: $orderId -> $newStatus');
+          FirebaseCrashlytics.instance.recordError(
+            e,
+            stack,
+            reason: 'Order Status Update Failed: $orderId -> $newStatus',
+          );
         }
         throw Exception("Failed to update order status: ${e.toString()}");
       }
@@ -846,16 +936,20 @@ class OrderService {
   }
 
   Future<void> markOrderAsPaidWithPayment(
-      BuildContext context, String orderId, PosPayment payment,
-      {String? currentUserEmail}) async {
+    BuildContext context,
+    String orderId,
+    PosPayment payment, {
+    String? currentUserEmail,
+  }) async {
     await ConnectionUtils.requireOnline(action: 'mark orders paid');
     final sanitizedOrderId = InputSanitizer.sanitizeDocumentId(orderId);
     final sanitizedEmail = currentUserEmail != null
         ? InputSanitizer.sanitizeEmail(currentUserEmail)
         : 'Admin';
 
-    final orderRef =
-        _db.collection(AppConstants.collectionOrders).doc(sanitizedOrderId);
+    final orderRef = _db
+        .collection(AppConstants.collectionOrders)
+        .doc(sanitizedOrderId);
 
     try {
       final beforeSnap = await orderRef.get();
@@ -878,35 +972,43 @@ class OrderService {
       if (!wasDeducted && finalData['inventoryDeducted'] != true) {
         InventoryService()
             .deductForOrder(
-          orderId: sanitizedOrderId,
-          branchIds: branchIds,
-          recordedBy: sanitizedEmail,
-        )
+              orderId: sanitizedOrderId,
+              branchIds: branchIds,
+              recordedBy: sanitizedEmail,
+            )
             .catchError((e) {
-          debugPrint(
-              '⚠️ OrderService: Background inventory deduction failed: $e');
-        });
+              debugPrint(
+                '⚠️ OrderService: Background inventory deduction failed: $e',
+              );
+            });
       }
 
       final isDineIn = AppConstants.isDineInOrder(
-          finalData['Order_type'] ?? finalData['orderType']);
+        finalData['Order_type'] ?? finalData['orderType'],
+      );
       final tableId = finalData['tableId']?.toString() ?? '';
       if (isDineIn && tableId.isNotEmpty) {
-        unawaited(PosService.cleanupTableIfEmpty(
-          branchIds: branchIds,
-          tableId: tableId,
-        ).catchError((e) {
-          debugPrint('⚠️ OrderService: Table cleanup after payment failed: $e');
-        }));
+        unawaited(
+          PosService.cleanupTableIfEmpty(
+            branchIds: branchIds,
+            tableId: tableId,
+          ).catchError((e) {
+            debugPrint(
+              '⚠️ OrderService: Table cleanup after payment failed: $e',
+            );
+          }),
+        );
       }
     } catch (e, stack) {
       debugPrint("Error marking order as paid: $e");
       if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(e, stack,
-            reason: 'Order Payment Update Failed: $orderId');
+        FirebaseCrashlytics.instance.recordError(
+          e,
+          stack,
+          reason: 'Order Payment Update Failed: $orderId',
+        );
       }
       throw Exception("Failed to mark order as paid: ${e.toString()}");
     }
   }
-
 }

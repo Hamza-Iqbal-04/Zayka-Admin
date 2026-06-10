@@ -207,65 +207,100 @@ class LeaveManagementService {
       throw Exception('End date cannot be before start date.');
     }
 
-    // Fetch config for quotas and weekends
-    final configDoc = branchIds.isNotEmpty ? branchIds.first : 'default';
-    var configSnap =
-        await _db.collection('payroll_config').doc(configDoc).get();
-    if (!configSnap.exists) {
-      configSnap = await _db.collection('payroll_config').doc('default').get();
-    }
-    final config =
-        configSnap.exists ? configSnap.data() as Map<String, dynamic> : {};
-
-    final weekendDays = (config['weekend_days'] as List?)
-            ?.map((e) => (e as num).toInt())
-            .toList() ??
-        [DateTime.friday, DateTime.saturday];
-    final annualQuota = (config['annual_leave_quota'] as num?)?.toInt() ?? 30;
-    final sickQuota = (config['sick_leave_quota'] as num?)?.toInt() ?? 14;
-
-    // Calculate working days (exclude dynamic weekends)
-    final totalDays = _countWorkingDays(startDate, endDate, weekendDays);
-
-    // Check for overlapping pending/approved leave
-    await _checkNoOverlap(staffId, startDate, endDate);
-
-    // Enforce Quotas if paid
-    if (isPaid) {
-      final balance = await getStaffLeaveBalance(staffId, startDate.year,
-          weekendDays: weekendDays);
-      if (leaveType == LeaveType.annual &&
-          (balance.annualUsed + totalDays) > annualQuota) {
-        throw Exception(
-            'Exceeds Annual Leave Quota ($annualQuota days/year). You have already used ${balance.annualUsed} days.');
-      }
-      if (leaveType == LeaveType.sick &&
-          (balance.sickUsed + totalDays) > sickQuota) {
-        throw Exception(
-            'Exceeds Sick Leave Quota ($sickQuota days/year). You have already used ${balance.sickUsed} days.');
-      }
-    }
-
+    final staffRef = _db.collection('staff').doc(staffId);
     final ref = _db.collection(_col).doc();
-    final request = LeaveRequest(
-      id: ref.id,
-      staffId: staffId,
-      staffName: staffName,
-      staffEmail: staffEmail,
-      branchIds: branchIds,
-      startDate: startDate,
-      endDate: endDate,
-      leaveType: leaveType,
-      reason: reason,
-      status: LeaveStatus.pending,
-      requestedAt: DateTime.now(),
-      totalDays: totalDays,
-      isPaid: isPaid,
-    );
 
-    await ref.set(request.toMap());
+    await _db.runTransaction((transaction) async {
+      // 1. Lock the staff document to serialize submissions for this staff member
+      final staffSnap = await transaction.get(staffRef);
+      if (!staffSnap.exists) {
+        throw Exception('Staff member not found.');
+      }
+
+      // 2. Fetch config for quotas and weekends
+      final configDoc = branchIds.isNotEmpty ? branchIds.first : 'default';
+      final configRef = _db.collection('payroll_config').doc(configDoc);
+      var configSnap = await transaction.get(configRef);
+      if (!configSnap.exists) {
+        final defaultConfigRef = _db.collection('payroll_config').doc('default');
+        configSnap = await transaction.get(defaultConfigRef);
+      }
+      final config =
+          configSnap.exists ? configSnap.data() as Map<String, dynamic> : {};
+
+      final weekendDays = (config['weekend_days'] as List?)
+              ?.map((e) => (e as num).toInt())
+              .toList() ??
+          [DateTime.friday, DateTime.saturday];
+      final annualQuota = (config['annual_leave_quota'] as num?)?.toInt() ?? 30;
+      final sickQuota = (config['sick_leave_quota'] as num?)?.toInt() ?? 14;
+
+      // 3. Calculate working days (exclude dynamic weekends)
+      final totalDays = _countWorkingDays(startDate, endDate, weekendDays);
+      if (totalDays <= 0) {
+        throw Exception('Selected leave period contains only weekends or no working days.');
+      }
+
+      // 4. Check for overlapping pending/approved leave
+      final overlapSnap = await _db
+          .collection(_col)
+          .where('staffId', isEqualTo: staffId)
+          .where('status', whereIn: ['pending', 'approved'])
+          .get();
+
+      for (final doc in overlapSnap.docs) {
+        final req = LeaveRequest.fromFirestore(doc);
+        final overlaps =
+            !req.endDate.isBefore(startDate) && !req.startDate.isAfter(endDate);
+        if (overlaps) {
+          throw Exception(
+            'This leave overlaps with an existing ${req.status.key} request '
+            '(${_dateStr(req.startDate)} → ${_dateStr(req.endDate)}). '
+            'Please cancel the existing request first.',
+          );
+        }
+      }
+
+      // 5. Enforce Quotas if paid
+      if (isPaid) {
+        final balance = await getStaffLeaveBalance(staffId, startDate.year,
+            weekendDays: weekendDays);
+        if (leaveType == LeaveType.annual &&
+            (balance.annualUsed + totalDays) > annualQuota) {
+          throw Exception(
+              'Exceeds Annual Leave Quota ($annualQuota days/year). You have already used ${balance.annualUsed} days.');
+        }
+        if (leaveType == LeaveType.sick &&
+            (balance.sickUsed + totalDays) > sickQuota) {
+          throw Exception(
+              'Exceeds Sick Leave Quota ($sickQuota days/year). You have already used ${balance.sickUsed} days.');
+        }
+      }
+
+      final request = LeaveRequest(
+        id: ref.id,
+        staffId: staffId,
+        staffName: staffName,
+        staffEmail: staffEmail,
+        branchIds: branchIds,
+        startDate: startDate,
+        endDate: endDate,
+        leaveType: leaveType,
+        reason: reason,
+        status: LeaveStatus.pending,
+        requestedAt: DateTime.now(),
+        totalDays: totalDays,
+        isPaid: isPaid,
+      );
+
+      transaction.set(ref, request.toMap());
+      transaction.update(staffRef, {
+        'lastLeaveSubmittedAt': FieldValue.serverTimestamp(),
+      });
+    });
+
     debugPrint(
-        '✅ [Leave] Request submitted: ${ref.id} for $staffName ($totalDays days)');
+        '✅ [Leave] Request submitted transactionally: ${ref.id} for $staffName ($reason)');
     return ref.id;
   }
 
@@ -286,6 +321,38 @@ class LeaveManagementService {
       throw Exception('Only pending requests can be approved.');
     }
 
+    // Retrieve all attendance records in the leave date range in a single query with retry/fallback
+    final Map<String, DocumentSnapshot> existingRecords = {};
+    try {
+      final snap = await _db
+          .collection(_attendance)
+          .where('staffId', isEqualTo: request.staffId)
+          .where('date', isGreaterThanOrEqualTo: _dateStr(request.startDate))
+          .where('date', isLessThanOrEqualTo: _dateStr(request.endDate))
+          .get();
+      for (final doc in snap.docs) {
+        final d = doc.data();
+        if (d.containsKey('date')) {
+          existingRecords[d['date'] as String] = doc;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Leave approve] Composite query failed, falling back to sequential lookup: $e');
+      final days = _getDaysInRange(request.startDate, request.endDate);
+      for (final day in days) {
+        final dateStr = _dateStr(day);
+        final snap = await _db
+            .collection(_attendance)
+            .where('staffId', isEqualTo: request.staffId)
+            .where('date', isEqualTo: dateStr)
+            .limit(1)
+            .get();
+        if (snap.docs.isNotEmpty) {
+          existingRecords[dateStr] = snap.docs.first;
+        }
+      }
+    }
+
     final batch = _db.batch();
 
     // Update the leave request
@@ -296,23 +363,18 @@ class LeaveManagementService {
       'reviewNote': reviewNote ?? '',
     });
 
-    // Create attendance records for each day of the leave
+    // Create or update attendance records for each day of the leave
     final days = _getDaysInRange(request.startDate, request.endDate);
     for (final day in days) {
-      // Check if attendance record already exists
-      final existing = await _db
-          .collection(_attendance)
-          .where('staffId', isEqualTo: request.staffId)
-          .where('date', isEqualTo: _dateStr(day))
-          .limit(1)
-          .get();
+      final dateStr = _dateStr(day);
+      final existingDoc = existingRecords[dateStr];
 
       final attData = <String, dynamic>{
         'staffId': request.staffId,
         'staffEmail': request.staffEmail,
         'staffName': request.staffName,
         'branchIds': request.branchIds,
-        'date': _dateStr(day),
+        'date': dateStr,
         'clockIn': null,
         'clockOut': null,
         'status': request.isPaid ? 'approved_leave' : 'unpaid_leave',
@@ -331,10 +393,10 @@ class LeaveManagementService {
         'isAutoAbsent': false,
       };
 
-      if (existing.docs.isNotEmpty) {
+      if (existingDoc != null) {
         // Update existing record to mark as leave
         batch.update(
-            _db.collection(_attendance).doc(existing.docs.first.id), attData);
+            _db.collection(_attendance).doc(existingDoc.id), attData);
       } else {
         // Create new attendance record
         final newAttRef = _db.collection(_attendance).doc();
@@ -345,7 +407,7 @@ class LeaveManagementService {
 
     await batch.commit();
     debugPrint(
-        '✅ [Leave] Approved: $requestId (${days.length} attendance records created)');
+        '✅ [Leave] Approved: $requestId (${days.length} attendance records created/updated)');
   }
 
   // ── Reject ─────────────────────────────────────────────────────────────────
@@ -388,14 +450,24 @@ class LeaveManagementService {
       'reviewNote': 'Cancelled by $cancelledBy',
     });
 
-    // Remove attendance records created for this leave
+    // Remove or clean up attendance records created for this leave
     if (request.status == LeaveStatus.approved) {
       final attSnap = await _db
           .collection(_attendance)
           .where('leaveRequestId', isEqualTo: requestId)
           .get();
       for (final doc in attSnap.docs) {
-        batch.delete(doc.reference);
+        final d = doc.data();
+        final status = d['status'] as String? ?? '';
+        if (status == 'approved_leave' || status == 'unpaid_leave') {
+          batch.delete(doc.reference);
+        } else {
+          // Keep regularized/modified record, but remove leave references
+          batch.update(doc.reference, {
+            'leaveRequestId': FieldValue.delete(),
+            'leaveType': FieldValue.delete(),
+          });
+        }
       }
     }
 
@@ -457,13 +529,31 @@ class LeaveManagementService {
         DateTime.friday,
         DateTime.saturday
       ]}) async {
-    final snap =
-        await _db.collection(_col).where('staffId', isEqualTo: staffId).get();
+    final startLimit = '${year - 1}-12-01';
+    final endLimit = '${year + 1}-01-31';
+
+    late List<DocumentSnapshot> docs;
+    try {
+      final snap = await _db
+          .collection(_col)
+          .where('staffId', isEqualTo: staffId)
+          .where('startDate', isGreaterThanOrEqualTo: startLimit)
+          .where('startDate', isLessThanOrEqualTo: endLimit)
+          .get();
+      docs = snap.docs;
+    } catch (e) {
+      debugPrint('⚠️ [Leave Balance] Scoped query failed, falling back to full career fetch: $e');
+      final snap = await _db
+          .collection(_col)
+          .where('staffId', isEqualTo: staffId)
+          .get();
+      docs = snap.docs;
+    }
 
     int annualUsed = 0, sickUsed = 0, unpaidUsed = 0, emergencyUsed = 0;
     int totalApproved = 0, totalPending = 0;
 
-    for (final doc in snap.docs) {
+    for (final doc in docs) {
       final req = LeaveRequest.fromFirestore(doc);
       if (req.startDate.year != year && req.endDate.year != year) continue;
 
@@ -483,12 +573,16 @@ class LeaveManagementService {
         switch (req.leaveType) {
           case LeaveType.annual:
             annualUsed += daysInYear;
+            break;
           case LeaveType.sick:
             sickUsed += daysInYear;
+            break;
           case LeaveType.unpaid:
             unpaidUsed += daysInYear;
+            break;
           case LeaveType.emergency:
             emergencyUsed += daysInYear;
+            break;
           default:
             break;
         }
@@ -540,7 +634,7 @@ class LeaveManagementService {
       }
       current = current.add(const Duration(days: 1));
     }
-    return count > 0 ? count : 1;
+    return count;
   }
 
   List<DateTime> _getDaysInRange(DateTime start, DateTime end) {

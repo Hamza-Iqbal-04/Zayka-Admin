@@ -23,7 +23,10 @@ class ManualAssignmentScreen extends StatefulWidget {
 
 class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
   Future<void> _promptAssignRider(
-      BuildContext context, String orderId, String currentBranchId) async {
+    BuildContext context,
+    String orderId,
+    String currentBranchId,
+  ) async {
     if (!mounted) return;
 
     // Capture ScaffoldMessengerState BEFORE async operations
@@ -90,13 +93,14 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
       try {
         await FirebaseFirestore.instance
-            .collection('Orders')
+            .collection(AppConstants.collectionOrders)
             .doc(orderId)
             .update({
-          'status': 'cancelled',
-          'cancellationReason': reason,
+          'status': AppConstants.statusCancelled,
+          'orderStatus': 'cancelled',
+          'cancellationReason': reason.trim(),
           'cancelledAt': FieldValue.serverTimestamp(),
-          'cancelledBy': 'Admin Integration',
+          'lastUpdated': FieldValue.serverTimestamp(),
         });
 
         if (mounted) {
@@ -111,10 +115,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       } catch (e) {
         if (mounted) {
           Navigator.pop(context); // Dismiss Loading
-          showAppErrorDialog(
-            context,
-            Exception('Failed to cancel order: $e'),
-          );
+          showAppErrorDialog(context, Exception('Failed to cancel order: $e'));
         }
       }
     }
@@ -125,7 +126,9 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Dispatch via Sendit?'),
-        content: const Text('This will route this order to the Sendit driver fleet for auto-assignment.'),
+        content: const Text(
+          'This will route this order to the Sendit driver fleet for auto-assignment.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -151,9 +154,14 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     );
 
     try {
-      await FirebaseFirestore.instance.collection('Orders').doc(orderId).update({
+      await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId)
+          .update({
         'deliveryProvider': 'sendit',
         'assignmentNotes': 'Manually dispatched via Sendit',
+        'senditDispatchedAt': FieldValue.serverTimestamp(),
+        'lastUpdated': FieldValue.serverTimestamp(),
       });
       if (context.mounted) {
         Navigator.pop(context); // Dismiss loading
@@ -167,10 +175,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     } catch (e) {
       if (context.mounted) {
         Navigator.pop(context); // Dismiss loading
-        showAppErrorDialog(
-          context,
-          Exception('Failed to dispatch: $e'),
-        );
+        showAppErrorDialog(context, Exception('Failed to dispatch: $e'));
       }
     }
   }
@@ -196,8 +201,9 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
         .orderBy('timestamp', descending: true);
 
     // Filter by branch logic (BranchAdmin OR SuperAdmin with selection)
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
 
     // If SuperAdmin and 'All Branches' is selected (null) OR too many branches to filter in one query
     if (userScope.isSuperAdmin &&
@@ -208,12 +214,16 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
       if (filterBranchIds.length == 1) {
         query = query.where('branchIds', arrayContains: filterBranchIds.first);
       } else {
-        query = query.where('branchIds',
-            arrayContainsAny: filterBranchIds.take(10).toList());
+        query = query.where(
+          'branchIds',
+          arrayContainsAny: filterBranchIds.take(10).toList(),
+        );
       }
     } else if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
-      query = query.where('branchIds',
-          arrayContainsAny: userScope.branchIds.take(10).toList());
+      query = query.where(
+        'branchIds',
+        arrayContainsAny: userScope.branchIds.take(10).toList(),
+      );
     }
 
     // ✅ RESPONSIVE SWITCH
@@ -246,9 +256,10 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(
-                child: CircularProgressIndicator(
-              valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
-            ));
+              child: CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation(Color(0xFF8AB4F8)),
+              ),
+            );
           }
 
           if (snapshot.hasError) {
@@ -262,12 +273,14 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                     const SizedBox(height: 16),
                     const Text(
                       'An Error Occurred',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      '${snapshot.error}',
+                      'Please check your network connection or try again.',
                       style: TextStyle(color: Colors.red[700]),
                       textAlign: TextAlign.center,
                     ),
@@ -282,8 +295,11 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.check_circle_outline,
-                      size: 64, color: Colors.green[400]),
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 64,
+                    color: Colors.green[400],
+                  ),
                   const SizedBox(height: 16),
                   Text(
                     'All Caught Up!',
@@ -296,10 +312,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                   const SizedBox(height: 8),
                   Text(
                     "No orders need manual assignment.",
-                    style: TextStyle(
-                      color: Colors.grey[600],
-                      fontSize: 14,
-                    ),
+                    style: TextStyle(color: Colors.grey[600], fontSize: 14),
                   ),
                 ],
               ),
@@ -314,8 +327,9 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
 
           final docs = allDocs.where((doc) {
             final data = doc.data();
-            final aggregatorCharge =
-                AggregatorService.calculateOrderCharge(data);
+            final aggregatorCharge = AggregatorService.calculateOrderCharge(
+              data,
+            );
             if (aggregatorCharge.isThirdPartyRiderFlow) return false;
             final timestamp = data['timestamp'] as Timestamp?;
             if (timestamp == null) return false;
@@ -344,8 +358,11 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.check_circle_outline,
-                      size: 64, color: Colors.green[400]),
+                  Icon(
+                    Icons.check_circle_outline,
+                    size: 64,
+                    color: Colors.green[400],
+                  ),
                   const SizedBox(height: 16),
                   Text(
                     'All Caught Up!',
@@ -358,10 +375,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                   const SizedBox(height: 8),
                   Text(
                     "No orders from today need assignment.",
-                    style: TextStyle(
-                      color: Colors.grey[600],
-                      fontSize: 14,
-                    ),
+                    style: TextStyle(color: Colors.grey[600], fontSize: 14),
                   ),
                 ],
               ),
@@ -400,25 +414,29 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
   }
 
   Widget _buildOrderCard(
-      BuildContext context,
-      QueryDocumentSnapshot<Map<String, dynamic>> orderDoc,
-      UserScopeService userScope) {
+    BuildContext context,
+    QueryDocumentSnapshot<Map<String, dynamic>> orderDoc,
+    UserScopeService userScope,
+  ) {
     final data = orderDoc.data();
-    final orderNumber =
-        OrderNumberHelper.getDisplayNumber(data, orderId: orderDoc.id);
+    final orderNumber = OrderNumberHelper.getDisplayNumber(
+      data,
+      orderId: orderDoc.id,
+    );
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
     final reason = data['assignmentNotes'] ?? 'No reason provided';
     final customerName = data['customerName'] ?? 'N/A';
     final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
 
-    final hasSendit = context.watch<AppFeatureService>().isSubFeatureEnabled('delivery', 'sendit_integration');
+    final hasSendit = context.watch<AppFeatureService>().isSubFeatureEnabled(
+          'delivery',
+          'sendit_integration',
+        );
 
     return Card(
       elevation: 2,
       shadowColor: const Color(0xFF8AB4F8).withOpacity(0.05),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: Padding(
         padding: const EdgeInsets.all(16.0),
         child: Column(
@@ -436,8 +454,10 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.orange.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(12),
@@ -462,11 +482,18 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
               style: TextStyle(color: Colors.grey[600], fontSize: 12),
             ),
             const Divider(height: 24),
-            _buildDetailRow(Icons.person_outline, 'Customer:', customerName,
-                valueColor: Colors.black87),
-            _buildDetailRow(Icons.account_balance_wallet_outlined, 'Total:',
-                CurrencyFormatter.format(totalAmount),
-                valueColor: Colors.green.shade700),
+            _buildDetailRow(
+              Icons.person_outline,
+              'Customer:',
+              customerName,
+              valueColor: Colors.black87,
+            ),
+            _buildDetailRow(
+              Icons.account_balance_wallet_outlined,
+              'Total:',
+              CurrencyFormatter.format(totalAmount),
+              valueColor: Colors.green.shade700,
+            ),
             const SizedBox(height: 12),
             Container(
               width: double.infinity,
@@ -527,7 +554,8 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                       side: const BorderSide(color: Colors.red),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                 ),
@@ -557,7 +585,8 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                   ),
                 ),
@@ -569,8 +598,12 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     );
   }
 
-  Widget _buildDetailRow(IconData icon, String label, String value,
-      {Color? valueColor}) {
+  Widget _buildDetailRow(
+    IconData icon,
+    String label,
+    String value, {
+    Color? valueColor,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.0),
       child: Row(
@@ -580,18 +613,22 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           const SizedBox(width: 10),
           Text(
             label,
-            style:
-                TextStyle(fontSize: 13, color: Colors.grey[700], height: 1.4),
+            style: TextStyle(
+              fontSize: 13,
+              color: Colors.grey[700],
+              height: 1.4,
+            ),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
               value,
               style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: valueColor ?? Colors.black87,
-                  height: 1.4),
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: valueColor ?? Colors.black87,
+                height: 1.4,
+              ),
             ),
           ),
         ],
@@ -617,9 +654,7 @@ class RiderSelectionDialog extends StatelessWidget {
     }
 
     return AlertDialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
       contentPadding: const EdgeInsets.fromLTRB(0, 16, 0, 16),
       actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
@@ -656,7 +691,7 @@ class RiderSelectionDialog extends StatelessWidget {
                     Icon(Icons.error_outline, size: 48, color: Colors.red[300]),
                     const SizedBox(height: 16),
                     Text(
-                      'Error loading riders: ${snapshot.error}',
+                      'Error loading riders. Please verify your connection.',
                       style: const TextStyle(color: Colors.red, fontSize: 13),
                       textAlign: TextAlign.center,
                     ),
@@ -671,24 +706,25 @@ class RiderSelectionDialog extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.person_off_outlined,
-                        size: 48, color: Colors.grey[400]),
+                    Icon(
+                      Icons.person_off_outlined,
+                      size: 48,
+                      color: Colors.grey[400],
+                    ),
                     const SizedBox(height: 16),
                     const Text(
                       'No riders found',
                       style: TextStyle(
-                          color: Colors.grey,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500),
+                        color: Colors.grey,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Check if any riders are assigned to this branch.',
-                      style: TextStyle(
-                        color: Colors.grey[500],
-                        fontSize: 12,
-                      ),
+                      style: TextStyle(color: Colors.grey[500], fontSize: 12),
                       textAlign: TextAlign.center,
                     ),
                   ],
@@ -713,28 +749,27 @@ class RiderSelectionDialog extends StatelessWidget {
                     side: BorderSide(color: Colors.grey[200]!),
                   ),
                   child: ListTile(
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
                     leading: CircleAvatar(
                       backgroundColor: const Color(0xFF8AB4F8).withOpacity(0.1),
-                      child: const Icon(
-                        Icons.person,
-                        color: Color(0xFF8AB4F8),
-                      ),
+                      child: const Icon(Icons.person, color: Color(0xFF8AB4F8)),
                     ),
                     title: Row(
                       children: [
                         Expanded(
                           child: Text(
                             name,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                            ),
+                            style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: (data['status'] == 'online' &&
                                     (data['isAvailable'] ?? false))
@@ -762,7 +797,9 @@ class RiderSelectionDialog extends StatelessWidget {
                         Text(
                           phone,
                           style: TextStyle(
-                              fontSize: 13, color: Colors.grey.shade700),
+                            fontSize: 13,
+                            color: Colors.grey.shade700,
+                          ),
                         ),
                         Text(
                           vehicle,
@@ -776,7 +813,9 @@ class RiderSelectionDialog extends StatelessWidget {
                     ),
                     trailing: Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.green.withOpacity(0.1),
                         borderRadius: BorderRadius.circular(8),
@@ -803,10 +842,7 @@ class RiderSelectionDialog extends StatelessWidget {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text(
-            'Cancel',
-            style: TextStyle(color: Colors.grey),
-          ),
+          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
         ),
       ],
     );

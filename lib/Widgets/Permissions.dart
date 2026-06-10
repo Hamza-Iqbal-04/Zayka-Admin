@@ -25,6 +25,7 @@ class Permissions {
   static const String canManageAttendance = 'canManageAttendance';
   // --- HR: Payroll ---
   static const String canManagePayroll = 'canManagePayroll';
+  static const String canManageWallet = 'canManageWallet';
   // --- Analytics ---
   static const String canManageAnalytics = 'canManageAnalytics';
 }

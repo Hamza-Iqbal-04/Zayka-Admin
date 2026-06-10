@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/expense_model.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../services/expenses/expense_service.dart';
@@ -91,6 +92,13 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
 
   void _submit() async {
     if (_isLoading) return;
+    if (!ExpenseService.canRecordPayment(widget.expense)) {
+      showAppErrorDialog(
+        context,
+        Exception('This expense cannot receive another payment.'),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     final amount = double.parse(_amountController.text.trim());
 
@@ -106,7 +114,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
           : (userNotes.isEmpty ? null : userNotes);
 
       final payment = ExpensePayment(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
+        id: FirebaseFirestore.instance.collection('expenses').doc().id,
         amount: amount,
         paidAt: _paymentDate,
         paidBy: userScope.userIdentifier,
@@ -145,6 +153,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    final canRecordPayment = ExpenseService.canRecordPayment(widget.expense);
 
     return PopScope(
       canPop: !_isLoading,
@@ -169,7 +178,62 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                     style: TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Theme.of(context).textTheme.bodyLarge?.color)),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
+                if (!canRecordPayment) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.lock_outline,
+                            color: Colors.orange, size: 18),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This expense is closed, voided, or needs manager review.',
+                            style: TextStyle(fontSize: 12, height: 1.4),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.expense.branchIds.length > 1) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.info_outline, color: Colors.orange, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This expense is shared across ${widget.expense.branchIds.length} branches. Please enter the TOTAL payment amount. It will automatically be split/prorated.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.orange.shade300
+                                  : Colors.orange.shade800,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _buildAttachmentsSection(userScope),
                 const SizedBox(height: 16),
                 if (widget.expense.frequency != ExpenseFrequency.oneTime) ...[
@@ -187,9 +251,12 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                         if (v != null) {
                           setState(() {
                             _cycles = v;
-                            _amountController.text =
-                                (widget.expense.amount * _cycles)
-                                    .toStringAsFixed(2);
+                            final balanceDue = _doubleFromValue(widget.expense.extraFields['balanceDue']);
+                            final cycleAmount = widget.expense.amount;
+                            final totalToPay = _cycles == 1
+                                ? (balanceDue > 0 ? balanceDue : cycleAmount)
+                                : ((balanceDue > 0 ? balanceDue : cycleAmount) + (cycleAmount * (_cycles - 1)));
+                            _amountController.text = totalToPay.toStringAsFixed(2);
                           });
                         }
                       },
@@ -249,7 +316,7 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
               onPressed: _isLoading ? null : () => Navigator.pop(context),
               child: const Text('Cancel')),
           ElevatedButton(
-            onPressed: _isLoading ? null : _submit,
+            onPressed: _isLoading || !canRecordPayment ? null : _submit,
             child: _isLoading
                 ? const SizedBox(
                     width: 16,

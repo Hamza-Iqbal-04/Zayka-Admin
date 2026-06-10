@@ -10,6 +10,8 @@ import '../ingredients/ingredient_service.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
 import 'offline_inventory_queue.dart';
 import 'inventory_branch_query_helper.dart';
+import '../core/feature_access_matrix.dart';
+import '../core/app_feature_service.dart';
 
 import '../pos/bulk_order_service.dart';
 import 'package:rxdart/rxdart.dart';
@@ -198,10 +200,16 @@ class InventoryService {
     List<String> branchIds,
     String ingredientId, {
     bool isSuperAdmin = false,
+    // FIX H10: limit to prevent fetching thousands of documents for
+    // high-volume ingredients; callers can override when needed.
+    int limit = 100,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin || ingredientId.isEmpty)
       return const Stream.empty();
-    final q = _movementsCol.where('ingredientId', isEqualTo: ingredientId);
+    final q = _movementsCol
+        .where('ingredientId', isEqualTo: ingredientId)
+        .orderBy('createdAt', descending: true)
+        .limit(limit);
 
     return InventoryBranchQueryHelper.streamBranchDocs(
       baseQuery: q,
@@ -214,7 +222,8 @@ class InventoryService {
                 ...d.data(),
               })
           .toList();
-      // Client-side sorting
+      // Client-side sort is still needed because the branch-query helper
+      // may merge results from multiple branch queries.
       list.sort((a, b) {
         final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
         final dateB = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
@@ -292,6 +301,9 @@ class InventoryService {
     String? recordedByEmail,
     String? recordedByUid,
     required Map<String, double> actualCounts, // ingredientId -> count
+    // FIX C5: accept ingredient names so offline queue stores human-readable
+    // names instead of raw ingredient IDs.
+    Map<String, String>? ingredientNames,
     Map<String, String>? reasons,
     Map<String, String>? notes,
   }) async {
@@ -322,7 +334,9 @@ class InventoryService {
         'items': actualCounts.entries
             .map((entry) => {
                   'ingredientId': entry.key,
-                  'ingredientName': entry.key,
+                  // FIX C5: use the provided ingredient names map; fall back to
+                  // the ID only as a last resort so history is human-readable.
+                  'ingredientName': ingredientNames?[entry.key] ?? entry.key,
                   'systemStock': null,
                   'actualCount': entry.value,
                   'variance': null,
@@ -401,7 +415,9 @@ class InventoryService {
           needsApproval = true;
         }
 
-        totalVarianceValue += delta * costPerUnit;
+        // FIX H23: use abs() for totalVarianceValue so a +50 and -50 variance
+        // don't net to zero and mislead the approver.
+        totalVarianceValue += (delta * costPerUnit).abs();
         var batchAllocations = <Map<String, dynamic>>[];
 
         if (delta != 0) {
@@ -583,28 +599,43 @@ class InventoryService {
       for (final item in items) {
         final ingredientId = item['ingredientId']?.toString() ?? '';
         if (ingredientId.isEmpty) continue;
-        final delta = _safeDouble(item['variance'], allowNegative: true);
+        final storedDelta = _safeDouble(item['variance'], allowNegative: true);
         final actual = _safeDouble(item['actualCount']);
-        final current = _safeDouble(item['systemStock']);
+        // FIX H22: read the CURRENT live stock from the freshly fetched
+        // ingredient snapshot (not the stock stored at submission time).
+        // This preserves any stock movements that occurred between submission
+        // and approval (e.g. order received, waste logged).
+        final ingSnap = ingredientSnaps[ingredientId];
+        final liveIngData = ingSnap?.data();
+        final liveStock = liveIngData != null
+            ? _safeDouble(
+                (liveIngData['branchStocks'] as Map?)?[targetBranch])
+            : _safeDouble(item['systemStock']);
+        // Apply the same physical delta on top of the current live stock.
+        final storedSystemStock = _safeDouble(item['systemStock']);
+        // delta = how much the counter found vs what was expected at count time
+        final physicalDelta = actual - storedSystemStock;
+        final newStock = liveStock + physicalDelta;
+        final current = liveStock; // for movement log readability
 
-        if (delta != 0) {
+        if (physicalDelta != 0) {
           final ingRef = _ingredientsCol.doc(ingredientId);
-          final ingData = ingredientSnaps[ingredientId]?.data();
           final updateData = <String, dynamic>{
-            'branchStocks.$targetBranch': actual,
+            // FIX H22: write the delta-adjusted new stock (not the raw actualCount)
+            'branchStocks.$targetBranch': newStock,
             'updatedAt': FieldValue.serverTimestamp(),
           };
           var batchAllocations = <Map<String, dynamic>>[];
-          if (ingData != null && ingData['isPerishable'] == true) {
-            final costPerUnit = _safeDouble(ingData['costPerUnit']);
+          if (liveIngData != null && liveIngData['isPerishable'] == true) {
+            final costPerUnit = _safeDouble(liveIngData['costPerUnit']);
             final existingBatches =
-                PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
-            final mutation = delta > 0
+                PerishableBatchUtils.batchesForBranch(liveIngData, targetBranch);
+            final mutation = physicalDelta > 0
                 ? PerishableBatchUtils.addBatch(
                     existingBatches,
-                    quantity: delta,
+                    quantity: physicalDelta,
                     branchId: targetBranch,
-                    unit: (ingData['unit'] ?? '').toString(),
+                    unit: (liveIngData['unit'] ?? '').toString(),
                     costPerUnit: costPerUnit,
                     receivedAt: TimeUtils.nowQatar(),
                     sourceType: 'stocktake_variance',
@@ -615,7 +646,7 @@ class InventoryService {
                   )
                 : PerishableBatchUtils.consumeFifo(
                     existingBatches,
-                    quantity: delta.abs(),
+                    quantity: physicalDelta.abs(),
                     includeExpired: true,
                     includeUnknown: true,
                   );
@@ -633,9 +664,9 @@ class InventoryService {
             'operationId': '${stocktakeId}_$ingredientId',
             'sourceType': 'stocktake',
             'sourceScreen': 'inventory_stocktake',
-            'quantity': delta,
+            'quantity': physicalDelta,
             'balanceBefore': current,
-            'balanceAfter': actual,
+            'balanceAfter': newStock,
             'referenceId': stocktakeId,
             'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
             'recordedBy': approvedBy,
@@ -745,7 +776,25 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    debugPrint('🔍 [INVENTORY DEDUCTION] deductForOrder initiated: orderId=$orderId, branchIds=$branchIds, recordedBy=$recordedBy');
+    try {
+      final featureSnap = await FirebaseFirestore.instance
+          .collection('config')
+          .doc('app_features')
+          .get();
+      if (featureSnap.exists) {
+        final rawFeatures = featureSnap.data() ?? {};
+        final allowsIntegration = FeatureAccessMatrix.menuInventoryIntegration.allowsRaw(rawFeatures);
+        if (!allowsIntegration) {
+          debugPrint('🔍 [INVENTORY DEDUCTION] Bypassing ingredient deduction because Recipe-Based Stock Control is disabled for this tier.');
+          return;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [INVENTORY DEDUCTION] Failed to assess tier requirement check: $e');
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
+      debugPrint('🔍 [INVENTORY DEDUCTION] Device is offline. Queuing deduction operation offline for orderId=$orderId');
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.deduct_order',
         branchIds: branchIds,
@@ -761,14 +810,46 @@ class InventoryService {
       return;
     }
     try {
+      // ━━ Pre-fetch order items to resolve fallback recipe IDs BEFORE the
+      // transaction starts. Firestore transactions abort on any non-transactional
+      // read that happens inside the transaction body.
+      Map<String, String> fallbackRecipeIds = const {};
+      try {
+        final orderSnap = await _db
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .get()
+            .timeout(const Duration(seconds: 10));
+        if (orderSnap.exists) {
+          final data = orderSnap.data()!;
+          final isDeducted = data['inventoryDeducted'] == true;
+          debugPrint('🔍 [INVENTORY DEDUCTION] orderDoc fetched. exists=true, inventoryDeducted=$isDeducted');
+          if (!isDeducted) {
+            final rawData = data['items'] ?? data['orderItems'] ?? [];
+            final rawItems =
+                List<dynamic>.from(rawData is Iterable ? rawData : []);
+            debugPrint('🔍 [INVENTORY DEDUCTION] Pre-fetching fallback recipe IDs for ${rawItems.length} items');
+            fallbackRecipeIds = await _resolveFallbackRecipeIds(_mapList(rawItems));
+            debugPrint('🔍 [INVENTORY DEDUCTION] Pre-fetch fallback recipe IDs resolved: $fallbackRecipeIds');
+          }
+        } else {
+          debugPrint('⚠️ [INVENTORY DEDUCTION] orderDoc for orderId=$orderId does not exist in Firestore!');
+        }
+      } catch (e) {
+        debugPrint('⚠️ InventoryService.deductForOrder pre-fetch error: $e');
+      }
+
+      debugPrint('🔍 [INVENTORY DEDUCTION] Opening Firestore transaction for orderId=$orderId');
       await _db.runTransaction<void>((transaction) async {
         await performDeductionInTransaction(
           transaction: transaction,
           orderId: orderId,
           branchIds: branchIds,
           recordedBy: recordedBy,
+          fallbackRecipeIds: fallbackRecipeIds,
         );
       }).timeout(const Duration(seconds: 30));
+      debugPrint('🔍 [INVENTORY DEDUCTION] Firestore transaction completed successfully for orderId=$orderId');
     } catch (e, stack) {
       debugPrint('❌ InventoryService.deductForOrder error: $e\n$stack');
     }
@@ -781,6 +862,9 @@ class InventoryService {
     required String orderId,
     required List<String> branchIds,
     required String recordedBy,
+    /// Pre-fetched fallback map (menuItemId → recipeId) obtained OUTSIDE the
+    /// transaction. Must be pre-fetched by the caller before runTransaction.
+    Map<String, String> fallbackRecipeIds = const {},
   }) async {
     final orderRef = _db.collection(AppConstants.collectionOrders).doc(orderId);
     final orderSnap = await transaction.get(orderRef);
@@ -803,6 +887,9 @@ class InventoryService {
             : List<String>.from(orderData['branchIds'] ?? []),
         orderId: orderId,
         recordedBy: recordedBy,
+        // Forward the pre-fetched map — never call _resolveFallbackRecipeIds
+        // inside a running Firestore transaction.
+        fallbackRecipeIds: fallbackRecipeIds,
       );
     }
 
@@ -811,6 +898,11 @@ class InventoryService {
 
   /// Deducts a specific list of items in a transaction.
   /// Useful for "append order" flows or direct item deductions.
+  /// 
+  /// IMPORTANT: [fallbackRecipeIds] MUST be pre-fetched by the caller BEFORE
+  /// the Firestore transaction starts using [resolveFallbackRecipeIdsForItems].
+  /// Never call this from inside a transaction without supplying the map —
+  /// Firestore aborts any transaction that makes non-transactional reads.
   Future<void> deductItemsInTransaction({
     required Transaction transaction,
     required List<Map<String, dynamic>> items,
@@ -819,6 +911,7 @@ class InventoryService {
     required String recordedBy,
     String batchKey = 'main',
     String reason = 'Inventory deduction',
+    Map<String, String> fallbackRecipeIds = const {},
   }) async {
     await _applyInventoryDeltaInTransaction(
       transaction: transaction,
@@ -830,6 +923,7 @@ class InventoryService {
       reason: reason,
       batchKey: batchKey,
       direction: -1,
+      fallbackRecipeIds: fallbackRecipeIds,
     );
   }
 
@@ -840,6 +934,22 @@ class InventoryService {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    try {
+      final featureSnap = await FirebaseFirestore.instance
+          .collection('config')
+          .doc('app_features')
+          .get();
+      if (featureSnap.exists) {
+        final rawFeatures = featureSnap.data() ?? {};
+        final allowsIntegration = FeatureAccessMatrix.menuInventoryIntegration.allowsRaw(rawFeatures);
+        if (!allowsIntegration) {
+          debugPrint('🔍 [INVENTORY RESTORATION] Bypassing ingredient restoration because Recipe-Based Stock Control is disabled for this tier.');
+          return;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [INVENTORY RESTORATION] Failed to assess tier requirement check: $e');
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'inventory.restore_order',
@@ -856,6 +966,30 @@ class InventoryService {
       return;
     }
     try {
+      // ━━ Pre-fetch order items to resolve fallback recipe IDs BEFORE the
+      // transaction starts (same pattern as deductForOrder).
+      Map<String, String> fallbackRecipeIds = const {};
+      try {
+        final orderSnap = await _db
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .get()
+            .timeout(const Duration(seconds: 10));
+        if (orderSnap.exists) {
+          final data = orderSnap.data()!;
+          if (data['inventoryDeducted'] == true &&
+              data['inventoryRestored'] != true) {
+            final rawData = data['items'] ?? data['orderItems'] ?? [];
+            final rawItems =
+                List<dynamic>.from(rawData is Iterable ? rawData : []);
+            fallbackRecipeIds =
+                await _resolveFallbackRecipeIds(_mapList(rawItems));
+          }
+        }
+      } catch (e) {
+        debugPrint('⚠️ InventoryService.restoreForOrder pre-fetch error: $e');
+      }
+
       await _db.runTransaction<void>((transaction) async {
         final orderRef =
             _db.collection(AppConstants.collectionOrders).doc(orderId);
@@ -883,6 +1017,9 @@ class InventoryService {
             orderId: orderId,
             recordedBy: recordedBy,
             reason: 'Order cancellation restoration',
+            // Forward the pre-fetched map — must not call _resolveFallbackRecipeIds
+            // inside a running Firestore transaction.
+            fallbackRecipeIds: fallbackRecipeIds,
           );
         }
 
@@ -894,6 +1031,10 @@ class InventoryService {
   }
 
   /// Restores stock for a specific list of items in a transaction.
+  ///
+  /// IMPORTANT: [fallbackRecipeIds] MUST be pre-fetched by the caller BEFORE
+  /// the Firestore transaction starts. Never call _resolveFallbackRecipeIds
+  /// inside a running transaction.
   Future<void> restoreItemsInTransaction({
     required Transaction transaction,
     required List<Map<String, dynamic>> items,
@@ -902,6 +1043,7 @@ class InventoryService {
     required String recordedBy,
     required String reason,
     String batchKey = 'main',
+    Map<String, String> fallbackRecipeIds = const {},
   }) async {
     await _applyInventoryDeltaInTransaction(
       transaction: transaction,
@@ -913,7 +1055,50 @@ class InventoryService {
       reason: reason,
       batchKey: batchKey,
       direction: 1,
+      fallbackRecipeIds: fallbackRecipeIds,
     );
+  }
+
+  /// Pre-fetches a map of menuItemId → recipeId for items that do not have
+  /// a recipeId field stored directly on the order item.  This query runs
+  /// OUTSIDE the Firestore transaction so we can still use it as a doc-ref
+  /// get inside the transaction, which Firestore transactions require.
+  Future<Map<String, String>> _resolveFallbackRecipeIds(
+    List<Map<String, dynamic>> items,
+  ) async {
+    final result = <String, String>{};
+    final futures = <Future<void>>[];
+    for (final item in items) {
+      final menuItemId =
+          (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
+              .toString()
+              .trim();
+      if (menuItemId.isEmpty) continue;
+      futures.add(() async {
+        try {
+          // Only query if the item does not already carry a recipeId
+          final embeddedRecipeId = (item['recipeId'] ?? '').toString().trim();
+          if (embeddedRecipeId.isNotEmpty) {
+            // Embedded value – still verify doc exists later in transaction
+            return;
+          }
+          final q = await _db
+              .collection(AppConstants.collectionRecipes)
+              .where('linkedMenuItemId', isEqualTo: menuItemId)
+              .where('isActive', isEqualTo: true)
+              .limit(1)
+              .get();
+          if (q.docs.isNotEmpty) {
+            result[menuItemId] = q.docs.first.id;
+          }
+        } catch (e) {
+          debugPrint(
+              '⚠️ InventoryService._resolveFallbackRecipeIds: $menuItemId → $e');
+        }
+      }());
+    }
+    await Future.wait(futures);
+    return result;
   }
 
   Future<void> _applyInventoryDeltaInTransaction({
@@ -926,6 +1111,7 @@ class InventoryService {
     required String reason,
     required String batchKey,
     required int direction,
+    Map<String, String> fallbackRecipeIds = const {},
   }) async {
     final normalizedBatchKey =
         batchKey.trim().isEmpty ? 'main' : batchKey.trim();
@@ -964,26 +1150,57 @@ class InventoryService {
       final item = items[itemIndex];
       final menuItemId =
           (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
-              .toString();
+              .toString()
+              .trim();
       final int itemQuantity = _safeInt(item['quantity'], fallback: 1);
-      if (menuItemId.isEmpty || itemQuantity <= 0) continue;
+      debugPrint('🔍 [INVENTORY DEDUCTION] Processing itemIndex=$itemIndex: menuItemId=$menuItemId, quantity=$itemQuantity, direction=$direction');
+      if (menuItemId.isEmpty || itemQuantity <= 0) {
+        debugPrint('🔍 [INVENTORY DEDUCTION] Skipping item: menuItemId is empty or quantity <= 0');
+        continue;
+      }
 
       final menuRef =
           _db.collection(AppConstants.collectionMenuItems).doc(menuItemId);
       final menuSnap = await transaction.get(menuRef);
-      if (!menuSnap.exists) continue;
+      final menuData = menuSnap.exists ? menuSnap.data() : null;
+      debugPrint('🔍 [INVENTORY DEDUCTION] menuDoc fetch complete. exists=${menuSnap.exists}');
 
-      final menuData = menuSnap.data();
-      final recipeId = (menuData?['recipeId'] ?? '').toString();
+      var recipeId = (menuData?['recipeId'] ?? '').toString().trim();
       DocumentSnapshot<Map<String, dynamic>>? recipeSnap;
 
       if (recipeId.isNotEmpty) {
+        debugPrint('🔍 [INVENTORY DEDUCTION] Direct recipeId found on menu doc: $recipeId. Fetching...');
         final recipeRef =
             _db.collection(AppConstants.collectionRecipes).doc(recipeId);
         recipeSnap = await transaction.get(recipeRef);
+        if (!recipeSnap.exists) {
+          debugPrint('🔍 [INVENTORY DEDUCTION] Direct recipe document does not exist for recipeId=$recipeId');
+          recipeSnap = null;
+        }
+      }
+
+      // ── Fallback: look up by linkedMenuItemId pre-fetched outside transaction ──
+      if (recipeSnap == null) {
+        final fallbackId =
+            fallbackRecipeIds[menuItemId]?.trim() ?? '';
+        debugPrint('🔍 [INVENTORY DEDUCTION] Attempting fallback recipe lookup. fallbackId=$fallbackId');
+        if (fallbackId.isNotEmpty) {
+          final recipeRef =
+              _db.collection(AppConstants.collectionRecipes).doc(fallbackId);
+          recipeSnap = await transaction.get(recipeRef);
+          if (recipeSnap.exists) {
+            recipeId = fallbackId;
+            debugPrint('🔍 [INVENTORY DEDUCTION] Fallback recipe document resolved and exists for recipeId=$recipeId');
+          } else {
+            debugPrint('🔍 [INVENTORY DEDUCTION] Fallback recipe document does not exist for recipeId=$fallbackId');
+            recipeSnap = null;
+          }
+        }
       }
 
       if (recipeSnap == null || !recipeSnap.exists) {
+        debugPrint(
+            'ℹ️ [INVENTORY DEDUCTION] No active recipe found for menuItemId=$menuItemId – skipping deduction completely for this item.');
         continue;
       }
 
@@ -1115,7 +1332,7 @@ class InventoryService {
 
           // Write ingredient usage history for traceability per menu item
           final menuItemName =
-              (menuData?['name'] ?? menuData?['itemName'] ?? '').toString();
+              (menuData?['name'] ?? menuData?['itemName'] ?? item['name'] ?? item['itemName'] ?? '').toString();
           _usageHistoryService.writeInTransaction(
             transaction: transaction,
             ingredientId: ingredientId,

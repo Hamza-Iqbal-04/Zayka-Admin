@@ -87,7 +87,7 @@ class PerishableBatchUtils {
 
       final normalizedTotal = normalized.fold<double>(
         0,
-        (sum, batch) => sum + _safeDouble(batch['quantity']),
+        (runningSum, batch) => runningSum + _safeDouble(batch['quantity']),
       );
       if (branchStock > normalizedTotal + 0.0001) {
         normalized.add(_normalizeBatch(
@@ -185,7 +185,7 @@ class PerishableBatchUtils {
     );
     final normalizedTotal = normalized.fold<double>(
       0,
-      (sum, batch) => sum + _safeDouble(batch['quantity']),
+      (runningSum, batch) => runningSum + _safeDouble(batch['quantity']),
     );
     if (stock > normalizedTotal + 0.0001) {
       normalized.add(_normalizeBatch(
@@ -453,7 +453,7 @@ class PerishableBatchUtils {
       batches: formatBatches(batches),
       allocations: restored,
       appliedQuantity: restored.fold<double>(
-          0, (sum, item) => sum + _safeDouble(item['quantity'])),
+          0, (runningSum, item) => runningSum + _safeDouble(item['quantity'])),
       clamped: false,
     );
   }

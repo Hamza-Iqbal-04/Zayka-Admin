@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
@@ -40,14 +41,19 @@ import '../payroll/PayrollScreen.dart';
 import '../large/analytics_screen_large.dart';
 import '../large/promotions_screen_large.dart';
 import '../large/customer_outreach_screen_large.dart';
+import '../mobile/mobile_customer_outreach_screen.dart';
+import '../mobile/mobile_promotions_hub_screen.dart';
+import '../mobile/mobile_reports_screen.dart';
 import '../dev/app_control_panel_screen.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../Widgets/HelpCenterDialog.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
 
 // ── NEW: Helper class for Submenus ──
@@ -58,6 +64,32 @@ class SidebarSection {
   SidebarSection(this.title, this.icon, this.tabs);
 }
 
+class _MobileNavEntry {
+  const _MobileNavEntry({
+    required this.tab,
+    required this.index,
+    required this.item,
+  });
+
+  final AppTab tab;
+  final int index;
+  final BottomNavigationBarItem item;
+}
+
+class _MobileOverflowAction {
+  const _MobileOverflowAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.danger = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool danger;
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -66,6 +98,8 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  bool _subscriptionBannerDismissed = false;
+  bool _lastLicenseAlertWasExpired = false;
   int _currentIndex = 0;
   List<Widget> _screens = [];
   List<BottomNavigationBarItem> _navItems = [];
@@ -82,6 +116,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _lastCkScopeKey = '';
   String _lastAutoAbsentScopeKey = '';
   String _lastHrConfigScopeKey = '';
+  String _lastLayoutMode = '';
   bool _operationalListenerSyncScheduled = false;
   List<AppTab> _visibleTabs = const [];
 
@@ -96,6 +131,9 @@ class _HomeScreenState extends State<HomeScreen> {
   AttendanceConfigService? _attendanceConfigService;
   PayrollConfigService? _payrollConfigService;
   BadgeCountProvider? _badgeCountProvider;
+  CriticalModalService? _criticalModalService;
+  bool _closingWarningDeferred = false;
+  final Set<String> _deferredCkAlertIds = <String>{};
 
   // ── Draggable AI Button position ──
   final double _fabX =
@@ -264,13 +302,296 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _selectTabIndex(int index, {bool clearDashboardReturn = true}) {
+  void _selectTabIndex(
+    int index, {
+    bool clearDashboardReturn = true,
+    bool collapseSidebarOnLarge = false,
+  }) {
     if (index < 0 || index >= _screens.length) return;
     context.read<GlobalSearchService>().clearQuery();
     setState(() {
       _currentIndex = index;
       if (clearDashboardReturn) _showDashboardReturn = false;
+      if (collapseSidebarOnLarge &&
+          !_isSidebarCollapsed &&
+          !ResponsiveHelper.isMobile(context)) {
+        _isSidebarCollapsed = true;
+      }
     });
+  }
+
+  static const List<AppTab> _mobilePrimaryTabs = [
+    AppTab.dashboard,
+    AppTab.pos,
+    AppTab.orders,
+    AppTab.inventory,
+  ];
+
+  List<_MobileNavEntry> _mobilePrimaryNavEntries() {
+    final entries = <_MobileNavEntry>[];
+    for (final tab in _mobilePrimaryTabs) {
+      final index = _visibleTabs.indexOf(tab);
+      if (index < 0 || index >= _navItems.length) continue;
+      entries
+          .add(_MobileNavEntry(tab: tab, index: index, item: _navItems[index]));
+    }
+
+    if (entries.isEmpty && _visibleTabs.isNotEmpty && _navItems.isNotEmpty) {
+      entries.add(_MobileNavEntry(
+        tab: _visibleTabs.first,
+        index: 0,
+        item: _navItems.first,
+      ));
+    }
+    return entries.take(4).toList(growable: false);
+  }
+
+  List<_MobileNavEntry> _mobileMoreNavEntries(
+      List<_MobileNavEntry> primaryEntries) {
+    final primaryTabs = primaryEntries.map((entry) => entry.tab).toSet();
+    final entries = <_MobileNavEntry>[];
+    for (var i = 0; i < _visibleTabs.length && i < _navItems.length; i++) {
+      final tab = _visibleTabs[i];
+      if (primaryTabs.contains(tab)) continue;
+      entries.add(_MobileNavEntry(tab: tab, index: i, item: _navItems[i]));
+    }
+    return entries;
+  }
+
+  Widget _buildMobileBottomNavigation() {
+    final colors = context.appColors;
+    final primaryEntries = _mobilePrimaryNavEntries();
+    final moreEntries = _mobileMoreNavEntries(primaryEntries);
+    final destinations = <NavigationDestination>[
+      for (final entry in primaryEntries)
+        NavigationDestination(
+          icon: entry.item.icon,
+          selectedIcon: entry.item.activeIcon,
+          label: entry.item.label ?? _tabLabel(entry.tab),
+        ),
+      if (moreEntries.isNotEmpty)
+        const NavigationDestination(
+          icon: Icon(Icons.apps_rounded),
+          selectedIcon: Icon(Icons.apps),
+          label: 'More',
+        ),
+    ];
+
+    if (destinations.isEmpty) return const SizedBox.shrink();
+
+    final selectedPrimaryIndex =
+        primaryEntries.indexWhere((entry) => entry.index == _currentIndex);
+    final selectedIndex = selectedPrimaryIndex >= 0
+        ? selectedPrimaryIndex
+        : moreEntries.isNotEmpty
+            ? destinations.length - 1
+            : 0;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: colors.border),
+            boxShadow: colors.panelShadow(blur: 20, y: 8),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: NavigationBar(
+              selectedIndex:
+                  selectedIndex.clamp(0, destinations.length - 1).toInt(),
+              height: 66,
+              backgroundColor: colors.surface,
+              indicatorColor: colors.primary.withValues(alpha: 0.14),
+              labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+              destinations: destinations,
+              onDestinationSelected: (index) {
+                if (index < primaryEntries.length) {
+                  _selectTabIndex(primaryEntries[index].index);
+                  return;
+                }
+                _showMobileMoreSheet(moreEntries);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showMobileMoreSheet(List<_MobileNavEntry> entries) {
+    if (entries.isEmpty) return;
+    var query = '';
+    showQoreMobileBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final colors = context.appColors;
+            final filtered = entries.where((entry) {
+              final label =
+                  (entry.item.label ?? _tabLabel(entry.tab)).toLowerCase();
+              return query.isEmpty || label.contains(query.toLowerCase());
+            }).toList(growable: false);
+            final grouped = <String, List<_MobileNavEntry>>{};
+            for (final entry in filtered) {
+              grouped
+                  .putIfAbsent(_mobileSectionForTab(entry.tab), () => [])
+                  .add(entry);
+            }
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  QoreMobileHeader(
+                    title: 'More',
+                    subtitle: 'Open any enabled module',
+                    icon: Icons.apps_rounded,
+                    actions: [
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  TextField(
+                    onChanged: (value) =>
+                        setSheetState(() => query = value.trim()),
+                    decoration: InputDecoration(
+                      hintText: 'Search modules',
+                      prefixIcon:
+                          Icon(Icons.search_rounded, color: colors.textMuted),
+                      filled: true,
+                      fillColor: colors.surfaceSubtle,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: BorderSide(color: colors.border),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: filtered.isEmpty
+                        ? const QoreMobileAsyncState(
+                            title: 'No modules found',
+                            message: 'Try a different search term.',
+                            icon: Icons.search_off_rounded,
+                          )
+                        : ListView(
+                            shrinkWrap: true,
+                            children: [
+                              for (final group in grouped.entries) ...[
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                                  child: Text(
+                                    group.key.toUpperCase(),
+                                    style: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                    ),
+                                  ),
+                                ),
+                                for (final entry in group.value)
+                                  _buildMobileMoreTile(sheetContext, entry),
+                              ],
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileMoreTile(
+      BuildContext sheetContext, _MobileNavEntry entry) {
+    final colors = sheetContext.appColors;
+    final selected = entry.index == _currentIndex;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? colors.primary.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          leading: IconTheme(
+            data: IconThemeData(
+              color: selected ? colors.primary : colors.textSecondary,
+            ),
+            child: selected ? entry.item.activeIcon : entry.item.icon,
+          ),
+          title: Text(
+            entry.item.label ?? _tabLabel(entry.tab),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: selected ? colors.primary : colors.textPrimary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          trailing: Icon(Icons.chevron_right_rounded,
+              color: selected ? colors.primary : colors.textMuted),
+          onTap: () {
+            Navigator.of(sheetContext).pop();
+            _selectTabIndex(entry.index);
+          },
+        ),
+      ),
+    );
+  }
+
+  String _mobileSectionForTab(AppTab tab) {
+    switch (tab) {
+      case AppTab.dashboard:
+      case AppTab.pos:
+      case AppTab.orders:
+        return 'Core';
+      case AppTab.kitchenDisplay:
+      case AppTab.centralKitchen:
+        return 'Kitchen';
+      case AppTab.inventory:
+      case AppTab.purchases:
+      case AppTab.suppliers:
+        return 'Supply Chain';
+      case AppTab.riders:
+      case AppTab.manualAssignment:
+        return 'Delivery';
+      case AppTab.expenses:
+      case AppTab.reportSales:
+      case AppTab.reportFinance:
+      case AppTab.reportOperations:
+      case AppTab.analytics:
+        return 'Finance & Reports';
+      case AppTab.promotions:
+      case AppTab.customerOutreach:
+        return 'Promotions';
+      case AppTab.staffManagement:
+      case AppTab.attendance:
+      case AppTab.payroll:
+        return 'People';
+      case AppTab.devControlPanel:
+      case AppTab.settings:
+        return 'System';
+    }
   }
 
   Widget _wrapOperationalListeners(Widget child) {
@@ -359,11 +680,11 @@ class _HomeScreenState extends State<HomeScreen> {
       _ckAlertService = ckAlertService;
     }
 
-    _attendanceAutoAbsentService =
-        context.read<AttendanceAutoAbsentService>();
+    _attendanceAutoAbsentService = context.read<AttendanceAutoAbsentService>();
     _attendanceConfigService = context.read<AttendanceConfigService>();
     _payrollConfigService = context.read<PayrollConfigService>();
     _badgeCountProvider = context.read<BadgeCountProvider>();
+    _criticalModalService = context.read<CriticalModalService>();
   }
 
   void _ensureShellPopupSubscriptions() {
@@ -371,8 +692,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final statusService = _restaurantStatusService;
     if (statusService != null && _closingPopupSub == null) {
-      _closingPopupSub =
-          statusService.closingPopupStream.listen((shouldShow) {
+      _closingPopupSub = statusService.closingPopupStream.listen((shouldShow) {
         if (!mounted || !shouldShow) return;
         _showClosingWarningDialog(context);
       });
@@ -424,9 +744,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _lastBadgeScopeKey = branchScopeKey;
       (_badgeCountProvider ?? context.read<BadgeCountProvider>())
           .initializeStream(
-            userScope,
-            branchFilter,
-          );
+        userScope,
+        branchFilter,
+      );
     }
 
     final canUseCentralKitchen =
@@ -535,9 +855,12 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!featureService.isReadyForUi) {
       return;
     }
+    final layoutMode = ResponsiveHelper.isMobile(context) ? 'phone' : 'large';
     if (_allScreens.isEmpty ||
+        layoutMode != _lastLayoutMode ||
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null) !=
             _lastKnownBranchId) {
+      _lastLayoutMode = layoutMode;
       _lastKnownBranchId =
           userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       _allScreensRebuilt = true; // ← mark that nav items need rebuilding too
@@ -646,7 +969,9 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.promotions: AppScreen(
           tab: AppTab.promotions,
           permissionKey: Permissions.canManageCoupons,
-          screen: const PromotionsScreenLarge(),
+          screen: layoutMode == 'phone'
+              ? const MobilePromotionsHubScreen()
+              : const PromotionsScreenLarge(),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.local_offer_outlined),
             activeIcon: Icon(Icons.local_offer),
@@ -656,7 +981,9 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.customerOutreach: AppScreen(
           tab: AppTab.customerOutreach,
           permissionKey: Permissions.canManageCoupons,
-          screen: const CustomerOutreachScreenLarge(),
+          screen: layoutMode == 'phone'
+              ? const MobileCustomerOutreachScreen()
+              : const CustomerOutreachScreenLarge(),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.mark_email_unread_outlined),
             activeIcon: Icon(Icons.mark_email_unread),
@@ -666,9 +993,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportSales: AppScreen(
           tab: AppTab.reportSales,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.sales,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.sales)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.sales,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.bar_chart_outlined),
             activeIcon: Icon(Icons.bar_chart),
@@ -678,9 +1007,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportFinance: AppScreen(
           tab: AppTab.reportFinance,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.finance,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.finance)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.finance,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.account_balance_outlined),
             activeIcon: Icon(Icons.account_balance),
@@ -690,9 +1021,11 @@ class _HomeScreenState extends State<HomeScreen> {
         AppTab.reportOperations: AppScreen(
           tab: AppTab.reportOperations,
           permissionKey: Permissions.canViewDashboard,
-          screen: const AnalyticsScreenLarge(
-            reportView: AnalyticsReportView.operations,
-          ),
+          screen: layoutMode == 'phone'
+              ? const MobileReportsScreen(kind: MobileReportKind.operations)
+              : const AnalyticsScreenLarge(
+                  reportView: AnalyticsReportView.operations,
+                ),
           navItem: const BottomNavigationBarItem(
             icon: Icon(Icons.insights_outlined),
             activeIcon: Icon(Icons.insights),
@@ -811,7 +1144,15 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _showClosingWarningDialog(BuildContext context) {
+  void _showClosingWarningDialog(
+    BuildContext context, {
+    bool allowDeferral = true,
+  }) {
+    final critical = _criticalModalService;
+    if (allowDeferral && critical != null && critical.blocksOperationalPopups) {
+      _deferClosingWarning();
+      return;
+    }
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -853,6 +1194,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
+  }
+
+  void _deferClosingWarning() {
+    if (_closingWarningDeferred) return;
+    final critical = _criticalModalService;
+    if (critical == null) return;
+    _closingWarningDeferred = true;
+    critical.runAfterUnblocked(() {
+      _closingWarningDeferred = false;
+      if (!mounted) return;
+      _showClosingWarningDialog(context, allowDeferral: false);
+    });
   }
 
   Widget _buildRestaurantToggle(RestaurantStatusService statusService) {
@@ -959,14 +1312,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           content: const Text(
-            'The restaurant is closed according to the current schedule.\n\nTo open now, please update your Timings settings.',
+            'The restaurant is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
               child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
             ),
-            ElevatedButton.icon(
+            TextButton.icon(
               onPressed: () {
                 Navigator.pop(context);
                 Navigator.push(
@@ -977,10 +1330,33 @@ class _HomeScreenState extends State<HomeScreen> {
               },
               icon: const Icon(Icons.edit_calendar, size: 16),
               label: const Text('Update Timings'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Theme.of(context).colorScheme.primary,
-                foregroundColor: Theme.of(context).colorScheme.onPrimary,
-              ),
+            ),
+            ElevatedButton.icon(
+              onPressed: () async {
+                Navigator.pop(context);
+                try {
+                  await statusService.toggleRestaurantStatus(true);
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content:
+                            Text('Restaurant is now OPEN (Manual Override)'),
+                        backgroundColor: Colors.green,
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception(RestaurantStatusService.displayError(e)),
+                    );
+                  }
+                }
+              },
+              icon: const Icon(Icons.storefront, size: 16),
+              label: const Text('Open Now'),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
             ),
           ],
         ),
@@ -1020,7 +1396,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     );
                   }
                 } catch (e) {
-                  // Error handling
+                  if (mounted) {
+                    showAppErrorDialog(
+                      context,
+                      Exception(RestaurantStatusService.displayError(e)),
+                    );
+                  }
                 }
               },
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
@@ -1184,6 +1565,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _canAccessTab(AppTab tab, UserScopeService userScope) {
     final screenConfig = _allScreens[tab];
     if (screenConfig == null) return false;
+    if (tab == AppTab.dashboard) {
+      return true;
+    }
     if (tab == AppTab.devControlPanel) return userScope.isDevAdmin;
     if (!_featureAllowsTab(tab)) return false;
 
@@ -1231,6 +1615,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _showCKAlertPopup(CKAlert alert) async {
     if (!mounted) return;
     if (_isCKDialogOpen) return;
+    final critical = _criticalModalService;
+    if (critical != null && critical.blocksOperationalPopups) {
+      _deferCKAlertPopup(alert);
+      return;
+    }
     if (!_featureRequirementAllows(FeatureAccessMatrix.forTab(
       AppTab.centralKitchen,
     ))) {
@@ -1281,6 +1670,312 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  void _deferCKAlertPopup(CKAlert alert) {
+    final critical = _criticalModalService;
+    if (critical == null) return;
+    if (!_deferredCkAlertIds.add(alert.id)) return;
+    critical.runAfterUnblocked(() {
+      _deferredCkAlertIds.remove(alert.id);
+      if (!mounted) return;
+      _showCKAlertPopup(alert);
+    });
+  }
+
+  Widget _buildExpiredScreen(BuildContext context, AppFeatureService service) {
+    final colors = context.appColors;
+    final dateText = service.subscriptionEndDate != null
+        ? DateFormat('d MMMM yyyy').format(service.subscriptionEndDate!)
+        : 'unknown date';
+
+    return Scaffold(
+      backgroundColor: colors.pageBackground,
+      body: Column(
+        children: [
+          _buildLicenseNoticeBanner(
+            context,
+            service,
+            isExpired: true,
+            dismissible: false,
+          ),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Container(
+                    padding: const EdgeInsets.all(28),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: colors.border),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.08),
+                          blurRadius: 28,
+                          offset: const Offset(0, 16),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.lock_clock_rounded,
+                          color: colors.danger,
+                          size: 42,
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          'License expired',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 24,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Access is paused because this tenant license expired on $dateText. Check again after renewal, or contact support.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 14,
+                            height: 1.45,
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: colors.primary,
+                                  foregroundColor: colors.onPrimary,
+                                  elevation: 0,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 14),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: () async {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content:
+                                          Text('Checking license status...'),
+                                      duration: Duration(seconds: 1),
+                                    ),
+                                  );
+                                  await service.restartListening();
+                                },
+                                icon:
+                                    const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text(
+                                  'Check Status',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colors.textPrimary,
+                                  side: BorderSide(color: colors.border),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 14),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    _showLicenseSupportDialog(context, service),
+                                icon: const Icon(Icons.support_agent_rounded,
+                                    size: 18),
+                                label: const Text(
+                                  'Contact',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLicenseNoticeBanner(
+    BuildContext context,
+    AppFeatureService service, {
+    required bool isExpired,
+    required bool dismissible,
+  }) {
+    final colors = context.appColors;
+    final accent = isExpired ? colors.danger : colors.warning;
+    final remainingDays = service.subscriptionDaysRemaining ?? 0;
+    final dateText = service.subscriptionEndDate != null
+        ? DateFormat('d MMM yyyy').format(service.subscriptionEndDate!)
+        : '';
+    final noticeText = isExpired
+        ? 'License expired. Renew to restore access.'
+        : 'License renewal required. Expires in $remainingDays day${remainingDays == 1 ? '' : 's'}${dateText.isEmpty ? '.' : ' on $dateText.'}';
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(
+          bottom: BorderSide(
+            color: colors.border,
+            width: 1,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: accent.withValues(alpha: 0.2)),
+            ),
+            child: Icon(
+              isExpired
+                  ? Icons.error_outline_rounded
+                  : Icons.verified_user_outlined,
+              color: accent,
+              size: 16,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              noticeText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.textSecondary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            style: TextButton.styleFrom(
+              backgroundColor: accent,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              visualDensity: VisualDensity.compact,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => _showLicenseSupportDialog(context, service),
+            child: Text(
+              isExpired ? 'Contact' : 'Renew',
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          if (dismissible) ...[
+            IconButton(
+              icon: Icon(
+                Icons.close_rounded,
+                color: colors.textMuted,
+                size: 18,
+              ),
+              onPressed: () {
+                setState(() {
+                  _subscriptionBannerDismissed = true;
+                });
+              },
+              tooltip: 'Dismiss notice',
+              splashRadius: 20,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  void _showLicenseSupportDialog(
+    BuildContext context,
+    AppFeatureService service,
+  ) {
+    final colors = context.appColors;
+    final dateText = service.subscriptionEndDate != null
+        ? DateFormat('d MMMM yyyy').format(service.subscriptionEndDate!)
+        : 'the configured license date';
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surfaceRaised,
+        title: Text(
+          'Renew License',
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        content: Text(
+          'Please contact your organization administrator or Qore support to renew this license.\n\nLicense date: $dateText',
+          style: TextStyle(color: colors.textSecondary, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _withLicenseNotice(
+    Widget child,
+    AppFeatureService service, {
+    required bool isExpired,
+    required bool isExpiringSoon,
+  }) {
+    if ((!isExpired && !isExpiringSoon) || _subscriptionBannerDismissed) {
+      return child;
+    }
+
+    return Column(
+      children: [
+        _buildLicenseNoticeBanner(
+          context,
+          service,
+          isExpired: isExpired,
+          dismissible: true,
+        ),
+        Expanded(child: child),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final featureUiDependency = context.select<AppFeatureService, String>(
@@ -1294,14 +1989,29 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     final featureService = context.read<AppFeatureService>();
     final statusService = context.watch<RestaurantStatusService>();
+    final userScope = context.watch<UserScopeService>();
     final timeUntilClose = statusService.timeUntilClose;
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    final appColors = context.appColors;
     ResponsiveHelper.debugLogLayout(context, source: 'MainScreen');
     final _ = featureUiDependency;
 
     if (!featureService.isReadyForUi) {
       return _buildWorkspaceBootstrap(featureService);
+    }
+
+    final isExpired = featureService.isSubscriptionExpired;
+    if (_lastLicenseAlertWasExpired != isExpired) {
+      _subscriptionBannerDismissed = false;
+      _lastLicenseAlertWasExpired = isExpired;
+    }
+    final isBlocked = isExpired && !userScope.isDevAdmin;
+
+    if (isBlocked) {
+      return _buildExpiredScreen(context, featureService);
+    }
+
+    final isExpiringSoon = featureService.isSubscriptionExpiringSoon;
+    if (!isExpired && !isExpiringSoon && _subscriptionBannerDismissed) {
+      _subscriptionBannerDismissed = false;
     }
 
     final bool isMobile = ResponsiveHelper.isMobile(context);
@@ -1368,51 +2078,19 @@ class _HomeScreenState extends State<HomeScreen> {
           hasBottomRow ? (compactLarge ? 128 : 140) : (compactLarge ? 72 : 80);
 
       return _wrapOperationalListeners(
-        _withDashboardReturn(Scaffold(
-          backgroundColor: colors.pageBackground,
-          body: Row(
-            children: [
-              _buildSidebar(context),
-              Expanded(
-                child: Column(
-                  children: [
-                    Container(
-                      margin: EdgeInsets.only(
-                          top: shellGap, right: shellGap, bottom: 8),
-                      height: appBarHeight,
-                      decoration: BoxDecoration(
-                        color: cardBg,
-                        borderRadius: BorderRadius.circular(shellRadius),
-                        border: Border.all(
-                          color: glassBorder, // Removed the harsh black border
-                          width: 1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: colors.shadow,
-                            blurRadius: 32,
-                            spreadRadius: -4,
-                            offset: const Offset(0, 12),
-                          ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(shellRadius),
-                        child: PreferredSize(
-                          preferredSize: Size.fromHeight(appBarHeight),
-                          child: _buildAppBar(
-                            appBarTitle,
-                            statusService,
-                            isMobile: false,
-                            backgroundColor: Colors.transparent,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Container(
-                        margin:
-                            EdgeInsets.only(right: shellGap, bottom: shellGap),
+        _withDashboardReturn(_withLicenseNotice(
+          Scaffold(
+            backgroundColor: colors.pageBackground,
+            body: Row(
+              children: [
+                _buildSidebar(context),
+                Expanded(
+                  child: Column(
+                    children: [
+                      Container(
+                        margin: EdgeInsets.only(
+                            top: shellGap, right: shellGap, bottom: 8),
+                        height: appBarHeight,
                         decoration: BoxDecoration(
                           color: cardBg,
                           borderRadius: BorderRadius.circular(shellRadius),
@@ -1432,134 +2110,90 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(shellRadius),
-                          child: Theme(
-                            data: Theme.of(context).copyWith(
-                              scaffoldBackgroundColor: Colors.transparent,
+                          child: PreferredSize(
+                            preferredSize: Size.fromHeight(appBarHeight),
+                            child: _buildAppBar(
+                              appBarTitle,
+                              statusService,
+                              isMobile: false,
+                              backgroundColor: Colors.transparent,
                             ),
-                            child: mainBody,
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                      Expanded(
+                        child: Container(
+                          margin: EdgeInsets.only(
+                              right: shellGap, bottom: shellGap),
+                          decoration: BoxDecoration(
+                            color: cardBg,
+                            borderRadius: BorderRadius.circular(shellRadius),
+                            border: Border.all(
+                              color:
+                                  glassBorder, // Removed the harsh black border
+                              width: 1,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: colors.shadow,
+                                blurRadius: 32,
+                                spreadRadius: -4,
+                                offset: const Offset(0, 12),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(shellRadius),
+                            child: Theme(
+                              data: Theme.of(context).copyWith(
+                                scaffoldBackgroundColor: Colors.transparent,
+                              ),
+                              child: mainBody,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
+          featureService,
+          isExpired: isExpired,
+          isExpiringSoon: isExpiringSoon,
         )),
       );
     }
 
     return _wrapOperationalListeners(
-      _withDashboardReturn(Scaffold(
-        appBar: _buildAppBar(appBarTitle, statusService),
-        body: Stack(
-          children: [
-            Column(
-              children: [
-                Expanded(child: mainBody),
-              ],
-            ),
-
-            // ── UPGRADED MOBILE UI: Floating Circular Capsule Dock ──
-            Positioned(
-              bottom: 24,
-              left: 16,
-              right: 16,
-              child: SafeArea(
-                child: Container(
-                  height: 70,
-                  decoration: BoxDecoration(
-                    color:
-                        appColors.surface.withValues(alpha: isDark ? 1 : 0.92),
-                    borderRadius:
-                        BorderRadius.circular(35), // Heavy circular pill shape
-                    border: Border.all(
-                      color: isDark
-                          ? appColors.border
-                          : appColors.border.withValues(alpha: 0.8),
-                      width: 1,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: appColors.shadow,
-                        blurRadius: 20,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(35),
-                    child: BackdropFilter(
-                      filter: ColorFilter.mode(
-                          isDark ? Colors.black26 : Colors.white10,
-                          BlendMode.srcOver),
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        itemCount: _navItems.length,
-                        itemBuilder: (context, index) {
-                          final item = _navItems[index];
-                          final isSelected = _currentIndex == index;
-                          final activeColor = appColors.primary;
-
-                          return GestureDetector(
-                            onTap: () {
-                              _selectTabIndex(index);
-                            },
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 250),
-                              margin: const EdgeInsets.symmetric(
-                                  horizontal: 4, vertical: 8),
-                              padding: EdgeInsets.symmetric(
-                                  horizontal: isSelected ? 20 : 16,
-                                  vertical: 8),
-                              decoration: BoxDecoration(
-                                color: isSelected
-                                    ? activeColor.withOpacity(0.15)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(25),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  IconTheme(
-                                    data: IconThemeData(
-                                      color: isSelected
-                                          ? activeColor
-                                          : Colors.grey.shade500,
-                                      size: isSelected ? 24 : 22,
-                                    ),
-                                    child: isSelected
-                                        ? item.activeIcon
-                                        : item.icon,
-                                  ),
-                                  if (isSelected) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.label ?? '',
-                                      style: TextStyle(
-                                        color: activeColor,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ]
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+      _withDashboardReturn(_withLicenseNotice(
+        QoreMobileScaffold(
+          appBar: _screenOwnsMobileAppBar(appBarTitle)
+              ? null
+              : _buildMobileAppBar(appBarTitle, statusService),
+          bottomNavigationBar: _buildMobileBottomNavigation(),
+          child: mainBody,
         ),
+        featureService,
+        isExpired: isExpired,
+        isExpiringSoon: isExpiringSoon,
       )),
     );
+  }
+
+  bool _screenOwnsMobileAppBar(String appBarTitle) {
+    return const {
+      'Dashboard',
+      'POS',
+      'Kitchen Display System',
+      'Promotions',
+      'Customer Outreach',
+      'Settings',
+      'Sales Report',
+      'Finance Report',
+      'Operations Report',
+    }.contains(appBarTitle);
   }
 
   Widget _buildWorkspaceBootstrap(AppFeatureService featureService) {
@@ -1879,6 +2513,39 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildAppBarIconAction({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+    required BuildContext context,
+  }) {
+    final colors = context.appColors;
+    final primary = Theme.of(context).colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: primary.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: colors.border),
+              ),
+              child: Icon(icon, color: primary, size: 20),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildAppBarSearch(
       {required String hint,
       required BuildContext context,
@@ -1907,39 +2574,114 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  List<Widget> _getScreenActions(String title, BuildContext context) {
-    final primary = Theme.of(context).colorScheme.primary;
+  Widget _buildInventoryAppBarTabs(
+    ScreenActionService service,
+    BuildContext context,
+  ) {
+    final colors = context.appColors;
+    final tabs = service.inventoryTabs;
+    if (!service.shouldShowInventoryAppBarTabs || tabs.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
-    Widget buildButton({
+    final availableWidth = MediaQuery.sizeOf(context).width;
+    final showLabels = availableWidth >= 940;
+    final maxWidth = tabs.length == 2
+        ? (showLabels ? 320.0 : 118.0)
+        : (showLabels ? 430.0 : 172.0);
+
+    return Container(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: tabs.map((tab) {
+          final selected = service.selectedInventoryTabKey == tab.key;
+          final foreground = selected ? Colors.white : colors.textSecondary;
+          final background = selected ? colors.primary : Colors.transparent;
+
+          return Flexible(
+            child: Padding(
+              padding: EdgeInsets.only(right: tab == tabs.last ? 0 : 4),
+              child: Tooltip(
+                message: tab.label,
+                child: Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  child: InkWell(
+                    onTap: () => service.selectInventoryTab(tab.key),
+                    borderRadius: BorderRadius.circular(10),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: showLabels ? 10 : 9,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: background,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(tab.icon, size: 17, color: foreground),
+                          if (showLabels) ...[
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                tab.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: foreground,
+                                  fontSize: 12,
+                                  fontWeight: selected
+                                      ? FontWeight.w800
+                                      : FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  List<Widget> _getScreenActions(String title, BuildContext context) {
+    Widget buildIconAction({
       required IconData icon,
-      required String label,
+      required String tooltip,
       required VoidCallback onTap,
-      bool filled = false,
     }) =>
-        _buildAppBarButton(
+        _buildAppBarIconAction(
           icon: icon,
-          label: label,
-          onTap: onTap,
-          primary: primary,
+          tooltip: tooltip,
+          onPressed: onTap,
           context: context,
-          filled: filled,
         );
 
     switch (title) {
-      case 'Staff Management':
-        return [
-          buildButton(
-            icon: Icons.person_add,
-            label: 'Add Staff',
-            filled: true,
-            onTap: () => _triggerScreenAction(ScreenAction.addStaff),
-          ),
-        ];
       case 'Attendance':
         return [
-          buildButton(
+          buildIconAction(
             icon: Icons.download_rounded,
-            label: 'Export Attendance',
+            tooltip: 'Export Attendance',
             onTap: () => _showExportReport(preSelectedSections: {'attendance'}),
           ),
         ];
@@ -1975,11 +2717,389 @@ class _HomeScreenState extends State<HomeScreen> {
     _navigateToTab(targetTab);
   }
 
+  PreferredSizeWidget _buildMobileAppBar(
+    String appBarTitle,
+    RestaurantStatusService statusService,
+  ) {
+    final colors = context.appColors;
+    final primary = colors.primary;
+    final subtitle = _getScreenSubtitle(appBarTitle);
+    final actions = _mobileOverflowActions(appBarTitle, statusService);
+
+    return AppBar(
+      toolbarHeight: 70,
+      elevation: 0,
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
+      leading: _showDashboardReturn && appBarTitle != 'Dashboard'
+          ? IconButton(
+              tooltip: 'Back to Dashboard',
+              onPressed: () => _navigateToTab(AppTab.dashboard),
+              icon: Icon(Icons.arrow_back_rounded, color: primary),
+            )
+          : null,
+      titleSpacing: _showDashboardReturn ? 0 : 16,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            appBarTitle == 'Dashboard' ? 'Dashboard' : appBarTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: primary,
+              fontSize: 19,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0,
+            ),
+          ),
+          if (subtitle.isNotEmpty)
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        AppNotificationBell(onNavigate: _handleAppNotificationNavigation),
+        IconButton(
+          tooltip: 'Branch',
+          onPressed: () => _showMobileBranchSheet(statusService),
+          icon: Icon(Icons.storefront_rounded, color: primary),
+        ),
+        PopupMenuButton<int>(
+          tooltip: 'More actions',
+          icon: Icon(Icons.more_vert_rounded, color: primary),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          onSelected: (index) => actions[index].onTap(),
+          itemBuilder: (context) => [
+            for (var i = 0; i < actions.length; i++)
+              PopupMenuItem<int>(
+                value: i,
+                child: Row(
+                  children: [
+                    Icon(
+                      actions[i].icon,
+                      size: 20,
+                      color: actions[i].danger ? colors.danger : colors.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        actions[i].label,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ],
+      bottom: PreferredSize(
+        preferredSize: const Size.fromHeight(1),
+        child: Divider(height: 1, color: colors.border),
+      ),
+    );
+  }
+
+  List<_MobileOverflowAction> _mobileOverflowActions(
+    String appBarTitle,
+    RestaurantStatusService statusService,
+  ) {
+    final featureService = context.read<AppFeatureService>();
+    final actions = <_MobileOverflowAction>[];
+
+    void add({
+      required String label,
+      required IconData icon,
+      required VoidCallback onTap,
+      bool danger = false,
+    }) {
+      actions.add(_MobileOverflowAction(
+        label: label,
+        icon: icon,
+        onTap: onTap,
+        danger: danger,
+      ));
+    }
+
+    void addExport(Set<String>? sections, {String label = 'Export Report'}) {
+      add(
+        label: label,
+        icon: Icons.download_rounded,
+        onTap: () => _showExportReport(preSelectedSections: sections),
+      );
+    }
+
+    if (appBarTitle == 'Dashboard') {
+      addExport(null);
+    } else if (appBarTitle == 'Inventory') {
+      if (FeatureAccessMatrix.requirementForScreenAction(
+        ScreenAction.quickStockIn,
+      ).allows(featureService, isDevAdmin: false)) {
+        add(
+          label: 'Quick Stock-In',
+          icon: Icons.qr_code_scanner_rounded,
+          onTap: () => _triggerScreenAction(ScreenAction.quickStockIn),
+        );
+      }
+      if (FeatureAccessMatrix.requirementForReportSection('inventory_stock')
+          .allows(featureService, isDevAdmin: false)) {
+        addExport({'inventory'}, label: 'Export Inventory');
+      }
+    } else if (appBarTitle == 'Orders') {
+      addExport({'orders'}, label: 'Export Orders');
+    } else if (appBarTitle == 'Procurement') {
+      add(
+        label: 'New Procurement',
+        icon: Icons.add_shopping_cart_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newPurchaseOrder),
+      );
+    } else if (appBarTitle == 'Suppliers') {
+      add(
+        label: 'Import Suppliers',
+        icon: Icons.upload_file_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.importSuppliers),
+      );
+      add(
+        label: 'Add Supplier',
+        icon: Icons.person_add_alt_1_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.addSupplier),
+      );
+    } else if (appBarTitle == 'Expenses') {
+      addExport({'expense_summary', 'cash_flow'}, label: 'Export Expenses');
+      add(
+        label: 'Budgets',
+        icon: Icons.savings_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.setBudgets),
+      );
+      add(
+        label: 'New Expense',
+        icon: Icons.add_card_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newExpense),
+      );
+    } else if (appBarTitle == 'Promotions') {
+      addExport(
+        {'promotions_performance', 'customer_summary'},
+        label: 'Export Promotions',
+      );
+    } else if (appBarTitle == 'Customer Outreach') {
+      addExport(
+        {'customer_summary', 'promotions_performance', 'order_details'},
+        label: 'Export Customers',
+      );
+    } else if (appBarTitle == 'Central Kitchen') {
+      add(
+        label: 'New Transfer',
+        icon: Icons.add_road_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.newTransfer),
+      );
+    } else if (appBarTitle == 'Sales Report') {
+      addExport({
+        'sales_summary',
+        'revenue_by_source',
+        'aggregator_summary',
+        'item_wise_sales',
+        'supplier_summary',
+      });
+    } else if (appBarTitle == 'Finance Report') {
+      addExport({
+        'cash_flow',
+        'balance_sheet',
+        'expense_summary',
+        'payroll_summary',
+        'profit_margin',
+        'supplier_summary',
+      });
+    } else if (appBarTitle == 'Operations Report') {
+      addExport({'order_details', 'staff_summary', 'ck_transfers'});
+    } else if (appBarTitle == 'Staff Management') {
+      add(
+        label: 'Add Staff',
+        icon: Icons.person_add_rounded,
+        onTap: () => _triggerScreenAction(ScreenAction.addStaff),
+      );
+    } else if (appBarTitle == 'Attendance') {
+      addExport({'attendance'}, label: 'Export Attendance');
+    }
+
+    add(
+      label:
+          statusService.isManualOpen ? 'Close Restaurant' : 'Open Restaurant',
+      icon: statusService.isManualOpen
+          ? Icons.power_settings_new_rounded
+          : Icons.storefront_rounded,
+      danger: statusService.isManualOpen,
+      onTap: () {
+        if (context.read<UserScopeService>().branchIds.length > 1) {
+          _showBranchSelectorForToggle();
+        } else {
+          _showStatusChangeConfirmation(!statusService.isManualOpen);
+        }
+      },
+    );
+
+    if (FeatureAccessMatrix.forTab(AppTab.attendance)
+        .allows(featureService, isDevAdmin: false)) {
+      add(
+        label: 'Attendance',
+        icon: Icons.fingerprint_rounded,
+        onTap: () => _navigateToTab(AppTab.attendance),
+      );
+    }
+
+    if (const FeatureAccessRequirement(
+      label: 'Ask Qore',
+      anyOf: [FeatureKey('ai', 'ask_qore')],
+    ).allowsOperational(featureService)) {
+      add(
+        label: 'Ask Qore',
+        icon: Icons.auto_awesome_rounded,
+        onTap: () {
+          if (!_guardFeatureRequirement(const FeatureAccessRequirement(
+            label: 'Ask Qore',
+            anyOf: [FeatureKey('ai', 'ask_qore')],
+          ))) {
+            return;
+          }
+          AskQoreChatSheet.show(context);
+        },
+      );
+    }
+
+    if (FeatureAccessMatrix.forTab(AppTab.settings)
+        .allows(featureService, isDevAdmin: false)) {
+      add(
+        label: 'Settings',
+        icon: Icons.settings_rounded,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const SettingsScreen()),
+        ),
+      );
+    }
+
+    add(
+      label: 'Help',
+      icon: Icons.help_outline_rounded,
+      onTap: () => HelpCenterDialog.show(context),
+    );
+
+    return actions;
+  }
+
+  void _showMobileBranchSheet(RestaurantStatusService statusService) {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchIds = userScope.branchIds.toSet().toList(growable: false);
+    if (branchIds.isEmpty) return;
+    branchFilter.loadBranchNames(branchIds);
+
+    showQoreMobileBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) {
+        final selected =
+            branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              QoreMobileHeader(
+                title: 'Branch',
+                subtitle: selected == null
+                    ? 'All branches selected'
+                    : branchFilter.getBranchName(selected),
+                icon: Icons.storefront_rounded,
+                actions: [
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              _buildMobileBranchTile(
+                sheetContext,
+                label: 'All Branches',
+                selected: selected == null,
+                onTap: () {
+                  branchFilter
+                      .selectBranch(BranchFilterService.allBranchesValue);
+                  Navigator.of(sheetContext).pop();
+                },
+              ),
+              for (final branchId in branchIds)
+                _buildMobileBranchTile(
+                  sheetContext,
+                  label: branchFilter.getBranchName(branchId),
+                  selected: selected == branchId,
+                  onTap: () {
+                    branchFilter.selectBranch(branchId);
+                    statusService.initialize(
+                      branchId,
+                      restaurantName: branchFilter.getBranchName(branchId),
+                    );
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMobileBranchTile(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.appColors;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? colors.primary.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          leading: Icon(
+            selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+            color: selected ? colors.primary : colors.textMuted,
+          ),
+          title: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: selected ? colors.primary : colors.textPrimary,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          onTap: onTap,
+        ),
+      ),
+    );
+  }
+
   PreferredSizeWidget _buildAppBar(
       String appBarTitle, RestaurantStatusService statusService,
       {bool isMobile = true, Color? backgroundColor}) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final screenActionService = context.watch<ScreenActionService>();
     final featureService = context.read<AppFeatureService>();
     final canAskQore = const FeatureAccessRequirement(
       label: 'Ask Qore',
@@ -2065,22 +3185,16 @@ class _HomeScreenState extends State<HomeScreen> {
             appBarTitle == 'Operations Report' ||
             appBarTitle == 'Promotions' ||
             appBarTitle == 'Customer Outreach' ||
-            appBarTitle == 'Central Kitchen') ...[
+            appBarTitle == 'Central Kitchen' ||
+            appBarTitle == 'Staff Management') ...[
           if (appBarTitle == 'Dashboard')
-            TextButton.icon(
+            IconButton(
               onPressed: () => _showExportReport(),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Report',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+              tooltip: 'Export Report',
+              icon: Icon(
+                Icons.download_rounded,
+                color: Theme.of(context).colorScheme.primary,
+                size: 22,
               ),
             ),
           if (appBarTitle == 'Inventory') ...[
@@ -2103,44 +3217,33 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             if (canExportInventory)
-              TextButton.icon(
+              _buildAppBarIconAction(
                 onPressed: () =>
                     _showExportReport(preSelectedSections: {'inventory'}),
-                icon: Icon(Icons.download_rounded,
-                    color: Theme.of(context).colorScheme.primary, size: 20),
-                label: Text(
-                  'Export Inventory',
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.primary,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                ),
+                icon: Icons.download_rounded,
+                tooltip: 'Export Inventory',
+                context: context,
               ),
+            if (!isMobile && screenActionService.shouldShowInventoryAppBarTabs)
+              _buildInventoryAppBarTabs(screenActionService, context),
           ],
+          if (appBarTitle == 'Staff Management')
+            _buildAppBarIconAction(
+              onPressed: () => _triggerScreenAction(ScreenAction.addStaff),
+              icon: Icons.person_add_alt_1_rounded,
+              tooltip: 'Add Staff',
+              context: context,
+            ),
           if (appBarTitle == 'Orders') ...[
             if (!isMobile)
               _buildAppBarSearch(
                   hint: 'Search order, customer, phone...', context: context),
-            TextButton.icon(
+            _buildAppBarIconAction(
               onPressed: () =>
                   _showExportReport(preSelectedSections: {'orders'}),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Orders',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Orders',
+              context: context,
             ),
           ],
           if (appBarTitle == 'Procurement') ...[
@@ -2199,22 +3302,12 @@ class _HomeScreenState extends State<HomeScreen> {
           if (appBarTitle == 'Expenses') ...[
             if (!isMobile)
               _buildAppBarSearch(hint: 'Search expenses...', context: context),
-            TextButton.icon(
+            _buildAppBarIconAction(
               onPressed: () => _showExportReport(
                   preSelectedSections: {'expense_summary', 'cash_flow'}),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Expenses',
+              context: context,
             ),
             _buildAppBarButton(
               icon: Icons.settings,
@@ -2233,46 +3326,26 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
           if (appBarTitle == 'Promotions') ...[
-            TextButton.icon(
+            _buildAppBarIconAction(
               onPressed: () => _showExportReport(preSelectedSections: {
                 'promotions_performance',
                 'customer_summary',
               }),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Promotions',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Promotions',
+              context: context,
             ),
           ],
           if (appBarTitle == 'Customer Outreach') ...[
-            TextButton.icon(
+            _buildAppBarIconAction(
               onPressed: () => _showExportReport(preSelectedSections: {
                 'customer_summary',
                 'promotions_performance',
                 'order_details',
               }),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Customers',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Customers',
+              context: context,
             ),
           ],
           if (appBarTitle == 'Central Kitchen') ...[
@@ -2291,7 +3364,7 @@ class _HomeScreenState extends State<HomeScreen> {
               appBarTitle == 'Sales Report' ||
               appBarTitle == 'Finance Report' ||
               appBarTitle == 'Operations Report') ...[
-            TextButton.icon(
+            _buildAppBarIconAction(
               onPressed: () => _showExportReport(
                 preSelectedSections: {
                   if (appBarTitle == 'Sales Report') ...{
@@ -2314,19 +3387,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   }
                 },
               ),
-              icon: Icon(Icons.download_rounded,
-                  color: Theme.of(context).colorScheme.primary, size: 20),
-              label: Text(
-                'Export Report',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.primary,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Report',
+              context: context,
             ),
           ],
           Container(
@@ -2356,78 +3419,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         if (canUseAttendanceClock) const MyTimeClockWidget(),
         _buildGlobalBranchSelector(),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8.0),
-          child: Row(
-            children: [
-              if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) ==
-                  null)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .primary
-                        .withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.primary,
-                      width: 1,
-                    ),
-                  ),
-                  child: Text(
-                    "ALL BRANCHES",
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.primary,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 10,
-                    ),
-                  ),
-                )
-              else if (statusService.isLoading)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                )
-              else
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: statusService.isOpen
-                        ? Colors.green.withOpacity(0.1)
-                        : Colors.red.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: statusService.isOpen ? Colors.green : Colors.red,
-                      width: 1,
-                    ),
-                  ),
-                  child: Text(
-                    statusService.statusText.toUpperCase(),
-                    style: TextStyle(
-                      color: statusService.isOpen ? Colors.green : Colors.red,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-              const SizedBox(width: 8),
-              if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) !=
-                  null)
-                _buildRestaurantToggle(statusService),
-              const SizedBox(width: 8),
-            ],
+        if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8.0),
+            child: _buildRestaurantToggle(statusService),
           ),
-        ),
         if (isMobile &&
             userScope.can(Permissions.canManageSettings) &&
             FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
@@ -2541,7 +3537,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             if (userScope.isDevAdmin) _buildDevControlItem(isDark),
-            _buildModernSettingsItem(isDark),
             Divider(height: 1, color: colors.border, thickness: 0.5),
             _buildModernSidebarFooter(isDark, userScope, authService),
           ],
@@ -2781,135 +3776,79 @@ class _HomeScreenState extends State<HomeScreen> {
       BottomNavigationBarItem item, bool isSelected, int index, bool isDark,
       {bool isSubmenuItem = false}) {
     final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     final Color activeColor = colors.primary;
     final Color inactiveColor = colors.textMuted;
+    final double collapsedItemWidth = compactLarge ? 72 : 80;
+    final double expandedItemWidth = compactLarge
+        ? (isSubmenuItem ? 190 : 204)
+        : (isSubmenuItem ? 208 : 220);
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () {
-          _selectTabIndex(index);
-        },
-        borderRadius: BorderRadius.circular(16),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: EdgeInsets.symmetric(
-            horizontal: _isSidebarCollapsed ? 0 : (isSubmenuItem ? 12 : 16),
-            vertical: isSubmenuItem ? 10 : 12,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected ? activeColor : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: isSelected ? activeColor : Colors.transparent,
-            ),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: SizedBox(
-              width: _isSidebarCollapsed ? 80 : 220,
-              child: Row(
-                mainAxisAlignment: _isSidebarCollapsed
-                    ? MainAxisAlignment.center
-                    : MainAxisAlignment.start,
-                children: [
-                  if (_isSidebarCollapsed)
-                    Center(
-                      child: IconTheme(
-                        data: IconThemeData(
-                          color: isSelected ? Colors.white : inactiveColor,
-                          size: 24,
-                        ),
-                        child: isSelected ? item.activeIcon : item.icon,
-                      ),
-                    )
-                  else ...[
-                    IconTheme(
-                      data: IconThemeData(
-                        color: isSelected ? Colors.white : inactiveColor,
-                        size: 20,
-                      ),
-                      child: isSelected ? item.activeIcon : item.icon,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        item.label ?? '',
-                        style: TextStyle(
-                          color: isSelected ? Colors.white : inactiveColor,
-                          fontWeight:
-                              isSelected ? FontWeight.w700 : FontWeight.w500,
-                          fontSize: isSubmenuItem ? 13 : 14,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModernSettingsItem(bool isDark) {
-    final userScope = context.read<UserScopeService>();
-    if (!userScope.can(Permissions.canManageSettings) ||
-        !FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
-          context.read<AppFeatureService>(),
-        )) {
-      return const SizedBox.shrink();
-    }
-
-    final colors = context.appColors;
-    final Color inactiveColor = colors.textMuted;
-
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 16,
-        vertical: 4,
-      ),
+    return Tooltip(
+      message: item.label ?? '',
+      waitDuration: const Duration(milliseconds: 450),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            );
+            _selectTabIndex(index, collapseSidebarOnLarge: true);
           },
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
+          borderRadius: BorderRadius.circular(16),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
             padding: EdgeInsets.symmetric(
-              horizontal: _isSidebarCollapsed ? 0 : 16,
-              vertical: 12,
+              horizontal: _isSidebarCollapsed ? 0 : (isSubmenuItem ? 12 : 16),
+              vertical: isSubmenuItem ? 10 : 12,
+            ),
+            decoration: BoxDecoration(
+              color: isSelected ? activeColor : Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isSelected ? activeColor : Colors.transparent,
+              ),
             ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               physics: const NeverScrollableScrollPhysics(),
               child: SizedBox(
-                width: _isSidebarCollapsed ? 80 : 220,
+                width: _isSidebarCollapsed
+                    ? collapsedItemWidth
+                    : expandedItemWidth,
                 child: Row(
                   mainAxisAlignment: _isSidebarCollapsed
                       ? MainAxisAlignment.center
                       : MainAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.settings_rounded,
-                      size: _isSidebarCollapsed ? 24 : 20,
-                      color: inactiveColor,
-                    ),
-                    if (!_isSidebarCollapsed) ...[
+                    if (_isSidebarCollapsed)
+                      Center(
+                        child: IconTheme(
+                          data: IconThemeData(
+                            color: isSelected ? Colors.white : inactiveColor,
+                            size: 24,
+                          ),
+                          child: isSelected ? item.activeIcon : item.icon,
+                        ),
+                      )
+                    else ...[
+                      IconTheme(
+                        data: IconThemeData(
+                          color: isSelected ? Colors.white : inactiveColor,
+                          size: 20,
+                        ),
+                        child: isSelected ? item.activeIcon : item.icon,
+                      ),
                       const SizedBox(width: 12),
-                      Text(
-                        'Settings',
-                        style: TextStyle(
-                          color: inactiveColor,
-                          fontWeight: FontWeight.w500,
-                          fontSize: 14,
+                      Expanded(
+                        child: Text(
+                          item.label ?? '',
+                          style: TextStyle(
+                            color: isSelected ? Colors.white : inactiveColor,
+                            fontWeight:
+                                isSelected ? FontWeight.w700 : FontWeight.w500,
+                            fontSize: isSubmenuItem ? 13 : 14,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ],
@@ -2923,15 +3862,27 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  bool _canShowSidebarSettings() {
+    final userScope = context.read<UserScopeService>();
+    return userScope.can(Permissions.canManageSettings) &&
+        FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
+          context.read<AppFeatureService>(),
+        );
+  }
+
   Widget _buildDevControlItem(bool isDark) {
     final screenConfig = _allScreens[AppTab.devControlPanel];
     if (screenConfig == null) return const SizedBox.shrink();
     final actualIndex = _screens.indexOf(screenConfig.screen);
     if (actualIndex < 0) return const SizedBox.shrink();
     final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     final isSelected = _currentIndex == actualIndex;
     final activeColor = colors.primary;
     final inactiveColor = colors.textMuted;
+    final double itemWidth = _isSidebarCollapsed
+        ? (compactLarge ? 72 : 80)
+        : (compactLarge ? 204 : 220);
 
     return Padding(
       padding: EdgeInsets.symmetric(
@@ -2941,7 +3892,8 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => _selectTabIndex(actualIndex),
+          onTap: () =>
+              _selectTabIndex(actualIndex, collapseSidebarOnLarge: true),
           borderRadius: BorderRadius.circular(12),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
@@ -2959,7 +3911,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             child: SizedBox(
-              width: _isSidebarCollapsed ? 80 : 220,
+              width: itemWidth,
               child: Row(
                 mainAxisAlignment: _isSidebarCollapsed
                     ? MainAxisAlignment.center
@@ -2996,166 +3948,163 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildModernSidebarFooter(
       bool isDark, UserScopeService userScope, AuthService authService) {
-    final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final bool canShowSettings = _canShowSidebarSettings();
+    final utilityButtons = <Widget>[
+      if (canShowSettings)
+        _buildSidebarUtilityButton(
+          tooltip: 'Settings',
+          icon: Icons.settings_rounded,
+          onTap: () {
+            if (!_isSidebarCollapsed && !ResponsiveHelper.isMobile(context)) {
+              setState(() {
+                _isSidebarCollapsed = true;
+              });
+            }
+            Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+            );
+          },
+        ),
+      _buildSidebarUtilityButton(
+        tooltip: 'Help',
+        icon: Icons.help_center_rounded,
+        onTap: () => HelpCenterDialog.show(context),
+      ),
+      _buildSidebarProfileButton(userScope, isDark),
+      _buildSidebarLogoutButton(authService),
+    ];
+
+    final Widget utilityRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        for (int index = 0; index < utilityButtons.length; index++) ...[
+          if (index > 0) SizedBox(width: compactLarge ? 6 : 8),
+          utilityButtons[index],
+        ],
+      ],
+    );
+
+    final double collapsedGridWidth = compactLarge ? 68 : 72;
+    final Widget utilityGrid = SizedBox(
+      width: collapsedGridWidth,
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: compactLarge ? 6 : 8,
+        runSpacing: compactLarge ? 6 : 8,
+        children: utilityButtons,
+      ),
+    );
+
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: _isSidebarCollapsed ? 0 : 20,
-        vertical: 20,
+        horizontal: _isSidebarCollapsed ? 0 : (compactLarge ? 12 : 16),
+        vertical: compactLarge ? 12 : 16,
       ),
-      child: Column(
-        children: [
-          Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: _isSidebarCollapsed ? 0 : 4,
-              vertical: 4,
+      child: _isSidebarCollapsed ? utilityGrid : utilityRow,
+    );
+  }
+
+  Widget _buildSidebarUtilityButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final double size = _isSidebarCollapsed
+        ? (compactLarge ? 30 : 32)
+        : (compactLarge ? 38 : 42);
+    final double iconSize = _isSidebarCollapsed
+        ? (compactLarge ? 16 : 17)
+        : (compactLarge ? 18 : 20);
+
+    return Tooltip(
+      message: tooltip,
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(12),
+            child: Icon(
+              icon,
+              size: iconSize,
+              color: colors.textMuted,
             ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  HelpCenterDialog.show(context);
-                },
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: _isSidebarCollapsed ? 0 : 16,
-                    vertical: 12,
-                  ),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    physics: const NeverScrollableScrollPhysics(),
-                    child: SizedBox(
-                      width: _isSidebarCollapsed ? 80 : 220,
-                      child: Row(
-                        mainAxisAlignment: _isSidebarCollapsed
-                            ? MainAxisAlignment.center
-                            : MainAxisAlignment.start,
-                        children: [
-                          Icon(
-                            Icons.help_center,
-                            size: _isSidebarCollapsed ? 24 : 20,
-                            color: colors.textMuted,
-                          ),
-                          if (!_isSidebarCollapsed) ...[
-                            const SizedBox(width: 12),
-                            Text(
-                              'Help',
-                              style: TextStyle(
-                                color: colors.textMuted,
-                                fontWeight: FontWeight.w500,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSidebarProfileButton(UserScopeService userScope, bool isDark) {
+    final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final double size = _isSidebarCollapsed
+        ? (compactLarge ? 30 : 32)
+        : (compactLarge ? 38 : 42);
+    final double radius = _isSidebarCollapsed
+        ? (compactLarge ? 10 : 11)
+        : (compactLarge ? 13 : 15);
+
+    return Tooltip(
+      message: 'Edit profile',
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: () => ProfileEditorDialog.show(context),
+            borderRadius: BorderRadius.circular(12),
+            child: Center(
+              child: SafeNetworkAvatar(
+                imageUrl: userScope.profileImageUrl,
+                radius: radius,
+                backgroundColor: isDark
+                    ? colors.surface
+                    : colors.primary.withValues(alpha: 0.1),
+                iconColor: colors.primary,
+                fallbackText: _profileInitials(_profileDisplayName(userScope)),
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          Tooltip(
-            message: 'Edit profile',
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => ProfileEditorDialog.show(context),
-                borderRadius: BorderRadius.circular(14),
-                child: Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: _isSidebarCollapsed ? 0 : 10,
-                    vertical: 10,
-                  ),
-                  child: SizedBox(
-                    width: _isSidebarCollapsed ? 80 : 220,
-                    child: Row(
-                      mainAxisAlignment: _isSidebarCollapsed
-                          ? MainAxisAlignment.center
-                          : MainAxisAlignment.start,
-                      children: [
-                        SafeNetworkAvatar(
-                          imageUrl: userScope.profileImageUrl,
-                          radius: 16,
-                          backgroundColor: isDark
-                              ? colors.surfaceSubtle
-                              : colors.primary.withValues(alpha: 0.1),
-                          iconColor: colors.primary,
-                          fallbackText:
-                              _profileInitials(_profileDisplayName(userScope)),
-                        ),
-                        if (!_isSidebarCollapsed) ...[
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _profileDisplayName(userScope),
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 13,
-                                    color: colors.textPrimary,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  _sidebarRoleLabel(userScope),
-                                  style: TextStyle(
-                                    color: colors.textMuted,
-                                    fontSize: 11,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Icon(
-                            Icons.edit_outlined,
-                            size: 16,
-                            color: colors.textMuted,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSidebarLogoutButton(AuthService authService) {
+    final colors = context.appColors;
+    final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final double size = _isSidebarCollapsed
+        ? (compactLarge ? 30 : 32)
+        : (compactLarge ? 38 : 42);
+    final double iconSize = _isSidebarCollapsed
+        ? (compactLarge ? 16 : 17)
+        : (compactLarge ? 18 : 20);
+
+    return Tooltip(
+      message: 'Logout',
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: colors.danger.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: () => _showLogoutDialog(context, authService),
+            borderRadius: BorderRadius.circular(12),
+            child: Icon(
+              Icons.logout_rounded,
+              size: iconSize,
+              color: colors.danger,
             ),
           ),
-          const SizedBox(height: 16),
-          if (!_isSidebarCollapsed)
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _showLogoutDialog(context, authService),
-                icon: const Icon(Icons.logout, size: 16),
-                label: const Text('Logout'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red.shade300,
-                  side: BorderSide(color: Colors.red.withOpacity(0.2)),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                ),
-              ),
-            )
-          else
-            IconButton(
-              onPressed: () => _showLogoutDialog(context, authService),
-              icon: Icon(
-                Icons.logout,
-                color: Colors.red.shade300,
-                size: 20,
-              ),
-              tooltip: 'Logout',
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -3185,17 +4134,6 @@ class _HomeScreenState extends State<HomeScreen> {
         .take(2)
         .map((part) => String.fromCharCode(part.runes.first))
         .join();
-  }
-
-  String _sidebarRoleLabel(UserScopeService userScope) {
-    if (userScope.isSuperAdmin) return 'Super Admin';
-    final role = userScope.role.trim().replaceAll('_', ' ');
-    if (role.isEmpty || role == 'unknown') return 'Staff';
-    return role
-        .split(' ')
-        .where((part) => part.isNotEmpty)
-        .map((part) => part[0].toUpperCase() + part.substring(1))
-        .join(' ');
   }
 
   void _showLogoutDialog(BuildContext context, AuthService authService) {
@@ -3805,7 +4743,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
               ],
             ),
             content: const Text(
-              'The restaurant is closed according to the current schedule.\n\nTo open now, please update your Timings settings.',
+              'The restaurant is closed according to the current schedule. Opening now will create a manual override until the next scheduled transition.',
             ),
             actions: [
               TextButton(
@@ -3813,7 +4751,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 child:
                     const Text('Cancel', style: TextStyle(color: Colors.grey)),
               ),
-              ElevatedButton.icon(
+              TextButton.icon(
                 onPressed: () {
                   Navigator.pop(dialogContext);
                   Navigator.pop(context);
@@ -3825,9 +4763,17 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
                 },
                 icon: const Icon(Icons.edit_calendar, size: 16),
                 label: const Text('Update Timings'),
+              ),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  Navigator.pop(dialogContext);
+                  await _executeBranchToggle(branchId, true, isScheduleOpen);
+                },
+                icon: const Icon(Icons.storefront, size: 16),
+                label: const Text('Open Now'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                  foregroundColor: Theme.of(context).colorScheme.onPrimary,
+                  backgroundColor: Colors.green,
+                  foregroundColor: Colors.white,
                 ),
               ),
             ],
@@ -3877,7 +4823,10 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     } catch (e) {
       debugPrint('Error toggling branch: $e');
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(RestaurantStatusService.displayError(e)),
+        );
       }
     } finally {
       setState(() => _togglingIds.remove(branchId));
@@ -3889,13 +4838,10 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     setState(() => _togglingIds.add(branchId));
 
     try {
-      final updateData = RestaurantStatusService.buildStatusUpdateData(
-          newStatus, isScheduleOpen);
-
-      await FirebaseFirestore.instance
-          .collection('Branch')
-          .doc(branchId)
-          .update(updateData);
+      await RestaurantStatusService.setBranchOpenStatus(
+        branchId: branchId,
+        isOpen: newStatus,
+      );
 
       setState(() {
         final index = _branches.indexWhere((b) => b['id'] == branchId);

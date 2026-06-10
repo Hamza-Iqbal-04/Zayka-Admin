@@ -8,6 +8,8 @@ import '../../Models/expense_model.dart';
 import 'expense_service.dart';
 
 class ExpenseExportService {
+  static bool _hasArabic = true;
+
   static const PdfColor primaryColor =
       PdfColor.fromInt(0xFF673AB7); // Deep Purple
   static const PdfColor secondaryColor = PdfColor.fromInt(0xFF9575CD);
@@ -34,9 +36,11 @@ class ExpenseExportService {
       regular = await PdfGoogleFonts.robotoRegular();
       bold = await PdfGoogleFonts.robotoBold();
       arabic = await PdfGoogleFonts.notoSansArabicRegular();
+      _hasArabic = true;
     } catch (_) {
       regular = pw.Font.helvetica();
       bold = pw.Font.helveticaBold();
+      _hasArabic = false;
     }
 
     pdf.addPage(
@@ -52,12 +56,7 @@ class ExpenseExportService {
           final paidAt =
               DateFormat('MMM dd, yyyy HH:mm').format(payment.paidAt);
           final invoiceNo = _paymentInvoiceNumber(expense, payment);
-          final balance = (expense.amount -
-                  expense.paymentHistory.fold<double>(
-                    0.0,
-                    (total, entry) => total + entry.amount,
-                  ))
-              .clamp(0.0, double.infinity);
+          final balance = _calculateBalanceDue(expense);
           return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
@@ -145,7 +144,7 @@ class ExpenseExportService {
               ),
               pw.SizedBox(height: 8),
               pw.Table.fromTextArray(
-                headers: const ['Payment ID', 'Paid Date', 'Paid By', 'Amount'],
+                headers: const ['Payment ID', 'Paid Date', 'Paid By', 'Amount'].map((h) => _safe(h)).toList(),
                 headerStyle: pw.TextStyle(
                   color: PdfColors.white,
                   fontWeight: pw.FontWeight.bold,
@@ -157,9 +156,9 @@ class ExpenseExportService {
                 cellStyle: const pw.TextStyle(fontSize: 9),
                 data: [
                   [
-                    payment.id,
-                    paidAt,
-                    payment.paidByName,
+                    _safe(payment.id),
+                    _safe(paidAt),
+                    _safe(payment.paidByName),
                     'QAR ${payment.amount.toStringAsFixed(2)}',
                   ],
                 ],
@@ -226,8 +225,7 @@ class ExpenseExportService {
     final fonts = await _loadPdfFonts();
     final isPurchaseOrderExpense = _isPurchaseOrderExpense(expense);
     final paymentTotal = _paymentTotal(expense);
-    final balanceDue =
-        (expense.amount - paymentTotal).clamp(0.0, double.infinity);
+    final balanceDue = _calculateBalanceDue(expense);
     final invoiceNo = _expenseInvoiceNumber(expense);
     final poAvailable =
         linkedPurchaseOrder != null && linkedPurchaseOrder.isNotEmpty;
@@ -404,10 +402,12 @@ class ExpenseExportService {
       regular = await PdfGoogleFonts.robotoRegular();
       bold = await PdfGoogleFonts.robotoBold();
       arabic = await PdfGoogleFonts.notoSansArabicRegular();
+      _hasArabic = true;
     } catch (e) {
       // Fallback to standard fonts if network/loading fails
       regular = pw.Font.helvetica();
       bold = pw.Font.helveticaBold();
+      _hasArabic = false;
     }
 
     // Summary Calculations
@@ -418,6 +418,7 @@ class ExpenseExportService {
     Map<ExpenseCategory, double> categoryBreakdown = {};
 
     for (var e in expenses) {
+      if (ExpenseService.isCancelledOrVoided(e)) continue;
       final proration =
           ExpenseService.prorationFactorForBranches(e.branchIds, branchIds);
       double spentOnThis = 0;
@@ -504,7 +505,7 @@ class ExpenseExportService {
                 pw.Text(dateRange,
                     style: const pw.TextStyle(
                         fontSize: 11, color: PdfColors.grey700)),
-                pw.Text('Branch: $branch',
+                pw.Text('Branch: ${_safe(branch)}',
                     style: const pw.TextStyle(
                         fontSize: 10, color: PdfColors.grey600)),
               ],
@@ -585,7 +586,7 @@ class ExpenseExportService {
           cellStyle: const pw.TextStyle(fontSize: 10),
           cellAlignment: pw.Alignment.center,
           data: sortedEntries.map((e) {
-            final total = breakdown.values.fold(0.0, (sum, val) => sum + val);
+            final total = breakdown.values.fold(0.0, (runningSum, val) => runningSum + val);
             final pct =
                 total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
             return [
@@ -609,15 +610,16 @@ class ExpenseExportService {
     final rows = <List<String>>[];
 
     for (final e in expenses) {
+      if (ExpenseService.isCancelledOrVoided(e)) continue;
       final proration =
           ExpenseService.prorationFactorForBranches(e.branchIds, branchIds);
       if (e.paymentHistory.isEmpty) {
         if (_isInRange(e.startDate, rangeStart, rangeEnd)) {
           rows.add([
             df.format(e.startDate),
-            e.title,
+            _safe(e.title),
             _capitalize(e.category.name),
-            e.vendorName ?? '-',
+            _safe(e.vendorName ?? '-'),
             'QAR ${(e.amount * proration).toStringAsFixed(2)}'
           ]);
         }
@@ -628,9 +630,9 @@ class ExpenseExportService {
         if (!_isInRange(p.paidAt, rangeStart, rangeEnd)) continue;
         rows.add([
           df.format(p.paidAt),
-          e.title,
+          _safe(e.title),
           _capitalize(e.category.name),
-          e.vendorName ?? '-',
+          _safe(e.vendorName ?? '-'),
           'QAR ${(p.amount * proration).toStringAsFixed(2)}'
         ]);
       }
@@ -694,12 +696,17 @@ class ExpenseExportService {
 
   static Future<_PdfFonts> _loadPdfFonts() async {
     try {
+      final regular = await PdfGoogleFonts.robotoRegular();
+      final bold = await PdfGoogleFonts.robotoBold();
+      final arabic = await PdfGoogleFonts.notoSansArabicRegular();
+      _hasArabic = true;
       return _PdfFonts(
-        regular: await PdfGoogleFonts.robotoRegular(),
-        bold: await PdfGoogleFonts.robotoBold(),
-        arabic: await PdfGoogleFonts.notoSansArabicRegular(),
+        regular: regular,
+        bold: bold,
+        arabic: arabic,
       );
     } catch (_) {
+      _hasArabic = false;
       return _PdfFonts(
         regular: pw.Font.helvetica(),
         bold: pw.Font.helveticaBold(),
@@ -733,7 +740,7 @@ class ExpenseExportService {
               crossAxisAlignment: pw.CrossAxisAlignment.end,
               children: [
                 pw.Text(
-                  title,
+                  _safe(title),
                   style: pw.TextStyle(
                     fontSize: 21,
                     fontWeight: pw.FontWeight.bold,
@@ -741,7 +748,7 @@ class ExpenseExportService {
                   ),
                 ),
                 pw.SizedBox(height: 5),
-                pw.Text(documentNo,
+                pw.Text(_safe(documentNo),
                     style: const pw.TextStyle(
                         fontSize: 10, color: PdfColors.grey700)),
                 pw.Text(
@@ -850,7 +857,7 @@ class ExpenseExportService {
         border: pw.Border.all(color: PdfColors.amber300),
       ),
       child: pw.Text(
-        message,
+        _safe(message),
         style: const pw.TextStyle(fontSize: 9, color: PdfColors.amber900),
       ),
     );
@@ -947,7 +954,7 @@ class ExpenseExportService {
       crossAxisAlignment: pw.CrossAxisAlignment.start,
       children: [
         pw.Text(
-          title,
+          _safe(title),
           style: pw.TextStyle(
             fontSize: 12,
             fontWeight: pw.FontWeight.bold,
@@ -956,8 +963,8 @@ class ExpenseExportService {
         ),
         pw.SizedBox(height: 8),
         pw.Table.fromTextArray(
-          headers: headers,
-          data: data,
+          headers: headers.map((h) => _safe(h)).toList(),
+          data: data.map((row) => row.map((cell) => _safe(cell)).toList()).toList(),
           headerStyle: pw.TextStyle(
             color: PdfColors.white,
             fontWeight: pw.FontWeight.bold,
@@ -1047,7 +1054,7 @@ class ExpenseExportService {
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
           pw.Text(
-            title,
+            _safe(title),
             style: pw.TextStyle(
               fontWeight: pw.FontWeight.bold,
               color: primaryColor,
@@ -1064,7 +1071,7 @@ class ExpenseExportService {
                   pw.SizedBox(
                     width: 78,
                     child: pw.Text(
-                      row.first,
+                      _safe(row.first),
                       style: const pw.TextStyle(
                         color: PdfColors.grey600,
                         fontSize: 8,
@@ -1073,7 +1080,7 @@ class ExpenseExportService {
                   ),
                   pw.Expanded(
                     child: pw.Text(
-                      row.length > 1 && row[1].trim().isNotEmpty ? row[1] : '-',
+                      _safe(row.length > 1 && row[1].trim().isNotEmpty ? row[1] : '-'),
                       style: pw.TextStyle(
                         fontWeight: pw.FontWeight.bold,
                         fontSize: 9,
@@ -1096,7 +1103,7 @@ class ExpenseExportService {
         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
         children: [
           pw.Text(
-            label,
+            _safe(label),
             style: pw.TextStyle(
               fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
               fontSize: 9,
@@ -1104,7 +1111,7 @@ class ExpenseExportService {
             ),
           ),
           pw.Text(
-            value,
+            _safe(value),
             style: pw.TextStyle(
               fontWeight: pw.FontWeight.bold,
               fontSize: bold ? 11 : 9,
@@ -1140,6 +1147,74 @@ class ExpenseExportService {
         .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
         .replaceAll(RegExp(r'_+'), '_');
     return clean.isEmpty ? 'expense' : clean;
+  }
+
+  static bool _isPayableExpense(ExpenseModel expense) {
+    final payableStatus =
+        expense.extraFields['payableStatus']?.toString().trim().toLowerCase() ??
+            '';
+    final sourceType =
+        expense.extraFields['sourceType']?.toString().trim().toLowerCase() ??
+            '';
+    final payableSource =
+        expense.extraFields['payableSource']?.toString().trim().toLowerCase() ??
+            '';
+    return payableStatus.isNotEmpty ||
+        payableSource.isNotEmpty ||
+        sourceType == 'payroll' ||
+        sourceType == 'purchase_order' ||
+        sourceType == 'direct_receive' ||
+        sourceType == 'supplier_direct_receive' ||
+        (expense.extraFields['linkedPayrollRunId']?.toString().isNotEmpty ??
+            false) ||
+        (expense.extraFields['linkedPurchaseOrderId']?.toString().isNotEmpty ??
+            false);
+  }
+
+  static double _calculateBalanceDue(ExpenseModel expense) {
+    final isPayable = _isPurchaseOrderExpense(expense) || _isPayableExpense(expense);
+    final paymentTotal = _paymentTotal(expense);
+    
+    if (isPayable || !expense.isRecurring) {
+      return (expense.amount - paymentTotal).clamp(0.0, double.infinity);
+    }
+    
+    DateTime limitDate = DateTime.now();
+    if (expense.nextDueDate != null) {
+      if (expense.nextDueDate!.isAfter(limitDate)) {
+        limitDate = expense.nextDueDate!;
+      }
+    } else if (expense.endDate != null) {
+      limitDate = expense.endDate!;
+    }
+    
+    DateTime cycleDate = expense.startDate;
+    int cycleCount = 0;
+    
+    int safetyCount = 0;
+    while (cycleDate.isBefore(limitDate) && safetyCount < 1000) {
+      cycleCount++;
+      cycleDate = ExpenseService.nextDueDateForFrequency(cycleDate, expense.frequency);
+      safetyCount++;
+    }
+    
+    final expectedAmount = cycleCount * expense.amount;
+    return (expectedAmount - paymentTotal).clamp(0.0, double.infinity);
+  }
+
+  static String _safe(String? text) {
+    if (text == null) return '';
+    if (_hasArabic) return text;
+    final buffer = StringBuffer();
+    for (var i = 0; i < text.length; i++) {
+      final charCode = text.codeUnitAt(i);
+      if (charCode <= 127) {
+        buffer.writeCharCode(charCode);
+      } else {
+        buffer.write('?');
+      }
+    }
+    return buffer.toString();
   }
 }
 

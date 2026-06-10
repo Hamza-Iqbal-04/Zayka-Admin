@@ -130,6 +130,16 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
 
   void _save() async {
     if (_isLoading) return;
+    final editPolicy = widget.expenseToEdit == null
+        ? null
+        : ExpenseMutationPolicy.fromExpense(widget.expenseToEdit!);
+    if (editPolicy?.canEditNotesAndAttachments == false) {
+      showAppErrorDialog(
+        context,
+        Exception('This expense is cancelled or voided and cannot be edited.'),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
@@ -179,7 +189,12 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         await service.addExpense(newExpense);
       } else {
         // Update
-        final updated = widget.expenseToEdit!.copyWith(
+        final oldExpense = widget.expenseToEdit!;
+        DateTime? nextDueDate = oldExpense.nextDueDate;
+        if (oldExpense.startDate != _startDate || oldExpense.frequency != _frequency) {
+          nextDueDate = _calculateInitialNextDueDate(_startDate, _frequency);
+        }
+        final updated = oldExpense.copyWith(
           title: _titleController.text.trim(),
           description: _descriptionController.text.trim(),
           category: _category,
@@ -187,7 +202,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           amount: amount,
           status: _status,
           startDate: _startDate,
-          nextDueDate: _calculateInitialNextDueDate(_startDate, _frequency),
+          nextDueDate: nextDueDate,
           vendorName: _vendorController.text.trim().isEmpty
               ? null
               : _vendorController.text.trim(),
@@ -198,7 +213,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           branchIds: selectedBranchIds,
           isRecurring: _frequency != ExpenseFrequency.oneTime,
         );
-        await service.updateExpense(widget.expenseToEdit!.id, updated);
+        await service.updateExpense(oldExpense.id, updated);
       }
 
       if (mounted) {
@@ -243,6 +258,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
   Widget _buildBranchSelector(
     UserScopeService userScope,
     BranchFilterService branchFilter,
+    {bool enabled = true}
   ) {
     final branchIds = _normalizeBranchIds({
       ...userScope.branchIds,
@@ -267,15 +283,16 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
       items: branchItems,
       validator: (value) =>
           value == null || value.isEmpty ? 'Select a branch' : null,
-      onChanged: (value) {
+      onChanged: enabled ? (value) {
         setState(() {
           _selectedBranchIds = value == null ? [] : [value];
         });
-      },
+      } : null,
     );
   }
 
-  Widget _buildAttachmentsSection(UserScopeService userScope) {
+  Widget _buildAttachmentsSection(UserScopeService userScope,
+      {bool enabled = true}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -285,7 +302,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             const Text('Attachments',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
             TextButton.icon(
-              onPressed: _isLoading
+              onPressed: _isLoading || !enabled
                   ? null
                   : () async {
                       final doc =
@@ -346,8 +363,10 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
                         InkWell(
-                          onTap: () =>
-                              setState(() => _attachments.removeAt(index)),
+                          onTap: enabled
+                              ? () =>
+                                  setState(() => _attachments.removeAt(index))
+                              : null,
                           child: Icon(Icons.cancel,
                               size: 18, color: Theme.of(context).hintColor),
                         ),
@@ -387,6 +406,12 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     final themeService = context.watch<DashboardThemeService>();
     final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
+    final editPolicy = widget.expenseToEdit == null
+        ? null
+        : ExpenseMutationPolicy.fromExpense(widget.expenseToEdit!);
+    final coreLocked = editPolicy != null && !editPolicy.canEditCoreFields;
+    final readOnlyAll =
+        editPolicy != null && !editPolicy.canEditNotesAndAttachments;
 
     return PopScope(
         canPop: !_isLoading,
@@ -419,7 +444,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       Text(
                         widget.expenseToEdit == null
                             ? 'New Expense'
-                            : 'Edit Expense',
+                            : (readOnlyAll ? 'Expense Details' : 'Edit Expense'),
                         style: const TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
@@ -444,8 +469,43 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (coreLocked || readOnlyAll) ...[
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withOpacity(0.10),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: Colors.orange.withOpacity(0.28),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(Icons.lock_outline,
+                                      color: Colors.orange, size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      readOnlyAll
+                                          ? 'This expense is kept for audit history and cannot be changed.'
+                                          : '${editPolicy.sourceLabel} is owned by its source module. Only notes and attachments can be updated here.',
+                                      style: TextStyle(
+                                        color: theme.textTheme.bodyMedium?.color,
+                                        fontSize: 13,
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
                           TextFormField(
                             controller: _titleController,
+                            enabled: !coreLocked && !readOnlyAll,
                             decoration: const InputDecoration(
                                 labelText: 'Expense Title*',
                                 hintText: 'e.g. Monthly Rent'),
@@ -453,13 +513,15 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                 v == null || v.isEmpty ? 'Required' : null,
                           ),
                           const SizedBox(height: 16),
-                          _buildBranchSelector(userScope, branchFilter),
+                          _buildBranchSelector(userScope, branchFilter,
+                              enabled: !coreLocked && !readOnlyAll),
                           const SizedBox(height: 16),
                           Row(
                             children: [
                               Expanded(
                                 child: TextFormField(
                                   controller: _amountController,
+                                  enabled: !coreLocked && !readOnlyAll,
                                   keyboardType:
                                       const TextInputType.numberWithOptions(
                                           decimal: true),
@@ -469,7 +531,8 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                   validator: (v) {
                                     if (v == null || v.trim().isEmpty)
                                       return 'Required';
-                                    final amount = double.tryParse(v.trim());
+                                    final amount = double.tryParse(
+                                        v.replaceAll(',', '').trim());
                                     if (amount == null) return 'Invalid number';
                                     if (amount <= 0) return 'Must be > 0';
                                     return null;
@@ -488,8 +551,10 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                           value: f,
                                           child: Text(_capitalize(f.name))))
                                       .toList(),
-                                  onChanged: (v) =>
-                                      setState(() => _frequency = v!),
+                                  onChanged: coreLocked || readOnlyAll
+                                      ? null
+                                      : (v) =>
+                                          setState(() => _frequency = v!),
                                 ),
                               ),
                             ],
@@ -507,14 +572,18 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                           value: c,
                                           child: Text(_capitalize(c.name))))
                                       .toList(),
-                                  onChanged: (v) =>
-                                      setState(() => _category = v!),
+                                  onChanged: coreLocked || readOnlyAll
+                                      ? null
+                                      : (v) =>
+                                          setState(() => _category = v!),
                                 ),
                               ),
                               const SizedBox(width: 16),
                               Expanded(
                                 child: InkWell(
-                                  onTap: _pickStartDate,
+                                  onTap: coreLocked || readOnlyAll
+                                      ? null
+                                      : _pickStartDate,
                                   child: InputDecorator(
                                     decoration: const InputDecoration(
                                         labelText: 'Start / Due Date'),
@@ -540,7 +609,9 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                       value: s,
                                       child: Text(_capitalize(s.name))))
                                   .toList(),
-                              onChanged: (v) => setState(() => _status = v!),
+                              onChanged: coreLocked || readOnlyAll
+                                  ? null
+                                  : (v) => setState(() => _status = v!),
                             ),
                             const SizedBox(height: 16),
                           ],
@@ -549,6 +620,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _vendorController,
+                                  enabled: !coreLocked && !readOnlyAll,
                                   decoration: const InputDecoration(
                                     labelText: 'Vendor / Payee',
                                     hintText: 'e.g. Gulf Rentals Co.',
@@ -561,6 +633,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _vendorContactController,
+                                  enabled: !coreLocked && !readOnlyAll,
                                   keyboardType: TextInputType.phone,
                                   decoration: const InputDecoration(
                                     labelText: 'Vendor Contact',
@@ -575,6 +648,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           const SizedBox(height: 16),
                           TextFormField(
                             controller: _descriptionController,
+                            enabled: !readOnlyAll,
                             maxLines: 3,
                             decoration: const InputDecoration(
                                 labelText: 'Description / Notes'),
@@ -582,7 +656,8 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           const SizedBox(height: 24),
                           Divider(color: theme.dividerColor),
                           const SizedBox(height: 16),
-                          _buildAttachmentsSection(userScope),
+                          _buildAttachmentsSection(userScope,
+                              enabled: !readOnlyAll),
                         ],
                       ),
                     ),
@@ -608,7 +683,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           : Text(
                               widget.expenseToEdit == null
                                   ? 'Save Expense'
-                                  : 'Update Expense',
+                                  : (readOnlyAll ? 'Read Only' : 'Update Expense'),
                               style: const TextStyle(
                                   fontSize: 16, fontWeight: FontWeight.bold)),
                     ),

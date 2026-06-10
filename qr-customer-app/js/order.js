@@ -17,14 +17,19 @@ function clearContactValidation() {
     ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.remove('contact-invalid');
+        const msgEl = document.getElementById(`${id}-error`);
+        if (msgEl) msgEl.textContent = '';
     });
 }
 
 function invalidContactField(id, message) {
     const el = document.getElementById(id);
+    const msgEl = document.getElementById(`${id}-error`);
     if (el) {
         el.classList.add('contact-invalid');
-        el.focus({ preventScroll: false });
+        if (msgEl) msgEl.textContent = message;
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        el.focus({ preventScroll: true });
     }
     showToast(message, 'warning', 4500);
     return null;
@@ -63,20 +68,25 @@ function collectCustomerContact() {
 ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
-        el.addEventListener('input', () => el.classList.remove('contact-invalid'));
+        el.addEventListener('input', () => {
+            el.classList.remove('contact-invalid');
+            const msgEl = document.getElementById(`${id}-error`);
+            if (msgEl) msgEl.textContent = '';
+        });
     }
 });
 
 // ─── Place Order ──────────────────────────────────────────────────────────────
-document.getElementById('place-order-btn').addEventListener('click', async (e) => {
+document.getElementById('place-order-btn')?.addEventListener('click', async (e) => {
     // Guard: prevent double-tap
     if (_isSubmitting) {
         showToast('Order is already being submitted…', 'warning');
         return;
     }
 
-    if (window.AppState.cart.length === 0) {
-        showToast('Your cart is empty!', 'warning');
+    const cart = Array.isArray(window.AppState?.cart) ? window.AppState.cart : [];
+    if (cart.length === 0) {
+        showToast(window.t('emptyCartWarning'), 'warning');
         return;
     }
 
@@ -88,7 +98,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
 
     // Guard: check session is still valid
     if (!window.AppState.session?.id) {
-        showToast('Session expired. Please refresh the page.', 'error');
+        showToast(window.t('expiredQr'), 'error');
         return;
     }
 
@@ -115,7 +125,7 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     btn.textContent = submitText;
 
     try {
-        const submittedItemCount = window.AppState.cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
+        const submittedItemCount = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
         // DEV MODE: Mock success
         if (window.AppState.params.token === 'dev-token') {
             await new Promise(r => setTimeout(r, 800)); // simulate lag
@@ -126,12 +136,12 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
                 id: mockId,
                 status: 'preparing',
                 paymentStatus: 'unpaid',
-                items: [...window.AppState.cart],
+                items: [...cart],
                 customer,
                 customerName: customer.name,
                 customerPhone: customer.phone,
                 customerEmail: customer.email,
-                totalAmount: window.AppState.cart.reduce((sum, i) => sum + (i.price * i.quantity), 0),
+                totalAmount: cart.reduce((sum, i) => sum + (i.price * i.quantity), 0),
                 createdAt: new Date()
             };
             
@@ -145,28 +155,76 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
             window.AppState.cart = [];
             updateCartUI();
-            showScreen('tracker');
-            renderTrackerOrders();
+            
+            const overlay = document.getElementById('order-placed-overlay');
+            if (overlay) {
+                overlay.style.display = 'flex';
+                overlay.classList.add('anim-in');
+                setTimeout(() => {
+                    overlay.classList.remove('anim-in');
+                    overlay.classList.add('anim-out');
+                    setTimeout(() => {
+                        overlay.style.display = 'none';
+                        overlay.classList.remove('anim-out');
+                        showScreen('tracker');
+                        renderTrackerOrders();
+                    }, 400);
+                }, 2500);
+            } else {
+                showScreen('tracker');
+                renderTrackerOrders();
+            }
             return;
         }
 
         // Production Flow: Force-sync cart to Firestore before submission
         // This ensures the server has the absolute latest cart
-        await _doSyncCart();
+	        const submitCartSnapshot = JSON.parse(JSON.stringify(cart));
+	        const cartSyncResult = await _doSyncCart();
+	        const cartOperationId = `qr_submit_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+	        if (typeof rememberOwnCartOperation === 'function') rememberOwnCartOperation(cartOperationId);
 
-        const orderNotes = document.getElementById('order-notes').value.trim();
+        const orderNotes = (document.getElementById('order-notes')?.value || '').trim();
         const submitFn = functions.httpsCallable('submitQrOrder');
 
         const result = await submitFn({
             sessionId: window.AppState.session.id,
             orderNotes,
             customer,
+            cartItems: submitCartSnapshot,
+            cartVersion: cartSyncResult?.cartVersion ?? window.AppState.session?.cart?.version ?? 0,
+            cartOperationId,
+            deviceId: getDeviceId(),
         });
 
         // Clear local cart & notes
         window.AppState.cart = [];
-        document.getElementById('order-notes').value = '';
-        updateCartUI();
+        window.AppState.hasUnsavedCartChanges = false;
+        window.AppState.pendingCartOperationId = null;
+	        window.AppState.lastAcknowledgedCartOperationId =
+	            result.data?.cartClientOperationId || cartOperationId;
+	        window.AppState.lastSubmittedCartOperationId =
+	            result.data?.cartClientOperationId || cartOperationId;
+	        if (typeof rememberOwnCartOperation === 'function') {
+	            rememberOwnCartOperation(result.data?.cartClientOperationId || cartOperationId);
+	        }
+        if (window.AppState.session) {
+            window.AppState.session.cart = {
+                items: [],
+                version: result.data?.cartVersion ?? window.AppState.session?.cart?.version ?? 0,
+                updatedByDeviceId: getDeviceId(),
+                clientOperationId: result.data?.cartClientOperationId || cartOperationId,
+                clearedAt: new Date(),
+            };
+        }
+        const notesEl = document.getElementById('order-notes');
+        if (notesEl) notesEl.value = '';
+        dismissCartConflictBanner();
+	        updateCartUI();
+	        if (typeof resetMenuCache === 'function') resetMenuCache();
+	        if (typeof renderMenu === 'function') {
+	            renderMenu(document.getElementById('menu-search')?.value || '', true);
+	        }
 
         // If session was in 'waiting_payment' and user ordered more, the session
         // status will be updated back to 'ordering' by the Cloud Function
@@ -180,9 +238,31 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
             : successText;
         showToast(appendedMsg, 'success', 4000);
 
-        // Navigate to tracker — Session listener will pick up the new orderId automatically
-        showScreen('tracker');
-        renderTrackerOrders();
+        const overlay = document.getElementById('order-placed-overlay');
+        if (overlay) {
+            const titleEl = document.getElementById('order-placed-title');
+            if (titleEl && result.data?.appended) {
+                titleEl.textContent = window.currentLang === 'ar' ? 'تم تحديث الطلب!' : 'Order Updated!';
+            } else if (titleEl) {
+                titleEl.textContent = window.t('orderPlaced');
+            }
+
+            overlay.style.display = 'flex';
+            overlay.classList.add('anim-in');
+            setTimeout(() => {
+                overlay.classList.remove('anim-in');
+                overlay.classList.add('anim-out');
+                setTimeout(() => {
+                    overlay.style.display = 'none';
+                    overlay.classList.remove('anim-out');
+                    showScreen('tracker');
+                    renderTrackerOrders();
+                }, 400);
+            }, 2500);
+        } else {
+            showScreen('tracker');
+            renderTrackerOrders();
+        }
 
     } catch (err) {
         console.error('Order submission failed:', err);
@@ -206,6 +286,6 @@ document.getElementById('place-order-btn').addEventListener('click', async (e) =
     } finally {
         _isSubmitting = false;
         btn.disabled = false;
-        btn.textContent = 'Place Order';
+        btn.textContent = window.t('submitOrder');
     }
 });

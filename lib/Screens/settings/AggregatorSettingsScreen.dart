@@ -620,6 +620,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _sourceController;
+  late final TextEditingController _logoUrlController;
   late final TextEditingController _percentController;
   late final TextEditingController _fixedController;
   late final TextEditingController _riderRateController;
@@ -654,6 +655,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     final initial = widget.initial;
     _nameController = TextEditingController(text: initial?.name ?? '');
     _sourceController = TextEditingController(text: initial?.sourceKey ?? '');
+    _logoUrlController = TextEditingController(text: initial?.logoUrl ?? '');
     _percentController = TextEditingController(
       text: initial == null || initial.commissionPercent == 0
           ? ''
@@ -714,6 +716,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     _sourceController.removeListener(_handleSourceChanged);
     _nameController.dispose();
     _sourceController.dispose();
+    _logoUrlController.dispose();
     _percentController.dispose();
     _fixedController.dispose();
     _riderRateController.dispose();
@@ -821,6 +824,28 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                       'whatsapp',
                     }.contains(key)) {
                       return 'This source is reserved';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _logoUrlController,
+                  decoration: const InputDecoration(
+                    labelText: 'Receipt logo URL',
+                    hintText: 'https://example.com/talabat-logo.png',
+                    helperText:
+                        'Optional. Used only on customer receipts; text badge is used if empty.',
+                    prefixIcon: Icon(Icons.image_outlined),
+                  ),
+                  validator: (value) {
+                    final text = value?.trim() ?? '';
+                    if (text.isEmpty) return null;
+                    final uri = Uri.tryParse(text);
+                    if (uri == null ||
+                        uri.host.trim().isEmpty ||
+                        !(uri.scheme == 'https' || uri.scheme == 'http')) {
+                      return 'Enter a valid http or https image URL';
                     }
                     return null;
                   },
@@ -1450,6 +1475,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         sourceKey: AggregatorService.normalizeSource(_sourceController.text),
         isActive: _isActive,
         isBuiltIn: initial?.isBuiltIn ?? false,
+        logoUrl: _logoUrlController.text.trim(),
         commissionPercent: percent.clamp(0, 100).toDouble(),
         commissionPerOrder: fixed < 0 ? 0 : fixed,
         riderRatePerDelivery: riderRate < 0 ? 0 : riderRate,

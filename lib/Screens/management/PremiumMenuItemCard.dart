@@ -3,7 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/AppCachedImage.dart';
-import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../Widgets/BranchFilterService.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
+import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../utils/currency_formatter.dart';
 
 class PremiumMenuItemCard extends StatelessWidget {
@@ -42,17 +45,24 @@ class PremiumMenuItemCard extends StatelessWidget {
     final tags = data['tags'] as Map? ?? {};
 
     final userScope = context.read<UserScopeService>();
-    final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        userScope.branchIds.any((branchId) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              branchId,
-            ) ||
-            MenuItemStockAssessmentService
-                .isComputedIngredientOutOfStockForBranch(
-              data,
-              branchId,
-            ));
+    final branchFilter = context.watch<BranchFilterService>();
+    final selectedBranchId = branchFilter.selectedBranchId;
+    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.watch<AppFeatureService>());
+
+    // ── Tier-aware OOS resolution ─────────────────────────────────────────
+    // OutOfStockResolver is the single source of truth. When
+    // ingredientTrackingEnabled is false (Basic / Intermediate tiers) it
+    // suppresses ingredient-based OOS even if stale computed fields exist in
+    // the Firestore document from a previous Elite-tier configuration.
+    final oosReason = OutOfStockResolver.resolve(
+      data,
+      selectedBranchId: selectedBranchId,
+      fallbackBranchIds: userScope.branchIds,
+      ingredientTrackingEnabled: menuInventoryIntegrationEnabled,
+    );
+    final isOutOfStock = oosReason != OutOfStockReason.none;
     // Combine variant/tag count for a clean summary
     final int variantCount = variants.length;
     final int tagCount = tags.entries.where((e) => e.value == true).length;
@@ -134,30 +144,7 @@ class PremiumMenuItemCard extends StatelessWidget {
                 Positioned(
                   top: 12,
                   right: 12,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(12),
-                      boxShadow: [
-                        BoxShadow(color: Colors.black26, blurRadius: 4)
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: const [
-                        Icon(Icons.inventory_2_outlined,
-                            size: 12, color: Colors.red),
-                        SizedBox(width: 4),
-                        Text('NO STOCK',
-                            style: TextStyle(
-                                color: Colors.red,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                  ),
+                  child: _OosBadge(reason: oosReason),
                 ),
             ],
           ),
@@ -374,6 +361,58 @@ class _ActionButton extends StatelessWidget {
           borderRadius: BorderRadius.circular(8),
         ),
         child: Icon(icon, size: 18, color: color),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// _OosBadge
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Compact badge shown on top of a menu item card image when the item is OOS.
+///
+/// Colour coding:
+/// - Orange  → manually marked out of stock by staff (all tiers)
+/// - Red     → automatically out of stock due to ingredient shortage
+///             (Elite / Custom tier only; never shown on Basic / Intermediate)
+class _OosBadge extends StatelessWidget {
+  final OutOfStockReason reason;
+
+  const _OosBadge({required this.reason});
+
+  @override
+  Widget build(BuildContext context) {
+    if (reason == OutOfStockReason.none) return const SizedBox.shrink();
+
+    final isManual = reason == OutOfStockReason.manual;
+    final badgeColor = isManual ? Colors.orange.shade700 : Colors.red;
+    final label = isManual ? 'NO STOCK' : 'NO STOCK \u00b7 AUTO';
+    final icon = isManual
+        ? Icons.do_not_disturb_on_outlined
+        : Icons.inventory_2_outlined;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: badgeColor),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: badgeColor,
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ],
       ),
     );
   }

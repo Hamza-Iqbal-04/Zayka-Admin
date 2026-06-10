@@ -76,8 +76,70 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
     });
   }
 
+  // FIX M11: allow setting a precise decimal quantity
+  void _showQtyEditor(String id, double currentQty) {
+    final ctrl =
+        TextEditingController(text: currentQty.toStringAsFixed(2));
+    showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Set Quantity'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType:
+              const TextInputType.numberWithOptions(decimal: true),
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Quantity'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              final v = double.tryParse(ctrl.text.trim());
+              Navigator.pop(ctx, v);
+            },
+            child: const Text('Set'),
+          ),
+        ],
+      ),
+    ).then((v) {
+      if (v == null) return;
+      if (v <= 0) {
+        setState(() => _sessionItems.remove(id));
+      } else {
+        setState(() => _sessionItems[id]!['scannedQty'] = v);
+      }
+    });
+  }
+
   Future<void> _commitSession() async {
     if (_sessionItems.isEmpty) return;
+
+    // FIX H19: confirm before committing — protects against accidental taps.
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Confirm Stock-In'),
+        content: Text(
+          'You are about to add ${_sessionItems.length} item${_sessionItems.length == 1 ? '' : 's'} '
+          'to stock. This cannot be undone without a manual adjustment.\n\n'
+          'Proceed?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
 
     setState(() => _isSaving = true);
 
@@ -99,27 +161,45 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
           ? userScope.displayName
           : (userScope.userEmail.isNotEmpty ? userScope.userEmail : recordedBy);
 
-      for (final item in _sessionItems.values) {
-        final ingredient = item['ingredient'] as IngredientModel;
-        final qty = item['scannedQty'] as double;
-
-        await ingService.adjustStock(
-          ingredientId: ingredient.id,
-          branchIds: [targetBranch],
-          delta: qty, // Positive for stock in
-          movementType: 'manual_adjustment',
-          reason: 'Quick Stock-In',
-          recordedBy: recordedBy,
-          recordedByName: recordedByName,
-          recordedByEmail: userScope.userEmail,
-          recordedByUid: userScope.userIdentifier,
-        );
-      }
+      // FIX H18: run all adjustments in parallel and collect failures
+      // instead of failing the whole session if one item errors.
+      final errors = <String>[];
+      await Future.wait(
+        _sessionItems.values.map((item) async {
+          final ingredient = item['ingredient'] as IngredientModel;
+          final qty = item['scannedQty'] as double;
+          try {
+            await ingService.adjustStock(
+              ingredientId: ingredient.id,
+              branchIds: [targetBranch],
+              delta: qty,
+              movementType: 'manual_adjustment',
+              reason: 'Quick Stock-In',
+              recordedBy: recordedBy,
+              recordedByName: recordedByName,
+              recordedByEmail: userScope.userEmail,
+              recordedByUid: userScope.userIdentifier,
+            );
+          } catch (e) {
+            errors.add('${ingredient.name}: $e');
+          }
+        }),
+      );
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Stock successfully added!'),
-            backgroundColor: Colors.green));
+        if (errors.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                '${_sessionItems.length - errors.length} items saved. '
+                '${errors.length} failed:\n${errors.join('\n')}'),
+            backgroundColor: Colors.orange,
+            duration: const Duration(seconds: 6),
+          ));
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Stock successfully added!'),
+              backgroundColor: Colors.green));
+        }
         setState(() {
           _sessionItems.clear();
         });
@@ -135,6 +215,11 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final bool singleBranchSelected = branchIds.length == 1;
+
     return BarcodeScannerListener(
       onBarcodeScanned: _handleBarcodeScanned,
       child: Scaffold(
@@ -142,26 +227,28 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
         appBar: AppBar(
           title: const Text('Quick Stock-In 🔫'),
           backgroundColor: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.02)
+              ? Colors.white.withValues(alpha: 0.02)
               : const Color(0xFFF1F5F9),
           elevation: 1,
           centerTitle: true,
         ),
-        body: Center(
+        body: !singleBranchSelected
+            ? _buildSelectBranchPrompt(context, branchIds)
+            : Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 650),
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 24),
               decoration: BoxDecoration(
                 color: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withOpacity(0.02)
+                    ? Colors.white.withValues(alpha: 0.02)
                     : Theme.of(context).brightness == Brightness.dark
                         ? const Color(0xFF303134)
                         : Colors.white,
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
+                    color: Colors.black.withValues(alpha: 0.05),
                     blurRadius: 24,
                     offset: const Offset(0, 8),
                   )
@@ -173,7 +260,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                   Container(
                     padding: const EdgeInsets.all(16),
                     color:
-                        Theme.of(context).colorScheme.primary.withOpacity(0.08),
+                        Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
                     width: double.infinity,
                     child: Text(
                       'Start scanning barcodes to increase stock. Adjust quantities if needed, then hit Save.',
@@ -248,19 +335,32 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                                         onPressed: () =>
                                             _adjustQty(ingredient.id, -1.0),
                                       ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 12, vertical: 6),
-                                        decoration: BoxDecoration(
-                                          color: Theme.of(context).dividerColor,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                        ),
-                                        child: Text(
-                                          scannedQty.toStringAsFixed(0),
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 16),
+                                      // FIX M11: allow decimal quantity entry
+                                      // via a tap-to-edit text field.
+                                      GestureDetector(
+                                        onTap: () => _showQtyEditor(
+                                            ingredient.id, scannedQty),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 12, vertical: 6),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                Theme.of(context).dividerColor,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            scannedQty ==
+                                                    scannedQty
+                                                        .truncateToDouble()
+                                                ? scannedQty
+                                                    .toStringAsFixed(0)
+                                                : scannedQty
+                                                    .toStringAsFixed(2),
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 16),
+                                          ),
                                         ),
                                       ),
                                       IconButton(
@@ -316,5 +416,90 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
 
   String _formatDate(DateTime date) {
     return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  }
+
+  Widget _buildSelectBranchPrompt(BuildContext context, List<String> branchIds) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final isNoBranch = branchIds.isEmpty;
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 88,
+              height: 88,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [primary.withValues(alpha: 0.12), primary.withValues(alpha: 0.04)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                shape: BoxShape.circle,
+                border: Border.all(color: primary.withValues(alpha: 0.2), width: 1.5),
+              ),
+              child: Icon(
+                isNoBranch ? Icons.store_outlined : Icons.call_split_rounded,
+                size: 40,
+                color: primary.withValues(alpha: 0.8),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text(
+              isNoBranch ? 'No Branch Selected' : 'Multiple Branches Active',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: theme.textTheme.bodyLarge?.color,
+                letterSpacing: -0.3,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              isNoBranch
+                  ? 'Quick Stock-In requires a single branch. Please select one branch from the filter in the header to begin scanning.'
+                  : 'Quick Stock-In scans stock into one branch at a time. Please narrow your selection to a single branch from the header filter.',
+              style: TextStyle(
+                fontSize: 14,
+                color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
+                height: 1.55,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 28),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF303134) : const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: theme.dividerColor),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: primary.withValues(alpha: 0.7)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Use the branch selector in the top navigation bar',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_functions/cloud_functions.dart';
+
+import 'pos_firestore_mutation_service.dart';
 import 'pos_models.dart';
 
 class PaymentResult {
@@ -17,46 +18,23 @@ class PaymentResult {
 }
 
 class PaymentService {
-  static const String _currencyIso = 'KWD'; // Match Customer app
+  static const String _currencyIso = 'KWD';
 
-  static final FirebaseFunctions _functions =
-      FirebaseFunctions.instanceFor(region: 'us-central1');
-
-  /// Initialize the SDK (Not needed for Web/Functions, but keeping for compatibility)
   static Future<void> init() async {
-    // No-op for Web/Functions
+    // POS payments are now recorded tenders in Firestore. No gateway SDK or
+    // Cloud Function setup is required for cash/card/online POS checkout.
   }
 
-  /// Get Payment Methods
   static Future<List<Map<String, dynamic>>> getPaymentMethods(
-      double invoiceAmount) async {
-    try {
-      debugPrint(
-          "PaymentService: Calling myFatoorahInitiatePayment for amount $invoiceAmount");
-      final callable = _functions.httpsCallable('myFatoorahInitiatePayment');
-      final response = await callable.call({
-        'invoiceAmount': invoiceAmount,
-        'currencyIso': _currencyIso,
-      });
-
-      final data = Map<String, dynamic>.from(response.data as Map);
-      final methods = data['paymentMethods'] as List<dynamic>;
-      debugPrint("PaymentService: Received ${methods.length} payment methods");
-      return methods.map((method) {
-        final m = Map<String, dynamic>.from(method as Map);
-        return {
-          'id': m['PaymentMethodId'],
-          'name': m['PaymentMethodEn'],
-          'imageUrl': m['ImageUrl'],
-        };
-      }).toList();
-    } catch (e) {
-      debugPrint("PaymentService Error in getPaymentMethods: $e");
-      rethrow;
-    }
+    double invoiceAmount,
+  ) async {
+    return const <Map<String, dynamic>>[
+      {'id': 'cash', 'name': 'Cash', 'imageUrl': null},
+      {'id': 'card', 'name': 'Card', 'imageUrl': null},
+      {'id': 'online', 'name': 'Online', 'imageUrl': null},
+    ];
   }
 
-  /// Execute Payment
   static Future<PaymentResult> executePayment({
     required int paymentMethodId,
     required double amount,
@@ -67,81 +45,20 @@ class PaymentService {
     required String callbackUrl,
     required String errorUrl,
   }) async {
-    try {
-      debugPrint("PaymentService: Calling myFatoorahExecutePayment");
-      debugPrint(
-          "Params: methodId=$paymentMethodId, amount=$amount, customer=$customerName, phone=$customerMobile, orderId=$orderId");
-
-      final callable = _functions.httpsCallable('myFatoorahExecutePayment');
-      final response = await callable.call({
-        'paymentMethodId': paymentMethodId,
-        'invoiceValue': amount,
-        'displayCurrencyIso': _currencyIso,
-        'customerName': customerName,
-        'customerEmail': customerEmail,
-        'customerMobile': customerMobile,
-        'customerReference': orderId,
-        'callbackUrl': callbackUrl,
-        'errorUrl': errorUrl,
-        'language': 'EN',
-      });
-
-      final data = Map<String, dynamic>.from(response.data as Map);
-      final paymentUrl = data['paymentUrl'] as String?;
-      final invoiceId = data['invoiceId']?.toString();
-
-      debugPrint(
-          "PaymentService: Response success. invoiceId=$invoiceId, paymentUrl=$paymentUrl");
-
-      if (paymentUrl == null || paymentUrl.isEmpty) {
-        return const PaymentResult(
-          isSuccess: false,
-          errorMessage: 'Payment URL was not returned.',
-        );
-      }
-
-      return PaymentResult(
-        isSuccess: true,
-        invoiceId: invoiceId,
-        paymentUrl: paymentUrl,
-      );
-    } catch (e) {
-      debugPrint("PaymentService Error in executePayment: $e");
-      if (e is FirebaseFunctionsException) {
-        return PaymentResult(
-          isSuccess: false,
-          errorMessage: e.message ?? 'Payment request failed.',
-        );
-      }
-      return PaymentResult(
-        isSuccess: false,
-        errorMessage: e.toString(),
-      );
-    }
+    final invoiceId =
+        'pos-recorded-$orderId-${DateTime.now().millisecondsSinceEpoch}';
+    debugPrint(
+      'PaymentService: recorded POS tender placeholder '
+      'amount=$amount currency=$_currencyIso invoiceId=$invoiceId',
+    );
+    return PaymentResult(isSuccess: true, invoiceId: invoiceId);
   }
 
-  /// Verify Payment
   static Future<String> verifyPayment(
     String paymentId, {
     String keyType = 'PaymentId',
   }) async {
-    try {
-      debugPrint(
-          "PaymentService: Calling myFatoorahGetPaymentStatus for $paymentId ($keyType)");
-      final callable = _functions.httpsCallable('myFatoorahGetPaymentStatus');
-      final response = await callable.call({
-        'paymentId': paymentId,
-        'keyType': keyType,
-      });
-
-      final data = Map<String, dynamic>.from(response.data as Map);
-      final status = data['invoiceStatus'] as String;
-      debugPrint("PaymentService: Status for $paymentId is $status");
-      return status;
-    } catch (e) {
-      debugPrint("PaymentService Error in verifyPayment: $e");
-      rethrow;
-    }
+    return 'Paid';
   }
 
   static Future<Map<String, dynamic>> finalizePosPayment({
@@ -149,48 +66,34 @@ class PaymentService {
     required PosPayment payment,
     List<String> keepOpenOrderIds = const [],
     Map<String, dynamic>? provider,
+    String? operationId,
+    String? paymentMode,
+    String? recordedBy,
+    String? role,
+    List<String> branchIds = const <String>[],
+    bool isManager = false,
+    bool isSuperAdmin = false,
   }) async {
-    try {
-      final callable = _functions.httpsCallable('posFinalizePayment');
-      final response = await callable.call({
-        'orderIds': orderIds,
-        'keepOpenOrderIds': keepOpenOrderIds,
-        'payment': payment.toMap(),
-        if (provider != null && provider.isNotEmpty) 'provider': provider,
-      });
-      return Map<String, dynamic>.from(response.data as Map);
-    } on FirebaseFunctionsException catch (e) {
-      final message = _friendlyFunctionMessage(e);
+    if (provider != null && provider.isNotEmpty) {
       debugPrint(
-          "PaymentService Error in finalizePosPayment: ${e.code} $message");
-      throw Exception(message);
-    } catch (e) {
-      debugPrint("PaymentService Error in finalizePosPayment: $e");
-      rethrow;
+        'PaymentService: provider data ignored for POS recorded tender flow.',
+      );
     }
-  }
-
-  static String _friendlyFunctionMessage(FirebaseFunctionsException e) {
-    final raw = (e.message ?? '').trim();
-    if (e.code == 'internal' || raw.toLowerCase().contains('internal')) {
-      return raw.isNotEmpty && !raw.toLowerCase().contains('firebase internal')
-          ? raw
-          : 'Payment could not be finalized. Please retry from the active table or order.';
-    }
-    if (raw.isNotEmpty) return raw;
-    switch (e.code) {
-      case 'unauthenticated':
-        return 'Please sign in again before taking payment.';
-      case 'permission-denied':
-        return 'You do not have permission to finalize this payment.';
-      case 'failed-precondition':
-        return 'Payment cannot be finalized for this order state.';
-      case 'not-found':
-        return 'This order was not found. Refresh POS and try again.';
-      case 'invalid-argument':
-        return 'Payment details are incomplete. Please review and try again.';
-      default:
-        return 'Payment could not be finalized. Please retry from the active table or order.';
-    }
+    final result = await PosFirestoreMutationService.instance.finalizePayment(
+      orderIds: orderIds,
+      keepOpenOrderIds: keepOpenOrderIds,
+      payment: payment,
+      paymentMode: paymentMode ?? payment.paymentMode,
+      operationId:
+          operationId ?? 'pospay_${DateTime.now().microsecondsSinceEpoch}',
+      actor: PosMutationActor.current(
+        fallbackId: recordedBy,
+        role: role,
+        branchIds: branchIds,
+        isManager: isManager,
+        isSuperAdmin: isSuperAdmin,
+      ),
+    );
+    return result.toMap();
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -16,7 +17,9 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../services/ingredients/recipe_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
+import '../../services/ingredients/recipe_validation_service.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/core/app_feature_service.dart';
@@ -1441,17 +1444,17 @@ class _MenuItemCard extends StatelessWidget {
     final tags = data['tags'] as Map? ?? {};
 
     final userScope = context.read<UserScopeService>();
-    final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        userScope.branchIds.any((branchId) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              branchId,
-            ) ||
-            MenuItemStockAssessmentService
-                .isComputedIngredientOutOfStockForBranch(
-              data,
-              branchId,
-            ));
+    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.watch<AppFeatureService>());
+
+    // ── Tier-aware OOS resolution ─────────────────────────────────────────
+    // Basic / Intermediate tiers suppress ingredient-based OOS.
+    final isOutOfStock = OutOfStockResolver.isOutOfStockForAnyBranch(
+      data,
+      userScope.branchIds,
+      ingredientTrackingEnabled: menuInventoryIntegrationEnabled,
+    );
 
     return Container(
       decoration: BoxDecoration(
@@ -1882,17 +1885,16 @@ class _MenuItemCard extends StatelessWidget {
             : 'Not assigned';
 
     final userScope = context.read<UserScopeService>();
-    final isOutOfStock = userScope.branchIds.isNotEmpty &&
-        userScope.branchIds.any((branchId) =>
-            MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-              data,
-              branchId,
-            ) ||
-            MenuItemStockAssessmentService
-                .isComputedIngredientOutOfStockForBranch(
-              data,
-              branchId,
-            ));
+    final menuInventoryIntegrationEnabled = FeatureAccessMatrix
+        .menuInventoryIntegration
+        .allowsOperational(context.read<AppFeatureService>());
+
+    // ── Tier-aware OOS resolution (detail dialog) ────────────────────────
+    final isOutOfStock = OutOfStockResolver.isOutOfStockForAnyBranch(
+      data,
+      userScope.branchIds,
+      ingredientTrackingEnabled: menuInventoryIntegrationEnabled,
+    );
     showDialog(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -3002,7 +3004,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   late List<String> _selectedBranchIds;
   bool _isLoading = false;
 
-  bool get _effectiveOutOfStock => _isOutOfStock || _isAutoOutOfStock;
+  bool get _effectiveAutoOutOfStock =>
+      _menuInventoryIntegrationEnabled && _isAutoOutOfStock;
+  bool get _effectiveOutOfStock => _isOutOfStock || _effectiveAutoOutOfStock;
 
   // Sales data
   List<double> _weeklySalesData = List.filled(7, 0.0);
@@ -3016,6 +3020,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   double _foodCostPct = 0.0;
   List<Map<String, dynamic>> _allRecipes = [];
   bool _loadingRecipes = true;
+  bool _menuInventoryIntegrationEnabled = false;
+  bool _menuInventoryLookupsStarted = false;
+  StreamSubscription<List<IngredientModel>>? _ingredientSubscription;
 
   // Integrated Recipe Editor state
   List<RecipeIngredientLine> _ingredientLines = [];
@@ -3091,7 +3098,6 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         text: (data['calories'] as num?)?.toString() ?? '');
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
-    _loadIngredients();
     _fetchWeeklySales();
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
@@ -3110,14 +3116,14 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     final userScope = context.read<UserScopeService>();
     final currentBranch = _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
-        MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
-          data,
-          currentBranch,
-        );
+        OutOfStockResolver.isManualOOS(data, currentBranch);
+    // Ingredient OOS is gated via OutOfStockResolver — returns false when
+    // Basic / Intermediate tier (menuInventoryIntegration disabled).
     _isAutoOutOfStock = currentBranch != null &&
-        MenuItemStockAssessmentService.isComputedIngredientOutOfStockForBranch(
+        OutOfStockResolver.isIngredientOOS(
           data,
           currentBranch,
+          ingredientTrackingEnabled: _menuInventoryIntegrationEnabled,
         );
     _autoOutOfStockReason = currentBranch != null
         ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
@@ -3128,34 +3134,6 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
     // Load existing recipe link
     _linkedRecipeId = data['recipeId'] as String?;
-
-    // Fetch all recipes async for the picker
-    FirebaseFirestore.instance
-        .collection('recipes')
-        .where('isActive', isEqualTo: true)
-        .orderBy('name')
-        .get()
-        .then((snap) {
-      if (!mounted) return;
-      final recipes = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      setState(() {
-        _allRecipes = recipes;
-        _loadingRecipes = false;
-        // Auto-fill from existing linked recipe
-        if (_linkedRecipeId != null) {
-          _applyRecipeLink(
-              recipes.firstWhere((r) => r['id'] == _linkedRecipeId,
-                  orElse: () => {}),
-              currentPrice: double.tryParse(_priceController.text) ?? 0.0);
-        }
-      });
-    }).catchError((_) {
-      if (mounted) setState(() => _loadingRecipes = false);
-    });
-
-    if (_linkedRecipeId != null) {
-      _loadLinkedRecipeDetails(_linkedRecipeId!);
-    }
   }
 
   Future<void> _fetchWeeklySales() async {
@@ -3202,12 +3180,66 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final featureService = Provider.of<AppFeatureService>(context);
+    final enabled = FeatureAccessMatrix.menuInventoryIntegration
+        .allowsOperational(featureService);
+    if (_menuInventoryIntegrationEnabled == enabled) {
+      if (enabled) _ensureMenuInventoryLookupsStarted();
+      return;
+    }
+
+    _menuInventoryIntegrationEnabled = enabled;
+    if (enabled) {
+      _ensureMenuInventoryLookupsStarted();
+    } else {
+      _stopMenuInventoryLookups();
+    }
+  }
+
+  void _ensureMenuInventoryLookupsStarted() {
+    if (!_menuInventoryIntegrationEnabled || _menuInventoryLookupsStarted) {
+      return;
+    }
+    _menuInventoryLookupsStarted = true;
+    _loadingIngredients = true;
+    _loadingRecipes = true;
+    _loadIngredients();
+    _loadRecipesForPicker();
+    final recipeId = _linkedRecipeId;
+    if (recipeId != null && recipeId.trim().isNotEmpty) {
+      _loadLinkedRecipeDetails(recipeId);
+    }
+  }
+
+  void _stopMenuInventoryLookups() {
+    _menuInventoryLookupsStarted = false;
+    _ingredientSubscription?.cancel();
+    _ingredientSubscription = null;
+    _allIngredients = [];
+    _allRecipes = [];
+    _ingredientLines = [];
+    _instructions = [''];
+    _linkedRecipeName = null;
+    _linkedPrepTimeMinutes = null;
+    _linkedAllergens = [];
+    _foodCostPct = 0.0;
+    _liveRecipeCost = 0.0;
+    _loadingIngredients = false;
+    _loadingRecipes = false;
   }
 
   Future<void> _loadIngredients() async {
+    if (!_menuInventoryIntegrationEnabled) return;
     final userScope = context.read<UserScopeService>();
     final branchIds = userScope.branchIds;
-    _ingredientService.streamAllIngredients(branchIds).listen((snap) {
+    if (branchIds.where((id) => id.trim().isNotEmpty).isEmpty) {
+      if (mounted) setState(() => _loadingIngredients = false);
+      return;
+    }
+    await _ingredientSubscription?.cancel();
+    _ingredientSubscription =
+        _ingredientService.streamAllIngredients(branchIds).listen((snap) {
+      if (!_menuInventoryIntegrationEnabled) return;
       if (mounted) {
         setState(() {
           _allIngredients = snap;
@@ -3215,13 +3247,52 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         });
         _recalcLiveRecipeCost();
       }
+    }, onError: (_) {
+      if (mounted && _menuInventoryIntegrationEnabled) {
+        setState(() => _loadingIngredients = false);
+      }
     });
   }
 
+  Future<void> _loadRecipesForPicker() async {
+    if (!_menuInventoryIntegrationEnabled) return;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('recipes')
+          .where('isActive', isEqualTo: true)
+          .orderBy('name')
+          .get();
+      if (!mounted || !_menuInventoryIntegrationEnabled) return;
+      final recipes = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+      final recipeId = _linkedRecipeId;
+      final linkedRecipe = recipeId == null
+          ? <String, dynamic>{}
+          : recipes.firstWhere(
+              (r) => r['id'] == recipeId,
+              orElse: () => {},
+            );
+      setState(() {
+        _allRecipes = recipes;
+        _loadingRecipes = false;
+      });
+      if (linkedRecipe.isNotEmpty) {
+        _applyRecipeLink(
+          linkedRecipe,
+          currentPrice: double.tryParse(_priceController.text) ?? 0.0,
+        );
+      }
+    } catch (_) {
+      if (mounted && _menuInventoryIntegrationEnabled) {
+        setState(() => _loadingRecipes = false);
+      }
+    }
+  }
+
   Future<void> _loadLinkedRecipeDetails(String recipeId) async {
+    if (!_menuInventoryIntegrationEnabled) return;
     try {
       final recipe = await _recipeService.getRecipe(recipeId);
-      if (recipe != null && mounted) {
+      if (recipe != null && mounted && _menuInventoryIntegrationEnabled) {
         setState(() {
           _ingredientLines = List.from(recipe.ingredients);
           _instructions = recipe.instructions.isNotEmpty
@@ -3236,6 +3307,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   }
 
   void _recalcLiveRecipeCost() {
+    if (!_menuInventoryIntegrationEnabled || !mounted) return;
     double cost = 0.0;
     for (final line in _ingredientLines) {
       final ingredient =
@@ -3253,6 +3325,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         cost += ingredient.costPerUnit * qty;
       }
     }
+    if (!mounted || !_menuInventoryIntegrationEnabled) return;
     setState(() {
       _liveRecipeCost = cost;
       final currentPrice = double.tryParse(_priceController.text) ?? 0.0;
@@ -3263,7 +3336,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
   void _applyRecipeLink(Map<String, dynamic> recipe,
       {double currentPrice = 0.0}) {
-    if (recipe.isEmpty) return;
+    if (!_menuInventoryIntegrationEnabled || recipe.isEmpty) return;
     final cost = (recipe['totalCost'] as num?)?.toDouble() ?? 0.0;
     // allergenWarnings is stored on the recipe's ingredients — we use tag hints
     // from ingredient allergenTags that were baked into the recipe ingredients list
@@ -3281,8 +3354,17 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     });
   }
 
+  String? _validateRecipeLinesForSave() {
+    if (!_menuInventoryIntegrationEnabled) return null;
+    return RecipeValidationService.validateForStockControl(
+      lines: _ingredientLines,
+      availableIngredients: _allIngredients,
+    );
+  }
+
   @override
   void dispose() {
+    _ingredientSubscription?.cancel();
     _nameController.dispose();
     _nameArController.dispose();
     _descController.dispose();
@@ -3326,6 +3408,13 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       branchIdsToSave = [branchId];
     }
 
+    final recipeValidationMessage = _validateRecipeLinesForSave();
+    if (recipeValidationMessage != null) {
+      _showError(recipeValidationMessage);
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+
     final Map<String, Map<String, dynamic>> variantsMap = {};
     for (var variant in _variants) {
       if (variant['name'].toString().isNotEmpty) {
@@ -3363,18 +3452,23 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       'tags': _tags,
       'variants': variantsMap.isNotEmpty ? variantsMap : null,
       'lastUpdated': FieldValue.serverTimestamp(),
-      // Recipe link fields
-      'recipeId': _linkedRecipeId,
-      'prepTimeMinutes': _preparationTime,
-      'allergenWarnings': _linkedAllergens,
-      'foodCostPercentage': _foodCostPct > 0 ? _foodCostPct : null,
     };
+
+    if (_menuInventoryIntegrationEnabled) {
+      data.addAll({
+        'recipeId': _linkedRecipeId,
+        'prepTimeMinutes': _preparationTime,
+        'allergenWarnings': _linkedAllergens,
+        'foodCostPercentage': _foodCostPct > 0 ? _foodCostPct : null,
+      });
+    }
 
     try {
       // ── Handle Recipe saving/updating ──
       String? finalRecipeId = _linkedRecipeId;
-      if (_ingredientLines.isNotEmpty ||
-          _instructions.any((s) => s.trim().isNotEmpty)) {
+      if (_menuInventoryIntegrationEnabled &&
+          (_ingredientLines.isNotEmpty ||
+              _instructions.any((s) => s.trim().isNotEmpty))) {
         final cleanInstructions =
             _instructions.where((s) => s.trim().isNotEmpty).toList();
         final cleanIngredients =
@@ -3428,7 +3522,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         }
       }
 
-      data['recipeId'] = finalRecipeId;
+      if (_menuInventoryIntegrationEnabled) {
+        data['recipeId'] = finalRecipeId;
+      }
 
       if (_isEdit) {
         // âœ… CRITICAL FIX: Atomic Stock Updates
@@ -4404,6 +4500,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   }
 
   Future<void> _showRecipePickerDialog() async {
+    if (!_menuInventoryIntegrationEnabled) return;
     String localSearch = '';
     await showDialog<void>(
       context: context,
@@ -5012,14 +5109,14 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
                               color: _effectiveOutOfStock
-                                  ? (_isAutoOutOfStock
+                                  ? (_effectiveAutoOutOfStock
                                       ? Colors.red[50]
                                       : Colors.orange[50])
                                   : Colors.grey[50],
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
                                 color: _effectiveOutOfStock
-                                    ? (_isAutoOutOfStock
+                                    ? (_effectiveAutoOutOfStock
                                         ? Colors.red
                                         : Colors.orange)
                                     : Colors.grey[300]!,
@@ -5032,7 +5129,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                   Icon(
                                     Icons.inventory_2,
                                     color: _effectiveOutOfStock
-                                        ? (_isAutoOutOfStock
+                                        ? (_effectiveAutoOutOfStock
                                             ? Colors.red
                                             : Colors.orange)
                                         : Colors.grey[600],
@@ -5049,14 +5146,14 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                           style: TextStyle(
                                             fontWeight: FontWeight.w600,
                                             color: _effectiveOutOfStock
-                                                ? (_isAutoOutOfStock
+                                                ? (_effectiveAutoOutOfStock
                                                     ? Colors.red
                                                     : Colors.orange)
                                                 : Colors.grey[800],
                                           ),
                                         ),
                                         Text(
-                                          _isAutoOutOfStock
+                                          _effectiveAutoOutOfStock
                                               ? (_autoOutOfStockReason
                                                           ?.isNotEmpty ==
                                                       true
@@ -5068,7 +5165,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: _effectiveOutOfStock
-                                                ? (_isAutoOutOfStock
+                                                ? (_effectiveAutoOutOfStock
                                                     ? Colors.red[700]
                                                     : Colors.orange[700])
                                                 : Colors.grey[600],
@@ -5083,7 +5180,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                               ),
                               value: _effectiveOutOfStock,
                               onChanged: (val) {
-                                if (!val && _isAutoOutOfStock) {
+                                if (!val && _effectiveAutoOutOfStock) {
                                   final hadManualOverride = _isOutOfStock;
                                   setState(() => _isOutOfStock = false);
                                   ScaffoldMessenger.of(context).showSnackBar(
@@ -5109,147 +5206,144 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 ),
               ),
               const SizedBox(height: 16),
-
-              // ── RECIPE & INGREDIENTS SECTION ─────────────────────────────
-              const Divider(height: 48),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _buildSectionHeader(
-                      'Recipe & Ingredients', Icons.restaurant_menu),
-                  TextButton.icon(
-                    onPressed: _loadingRecipes
-                        ? null
-                        : () => _showRecipePickerDialog(),
-                    icon: const Icon(Icons.link, size: 16),
-                    label: const Text('Link Existing',
-                        style: TextStyle(fontSize: 12)),
+              if (_menuInventoryIntegrationEnabled) ...[
+                // ── RECIPE & INGREDIENTS SECTION ─────────────────────────────
+                const Divider(height: 48),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _buildSectionHeader(
+                        'Recipe & Ingredients', Icons.restaurant_menu),
+                    TextButton.icon(
+                      onPressed: _loadingRecipes
+                          ? null
+                          : () => _showRecipePickerDialog(),
+                      icon: const Icon(Icons.link, size: 16),
+                      label: const Text('Link Existing',
+                          style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                ),
+                if (_linkedRecipeName != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 16),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: Colors.deepPurple.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.deepPurple.shade100),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.link,
+                              color: Color(0xFF8AB4F8), size: 16),
+                          const SizedBox(width: 8),
+                          const Text('Linked to: ',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w600)),
+                          Expanded(
+                              child: Text(_linkedRecipeName!,
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF8AB4F8),
+                                      fontWeight: FontWeight.bold))),
+                          IconButton(
+                            icon: const Icon(Icons.link_off,
+                                size: 16, color: Colors.red),
+                            onPressed: () => setState(() {
+                              _linkedRecipeId = null;
+                              _linkedRecipeName = null;
+                              _ingredientLines = [];
+                              _instructions = [''];
+                              _recalcLiveRecipeCost();
+                            }),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ),
-              if (_linkedRecipeName != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8, bottom: 16),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                const SizedBox(height: 16),
+                _sectionLabel('Ingredients'),
+                const SizedBox(height: 12),
+                _loadingIngredients
+                    ? const Center(child: CircularProgressIndicator())
+                    : _buildIngredientTable(),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      _ingredientLines.add(const RecipeIngredientLine(
+                        ingredientId: '',
+                        ingredientName: '',
+                        quantity: 1,
+                        unit: '',
+                      ));
+                    });
+                  },
+                  icon: const Icon(Icons.add_circle_outline, size: 18),
+                  label: const Text('Add Ingredient',
+                      style: TextStyle(fontSize: 13)),
+                ),
+                const SizedBox(height: 24),
+                _sectionLabel('Preparation Steps'),
+                const SizedBox(height: 12),
+                _buildInstructionsList(),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: () => setState(() => _instructions.add('')),
+                  icon: const Icon(Icons.add_task, size: 18),
+                  label: const Text('Add Step', style: TextStyle(fontSize: 13)),
+                ),
+                if (_foodCostPct > 0) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.shade50,
+                      color: _foodCostPct > 35
+                          ? Colors.red.shade50
+                          : Colors.green.shade50,
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.deepPurple.shade100),
+                      border: Border.all(
+                          color: _foodCostPct > 35
+                              ? Colors.red.shade100
+                              : Colors.green.shade100),
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.link,
-                            color: Color(0xFF8AB4F8), size: 16),
-                        const SizedBox(width: 8),
-                        const Text('Linked to: ',
-                            style: TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w600)),
-                        Expanded(
-                            child: Text(_linkedRecipeName!,
-                                style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF8AB4F8),
-                                    fontWeight: FontWeight.bold))),
-                        IconButton(
-                          icon: const Icon(Icons.link_off,
-                              size: 16, color: Colors.red),
-                          onPressed: () => setState(() {
-                            _linkedRecipeId = null;
-                            _linkedRecipeName = null;
-                            _ingredientLines = [];
-                            _instructions = [''];
-                            _recalcLiveRecipeCost();
-                          }),
+                        Icon(Icons.analytics_outlined,
+                            size: 18,
+                            color:
+                                _foodCostPct > 35 ? Colors.red : Colors.green),
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Est. Food Cost',
+                                style: TextStyle(
+                                    fontSize: 11, color: Colors.grey[600])),
+                            Text('${_foodCostPct.toStringAsFixed(1)}%',
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.bold,
+                                    color: _foodCostPct > 35
+                                        ? Colors.red
+                                        : Colors.green)),
+                          ],
                         ),
+                        const Spacer(),
+                        Text(
+                            'Margin: ${(100 - _foodCostPct).toStringAsFixed(1)}%',
+                            style: const TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w600)),
                       ],
                     ),
                   ),
-                ),
-
-              const SizedBox(height: 16),
-              _sectionLabel('Ingredients'),
-              const SizedBox(height: 12),
-              _loadingIngredients
-                  ? const Center(child: CircularProgressIndicator())
-                  : _buildIngredientTable(),
-
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () {
-                  setState(() {
-                    _ingredientLines.add(const RecipeIngredientLine(
-                      ingredientId: '',
-                      ingredientName: '',
-                      quantity: 1,
-                      unit: '',
-                    ));
-                  });
-                },
-                icon: const Icon(Icons.add_circle_outline, size: 18),
-                label: const Text('Add Ingredient',
-                    style: TextStyle(fontSize: 13)),
-              ),
-
-              const SizedBox(height: 24),
-              _sectionLabel('Preparation Steps'),
-              const SizedBox(height: 12),
-              _buildInstructionsList(),
-
-              const SizedBox(height: 12),
-              TextButton.icon(
-                onPressed: () => setState(() => _instructions.add('')),
-                icon: const Icon(Icons.add_task, size: 18),
-                label: const Text('Add Step', style: TextStyle(fontSize: 13)),
-              ),
-
-              if (_foodCostPct > 0) ...[
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: _foodCostPct > 35
-                        ? Colors.red.shade50
-                        : Colors.green.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                        color: _foodCostPct > 35
-                            ? Colors.red.shade100
-                            : Colors.green.shade100),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.analytics_outlined,
-                          size: 18,
-                          color: _foodCostPct > 35 ? Colors.red : Colors.green),
-                      const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Est. Food Cost',
-                              style: TextStyle(
-                                  fontSize: 11, color: Colors.grey[600])),
-                          Text('${_foodCostPct.toStringAsFixed(1)}%',
-                              style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: _foodCostPct > 35
-                                      ? Colors.red
-                                      : Colors.green)),
-                        ],
-                      ),
-                      const Spacer(),
-                      Text(
-                          'Margin: ${(100 - _foodCostPct).toStringAsFixed(1)}%',
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600)),
-                    ],
-                  ),
-                ),
+                ],
+                _buildAllergenProfileCard(),
+                _buildInventoryForecastCard(),
               ],
-              _buildAllergenProfileCard(),
-              _buildInventoryForecastCard(),
               _buildWeeklySalesCard(),
               const SizedBox(height: 24),
               Row(

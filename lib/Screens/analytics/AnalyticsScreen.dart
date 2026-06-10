@@ -24,8 +24,11 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/CashFlowPanel.dart';
 import '../../Widgets/ExportReportDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../theme/app_theme_tokens.dart';
 import 'CashFlowFullScreen.dart';
 import '../../main.dart';
 import '../../constants.dart';
@@ -33,7 +36,9 @@ import '../../constants.dart';
 class AnalyticsScreen extends StatefulWidget {
   static bool autoShowExportDialog = false;
 
-  const AnalyticsScreen({super.key});
+  const AnalyticsScreen({super.key, this.initialTabIndex = 0});
+
+  final int initialTabIndex;
 
   @override
   State<AnalyticsScreen> createState() => _AnalyticsScreenState();
@@ -43,8 +48,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   DateTimeRange _dateRange = DateTimeRange(
-    start: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
-    end: TimeUtils.nowQatar(),
+    start: DateTime(
+      TimeUtils.nowQatar().subtract(const Duration(days: 7)).year,
+      TimeUtils.nowQatar().subtract(const Duration(days: 7)).month,
+      TimeUtils.nowQatar().subtract(const Duration(days: 7)).day,
+    ),
+    end: DateTime(
+      TimeUtils.nowQatar().year,
+      TimeUtils.nowQatar().month,
+      TimeUtils.nowQatar().day,
+      23,
+      59,
+      59,
+    ),
   );
   String _selectedOrderType = 'all';
   Future<_InventoryAnalyticsData>? _inventoryAnalyticsFuture;
@@ -61,7 +77,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 6, vsync: this);
+    _tabController = TabController(
+      length: 6,
+      vsync: this,
+      initialIndex: widget.initialTabIndex.clamp(0, 5).toInt(),
+    );
 
     // Load branch names if needed (for multi-branch users)
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -106,66 +126,47 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       branchFilter.loadBranchNames(userScope.branchIds);
     }
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF5F3FF),
-      appBar: AppBar(
-        elevation: 0,
-        flexibleSpace: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF4A148C), Color(0xFF7C4DFF)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+    return QoreMobileScaffold(
+      child: Column(
+        children: [
+          QoreMobileHeader(
+            title: 'Analytics & Reports',
+            subtitle: 'Business intelligence and exports',
+            icon: Icons.insights_rounded,
+            actions: [
+              if (showBranchSelector)
+                _buildBranchSelectorButton(userScope, branchFilter),
+              IconButton(
+                tooltip: 'Export',
+                onPressed: () => _showExportDialog(context),
+                icon: const Icon(Icons.download_rounded),
+              ),
+            ],
+          ),
+          QoreMobileTabBar(
+            controller: _tabController,
+            tabs: const [
+              Tab(icon: Icon(Icons.trending_up_rounded), text: 'Sales'),
+              Tab(icon: Icon(Icons.inventory_2_rounded), text: 'Stock'),
+              Tab(icon: Icon(Icons.restaurant_menu_rounded), text: 'Cost'),
+              Tab(icon: Icon(Icons.delete_sweep_rounded), text: 'Waste'),
+              Tab(icon: Icon(Icons.shopping_bag_rounded), text: 'POs'),
+              Tab(icon: Icon(Icons.point_of_sale_rounded), text: 'Till'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildSalesTab(effectiveBranchIds, userScope, branchFilter),
+                _buildInventoryTab(effectiveBranchIds, userScope, branchFilter),
+                _buildFoodCostTab(effectiveBranchIds, userScope, branchFilter),
+                _buildWasteTab(effectiveBranchIds, userScope, branchFilter),
+                _buildPurchasesTab(effectiveBranchIds, userScope, branchFilter),
+                _buildRegistersTab(effectiveBranchIds, userScope, branchFilter),
+              ],
             ),
           ),
-        ),
-        centerTitle: false,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Analytics & Reports',
-              style: TextStyle(
-                fontWeight: FontWeight.w900,
-                color: Colors.white,
-                fontSize: 22,
-                letterSpacing: -0.5,
-              ),
-            ),
-            Text(
-              'Real-time business intelligence',
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.7),
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          if (showBranchSelector)
-            _buildBranchSelectorButton(userScope, branchFilter),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(kToolbarHeight + 4),
-          child: _buildMainAnalyticsTabs(),
-        ),
-      ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          // 1. Sales Tab
-          _buildSalesTab(effectiveBranchIds, userScope, branchFilter),
-          // 2. Inventory Tab
-          _buildInventoryTab(effectiveBranchIds, userScope, branchFilter),
-          // 3. Food Cost Tab
-          _buildFoodCostTab(effectiveBranchIds, userScope, branchFilter),
-          // 4. Waste Tab
-          _buildWasteTab(effectiveBranchIds, userScope, branchFilter),
-          // 5. Purchases Tab
-          _buildPurchasesTab(effectiveBranchIds, userScope, branchFilter),
-          // 6. Registers Tab
-          _buildRegistersTab(effectiveBranchIds, userScope, branchFilter),
         ],
       ),
     );
@@ -199,7 +200,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14)),
                     elevation: 4,
-                    shadowColor: Colors.deepPurple.withOpacity(0.4),
+                    shadowColor: Colors.deepPurple.withValues(alpha: 0.4),
                   ),
                   onPressed: () => _showExportDialog(context),
                 ),
@@ -220,7 +221,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14)),
                     elevation: 4,
-                    shadowColor: Colors.black.withOpacity(0.3),
+                    shadowColor: Colors.black.withValues(alpha: 0.3),
                   ),
                   onPressed: () => _showImportGraphDialog(context),
                 ),
@@ -235,6 +236,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           _buildAOVCard(effectiveBranchIds),
           const SizedBox(height: 16),
           _buildCustomerRetentionCard(effectiveBranchIds),
+          const SizedBox(height: 16),
+          _buildDineInGuestStatsCard(effectiveBranchIds),
           const SizedBox(height: 32),
           if (ResponsiveHelper.isLargeWorkspace(context))
             Row(
@@ -553,13 +556,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             innerBoxBg:
                 isDark ? const Color(0xFF2A2A3E) : const Color(0xFFF8F8FC),
             glassBorder: isDark
-                ? Colors.white.withOpacity(0.08)
-                : Colors.black.withOpacity(0.07),
+                ? Colors.white.withValues(alpha: 0.08)
+                : Colors.black.withValues(alpha: 0.07),
             appText: isDark ? Colors.white : Colors.black87,
             appTextVariant: isDark ? Colors.white70 : Colors.black54,
             shadows: [
               BoxShadow(
-                  color: Colors.black.withOpacity(0.06),
+                  color: Colors.black.withValues(alpha: 0.06),
                   blurRadius: 16,
                   offset: const Offset(0, 4))
             ],
@@ -753,7 +756,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                         final item = data.topIngredientSpend[index];
                         return ListTile(
                           leading: CircleAvatar(
-                            backgroundColor: Colors.deepPurple.withOpacity(0.1),
+                            backgroundColor: Colors.deepPurple.withValues(alpha: 0.1),
                             child: Text('${index + 1}'),
                           ),
                           title: Text(
@@ -1455,43 +1458,21 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildChartCard({required Widget child, double? height}) {
+    final colors = context.appColors;
     return Container(
       width: double.infinity,
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: colors.surface,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.deepPurple.withOpacity(0.08)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.deepPurple.withOpacity(0.06),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-          BoxShadow(
-            color: Colors.black.withOpacity(0.03),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 16, y: 6),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(20),
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.white,
-                Colors.deepPurple.withOpacity(0.02),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child:
-                height != null ? SizedBox(height: height, child: child) : child,
-          ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child:
+              height != null ? SizedBox(height: height, child: child) : child,
         ),
       ),
     );
@@ -2197,7 +2178,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.15),
+        color: Colors.white.withValues(alpha: 0.15),
         borderRadius: BorderRadius.circular(30),
       ),
       child: TabBar(
@@ -2208,7 +2189,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           color: Colors.white,
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.15),
+              color: Colors.black.withValues(alpha: 0.15),
               blurRadius: 8,
               offset: const Offset(0, 2),
             ),
@@ -2216,7 +2197,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         ),
         indicatorSize: TabBarIndicatorSize.tab,
         labelColor: Theme.of(context).colorScheme.primary,
-        unselectedLabelColor: Colors.white.withOpacity(0.85),
+        unselectedLabelColor: Colors.white.withValues(alpha: 0.85),
         labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
         unselectedLabelStyle:
             const TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
@@ -2270,9 +2251,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.18),
+          color: Colors.white.withValues(alpha: 0.18),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withOpacity(0.3)),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2401,10 +2382,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           decoration: BoxDecoration(
-            color: Colors.deepPurple.withOpacity(0.1),
+            color: Colors.deepPurple.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(25),
             border: Border.all(
-                color: Colors.deepPurple.withOpacity(0.4), width: 1.5),
+                color: Colors.deepPurple.withValues(alpha: 0.4), width: 1.5),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -2513,7 +2494,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                color: Colors.deepPurple.withOpacity(0.3),
+                color: Colors.deepPurple.withValues(alpha: 0.3),
                 blurRadius: 15,
                 offset: const Offset(0, 8),
               ),
@@ -2590,16 +2571,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.2),
+                  color: Colors.white.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: InkWell(
                   onTap: () {
                     setState(() {
+                      final now = TimeUtils.nowQatar();
+                      final startDt = now.subtract(const Duration(days: 7));
                       _dateRange = DateTimeRange(
-                        start: TimeUtils.nowQatar()
-                            .subtract(const Duration(days: 7)),
-                        end: TimeUtils.nowQatar(),
+                        start: DateTime(startDt.year, startDt.month, startDt.day),
+                        end: DateTime(now.year, now.month, now.day, 23, 59, 59),
                       );
                     });
                   },
@@ -2641,8 +2623,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       onPressed: () {
         setState(() {
           _dateRange = DateTimeRange(
-            start: presetStart,
-            end: now,
+            start: DateTime(presetStart.year, presetStart.month, presetStart.day),
+            end: DateTime(now.year, now.month, now.day, 23, 59, 59),
           );
         });
       },
@@ -2889,7 +2871,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 boxShadow: [
                   BoxShadow(
                     color: (isPositive ? Colors.green : Colors.red)
-                        .withOpacity(0.3),
+                        .withValues(alpha: 0.3),
                     blurRadius: 12,
                     offset: const Offset(0, 6),
                   ),
@@ -2900,7 +2882,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
+                      color: Colors.white.withValues(alpha: 0.2),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
@@ -2916,7 +2898,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                         Text(
                           'Revenue Growth',
                           style: TextStyle(
-                            color: Colors.white.withOpacity(0.9),
+                            color: Colors.white.withValues(alpha: 0.9),
                             fontSize: 14,
                             fontWeight: FontWeight.w500,
                           ),
@@ -2939,7 +2921,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       Text(
                         'vs Prev Period',
                         style: TextStyle(
-                          color: Colors.white.withOpacity(0.7),
+                          color: Colors.white.withValues(alpha: 0.7),
                           fontSize: 12,
                         ),
                       ),
@@ -3071,6 +3053,147 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               color: color, fontSize: 20, fontWeight: FontWeight.w900),
         ),
       ],
+    );
+  }
+
+  Widget _buildDineInGuestStatsCard(List<String> branchIds) {
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: _getOrderDocsStream(branchIds),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const SizedBox.shrink();
+        final orders = snapshot.data ?? [];
+
+        if (orders.isEmpty) return const SizedBox.shrink();
+
+        int totalGuests = 0;
+        double totalRevenue = 0.0;
+        int dineInOrders = 0;
+
+        for (var doc in orders) {
+          final data = doc.data();
+          if (data['status'] == 'cancelled') continue;
+
+          final type = AppConstants.normalizeOrderType(data['Order_type']?.toString()).toLowerCase();
+          if (type == AppConstants.orderTypeDineIn) {
+            dineInOrders++;
+
+            // Extract guest count
+            final rawGuest = data['guestCount'] ?? data['numberOfGuests'];
+            int count = 0;
+            if (rawGuest is num) {
+              count = rawGuest.toInt();
+            } else if (rawGuest is String) {
+              count = int.tryParse(rawGuest) ?? 0;
+            }
+            final gCount = count > 0 ? count : 1;
+            totalGuests += gCount;
+            totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+          }
+        }
+
+        if (dineInOrders == 0) return const SizedBox.shrink();
+
+        final avgSpend = totalGuests > 0 ? totalRevenue / totalGuests : 0.0;
+
+        return _buildChartCard(
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.indigo.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.people_outline_rounded, color: Colors.indigo, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    const Text(
+                      'Dine-in Customer Stats',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'TOTAL GUESTS',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: Colors.grey[500],
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$totalGuests',
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Across $dineInOrders orders',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey[600],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(width: 1, height: 40, color: Colors.grey[200]),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'AVG SPEND / GUEST',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: Colors.grey[500],
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'QAR ${avgSpend.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Revenue: QAR ${totalRevenue.toStringAsFixed(0)}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Colors.grey[600],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -3302,85 +3425,137 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget _buildMetricCard(
       String title, String value, IconData icon, Color color,
       {VoidCallback? onTap}) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
+    final colors = context.appColors;
+
+    final Widget frontCard = Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface,
         borderRadius: BorderRadius.circular(20),
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Colors.white,
-                color.withOpacity(0.04),
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+        boxShadow: colors.panelShadow(blur: 14, y: 5),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  color.withValues(alpha: 0.15),
+                  color.withValues(alpha: 0.05),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(14),
             ),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: color.withOpacity(0.15)),
-            boxShadow: [
-              BoxShadow(
-                color: color.withOpacity(0.08),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-              BoxShadow(
-                color: Colors.black.withOpacity(0.03),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            child: Icon(icon, color: color, size: 22),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      color.withOpacity(0.15),
-                      color.withOpacity(0.05),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(icon, color: color, size: 22),
+          const SizedBox(height: 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: color,
+                letterSpacing: -0.5,
               ),
-              const SizedBox(height: 10),
-              FittedBox(
-                fit: BoxFit.scaleDown,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              color: colors.textMuted,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final Widget backCard = Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+        boxShadow: colors.panelShadow(blur: 14, y: 5),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            title.toUpperCase(),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.bold,
+              color: color,
+              letterSpacing: 1.0,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
                 child: Text(
-                  value,
+                  _getMobileCardExplanation(title),
                   textAlign: TextAlign.center,
-                  overflow: TextOverflow.visible,
                   style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900,
-                    color: color,
-                    letterSpacing: -0.5,
+                    fontSize: 10,
+                    color: colors.textSecondary,
+                    height: 1.3,
                   ),
                 ),
               ),
-              const SizedBox(height: 4),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: Colors.grey[600],
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3,
+            ),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 24,
+              child: TextButton(
+                onPressed: onTap,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  backgroundColor: color.withValues(alpha: 0.1),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: Text(
+                  'View Details',
+                  style: TextStyle(
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                    color: color,
+                  ),
                 ),
               ),
-            ],
-          ),
-        ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return SizedBox(
+      height: 135,
+      child: FlippableCard(
+        front: frontCard,
+        back: backCard,
       ),
     );
   }
@@ -3446,7 +3621,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: themeColor.withOpacity(0.1),
+                        color: themeColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Icon(Icons.receipt_long_rounded,
@@ -3481,7 +3656,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 8),
                         decoration: BoxDecoration(
-                          color: themeColor.withOpacity(0.1),
+                          color: themeColor.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Text(
@@ -3568,7 +3743,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         border: Border.all(color: Colors.grey[200]!),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.03),
+            color: Colors.black.withValues(alpha: 0.03),
             blurRadius: 8,
             offset: const Offset(0, 2),
           ),
@@ -3583,7 +3758,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             width: 50,
             height: 50,
             decoration: BoxDecoration(
-              color: _getStatusColor(status).withOpacity(0.1),
+              color: _getStatusColor(status).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Center(
@@ -3714,7 +3889,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                               width: 24,
                               height: 24,
                               decoration: BoxDecoration(
-                                color: themeColor.withOpacity(0.1),
+                                color: themeColor.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Center(
@@ -3802,9 +3977,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
+        color: color.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withOpacity(0.3)),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Text(
         status.toUpperCase(),
@@ -3852,7 +4027,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Colors.green.withOpacity(0.1),
+                    color: Colors.green.withValues(alpha: 0.1),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(Icons.star_rounded,
@@ -3900,7 +4075,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             borderRadius: BorderRadius.circular(12),
             boxShadow: [
               BoxShadow(
-                color: Colors.deepPurple.withOpacity(0.25),
+                color: Colors.deepPurple.withValues(alpha: 0.25),
                 blurRadius: 8,
                 offset: const Offset(0, 3),
               ),
@@ -3947,7 +4122,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -4068,7 +4243,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -4158,7 +4333,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     color: Colors.grey[50],
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(
-                      color: Colors.deepPurple.withOpacity(0.1),
+                      color: Colors.deepPurple.withValues(alpha: 0.1),
                     ),
                   ),
                   child: Row(
@@ -4248,7 +4423,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -4398,17 +4573,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    Colors.deepPurple.withOpacity(0.06),
-                    Colors.deepPurple.withOpacity(0.02),
+                    Colors.deepPurple.withValues(alpha: 0.06),
+                    Colors.deepPurple.withValues(alpha: 0.02),
                   ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
                 shape: BoxShape.circle,
-                border: Border.all(color: Colors.deepPurple.withOpacity(0.1)),
+                border: Border.all(color: Colors.deepPurple.withValues(alpha: 0.1)),
               ),
               child: Icon(icon,
-                  size: 44, color: Colors.deepPurple.withOpacity(0.3)),
+                  size: 44, color: Colors.deepPurple.withValues(alpha: 0.3)),
             ),
             const SizedBox(height: 20),
             Text(
@@ -4656,7 +4831,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -4669,9 +4844,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           stream: _getOrderDocsStream(branchIds),
           builder: (context, snapshot) {
             if (snapshot.hasError) {
+              LargeScreenErrorState.logTechnical(
+                'AnalyticsScreen.deliveryData',
+                snapshot.error,
+              );
               return _buildEmptyState(
                 icon: Icons.error_outline,
-                message: 'Error loading data: ${snapshot.error}',
+                message:
+                    'Delivery analytics could not refresh. Try again or adjust the filters.',
               );
             }
             if (snapshot.connectionState == ConnectionState.waiting) {
@@ -4753,7 +4933,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       decoration: BoxDecoration(
                         color: Colors.blue.shade50,
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.blue.withOpacity(0.2)),
+                        border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
                       ),
                       child: Row(
                         children: [
@@ -4853,7 +5033,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.05),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 4),
           ),
@@ -4919,7 +5099,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   decoration: BoxDecoration(
                     color: Colors.green.shade50,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.green.withOpacity(0.2)),
+                    border: Border.all(color: Colors.green.withValues(alpha: 0.2)),
                   ),
                   child: Row(
                     children: [
@@ -5907,7 +6087,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 return const Center(child: CircularProgressIndicator());
               }
               if (snapshot.hasError) {
-                return Center(child: Text('Error: ${snapshot.error}'));
+                return LargeScreenErrorState(
+                  title: 'Register analytics could not load',
+                  message:
+                      'Try again or select a shorter date range. If it keeps failing, contact an admin.',
+                  source: 'AnalyticsScreen.registerAnalytics',
+                  error: snapshot.error,
+                  compact: true,
+                );
               }
               final data = snapshot.data ?? _RegistersAnalyticsData.empty();
 
@@ -5983,7 +6170,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       borderRadius: BorderRadius.circular(20),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.04),
+                          color: Colors.black.withValues(alpha: 0.04),
                           blurRadius: 15,
                           offset: const Offset(0, 5),
                         ),
@@ -6019,7 +6206,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                       padding: const EdgeInsets.all(10),
                                       decoration: BoxDecoration(
                                         color:
-                                            Colors.deepPurple.withOpacity(0.1),
+                                            Colors.deepPurple.withValues(alpha: 0.1),
                                         shape: BoxShape.circle,
                                       ),
                                       child: const Icon(Icons.point_of_sale,
@@ -6100,10 +6287,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                                 horizontal: 6, vertical: 2),
                                             decoration: BoxDecoration(
                                               color: Colors.orange
-                                                  .withOpacity(0.1),
+                                                  .withValues(alpha: 0.1),
                                               border: Border.all(
                                                   color: Colors.orange
-                                                      .withOpacity(0.5)),
+                                                      .withValues(alpha: 0.5)),
                                               borderRadius:
                                                   BorderRadius.circular(4),
                                             ),
@@ -6610,10 +6797,10 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
         decoration: BoxDecoration(
           color: const Color(0xFF0F0F1A),
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: Colors.deepPurple.withOpacity(0.4)),
+          border: Border.all(color: Colors.deepPurple.withValues(alpha: 0.4)),
           boxShadow: [
             BoxShadow(
-              color: Colors.deepPurple.withOpacity(0.3),
+              color: Colors.deepPurple.withValues(alpha: 0.3),
               blurRadius: 30,
               spreadRadius: 2,
             ),
@@ -6629,7 +6816,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   colors: [
-                    Colors.deepPurple.withOpacity(0.3),
+                    Colors.deepPurple.withValues(alpha: 0.3),
                     Colors.transparent
                   ],
                   begin: Alignment.topLeft,
@@ -6643,7 +6830,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Colors.deepPurple.withOpacity(0.2),
+                      color: Colors.deepPurple.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Icon(Icons.area_chart_outlined,
@@ -6665,7 +6852,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                         Text(
                           '${widget.fileName}  ·  ${widget.dataPoints.length} data points',
                           style: TextStyle(
-                              color: Colors.white.withOpacity(0.5),
+                              color: Colors.white.withValues(alpha: 0.5),
                               fontSize: 11),
                         ),
                       ],
@@ -6694,9 +6881,9 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: Colors.green.withOpacity(0.15),
+                      color: Colors.green.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.green.withOpacity(0.4)),
+                      border: Border.all(color: Colors.green.withValues(alpha: 0.4)),
                     ),
                     child: Text(
                       'Total: ${totalVal.toStringAsFixed(1)}',
@@ -6750,7 +6937,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                         gradient: LinearGradient(
                           colors: [
                             Colors.deepPurpleAccent,
-                            Colors.purpleAccent.withOpacity(0.6),
+                            Colors.purpleAccent.withValues(alpha: 0.6),
                           ],
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
@@ -6781,13 +6968,13 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                         xValueMapper: (d, _) => d.label,
                         yValueMapper: (d, _) => d.value,
                         name: widget.chartTitle,
-                        color: Colors.deepPurpleAccent.withOpacity(0.4),
+                        color: Colors.deepPurpleAccent.withValues(alpha: 0.4),
                         borderColor: Colors.deepPurpleAccent,
                         borderWidth: 2,
                         gradient: LinearGradient(
                           colors: [
-                            Colors.deepPurpleAccent.withOpacity(0.6),
-                            Colors.deepPurpleAccent.withOpacity(0.0),
+                            Colors.deepPurpleAccent.withValues(alpha: 0.6),
+                            Colors.deepPurpleAccent.withValues(alpha: 0.0),
                           ],
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
@@ -6804,7 +6991,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
               child: Text(
                 'Data Preview',
                 style: TextStyle(
-                    color: Colors.white.withOpacity(0.45),
+                    color: Colors.white.withValues(alpha: 0.45),
                     fontSize: 10,
                     letterSpacing: 1,
                     fontWeight: FontWeight.bold),
@@ -6827,7 +7014,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                       children: [
                         Text('${i + 1}.',
                             style: TextStyle(
-                                color: Colors.white.withOpacity(0.3),
+                                color: Colors.white.withValues(alpha: 0.3),
                                 fontSize: 10)),
                         const SizedBox(width: 8),
                         Expanded(
@@ -6866,7 +7053,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                         Text(
                           '${pct.toStringAsFixed(1)}%',
                           style: TextStyle(
-                              color: Colors.white.withOpacity(0.4),
+                              color: Colors.white.withValues(alpha: 0.4),
                               fontSize: 9),
                         ),
                       ],
@@ -6881,7 +7068,7 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
                 child: Text(
                   '... and ${widget.dataPoints.length - 8} more rows',
                   style: TextStyle(
-                      color: Colors.white.withOpacity(0.3), fontSize: 10),
+                      color: Colors.white.withValues(alpha: 0.3), fontSize: 10),
                 ),
               ),
 
@@ -6920,13 +7107,13 @@ class _ImportGraphDialogState extends State<_ImportGraphDialog> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: isSelected
-              ? Colors.deepPurple.withOpacity(0.4)
-              : Colors.white.withOpacity(0.05),
+              ? Colors.deepPurple.withValues(alpha: 0.4)
+              : Colors.white.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
               color: isSelected
                   ? Colors.deepPurpleAccent
-                  : Colors.white.withOpacity(0.1)),
+                  : Colors.white.withValues(alpha: 0.1)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -6953,4 +7140,145 @@ class _PieData {
   final num yData;
   final Color color;
   _PieData(this.xData, this.yData, this.color);
+}
+
+String _getMobileCardExplanation(String label) {
+  final cleanLabel = label.trim().toLowerCase();
+  if (cleanLabel.contains('revenue')) {
+    return 'Total gross revenue generated from all billable orders. Billable orders include completed, delivered, paid, and collected orders, excluding cancelled or refunded orders.';
+  } else if (cleanLabel.contains('avg order') || cleanLabel.contains('average order value') || cleanLabel == 'aov') {
+    return 'Average monetary value spent per billable order. Calculated as Total Revenue divided by the number of Billable Orders.';
+  } else if (cleanLabel.contains('completion')) {
+    return 'Percentage of orders successfully completed out of all placed orders. Open orders (pending, prepared, etc.) are still in progress.';
+  } else if (cleanLabel.contains('repeat')) {
+    return 'Percentage of unique customers who placed more than one order during the selected period. Tracks customer loyalty and retention.';
+  } else if (cleanLabel.contains('problem rate')) {
+    return 'Percentage of total orders that were either cancelled, refunded, rejected, or failed during this period. Lower is better.';
+  } else if (cleanLabel.contains('total value')) {
+    return 'The total monetary value of all active inventory items currently in stock, calculated based on their cost per unit.';
+  } else if (cleanLabel.contains('low stock')) {
+    return 'The number of ingredients whose stock levels have fallen below their minimum safety thresholds. These items should be reordered soon.';
+  } else if (cleanLabel.contains('turnover')) {
+    return 'Measures how many times inventory is sold and replaced over a period. A higher rate indicates efficient inventory management.';
+  } else if (cleanLabel.contains('dead stock')) {
+    return 'Items that have had no usage or sales for a long period. These occupy space and tie up capital, indicating overstocking.';
+  } else if (cleanLabel.contains('accuracy')) {
+    return 'The percentage of items where physical stock counts match the recorded system stock. Higher accuracy ensures reliable operations.';
+  } else if (cleanLabel.contains('gross profit')) {
+    return 'Gross profit generated from food sales, calculated as Total Revenue minus Cost of Goods Sold (COGS).';
+  } else if (cleanLabel.contains('avg food cost')) {
+    return 'The average cost of ingredients expressed as a percentage of the menu price. Lower percentages indicate higher profitability.';
+  } else if (cleanLabel.contains('avg cost/serving')) {
+    return 'The average ingredient cost required to prepare a single serving of a dish across the menu.';
+  } else if (cleanLabel.contains('total waste cost')) {
+    return 'Total value of ingredients recorded as waste due to spoilage, mistakes, damage, or expiration.';
+  } else if (cleanLabel.contains('waste as %')) {
+    return 'The percentage of food cost that was lost as waste. Calculated as Total Waste Cost divided by total cost of food prepared.';
+  } else if (cleanLabel.contains('total purchases')) {
+    return 'Total spending on inventory purchase orders (POs) during the selected period.';
+  } else if (cleanLabel.contains('po count')) {
+    return 'Total number of purchase orders created, including pending, received, partial, and closed POs.';
+  } else if (cleanLabel.contains('pending po')) {
+    return 'The number of purchase orders that have been sent to suppliers but not yet received.';
+  } else if (cleanLabel.contains('received/partial')) {
+    return 'The number of purchase orders that have been successfully received or partially received from suppliers.';
+  } else if (cleanLabel.contains('total sessions')) {
+    return 'The total number of cash register sessions opened and closed during the selected period.';
+  } else if (cleanLabel.contains('opening float')) {
+    return 'The total starting cash drawer amount (float balance) across all sessions in this period.';
+  } else if (cleanLabel.contains('expected cash')) {
+    return 'Expected ending cash drawer amount, calculated as Opening Float plus recorded Cash Sales minus Cash Drop/Payouts.';
+  } else if (cleanLabel.contains('actual cash')) {
+    return 'The actual physical cash counted in the drawer at session closings.';
+  } else if (cleanLabel.contains('net variance')) {
+    return 'The difference between physical cash counted and expected cash. A negative variance indicates a cash shortage.';
+  } else if (cleanLabel.contains('total orders')) {
+    return 'The total number of orders placed (dine-in, takeaway, delivery, etc.) during the selected period.';
+  } else if (cleanLabel.contains('cancelled')) {
+    return 'The number of orders that were cancelled or voided, representing lost or rejected transactions.';
+  } else if (cleanLabel.contains('refunded')) {
+    return 'The number of orders that were refunded, indicating money returned to customers.';
+  } else {
+    return 'Explanation for $label metric. This card displays analytical data computed from database records for the selected date range.';
+  }
+}
+
+class FlippableCard extends StatefulWidget {
+  final Widget front;
+  final Widget back;
+
+  const FlippableCard({
+    super.key,
+    required this.front,
+    required this.back,
+  });
+
+  @override
+  State<FlippableCard> createState() => _FlippableCardState();
+}
+
+class _FlippableCardState extends State<FlippableCard>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _animation;
+  bool _isFront = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 400),
+    );
+    _animation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _toggleCard() {
+    if (_isFront) {
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+    setState(() {
+      _isFront = !_isFront;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: _toggleCard,
+      behavior: HitTestBehavior.opaque,
+      child: AnimatedBuilder(
+        animation: _animation,
+        builder: (context, child) {
+          final transformValue = _animation.value;
+          final rotationValue = transformValue * 3.141592653589793;
+          final isBack = rotationValue > (3.141592653589793 / 2);
+
+          return Transform(
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 0.001) // perspective
+              ..rotateY(rotationValue),
+            alignment: Alignment.center,
+            child: isBack
+                ? Transform(
+                    transform: Matrix4.identity()..rotateY(3.141592653589793),
+                    alignment: Alignment.center,
+                    child: widget.back,
+                  )
+                : widget.front,
+          );
+        },
+      ),
+    );
+  }
 }

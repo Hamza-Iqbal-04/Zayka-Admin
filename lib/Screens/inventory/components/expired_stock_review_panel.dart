@@ -33,6 +33,7 @@ class ExpiredStockReviewPanel extends StatefulWidget {
 
 class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
   final Set<String> _busyKeys = <String>{};
+  final Set<String> _completedKeys = <String>{};
 
   WasteService get _service => context.read<WasteService>();
 
@@ -91,7 +92,15 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         }
 
         final rows = snapshot.data ?? const <Map<String, dynamic>>[];
-        if (rows.isEmpty) {
+
+        // Sync completed keys with the latest Firestore snapshot to automatically clean up memory.
+        final currentKeys = rows.map((r) => _busyKey(r)).toSet();
+        _completedKeys.retainAll(currentKeys);
+
+        final filteredRows =
+            rows.where((r) => !_completedKeys.contains(_busyKey(r))).toList();
+
+        if (filteredRows.isEmpty) {
           if (!widget.showEmptyState) return const SizedBox.shrink();
           return _panel(
             trailing: Icon(
@@ -106,8 +115,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
           );
         }
 
-        final visibleRows = rows.take(widget.maxRows).toList();
-        final totalCost = rows.fold<double>(
+        final visibleRows = filteredRows.take(widget.maxRows).toList();
+        final totalCost = filteredRows.fold<double>(
           0,
           (total, row) =>
               total + ((row['totalCost'] as num?)?.toDouble() ?? 0.0),
@@ -120,7 +129,7 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               borderRadius: BorderRadius.circular(999),
             ),
             child: Text(
-              '${rows.length} row${rows.length == 1 ? '' : 's'}',
+              '${filteredRows.length} row${filteredRows.length == 1 ? '' : 's'}',
               style: TextStyle(
                 color: _danger(context),
                 fontWeight: FontWeight.w800,
@@ -137,11 +146,11 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               ),
               const SizedBox(height: 12),
               ...visibleRows.map(_reviewRow),
-              if (rows.length > visibleRows.length)
+              if (filteredRows.length > visibleRows.length)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Text(
-                    '+${rows.length - visibleRows.length} more review rows',
+                    '+${filteredRows.length - visibleRows.length} more review rows',
                     style: TextStyle(color: _textMuted(context)),
                   ),
                 ),
@@ -339,6 +348,10 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     final isMissingExpiry =
         (row['reviewType'] ?? '').toString() == 'missing_expiry';
 
+    // Cache service and feature flags BEFORE any async gap to avoid
+    // 'Looking up a deactivated widget' when the parent stream fires
+    // while the confirmation dialog is open.
+    final service = _service;
     final canWriteOff = FeatureAccessMatrix.requirementForRouteKey(
       'expired_stock_writeoff',
     ).allowsOperational(context.read<AppFeatureService>());
@@ -405,7 +418,10 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _busyKeys.add(busyKey));
+    setState(() {
+      _busyKeys.add(busyKey);
+      _completedKeys.add(busyKey);
+    });
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
           ? widget.userScope.userIdentifier
@@ -413,7 +429,7 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               ? widget.userScope.userEmail
               : 'system');
       final alreadyHandled = isMissingExpiry
-          ? await _service.resolveExpiryReviewStock(
+          ? await service.resolveExpiryReviewStock(
               ingredientId: row['ingredientId']?.toString() ?? '',
               branchId: row['branchId']?.toString() ?? '',
               batchId: row['batchId']?.toString() ?? '',
@@ -424,7 +440,7 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               recordedByEmail: widget.userScope.userEmail,
               recordedByUid: widget.userScope.userIdentifier,
             )
-          : await _service.writeOffExpiredBatch(
+          : await service.writeOffExpiredBatch(
               ingredientId: row['ingredientId']?.toString() ?? '',
               branchId: row['branchId']?.toString() ?? '',
               batchId: row['batchId']?.toString() ?? '',
@@ -448,6 +464,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
       );
     } catch (error) {
       if (!mounted) return;
+      setState(() {
+        _completedKeys.remove(busyKey);
+      });
       await showAppErrorDialog(
         context,
         Exception(WasteService.displayError(error)),
@@ -463,6 +482,10 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
   Future<void> _confirmAssignExpiry(Map<String, dynamic> row) async {
     final busyKey = _busyKey(row);
     if (_busyKeys.contains(busyKey)) return;
+    // Cache service BEFORE the async date-picker gap so that even if the
+    // parent stream triggers a rebuild while the picker is open, the service
+    // reference stays valid.
+    final service = _service;
     final selected = await showDatePicker(
       context: context,
       firstDate: DateTime.now().add(const Duration(days: 1)),
@@ -471,14 +494,17 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (selected == null || !mounted) return;
 
-    setState(() => _busyKeys.add(busyKey));
+    setState(() {
+      _busyKeys.add(busyKey);
+      _completedKeys.add(busyKey);
+    });
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
           ? widget.userScope.userIdentifier
           : (widget.userScope.userEmail.isNotEmpty
               ? widget.userScope.userEmail
               : 'system');
-      final alreadyHandled = await _service.resolveExpiryReviewStock(
+      final alreadyHandled = await service.resolveExpiryReviewStock(
         ingredientId: row['ingredientId']?.toString() ?? '',
         branchId: row['branchId']?.toString() ?? '',
         batchId: row['batchId']?.toString() ?? '',
@@ -503,6 +529,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
       );
     } catch (error) {
       if (!mounted) return;
+      setState(() {
+        _completedKeys.remove(busyKey);
+      });
       await showAppErrorDialog(
         context,
         Exception(WasteService.displayError(error)),

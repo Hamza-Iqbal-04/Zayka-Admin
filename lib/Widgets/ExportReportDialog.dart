@@ -6,7 +6,7 @@ import 'package:provider/provider.dart';
 import '../main.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../Widgets/Permissions.dart';
-import '../services/export/export_report_service.dart';
+import '../services/export/report_export_queue_service.dart';
 import '../services/core/app_feature_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../theme/app_theme_tokens.dart';
@@ -108,6 +108,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
 
   bool _isGenerating = false;
   String? _error;
+  String? _activeJobId;
 
   static const List<Map<String, dynamic>> _allSections = [
     {
@@ -558,8 +559,18 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     };
   }
 
+  bool get _actionsLocked => _isGenerating;
+
+  bool get _generateLocked {
+    if (_isGenerating) return true;
+    final jobId = _activeJobId;
+    if (jobId == null) return false;
+    return context.read<ReportExportQueueService>().job(jobId)?.isActive ==
+        true;
+  }
+
   void _toggleAll() {
-    if (_isGenerating) return;
+    if (_actionsLocked) return;
     final features = context.read<AppFeatureService>();
     final availableKeys =
         _availableReportOptions(features).map((option) => option.key).toSet();
@@ -592,10 +603,15 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     final availableHeight = screenSize.height - (verticalInset * 2);
     final dialogMaxWidth = availableWidth < 560.0 ? availableWidth : 560.0;
     final dialogMaxHeight = availableHeight < 720.0 ? availableHeight : 720.0;
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final branchLabel = branchFilter.selectedBranchId == null
-        ? (userScope.isSuperAdmin || userScope.branchIds.isNotEmpty
-            ? 'All Branches'
-            : 'No Branch Access')
+        ? (branchIds.length > 1
+            ? '${branchIds.length} Branches'
+            : (branchIds.length == 1
+                ? branchFilter.getBranchName(branchIds.first)
+                : (userScope.isSuperAdmin
+                    ? 'All Branches'
+                    : 'No Branch Access')))
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
     final availableOptions = _availableReportOptions(features);
     final availableKeys = availableOptions.map((option) => option.key).toSet();
@@ -603,6 +619,25 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         _selectedReportOptions.intersection(availableKeys);
     final allSelected = availableKeys.isNotEmpty &&
         availableKeys.every(effectiveSelectedOptions.contains);
+    final exportQueue = context.watch<ReportExportQueueService>();
+    final activeJob =
+        _activeJobId == null ? null : exportQueue.job(_activeJobId!);
+    ReportExportJob? visibleJob = activeJob;
+    if (visibleJob == null && _activeJobId == null) {
+      for (final job in exportQueue.jobs) {
+        if (job.isActive || job.isCompleted || job.isFailed) {
+          visibleJob = job;
+          break;
+        }
+      }
+    }
+    final generationLocked = _isGenerating || (activeJob?.isActive ?? false);
+    if (_activeJobId != null && activeJob == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _activeJobId = null);
+      });
+    }
     if (effectiveSelectedOptions.length != _selectedReportOptions.length) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -653,8 +688,9 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                                 fontSize: 22, fontWeight: FontWeight.bold)),
                       ),
                       IconButton(
-                        onPressed:
-                            _isGenerating ? null : () => Navigator.pop(context),
+                        onPressed: _actionsLocked
+                            ? null
+                            : () => Navigator.pop(context),
                         icon: const Icon(Icons.close, size: 20),
                       ),
                     ],
@@ -722,7 +758,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       Padding(
                         padding: const EdgeInsets.only(top: 8),
                         child: OutlinedButton.icon(
-                          onPressed: _isGenerating
+                          onPressed: _actionsLocked
                               ? null
                               : () async {
                                   final range = await showDateRangePicker(
@@ -850,34 +886,46 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                           style:
                               const TextStyle(color: Colors.red, fontSize: 13)),
                     ),
+                  if (visibleJob != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _buildExportJobStatus(visibleJob.id),
+                    ),
                   SizedBox(
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton.icon(
                       onPressed:
-                          (_isGenerating || effectiveSelectedOptions.isEmpty)
+                          (generationLocked || effectiveSelectedOptions.isEmpty)
                               ? null
                               : _generate,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: primary,
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor: Colors.grey[300],
+                        foregroundColor: AppThemeColors.readableOn(primary),
+                        disabledBackgroundColor:
+                            context.appColors.surfaceSubtle,
+                        disabledForegroundColor: context.appColors.textMuted,
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                       ),
                       icon: _isGenerating
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
-                                  color: Colors.white, strokeWidth: 2))
+                                color: AppThemeColors.readableOn(primary),
+                                strokeWidth: 2,
+                              ),
+                            )
                           : const Icon(Icons.download_rounded),
                       label: Text(
-                        _isGenerating
-                            ? 'Generating...'
-                            : effectiveSelectedOptions.isEmpty
-                                ? 'Select at least 1 report'
-                                : 'Generate Report (${effectiveSelectedOptions.length} reports)',
+                        activeJob?.isActive == true
+                            ? 'Export running...'
+                            : _isGenerating
+                                ? 'Generating...'
+                                : effectiveSelectedOptions.isEmpty
+                                    ? 'Select at least 1 report'
+                                    : 'Generate Report (${effectiveSelectedOptions.length} reports)',
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -905,7 +953,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       child: InkWell(
         borderRadius: BorderRadius.circular(10),
         onTap: () {
-          if (_isGenerating) return;
+          if (_actionsLocked) return;
           setState(() {
             if (isSelected) {
               _selectedReportOptions.remove(key);
@@ -935,7 +983,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                 child: Checkbox(
                   value: isSelected,
                   onChanged: (_) {
-                    if (_isGenerating) return;
+                    if (_actionsLocked) return;
                     setState(() {
                       if (isSelected) {
                         _selectedReportOptions.remove(key);
@@ -978,12 +1026,244 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     );
   }
 
+  Widget _buildExportJobMessage({
+    required IconData icon,
+    required Color iconColor,
+    required Color backgroundColor,
+    required Color borderColor,
+    required String message,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: iconColor),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(width: 8),
+            TextButton(onPressed: onAction, child: Text(actionLabel)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExportJobStatus(String jobId) {
+    final colors = context.appColors;
+    final queue = context.watch<ReportExportQueueService>();
+    final job = queue.job(jobId);
+    if (job == null) {
+      return _buildExportJobMessage(
+        icon: Icons.info_outline,
+        iconColor: colors.info,
+        backgroundColor: colors.info.withValues(alpha: 0.08),
+        borderColor: colors.info.withValues(alpha: 0.25),
+        message: 'Export status is no longer available.',
+        actionLabel: 'Start Over',
+        onAction: () => setState(() => _activeJobId = null),
+      );
+    }
+
+    final failed = job.isFailed;
+    final completed = job.isCompleted;
+    final active = job.isActive;
+    final downloading =
+        job.downloadStatus == ReportExportDownloadStatus.downloading;
+    final downloaded =
+        job.downloadStatus == ReportExportDownloadStatus.downloaded;
+    final downloadFailed =
+        job.downloadStatus == ReportExportDownloadStatus.failed;
+    final statusMessage = failed
+        ? (job.errorMessage ??
+            'Report failed. Retry with fewer sections or a shorter date range.')
+        : completed
+            ? (downloadFailed
+                ? (job.downloadErrorMessage ??
+                    'Report is ready, but the download could not start. Try Download again.')
+                : downloaded
+                    ? '${job.artifact?.fileName ?? 'Report'} downloaded. You can download it again or clear it.'
+                    : '${job.artifact?.fileName ?? 'Report'} is ready. Download before closing this app tab.')
+            : job.progressLabel;
+
+    void clearActiveIfNeeded() {
+      if (_activeJobId == job.id) {
+        setState(() => _activeJobId = null);
+      }
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: failed
+            ? colors.danger.withValues(alpha: 0.08)
+            : completed
+                ? colors.success.withValues(alpha: 0.08)
+                : colors.info.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: failed
+              ? colors.danger.withValues(alpha: 0.28)
+              : completed
+                  ? colors.success.withValues(alpha: 0.28)
+                  : colors.info.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (completed)
+                Icon(
+                  downloadFailed
+                      ? Icons.error_outline
+                      : downloaded
+                          ? Icons.download_done_rounded
+                          : Icons.check_circle,
+                  color: downloadFailed ? colors.danger : colors.success,
+                )
+              else if (failed)
+                Icon(Icons.error_outline, color: colors.danger)
+              else
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  statusMessage,
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (active) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Local background export continues only while this app tab stays open.',
+              style: TextStyle(
+                color: colors.textMuted,
+                fontWeight: FontWeight.w600,
+                fontSize: 11,
+              ),
+            ),
+          ],
+          if (active) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () {
+                  queue.minimize(job.id);
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                label: const Text('Minimize'),
+              ),
+            ),
+          ],
+          if (completed) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton.icon(
+                    onPressed:
+                        downloading ? null : () => queue.download(job.id),
+                    icon: downloading
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_rounded, size: 16),
+                    label: Text(downloaded
+                        ? 'Download Again'
+                        : downloadFailed
+                            ? 'Try Download'
+                            : downloading
+                                ? 'Downloading'
+                                : 'Download'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      if (downloaded) {
+                        queue.clearDownloaded(job.id);
+                      } else {
+                        queue.dismiss(job.id);
+                      }
+                      clearActiveIfNeeded();
+                    },
+                    child: Text(downloaded ? 'Clear' : 'Dismiss'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (failed) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  TextButton(
+                    onPressed: () => queue.retry(job.id),
+                    child: const Text('Retry'),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      queue.dismiss(job.id);
+                      clearActiveIfNeeded();
+                    },
+                    child: const Text('Start Over'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildPresetChip(String label, String value) {
     final selected = _datePreset == value;
     final colors = context.appColors;
     final primary = colors.primary;
     return GestureDetector(
-      onTap: _isGenerating
+      onTap: _actionsLocked
           ? null
           : () => setState(() {
                 _datePreset = value;
@@ -1012,7 +1292,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
     final primary = colors.primary;
     return Expanded(
       child: GestureDetector(
-        onTap: _isGenerating ? null : () => setState(() => _format = value),
+        onTap: _actionsLocked ? null : () => setState(() => _format = value),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 12),
           decoration: BoxDecoration(
@@ -1044,7 +1324,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
   String _fmtDate(DateTime d) => '${d.day}/${d.month}/${d.year}';
 
   Future<void> _generate() async {
-    if (_isGenerating) return;
+    if (_generateLocked) return;
     if (_datePreset == 'custom' && _customRange == null) {
       setState(() => _error = 'Please select a custom date range.');
       return;
@@ -1072,9 +1352,7 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       setState(() => _error = 'End date cannot be before start date.');
       return;
     }
-    final rangeDays =
-        effectiveRange.end.difference(effectiveRange.start).inDays + 1;
-    if (rangeDays > 366) {
+    if (effectiveRange.end.difference(effectiveRange.start).inDays + 1 > 366) {
       setState(() => _error = 'Please select a range of 366 days or less.');
       return;
     }
@@ -1092,19 +1370,24 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         throw StateError('No branch is available for this report.');
       }
 
-      await ExportReportService.generateReport(
-        context: context,
-        dateRange: effectiveRange,
-        format: _format,
-        selectedSections: sectionsToExport,
-        branchIds: branchIds,
-        branchFilter: branchFilter,
-        userScope: userScope,
-        orderTypeFilter: widget.orderTypeFilter,
-        statusFilter: widget.statusFilter,
-      );
-
-      if (mounted) Navigator.pop(context);
+      final job = context.read<ReportExportQueueService>().startExport(
+            ReportExportRequest(
+              dateRange: effectiveRange,
+              format: _format,
+              selectedSections: sectionsToExport,
+              branchIds: branchIds,
+              branchFilter: branchFilter,
+              userScope: userScope,
+              orderTypeFilter: widget.orderTypeFilter,
+              statusFilter: widget.statusFilter,
+              selectedReportCount: selectedOptions.length,
+            ),
+          );
+      if (!mounted) return;
+      setState(() {
+        _activeJobId = job.id;
+        _isGenerating = false;
+      });
     } catch (e) {
       if (mounted) setState(() => _error = _friendlyExportError(e));
     } finally {

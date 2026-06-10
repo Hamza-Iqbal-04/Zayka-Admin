@@ -23,6 +23,30 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
 
+class ExportReportArtifact {
+  final String fileName;
+  final String format;
+  final Uint8List bytes;
+  final MimeType mimeType;
+  final DateTime generatedAt;
+
+  const ExportReportArtifact({
+    required this.fileName,
+    required this.format,
+    required this.bytes,
+    required this.mimeType,
+    required this.generatedAt,
+  });
+
+  Future<void> save() {
+    return FileSaver.instance.saveFile(
+      name: fileName,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
+  }
+}
+
 class ExportReportService {
   static const Set<String> _validFormats = {'pdf', 'excel'};
   static const Set<String> _validSections = {
@@ -49,6 +73,29 @@ class ExportReportService {
 
   static Future<void> generateReport({
     required BuildContext context,
+    required DateTimeRange dateRange,
+    required String format,
+    required Set<String> selectedSections,
+    required List<String> branchIds,
+    required BranchFilterService branchFilter,
+    required UserScopeService userScope,
+    String orderTypeFilter = 'All',
+    String statusFilter = 'All',
+  }) async {
+    final artifact = await generateArtifact(
+      dateRange: dateRange,
+      format: format,
+      selectedSections: selectedSections,
+      branchIds: branchIds,
+      branchFilter: branchFilter,
+      userScope: userScope,
+      orderTypeFilter: orderTypeFilter,
+      statusFilter: statusFilter,
+    );
+    await artifact.save();
+  }
+
+  static Future<ExportReportArtifact> generateArtifact({
     required DateTimeRange dateRange,
     required String format,
     required Set<String> selectedSections,
@@ -161,7 +208,7 @@ class ExportReportService {
     }
 
     if (safeFormat == 'pdf') {
-      await _generatePdf(
+      final bytes = await _generatePdf(
           orders,
           safeRange,
           normalizedSections,
@@ -180,9 +227,18 @@ class ExportReportService {
           transferData,
           pnlSnapshot,
           financialSnapshot,
-          aggregatorConfigs);
+          aggregatorConfigs,
+          userScope);
+      return ExportReportArtifact(
+        fileName:
+            'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.pdf',
+        format: 'pdf',
+        bytes: bytes,
+        mimeType: MimeType.pdf,
+        generatedAt: TimeUtils.nowQatar(),
+      );
     } else {
-      await _generateExcel(
+      final bytes = await _generateExcel(
           orders,
           safeRange,
           normalizedSections,
@@ -202,6 +258,14 @@ class ExportReportService {
           pnlSnapshot,
           financialSnapshot,
           aggregatorConfigs);
+      return ExportReportArtifact(
+        fileName:
+            'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx',
+        format: 'excel',
+        bytes: bytes,
+        mimeType: MimeType.microsoftExcel,
+        generatedAt: TimeUtils.nowQatar(),
+      );
     }
   }
 
@@ -374,6 +438,7 @@ class ExportReportService {
       final rows = <Map<String, dynamic>>[];
       for (final doc in snapshot.docs) {
         final expense = ExpenseModel.fromFirestore(doc);
+        if (ExpenseService.isCancelledOrVoided(expense)) continue;
         if (expense.category == ExpenseCategory.salaries) continue;
         for (final payment in expense.paymentHistory) {
           if (payment.paidAt.isBefore(safeRange.start) ||
@@ -493,7 +558,11 @@ class ExportReportService {
             'orderedTotal': _safeDouble(item['lineTotal']) > 0
                 ? _safeDouble(item['lineTotal'])
                 : orderedQty * unitCost,
-            'receivedTotal': receivedQty * unitCost,
+            'receivedTotal': (status == 'ordered' || status == 'pending')
+                ? (_safeDouble(item['lineTotal']) > 0
+                    ? _safeDouble(item['lineTotal'])
+                    : orderedQty * unitCost)
+                : receivedQty * unitCost,
             'discrepancyFlags': (item['discrepancyFlags'] as List? ?? const [])
                 .map((e) => e.toString())
                 .join(', '),
@@ -1254,6 +1323,14 @@ class ExportReportService {
         'email',
         'userEmail',
       ]));
+      final nameLower = name.toLowerCase();
+      if ((nameLower == 'guest' ||
+              nameLower == 'walk-in customer' ||
+              nameLower.contains('walk-in')) &&
+          phone.isEmpty &&
+          email.isEmpty) {
+        continue;
+      }
       final key = phone.isNotEmpty
           ? 'phone:$phone'
           : (email.isNotEmpty
@@ -1355,6 +1432,16 @@ class ExportReportService {
     return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email) ? email : '';
   }
 
+  static int _parseGuestCount(Map<String, dynamic> data) {
+    final raw = data['guestCount'] ?? data['numberOfGuests'];
+    if (raw == null) return 0;
+    if (raw is num) return raw.toInt();
+    if (raw is String) {
+      return int.tryParse(raw) ?? 0;
+    }
+    return 0;
+  }
+
   // ─── Report Computation ─────────────────────────────────────
   static Map<String, dynamic> _computeStats(
     List<Map<String, dynamic>> orders,
@@ -1364,6 +1451,8 @@ class ExportReportService {
     double totalRevenue = 0;
     int completedOrders = 0;
     int cancelledOrders = 0;
+    int dineInGuests = 0;
+    double dineInRevenue = 0.0;
     final Map<String, double> revenueBySource = {};
     final Map<String, double> revenueByBranch = {};
     final Map<String, int> countBySource = {};
@@ -1389,6 +1478,16 @@ class ExportReportService {
       if (isBillable) {
         totalRevenue += amount;
         completedOrders++;
+
+        final cleanType = orderType.toLowerCase();
+        if (cleanType == AppConstants.orderTypeDineIn.toLowerCase() ||
+            cleanType == 'dine-in' ||
+            cleanType == 'dinein') {
+          final count = _parseGuestCount(order);
+          final gCount = count > 0 ? count : 1;
+          dineInGuests += gCount;
+          dineInRevenue += amount;
+        }
       } else if (isProblem) {
         cancelledOrders++;
       }
@@ -1533,6 +1632,8 @@ class ExportReportService {
       'peakHour': peakHour,
       'peakHourOrders': peakOrders,
       'avgItemsPerOrder': avgItemsPerOrder,
+      'dineInGuests': dineInGuests,
+      'avgSpendPerGuest': dineInGuests > 0 ? dineInRevenue / dineInGuests : 0.0,
       'itemSales': itemSales.values.toList()
         ..sort(
             (a, b) => (b['quantity'] as int).compareTo(a['quantity'] as int)),
@@ -1540,7 +1641,7 @@ class ExportReportService {
   }
 
   // ─── PDF Generation ─────────────────────────────────────────
-  static Future<void> _generatePdf(
+  static Future<Uint8List> _generatePdf(
     List<Map<String, dynamic>> orders,
     DateTimeRange dateRange,
     Set<String> selectedSections,
@@ -1560,13 +1661,16 @@ class ExportReportService {
     ProfitLossSnapshot? pnlSnapshot,
     FinancialStatementSnapshot? financialSnapshot,
     List<AggregatorConfig> aggregatorConfigs,
+    UserScopeService userScope,
   ) async {
     final pdf = pw.Document();
     final dateFmt = DateFormat('MMM dd, yyyy');
     final dateStr =
         '${dateFmt.format(dateRange.start)} – ${dateFmt.format(dateRange.end)}';
     final branchLabel = branchFilter.selectedBranchId == null
-        ? 'All Branches'
+        ? (userScope.isSuperAdmin
+            ? 'All Branches'
+            : 'Your Branches (${branchIds.length})')
         : branchFilter.getBranchName(branchFilter.selectedBranchId!);
 
     // Load fonts for universal support
@@ -1678,11 +1782,7 @@ class ExportReportService {
       );
     }
 
-    await Printing.layoutPdf(
-      onLayout: (format) async => pdf.save(),
-      name:
-          'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.pdf',
-    );
+    return Uint8List.fromList(await pdf.save());
   }
 
   static List<List<pw.Widget>> _buildPdfContent(
@@ -1877,6 +1977,11 @@ class ExportReportService {
             'Avg Items/Order',
             ((stats['avgItemsPerOrder'] as double).toStringAsFixed(1))
           ],
+          ['Dine-in Guests Served', '${stats['dineInGuests'] ?? 0}'],
+          [
+            'Avg Spend/Dine-in Guest',
+            'QAR ${((stats['avgSpendPerGuest'] as double?) ?? 0.0).toStringAsFixed(2)}'
+          ],
           ...ordersByType.entries
               .map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
         ],
@@ -1948,6 +2053,17 @@ class ExportReportService {
           ];
         }).toList(),
       ),
+      if (orders.length > 100) ...[
+        pw.SizedBox(height: 6),
+        pw.Text(
+          'Showing 100 of ${orders.length} orders. For full data, please export as Excel.',
+          style: pw.TextStyle(
+            fontSize: 8,
+            fontStyle: pw.FontStyle.italic,
+            color: PdfColors.grey700,
+          ),
+        ),
+      ],
     ];
   }
 
@@ -2197,6 +2313,17 @@ class ExportReportService {
           ];
         }).toList(),
       ),
+      if (items.length > 30) ...[
+        pw.SizedBox(height: 6),
+        pw.Text(
+          'Showing top 30 of ${items.length} items. For full data, please export as Excel.',
+          style: pw.TextStyle(
+            fontSize: 8,
+            fontStyle: pw.FontStyle.italic,
+            color: PdfColors.grey700,
+          ),
+        ),
+      ],
     ];
   }
 
@@ -2538,10 +2665,10 @@ class ExportReportService {
       return (c['phone'] ?? '').toString().isNotEmpty ||
           (c['email'] ?? '').toString().isNotEmpty;
     }).length;
-    final totalOrders =
-        customerData.fold<int>(0, (sum, c) => sum + _safeInt(c['orders']));
+    final totalOrders = customerData.fold<int>(
+        0, (runningSum, c) => runningSum + _safeInt(c['orders']));
     final totalRevenue = customerData.fold<double>(
-        0, (sum, c) => sum + _safeDouble(c['revenue']));
+        0, (runningSum, c) => runningSum + _safeDouble(c['revenue']));
 
     if (customerData.isEmpty) {
       return [
@@ -3499,7 +3626,7 @@ class ExportReportService {
   }
 
   // ─── Excel Generation ───────────────────────────────────────
-  static Future<void> _generateExcel(
+  static Future<Uint8List> _generateExcel(
     List<Map<String, dynamic>> orders,
     DateTimeRange dateRange,
     Set<String> selectedSections,
@@ -4333,15 +4460,10 @@ class ExportReportService {
     // Remove default sheet
     excel.delete('Sheet1');
 
-    // Save
     final bytes = excel.encode();
-    if (bytes != null) {
-      await FileSaver.instance.saveFile(
-        name:
-            'Business_Report_${DateFormat('yyyyMMdd').format(TimeUtils.nowQatar())}.xlsx',
-        bytes: Uint8List.fromList(bytes),
-        mimeType: MimeType.microsoftExcel,
-      );
+    if (bytes == null) {
+      throw StateError('Failed to generate Excel export.');
     }
+    return Uint8List.fromList(bytes);
   }
 }

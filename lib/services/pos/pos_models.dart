@@ -1,8 +1,6 @@
 // lib/services/pos/pos_models.dart
 // Data models for the POS system
 
-import 'package:cloud_firestore/cloud_firestore.dart';
-
 /// Represents a single item in the POS cart
 class PosCartItem {
   final String productId;
@@ -116,6 +114,11 @@ class PosPayment {
   final double change;
   final double appliedAmount; // Amount actually applied to the order total
   final List<PosPayment> splits;
+  final String? walletHoldId;
+  final String? walletAccountId;
+  final int? walletPoints;
+  final int? walletValueMinor;
+  final int? walletRateVersion;
 
   /// ISSUE #5: Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
@@ -129,6 +132,11 @@ class PosPayment {
     this.change = 0,
     double? appliedAmount,
     List<PosPayment> splits = const [],
+    this.walletHoldId,
+    this.walletAccountId,
+    this.walletPoints,
+    this.walletValueMinor,
+    this.walletRateVersion,
     this.itemAssignments,
     DateTime? timestamp,
   })  : appliedAmount = _roundMoney(
@@ -139,43 +147,80 @@ class PosPayment {
 
   bool get isSplit => splits.isNotEmpty;
 
-  String get paymentMode => method;
-
   double get remainingFromTendered => _roundMoney(amount - change);
 
-  List<Map<String, dynamic>> toPaymentPartMaps() {
-    if (splits.isEmpty) {
-      return [
-        {
-          'method': method,
-          'label': label,
-          'amount': amount,
-          'change': change,
-          'appliedAmount': appliedAmount,
-          'timestampMs': timestamp.millisecondsSinceEpoch,
-        }
-      ];
-    } else {
-      return splits
-          .map((s) => {
-                'method': s.method,
-                'label': s.label,
-                'amount': s.amount,
-                'change': s.change,
-                'appliedAmount': s.appliedAmount,
-                'timestampMs': s.timestamp.millisecondsSinceEpoch,
-              })
-          .toList();
+  bool get hasWalletPayment => walletHoldIds.isNotEmpty;
+
+  List<String> get walletHoldIds {
+    final ids = <String>{};
+    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
+    for (final payment in source) {
+      final id = payment.walletHoldId?.trim() ?? '';
+      if (id.isNotEmpty) ids.add(id);
+      if (payment.splits.isNotEmpty) {
+        ids.addAll(payment.walletHoldIds);
+      }
     }
+    return ids.toList(growable: false)..sort();
   }
+
+  String get paymentMode {
+    if (itemAssignments != null && itemAssignments!.isNotEmpty) {
+      return 'itemized_split';
+    }
+    if (isSplit || method.trim().toLowerCase() == 'split') {
+      return 'split_bill';
+    }
+    return 'full_bill';
+  }
+
+  List<Map<String, dynamic>> toPaymentPartMaps() {
+    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
+    return source.map((payment) => payment._toPaymentPartMap()).toList();
+  }
+
+  Map<String, dynamic> _toPaymentPartMap() => {
+        'method': method.trim().toLowerCase().isEmpty
+            ? 'cash'
+            : method.trim().toLowerCase(),
+        if (label != null && label!.trim().isNotEmpty) 'label': label!.trim(),
+        'amount': _roundMoney(amount),
+        'change': _roundMoney(change),
+        'appliedAmount': _roundMoney(appliedAmount),
+        if (walletHoldId != null && walletHoldId!.trim().isNotEmpty)
+          'walletHoldId': walletHoldId!.trim(),
+        if (walletAccountId != null && walletAccountId!.trim().isNotEmpty)
+          'walletAccountId': walletAccountId!.trim(),
+        if (walletPoints != null && walletPoints! > 0)
+          'walletPoints': walletPoints,
+        if (walletValueMinor != null && walletValueMinor! > 0)
+          'walletValueMinor': walletValueMinor,
+        if (walletRateVersion != null && walletRateVersion! > 0)
+          'walletRateVersion': walletRateVersion,
+        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
+        'timestampMs': timestamp.millisecondsSinceEpoch,
+      };
 
   Map<String, dynamic> toMap() => {
         'method': method,
         if (label != null && label!.isNotEmpty) 'label': label,
+        'paymentMode': paymentMode,
         'amount': _roundMoney(amount),
         'change': _roundMoney(change),
         'appliedAmount': _roundMoney(appliedAmount),
-        'timestamp': Timestamp.fromDate(timestamp),
+        if (walletHoldId != null && walletHoldId!.trim().isNotEmpty)
+          'walletHoldId': walletHoldId!.trim(),
+        if (walletAccountId != null && walletAccountId!.trim().isNotEmpty)
+          'walletAccountId': walletAccountId!.trim(),
+        if (walletPoints != null && walletPoints! > 0)
+          'walletPoints': walletPoints,
+        if (walletValueMinor != null && walletValueMinor! > 0)
+          'walletValueMinor': walletValueMinor,
+        if (walletRateVersion != null && walletRateVersion! > 0)
+          'walletRateVersion': walletRateVersion,
+        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
+        'timestampMs': timestamp.millisecondsSinceEpoch,
+        'paymentParts': toPaymentPartMaps(),
         if (splits.isNotEmpty)
           'payments': splits.map((payment) => payment.toMap()).toList(),
         if (itemAssignments != null && itemAssignments!.isNotEmpty)

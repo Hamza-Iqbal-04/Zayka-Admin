@@ -3,6 +3,131 @@
 
 let activeCategory = 'all';
 let currentModalItem = null;
+let activeTags = new Set();
+let lastRenderedCacheKey = '';
+
+// Build a cache key from items + language so we only wipe DOM when data changes,
+// NOT when the user switches language (which would cause image flashing).
+function _menuCacheKey(items) {
+    return JSON.stringify(items) + '|' + (window.currentLang || 'en');
+}
+
+window.resetMenuCache = function() {
+    lastRenderedCacheKey = '';
+};
+
+// ─── Language-Only Text Patch (no DOM wipe, no image reload) ──────────────────
+// Called by setLanguage() instead of resetMenuCache() + renderMenu().
+// Only updates text nodes inside already-rendered cards.
+window.patchMenuLanguage = function() {
+    const container = document.getElementById('menu-items');
+    if (!container) return;
+    const items = window.AppState.menu ? (window.AppState.menu.items || []) : [];
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
+
+    container.querySelectorAll('.menu-item-card').forEach(card => {
+        const itemId = card.getAttribute('data-id');
+        const item = items.find(i => i.id === itemId);
+        if (!item) return;
+
+        // Patch item name
+        const nameEl = card.querySelector('.item-name');
+        if (nameEl) {
+            nameEl.textContent = (window.currentLang === 'ar' && item.name_ar) ? item.name_ar : item.name;
+        }
+
+        // Patch item description
+        const descEl = card.querySelector('.item-desc');
+        if (descEl) {
+            descEl.textContent = (window.currentLang === 'ar' && item.description_ar) ? item.description_ar : (item.description || '');
+        }
+
+        // Patch price
+        const price = item.price || item.basePrice || 0;
+        const discountedPrice = item.discountedPrice;
+        const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
+        const displayPrice = hasDiscount ? discountedPrice : price;
+        const priceRowEl = card.querySelector('.item-price-row');
+        if (priceRowEl && !card.classList.contains('oos-card')) {
+            if (hasDiscount) {
+                priceRowEl.innerHTML = `<span class="item-price">${currency} ${window.tNum(displayPrice.toFixed(2))}</span>
+                   <span class="item-price-original">${currency} ${window.tNum(price.toFixed(2))}</span>`;
+            } else {
+                priceRowEl.innerHTML = `<span class="item-price">${currency} ${window.tNum(price.toFixed(2))}</span>`;
+            }
+        }
+
+        // Patch calories badge
+        const calBadge = card.querySelector('.calories-badge');
+        if (calBadge && item.calories) {
+            calBadge.textContent = `🔥 ${window.tNum(item.calories)} ${window.t('kcal')}`;
+        }
+
+        // Patch add button label (only when showing the simple "Add" button, not qty control)
+        const addBtn = card.querySelector('.card-add-btn');
+        if (addBtn) {
+            // Rebuild inner html preserving SVG
+            addBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}`;
+        }
+
+        // Patch qty value (if qty control is showing) — read from cart, not text content
+        const qtyVal = card.querySelector('.card-qty-value');
+        if (qtyVal) {
+            const totalQty = (window.AppState.cart || [])
+                .filter(c => c.itemId === itemId)
+                .reduce((sum, c) => sum + c.quantity, 0);
+            if (totalQty > 0) qtyVal.textContent = window.tNum(totalQty);
+        }
+    });
+
+    // Update cache key so next renderMenu() call knows language is now baked in
+    const items2 = window.AppState.menu ? (window.AppState.menu.items || []) : [];
+    lastRenderedCacheKey = _menuCacheKey(items2);
+};
+
+// ─── Helper: Get Item Tags ───────────────────────────────────────────────────
+function getItemTags(item) {
+    if (!item) return [];
+    let itemTags = [];
+    
+    // Parse tags (handles arrays, string lists, and Firestore maps)
+    if (Array.isArray(item.tags)) {
+        itemTags = item.tags.map(t => String(t).toLowerCase().replace(/[\s-]/g, ''));
+    } else if (item.tags && typeof item.tags === 'object') {
+        for (let key in item.tags) {
+            if (item.tags[key] === true) {
+                itemTags.push(key.toLowerCase().replace(/[\s-]/g, ''));
+            }
+        }
+    } else if (typeof item.tags === 'string') {
+        itemTags = item.tags.split(',').map(t => t.trim().toLowerCase().replace(/[\s-]/g, ''));
+    }
+    
+    // Vegetarian / Non-Vegetarian mapping
+    if (item.isVeg === true) {
+        itemTags.push('veg');
+    } else if (item.isVeg === false || item.isNonVeg === true) {
+        itemTags.push('nonveg');
+    }
+    
+    // Healthy mapping (calories < 500 is healthy)
+    const caloriesVal = parseInt(item.calories);
+    const hasHealthyCalories = !isNaN(caloriesVal) && caloriesVal > 0 && caloriesVal < 500;
+    if (item.isHealthy === true || itemTags.includes('healthy') || hasHealthyCalories) {
+        if (!itemTags.includes('healthy')) {
+            itemTags.push('healthy');
+        }
+    }
+    
+    // Spicy mapping
+    if (item.isSpicy === true || itemTags.includes('spicy')) {
+        if (!itemTags.includes('spicy')) {
+            itemTags.push('spicy');
+        }
+    }
+    
+    return itemTags;
+}
 
 // ─── Category Tabs ─────────────────────────────────────────────────────────────
 function renderCategories() {
@@ -18,63 +143,167 @@ function renderCategories() {
     // Only show categories that have at least one available item
     const categoriesWithItems = categories.filter(cat => {
         if (cat.isActive === false) return false;
-        return items.some(item => item.categoryId === cat.id && !isCustomerItemUnavailable(item));
+        return items.some(item => item.categoryId === cat.id);
     });
     categoriesWithItems.sort((a, b) => (a.sortOrder || a.index || 0) - (b.sortOrder || b.index || 0));
 
-    let html = `<button class="tab-btn active" data-id="all">All</button>`;
+    let html = `<button class="tab-btn${activeCategory === 'all' ? ' active' : ''}" data-id="all">${window.currentLang === 'ar' ? 'الكل' : 'All'}</button>`;
     categoriesWithItems.forEach(cat => {
-        html += `<button class="tab-btn" data-id="${cat.id}">${escapeHtml(cat.name || 'Category')}</button>`;
+        const catName = window.currentLang === 'ar' && cat.name_ar ? cat.name_ar : cat.name;
+        html += `<button class="tab-btn${activeCategory === cat.id ? ' active' : ''}" data-id="${cat.id}">${escapeHtml(catName || 'Category')}</button>`;
     });
     container.innerHTML = html;
     container.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', e => {
             container.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-            e.target.classList.add('active');
-            activeCategory = e.target.getAttribute('data-id');
+            e.currentTarget.classList.add('active');
+            activeCategory = e.currentTarget.getAttribute('data-id');
             renderMenu(document.getElementById('menu-search').value);
         });
     });
 }
 
+// ─── Helper: Update Card Quantity UI ─────────────────────────────────────────
+function updateCardQtyUI(itemId) {
+    const card = document.querySelector(`.menu-item-card[data-id="${itemId}"]`);
+    if (!card) return;
+    
+    const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
+    if (!item) return;
+    
+    const bottomRow = card.querySelector('.item-bottom-row');
+    if (!bottomRow) return;
+    
+    const totalQty = (window.AppState.cart || []).filter(c => c.itemId === itemId).reduce((sum, c) => sum + c.quantity, 0);
+    
+    // Generate new button HTML
+    let addBtnHtml = '';
+    const isOOS = isCustomerItemUnavailable(item);
+    if (isOOS) return;
+
+    if (totalQty > 0) {
+        addBtnHtml = `
+            <div class="card-qty-control" onclick="event.stopPropagation();">
+                <button class="card-qty-btn" onclick="updateItemQty('${item.id}', -1, event)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+                <span class="card-qty-value">${window.tNum(totalQty)}</span>
+                <button class="card-qty-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+            </div>
+        `;
+    } else {
+        addBtnHtml = `
+            <div class="card-add-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}
+            </div>
+        `;
+    }
+    
+    // Remove existing card-qty-control or card-add-btn
+    const existingControl = bottomRow.querySelector('.card-qty-control') || bottomRow.querySelector('.card-add-btn');
+    if (existingControl) {
+        existingControl.remove();
+    }
+    
+    // Insert new control
+    bottomRow.insertAdjacentHTML('beforeend', addBtnHtml);
+}
+
 // ─── Menu Grid ─────────────────────────────────────────────────────────────────
-function renderMenu(searchQuery = '') {
+function renderMenu(searchQuery = '', updateQty = false) {
     const container = document.getElementById('menu-items');
-    let items = (window.AppState.menu.items || []).filter(item => !isCustomerItemUnavailable(item));
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const items = window.AppState.menu.items || [];
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
 
-    // Filter by category
-    if (activeCategory !== 'all') {
-        items = items.filter(item => item.categoryId === activeCategory);
-    }
-
-    // Filter by search
-    if (searchQuery) {
-        const lowerQ = searchQuery.toLowerCase();
-        items = items.filter(item =>
-            (item.name && item.name.toLowerCase().includes(lowerQ)) ||
-            (item.description && item.description.toLowerCase().includes(lowerQ))
-        );
-    }
-
-    if (items.length === 0) {
-        container.innerHTML = `
-            <div class="empty-search">
+    // 1. If items structure changed, do a full render of all items in DOM
+    const cacheKey = _menuCacheKey(items);
+    if (cacheKey !== lastRenderedCacheKey || !document.getElementById('menu-empty-placeholder')) {
+        const html = items.map(item => buildMenuCard(item, currency)).join('');
+        container.innerHTML = html + `
+            <div id="menu-empty-placeholder" class="empty-search" style="display:none; width: 100%; grid-column: 1/-1;">
                 <div style="font-size:48px; margin-bottom:12px;">🍽️</div>
-                <div style="font-size:16px; font-weight:600; color:var(--text-muted);">
-                    ${searchQuery ? 'No items match your search' : 'No items in this category'}
-                </div>
+                <div id="menu-empty-text" style="font-size:16px; font-weight:600; color:var(--text-muted);"></div>
             </div>`;
-        return;
+        lastRenderedCacheKey = cacheKey;
     }
 
-    // Group by category for visual separation
-    const html = items.map(item => buildMenuCard(item, currency)).join('');
-    container.innerHTML = html;
+    // Normalize search query
+    const lowerQ = searchQuery ? searchQuery.toLowerCase().trim() : '';
+
+    // 2. Loop through DOM elements and toggle visibility / update quantities
+    let visibleCount = 0;
+    
+    container.querySelectorAll('.menu-item-card').forEach(card => {
+        const itemId = card.getAttribute('data-id');
+        const item = items.find(i => i.id === itemId);
+        if (!item) {
+            card.style.display = 'none';
+            return;
+        }
+
+        // Category filter
+        if (activeCategory !== 'all' && item.categoryId !== activeCategory) {
+            card.style.display = 'none';
+            return;
+        }
+
+        // Search query filter
+        if (lowerQ) {
+            const nameMatch = (item.name && item.name.toLowerCase().includes(lowerQ)) || (item.name_ar && item.name_ar.toLowerCase().includes(lowerQ));
+            const descMatch = (item.description && item.description.toLowerCase().includes(lowerQ)) || (item.description_ar && item.description_ar.toLowerCase().includes(lowerQ));
+            if (!nameMatch && !descMatch) {
+                card.style.display = 'none';
+                return;
+            }
+        }
+
+        // Tags filter
+        if (activeTags.size > 0) {
+            const itemTags = getItemTags(item);
+            let tagMatch = true;
+            for (let tag of activeTags) {
+                if (!itemTags.includes(tag)) {
+                    tagMatch = false;
+                    break;
+                }
+            }
+            if (!tagMatch) {
+                card.style.display = 'none';
+                return;
+            }
+        }
+
+        // If it passed all filters, show it and (optionally) sync quantity control
+        card.style.display = '';
+        if (updateQty) updateCardQtyUI(itemId);
+        visibleCount++;
+    });
+
+    // 3. Update the empty placeholder visibility and content
+    const emptyPlaceholder = document.getElementById('menu-empty-placeholder');
+    if (emptyPlaceholder) {
+        if (visibleCount === 0) {
+            const emptyTextEl = document.getElementById('menu-empty-text');
+            if (emptyTextEl) {
+                emptyTextEl.textContent = lowerQ
+                    ? (window.currentLang === 'ar' ? 'لا توجد عناصر تطابق بحثك' : 'No items match your search')
+                    : (window.currentLang === 'ar' ? 'لا توجد عناصر في هذا القسم' : 'No items in this category');
+            }
+            emptyPlaceholder.style.display = 'flex';
+        } else {
+            emptyPlaceholder.style.display = 'none';
+        }
+    }
 }
 
 function isCustomerItemUnavailable(item) {
     if (!item) return true;
+    if (item.isActive === false || item.isAvailable === false) return true;
+    // Manual out-of-stock is always respected across all tiers.
+    // Ingredient-based out-of-stock is pre-gated by the backend / optimistic load,
+    // so we can trust item.isOutOfStock directly.
     if (item.isOutOfStock === true) return true;
     if (item.availability && item.availability.isAvailable === false) return true;
     return false;
@@ -93,14 +322,46 @@ function buildMenuCard(item, currency) {
     const isOOS = isCustomerItemUnavailable(item);
 
     const priceHtml = hasDiscount
-        ? `<span class="item-price">${currency} ${displayPrice.toFixed(2)}</span>
-           <span class="item-price-original">${currency} ${price.toFixed(2)}</span>`
-        : `<span class="item-price">${currency} ${price.toFixed(2)}</span>`;
+        ? `<span class="item-price">${currency} ${window.tNum(displayPrice.toFixed(2))}</span>
+           <span class="item-price-original">${currency} ${window.tNum(price.toFixed(2))}</span>`
+        : `<span class="item-price">${currency} ${window.tNum(price.toFixed(2))}</span>`;
 
     const badges = [
         isOOS ? `<span class="oos-badge">Out of Stock</span>` : '',
         isPopular && !isOOS ? `<span class="popular-badge">⭐ Popular</span>` : '',
     ].filter(Boolean).join('');
+
+    const itemTags = getItemTags(item);
+
+    let dietaryHtml = '';
+    if (itemTags.includes('veg')) dietaryHtml += `<span class="dietary-icon veg" title="Vegetarian"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" stroke="#10b981" stroke-width="1.5" rx="2"/><circle cx="8" cy="8" r="3.5" fill="#10b981"/></svg></span>`;
+    if (itemTags.includes('nonveg')) dietaryHtml += `<span class="dietary-icon non-veg" title="Non-Vegetarian"><svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" stroke="#ef4444" stroke-width="1.5" rx="2"/><circle cx="8" cy="8" r="3.5" fill="#ef4444"/></svg></span>`;
+    if (itemTags.includes('healthy')) dietaryHtml += `<span class="dietary-icon healthy" title="Healthy">🥗</span>`;
+    if (itemTags.includes('spicy')) dietaryHtml += `<span class="dietary-icon spicy" title="Spicy">🌶️</span>`;
+    
+    if (item.calories) {
+        dietaryHtml += `<span class="calories-badge">🔥 ${window.tNum(item.calories)} ${window.t('kcal')}</span>`;
+    }
+
+    let addBtnHtml = '';
+    if (!isOOS) {
+        const totalQty = (window.AppState.cart || []).filter(c => c.itemId === item.id).reduce((sum, c) => sum + c.quantity, 0);
+        if (totalQty > 0) {
+            addBtnHtml = `
+                <div class="card-qty-control" onclick="event.stopPropagation();">
+                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', -1, event)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    </button>
+                    <span class="card-qty-value">${window.tNum(totalQty)}</span>
+                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    </button>
+                </div>
+            `;
+        } else {
+            addBtnHtml = `<div class="card-add-btn" onclick="updateItemQty('${item.id}', 1, event)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>`;
+        }
+    }
 
     const imageHtml = item.imageUrl
         ? `<div class="item-image-wrap" ${isOOS ? 'style="opacity:0.45;"' : ''}>
@@ -110,26 +371,90 @@ function buildMenuCard(item, currency) {
            </div>`
         : '';
 
-    /* Added item-bottom-row and card-add-btn directly to the card template */
+    const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
+    const itemDesc = window.currentLang === 'ar' && item.description_ar ? item.description_ar : item.description;
+
     return `
         <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${item.id}" onclick="openItemModal('${item.id}')">
             <div class="item-info">
                 ${badges}
-                <div class="item-name">${escapeHtml(item.name)}</div>
-                ${item.description ? `<div class="item-desc">${escapeHtml(item.description)}</div>` : ''}
+                <div class="item-name">${escapeHtml(itemName)}</div>
+                ${itemDesc ? `<div class="item-desc">${escapeHtml(itemDesc)}</div>` : ''}
+                ${dietaryHtml ? `<div class="dietary-row">${dietaryHtml}</div>` : ''}
                 <div class="item-bottom-row">
-                    <div class="item-price-row">${isOOS ? '<span class="item-oos-text">Currently unavailable</span>' : priceHtml}</div>
-                    ${!isOOS ? `<div class="card-add-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> Add</div>` : ''}
+                    <div class="item-price-row">${isOOS ? `<span class="item-oos-text">${window.t('outOfStock')}</span>` : priceHtml}</div>
+                    ${addBtnHtml}
                 </div>
             </div>
             ${imageHtml}
         </div>`;
 }
 
-// ─── Search ─────────────────────────────────────────────────────────────────────
+// ─── Search & Tags ──────────────────────────────────────────────────────────────
 document.getElementById('menu-search').addEventListener('input', (e) => {
     renderMenu(e.target.value.trim());
 });
+
+document.querySelectorAll('.tag-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+        const target = e.currentTarget;
+        const tag = target.getAttribute('data-tag');
+        if (activeTags.has(tag)) {
+            activeTags.clear();
+            document.querySelectorAll('.tag-btn').forEach(b => b.classList.remove('active'));
+        } else {
+            activeTags.clear();
+            document.querySelectorAll('.tag-btn').forEach(b => b.classList.remove('active'));
+            activeTags.add(tag);
+            target.classList.add('active');
+        }
+        renderMenu(document.getElementById('menu-search').value.trim());
+    });
+});
+
+window.updateItemQty = function(itemId, delta, event) {
+    if (event) event.stopPropagation();
+    const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
+    if (!item) return;
+
+    if (delta > 0) {
+        // If the item has addons, open the modal instead of instantly adding without options
+        if (item.addons && item.addons.length > 0) {
+            openItemModal(itemId);
+            return;
+        }
+
+        const displayPrice = item.discountedPrice || item.price || item.basePrice || 0;
+        
+        // Find if this exact item (no addons/notes) is in cart
+        const existingIdx = window.AppState.cart.findIndex(c => c.itemId === item.id && (!c.modifiers || c.modifiers.length === 0) && !c.specialInstructions);
+        if (existingIdx >= 0) {
+            window.AppState.cart[existingIdx].quantity += delta;
+        } else {
+            window.AppState.cart.push({
+                itemId: item.id,
+                name: item.name,
+                price: displayPrice,
+                quantity: delta,
+                modifiers: [],
+                specialInstructions: '',
+            });
+        }
+    } else {
+        // Find the item in cart and decrement (last added)
+        const existingIdx = window.AppState.cart.findLastIndex(c => c.itemId === item.id);
+        if (existingIdx >= 0) {
+            window.AppState.cart[existingIdx].quantity += delta;
+            if (window.AppState.cart[existingIdx].quantity <= 0) {
+                window.AppState.cart.splice(existingIdx, 1);
+            }
+        }
+    }
+    
+    // Rerender menu (qty update only) and sync cart
+    renderMenu(document.getElementById('menu-search').value, true);
+    if (typeof syncCart === 'function') syncCart();
+};
 
 // ─── Item Detail Modal ─────────────────────────────────────────────────────────
 function openItemModal(itemId) {
@@ -143,23 +468,26 @@ function openItemModal(itemId) {
     }
 
     currentModalItem = item;
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const price = item.price || item.basePrice || 0;
     const discountedPrice = item.discountedPrice;
     const hasDiscount = discountedPrice && discountedPrice > 0 && discountedPrice < price;
     const displayPrice = hasDiscount ? discountedPrice : price;
 
-    document.getElementById('modal-item-name').textContent = item.name;
-    document.getElementById('modal-item-desc').textContent = item.description || '';
+    const itemName = window.currentLang === 'ar' && item.name_ar ? item.name_ar : item.name;
+    const itemDesc = window.currentLang === 'ar' && item.description_ar ? item.description_ar : item.description;
+
+    document.getElementById('modal-item-name').textContent = itemName;
+    document.getElementById('modal-item-desc').textContent = itemDesc || '';
 
     // Price display
     const modalPriceEl = document.getElementById('modal-item-price');
     if (hasDiscount) {
         modalPriceEl.innerHTML = `
-            <span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${displayPrice.toFixed(2)}</span>
-            <span style="color:var(--text-muted); text-decoration:line-through; font-size:15px; margin-left:8px;">${currency} ${price.toFixed(2)}</span>`;
+            <span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${window.tNum(displayPrice.toFixed(2))}</span>
+            <span style="color:var(--text-muted); text-decoration:line-through; font-size:15px; margin-left:8px;">${currency} ${window.tNum(price.toFixed(2))}</span>`;
     } else {
-        modalPriceEl.innerHTML = `<span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${displayPrice.toFixed(2)}</span>`;
+        modalPriceEl.innerHTML = `<span style="color:var(--primary); font-size:20px; font-weight:700;">${currency} ${window.tNum(displayPrice.toFixed(2))}</span>`;
     }
 
     // Image
@@ -174,7 +502,9 @@ function openItemModal(itemId) {
     }
 
     // Reset qty & notes
-    document.getElementById('modal-qty').textContent = '1';
+    const modalQtyEl = document.getElementById('modal-qty');
+    modalQtyEl.textContent = window.tNum(1);
+    modalQtyEl.setAttribute('data-qty', '1');
     document.getElementById('modal-notes').value = '';
 
     // Addons / Modifiers
@@ -182,13 +512,14 @@ function openItemModal(itemId) {
     const addons = item.addons || [];
 
     if (addons.length > 0) {
-        let modHtml = `<h4 class="modifiers-title">Add Extras</h4>`;
+        let modHtml = `<h4 class="modifiers-title">${window.currentLang === 'ar' ? 'إضافات' : 'Add Extras'}</h4>`;
         addons.forEach((addon, idx) => {
+            const addonName = window.currentLang === 'ar' && addon.name_ar ? addon.name_ar : addon.name;
             modHtml += `
                 <label class="modifier-row" for="mod-${idx}">
                     <div class="modifier-info">
-                        <div class="modifier-name">${escapeHtml(addon.name)}</div>
-                        <div class="modifier-price">+${currency} ${(addon.price || 0).toFixed(2)}</div>
+                        <div class="modifier-name">${escapeHtml(addonName)}</div>
+                        <div class="modifier-price">+${currency} ${window.tNum((addon.price || 0).toFixed(2))}</div>
                     </div>
                     <input type="checkbox" id="mod-${idx}" value="${idx}" class="modifier-checkbox">
                 </label>`;
@@ -211,7 +542,7 @@ function closeModal() {
 
 function updateModalPrice() {
     if (!currentModalItem) return;
-    const currency = (window.AppState.branchInfo || {}).currency || 'QAR';
+    const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const basePrice = (currentModalItem.discountedPrice || currentModalItem.price || currentModalItem.basePrice || 0);
     let modPrice = 0;
 
@@ -222,9 +553,9 @@ function updateModalPrice() {
         }
     });
 
-    const qty = parseInt(document.getElementById('modal-qty').textContent) || 1;
+    const qty = parseInt(document.getElementById('modal-qty').getAttribute('data-qty')) || 1;
     const total = (basePrice + modPrice) * qty;
-    document.getElementById('modal-add-btn').textContent = `Add to Order — ${currency} ${total.toFixed(2)}`;
+    document.getElementById('modal-add-btn').textContent = `${window.t('add')} — ${currency} ${window.tNum(total.toFixed(2))}`;
 }
 
 // ─── Modal Bindings ────────────────────────────────────────────────────────────
@@ -234,12 +565,18 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal()
 
 document.getElementById('modal-qty-plus').addEventListener('click', () => {
     const el = document.getElementById('modal-qty');
-    el.textContent = Math.min(20, parseInt(el.textContent) + 1);
+    const currentVal = parseInt(el.getAttribute('data-qty')) || 1;
+    const newVal = Math.min(20, currentVal + 1);
+    el.setAttribute('data-qty', newVal);
+    el.textContent = window.tNum(newVal);
     updateModalPrice();
 });
 document.getElementById('modal-qty-minus').addEventListener('click', () => {
     const el = document.getElementById('modal-qty');
-    el.textContent = Math.max(1, parseInt(el.textContent) - 1);
+    const currentVal = parseInt(el.getAttribute('data-qty')) || 1;
+    const newVal = Math.max(1, currentVal - 1);
+    el.setAttribute('data-qty', newVal);
+    el.textContent = window.tNum(newVal);
     updateModalPrice();
 });
 
@@ -248,7 +585,7 @@ document.getElementById('modal-modifiers').addEventListener('change', updateModa
 document.getElementById('modal-add-btn').addEventListener('click', () => {
     if (!currentModalItem) return;
 
-    const qty = parseInt(document.getElementById('modal-qty').textContent) || 1;
+    const qty = parseInt(document.getElementById('modal-qty').getAttribute('data-qty')) || 1;
     const notes = document.getElementById('modal-notes').value.trim();
     const selectedMods = [];
 
@@ -287,8 +624,11 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
     }
 
     closeModal();
-    syncCart();
-    showToast(`${currentModalItem.name} added to cart`, 'success', 2000);
+    if (typeof syncCart === 'function') syncCart();
+    // Also re-render menu so the inline quantity updates!
+    renderMenu(document.getElementById('menu-search').value.trim(), true);
+    const itemName = window.currentLang === 'ar' && currentModalItem.name_ar ? currentModalItem.name_ar : currentModalItem.name;
+    showToast(`${itemName} ${window.t('addedToCart')}`, 'success', 2000);
 });
 
 // ─── Utility ───────────────────────────────────────────────────────────────────

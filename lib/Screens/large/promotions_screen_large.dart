@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -5,7 +7,7 @@ import '../../Models/promo_models.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/BranchFilterSelector.dart';
+import '../../Widgets/large_kpi_card.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../promotions/ComboMealsScreen.dart'; // For ComboMealAddEditScreen
 import '../promotions/PromoSalesScreen.dart'; // For PromoSaleAddEditScreen
@@ -16,6 +18,7 @@ import '../../Widgets/SafeDropdown.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/inventory/out_of_stock_resolver.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
   const PromotionsScreenLarge({super.key});
@@ -191,12 +194,88 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
 
     final start = _safeDate(
-        _selectedPromoData['startDate'] ?? _selectedPromoData['valid_from']);
+      _selectedPromoData['startDate'] ?? _selectedPromoData['valid_from'],
+    );
     final end = _safeDate(
-        _selectedPromoData['endDate'] ?? _selectedPromoData['valid_until']);
+      _selectedPromoData['endDate'] ?? _selectedPromoData['valid_until'],
+    );
     if (start != null && end != null && end.isBefore(start)) {
       return 'End date cannot be before start date.';
     }
+    return null;
+  }
+
+  Future<String?> _comboAvailabilityBlockReason(
+    Map<String, dynamic> comboData,
+  ) async {
+    if (_selectedCategory != 'combos') return null;
+    final tokens = _stringList(
+      comboData['itemIds'] ??
+          comboData['itemNames'] ??
+          comboData['targetItemIds'] ??
+          comboData['targetItemNames'],
+    );
+    if (tokens.isEmpty) return 'Combo must include at least one menu item.';
+
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final selectedBranchId = branchFilter.selectedBranchId;
+    final ingredientTrackingEnabled =
+        FeatureAccessMatrix.menuInventoryIntegration.allowsOperational(
+      context.read<AppFeatureService>(),
+    );
+
+    for (final token in tokens) {
+      final menuDoc = await _findMenuItemForComboToken(token);
+      if (menuDoc == null) {
+        return 'Combo item "$token" could not be found.';
+      }
+
+      final data = menuDoc.data() ?? <String, dynamic>{};
+      final name = (data['name'] ?? token).toString();
+      final isActive =
+          _safeBool(data['isActive'] ?? data['active'], fallback: true);
+      final isDeleted = _safeBool(data['isDeleted'] ?? data['deleted']);
+      if (!isActive || isDeleted) {
+        return '$name is not currently sellable.';
+      }
+
+      final reason = OutOfStockResolver.resolve(
+        data,
+        selectedBranchId: selectedBranchId,
+        fallbackBranchIds: branchIds,
+        ingredientTrackingEnabled: ingredientTrackingEnabled,
+      );
+      if (reason != OutOfStockReason.none) {
+        final reasonLabel = reason == OutOfStockReason.manual
+            ? 'manually out of stock'
+            : 'out of stock from ingredient availability';
+        return '$name is $reasonLabel. Remove it from the combo or restock it.';
+      }
+    }
+    return null;
+  }
+
+  Future<DocumentSnapshot<Map<String, dynamic>>?> _findMenuItemForComboToken(
+    String token,
+  ) async {
+    final clean = token.trim();
+    if (clean.isEmpty) return null;
+    final menuItems =
+        FirebaseFirestore.instance.collection(AppConstants.collectionMenuItems);
+
+    final byId = await menuItems.doc(clean).get();
+    if (byId.exists) return byId;
+
+    final byName =
+        await menuItems.where('name', isEqualTo: clean).limit(1).get();
+    if (byName.docs.isNotEmpty) return byName.docs.first;
+
+    final byNameAr =
+        await menuItems.where('nameAr', isEqualTo: clean).limit(1).get();
+    if (byNameAr.docs.isNotEmpty) return byNameAr.docs.first;
+
     return null;
   }
 
@@ -206,11 +285,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       showAppErrorDialog(context, Exception(message));
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-      ),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _loadPromoData(Map<String, dynamic> data) {
@@ -245,10 +322,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       await FirebaseFirestore.instance
           .collection(collection)
           .doc(_selectedPromoId)
-          .update({
-        field: value,
-        'lastUpdated': FieldValue.serverTimestamp(),
-      });
+          .update({field: value, 'lastUpdated': FieldValue.serverTimestamp()});
       if (!mounted) return;
       setState(() {
         _selectedPromoData[field] = value;
@@ -336,8 +410,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       return 0;
     }
 
-    return timestampMs(b.data()['timestamp'])
-        .compareTo(timestampMs(a.data()['timestamp']));
+    return timestampMs(
+      b.data()['timestamp'],
+    ).compareTo(timestampMs(a.data()['timestamp']));
   }
 
   String _normalizePromotionCategory(String? category) {
@@ -382,10 +457,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   bool _categoryEnabled(String category) {
-    return _requirementForCategory(category).allows(
-      context.read<AppFeatureService>(),
-      isDevAdmin: false,
-    );
+    return _requirementForCategory(
+      category,
+    ).allows(context.read<AppFeatureService>(), isDevAdmin: false);
   }
 
   bool _guardCategory(String category) {
@@ -456,10 +530,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         break;
     }
 
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => screen),
-    );
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
   }
 
   void _editPromo(String id, Map<String, dynamic> data) {
@@ -468,27 +539,35 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       if (_selectedCategory == 'combos') {
         final combo = ComboModel.fromMap(data, id);
         Navigator.push(
-            context,
-            MaterialPageRoute(
-                builder: (context) =>
-                    ComboMealAddEditScreen(comboModel: combo, docId: id)));
+          context,
+          MaterialPageRoute(
+            builder: (context) =>
+                ComboMealAddEditScreen(comboModel: combo, docId: id),
+          ),
+        );
       } else if (_selectedCategory == 'sales') {
         final sale = PromoSaleModel.fromMap(data, id);
         Navigator.push(
-            context,
-            MaterialPageRoute(
-                builder: (context) =>
-                    PromoSaleAddEditScreen(saleModel: sale, docId: id)));
+          context,
+          MaterialPageRoute(
+            builder: (context) =>
+                PromoSaleAddEditScreen(saleModel: sale, docId: id),
+          ),
+        );
       } else {
         Navigator.push(
-            context,
-            MaterialPageRoute(
-                builder: (context) =>
-                    CouponAddEditScreen(initialData: data, docId: id)));
+          context,
+          MaterialPageRoute(
+            builder: (context) =>
+                CouponAddEditScreen(initialData: data, docId: id),
+          ),
+        );
       }
     } catch (e) {
-      _showSnack('This campaign has invalid data and cannot be opened: $e',
-          isError: true);
+      _showSnack(
+        'This campaign has invalid data and cannot be opened: $e',
+        isError: true,
+      );
     }
   }
 
@@ -496,8 +575,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
 
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
@@ -530,48 +610,89 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       body: Column(
         children: [
           // ✅ Master Filter Card now logically houses the Category Tabs and New Campaign Button
-          _buildMasterFilterCard(primaryColor, userScope, branchFilter, cardBg,
-              innerBoxBg, glassBorder, premiumShadow),
+          _buildMasterFilterCard(
+            primaryColor,
+            cardBg,
+            innerBoxBg,
+            glassBorder,
+            premiumShadow,
+          ),
           // ── Body ────────────────────────────────────────────
           Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  flex: 3,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 32, vertical: 32),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildKPISection(filterBranchIds, textTheme,
-                            primaryColor, cardBg, glassBorder, premiumShadow),
-                        const SizedBox(height: 32),
-                        _buildMainWorkspace(
-                            filterBranchIds,
-                            textTheme,
-                            primaryColor,
-                            cardBg,
-                            innerBoxBg,
-                            glassBorder,
-                            premiumShadow,
-                            isDark),
-                      ],
-                    ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compactWorkspace = constraints.maxWidth < 1240;
+                final contentPadding = compactWorkspace
+                    ? const EdgeInsets.fromLTRB(20, 20, 20, 24)
+                    : const EdgeInsets.symmetric(horizontal: 32, vertical: 32);
+                final mainContent = SingleChildScrollView(
+                  padding: contentPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildKPISection(
+                        filterBranchIds,
+                        textTheme,
+                        primaryColor,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                      ),
+                      const SizedBox(height: 24),
+                      _buildMainWorkspace(
+                        filterBranchIds,
+                        textTheme,
+                        primaryColor,
+                        cardBg,
+                        innerBoxBg,
+                        glassBorder,
+                        premiumShadow,
+                        isDark,
+                      ),
+                    ],
                   ),
-                ),
-                _buildEditorSidebar(
-                    textTheme,
-                    userScope,
-                    filterBranchIds,
-                    primaryColor,
-                    cardBg,
-                    innerBoxBg,
-                    glassBorder,
-                    premiumShadow,
-                    isDark),
-              ],
+                );
+                final editor = _buildEditorSidebar(
+                  textTheme,
+                  userScope,
+                  filterBranchIds,
+                  primaryColor,
+                  cardBg,
+                  innerBoxBg,
+                  glassBorder,
+                  premiumShadow,
+                  isDark,
+                  compactLayout: compactWorkspace,
+                );
+
+                if (compactWorkspace) {
+                  final minMainHeight =
+                      constraints.maxHeight < 760 ? 56.0 : 72.0;
+                  final maxEditorHeight = math.max(
+                    360.0,
+                    constraints.maxHeight - minMainHeight,
+                  );
+                  final editorHeight = math.min(
+                    maxEditorHeight,
+                    math.max(560.0, constraints.maxHeight * 0.9),
+                  );
+                  return Column(
+                    children: [
+                      Expanded(child: mainContent),
+                      if (_selectedPromoId != null)
+                        SizedBox(height: editorHeight, child: editor),
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: mainContent),
+                    editor,
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -580,15 +701,17 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildMasterFilterCard(
-      Color primaryColor,
-      UserScopeService userScope,
-      BranchFilterService branchFilter,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
-    final enabledCategories =
-        ['combos', 'sales', 'coupons'].where(_categoryEnabled).toList();
+    Color primaryColor,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
+    final enabledCategories = [
+      'combos',
+      'sales',
+      'coupons',
+    ].where(_categoryEnabled).toList();
     if (enabledCategories.isNotEmpty &&
         !enabledCategories.contains(_selectedCategory)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -609,74 +732,143 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
-      child: Row(
-        children: [
-          // ✅ Clean Category Pills
-          _buildPillToggle(enabledCategories, _selectedCategory, (v) {
-            if (!_guardCategory(v)) return;
-            setState(() {
-              _selectedCategory = v;
-              _selectedPromoId = null; // Clear selection on category change
-              _selectedPromoData = null;
-            });
-          }, primaryColor, innerBoxBg, glassBorder),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 1180;
+          final veryCompact = constraints.maxWidth < 880;
+          final categoryTabs = _buildPillToggle(
+            enabledCategories,
+            _selectedCategory,
+            (v) {
+              if (!_guardCategory(v)) return;
+              setState(() {
+                _selectedCategory = v;
+                _selectedPromoId = null;
+                _selectedPromoData = null;
+              });
+            },
+            primaryColor,
+            innerBoxBg,
+            glassBorder,
+          );
+          final statusTabs = _buildPillToggle(
+            ['Active', 'Scheduled', 'Archived'],
+            _selectedFilter,
+            (v) {
+              setState(() => _selectedFilter = v);
+            },
+            primaryColor,
+            innerBoxBg,
+            glassBorder,
+          );
+          final createActions = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildCreateActionButton(
+                label: _createLabelForCategory(_selectedCategory),
+                icon: _createIconForCategory(_selectedCategory),
+                onPressed: () => launchCampaign(),
+                primaryColor: primaryColor,
+                showLabel: constraints.maxWidth >= 940,
+              ),
+              const SizedBox(width: 10),
+              _buildCreateTypeMenu(
+                primaryColor: primaryColor,
+                innerBoxBg: innerBoxBg,
+                glassBorder: glassBorder,
+              ),
+            ],
+          );
 
-          const SizedBox(width: 16),
-          Container(width: 1, height: 32, color: glassBorder),
-          const SizedBox(width: 16),
+          if (!compact) {
+            return Row(
+              children: [
+                categoryTabs,
+                _buildToolbarDivider(glassBorder),
+                statusTabs,
+                _buildToolbarDivider(glassBorder),
+                Expanded(
+                  child: _buildCampaignSearchField(innerBoxBg, glassBorder),
+                ),
+                const SizedBox(width: 14),
+                createActions,
+              ],
+            );
+          }
 
-          // Status Pills
-          _buildPillToggle(['Active', 'Scheduled', 'Archived'], _selectedFilter,
-              (v) {
-            setState(() => _selectedFilter = v);
-          }, primaryColor, innerBoxBg, glassBorder),
-
-          const SizedBox(width: 16),
-          const BranchFilterSelector(),
-          const SizedBox(width: 16),
-          Container(width: 1, height: 32, color: glassBorder),
-          const SizedBox(width: 16),
-
-          // Search Bar
-          Expanded(
-            child: SizedBox(
-              height: 46,
-              child: Row(
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Icon(Icons.search_rounded,
-                      color: Theme.of(context).hintColor, size: 20),
-                  const SizedBox(width: 12),
                   Expanded(
-                    child: TextField(
-                      controller: _searchController,
-                      onChanged: (v) => setState(() {}),
-                      style: const TextStyle(fontSize: 14),
-                      decoration: InputDecoration(
-                        hintText: 'Search campaigns...',
-                        hintStyle: TextStyle(
-                            color: Theme.of(context).hintColor, fontSize: 14),
-                        border: InputBorder.none,
-                        isDense: true,
-                        filled: false,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const ClampingScrollPhysics(),
+                      child: Row(
+                        children: [
+                          categoryTabs,
+                          SizedBox(width: veryCompact ? 8 : 12),
+                          statusTabs,
+                        ],
                       ),
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  createActions,
                 ],
               ),
-            ),
-          ),
-          const SizedBox(width: 16),
-          _buildCreateActionButton(
-            label: _createLabelForCategory(_selectedCategory),
-            icon: _createIconForCategory(_selectedCategory),
-            onPressed: () => launchCampaign(),
-            primaryColor: primaryColor,
+              const SizedBox(height: 12),
+              _buildCampaignSearchField(innerBoxBg, glassBorder),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildToolbarDivider(Color glassBorder) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Container(width: 1, height: 34, color: glassBorder),
+    );
+  }
+
+  Widget _buildCampaignSearchField(Color innerBoxBg, Color glassBorder) {
+    return Container(
+      height: 46,
+      constraints: const BoxConstraints(minWidth: 220),
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: glassBorder),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.search_rounded,
+            color: Theme.of(context).hintColor,
+            size: 20,
           ),
           const SizedBox(width: 10),
-          _buildCreateTypeMenu(
-            primaryColor: primaryColor,
-            innerBoxBg: innerBoxBg,
-            glassBorder: glassBorder,
+          Expanded(
+            child: TextField(
+              controller: _searchController,
+              onChanged: (v) => setState(() {}),
+              style: const TextStyle(fontSize: 14),
+              decoration: InputDecoration(
+                hintText: 'Search campaigns...',
+                hintStyle: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 14,
+                ),
+                border: InputBorder.none,
+                isDense: true,
+                filled: false,
+              ),
+            ),
           ),
         ],
       ),
@@ -693,9 +885,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       color: Theme.of(context).colorScheme.surface,
       onSelected: (category) => launchCampaign(category: category),
       itemBuilder: (context) {
-        final categories = ['sales', 'coupons', 'combos']
-            .where((category) => category != _selectedCategory)
-            .toList();
+        final categories = [
+          'sales',
+          'coupons',
+          'combos',
+        ].where((category) => category != _selectedCategory).toList();
         return categories.map((category) {
           return PopupMenuItem<String>(
             value: category,
@@ -731,37 +925,57 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     required IconData icon,
     required VoidCallback onPressed,
     required Color primaryColor,
+    bool showLabel = true,
   }) {
     return SizedBox(
+      width: showLabel ? null : 42,
       height: 42,
-      child: ElevatedButton.icon(
-        onPressed: onPressed,
-        icon: Icon(icon, size: 18),
-        label: Text(
-          'Create $label',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primaryColor,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
+      child: Tooltip(
+        message: 'Create $label',
+        child: showLabel
+            ? ElevatedButton.icon(
+                onPressed: onPressed,
+                icon: Icon(icon, size: 18),
+                label: Text(
+                  'Create $label',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              )
+            : ElevatedButton(
+                onPressed: onPressed,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: primaryColor,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  padding: EdgeInsets.zero,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: Icon(icon, size: 18),
+              ),
       ),
     );
   }
 
   Widget _buildPillToggle(
-      List<String> options,
-      String currentValue,
-      ValueChanged<String> onChanged,
-      Color primary,
-      Color innerBoxBg,
-      Color glassBorder) {
+    List<String> options,
+    String currentValue,
+    ValueChanged<String> onChanged,
+    Color primary,
+    Color innerBoxBg,
+    Color glassBorder,
+  ) {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
@@ -807,12 +1021,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildKPISection(
-      List<String> filterBranchIds,
-      TextTheme textTheme,
-      Color primaryColor,
-      Color cardBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+    List<String> filterBranchIds,
+    TextTheme textTheme,
+    Color primaryColor,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
     return StreamBuilder<QuerySnapshot>(
       stream: _orderKPIStream,
       builder: (context, orderSnapshot) {
@@ -873,16 +1088,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       for (var doc in validOrders) {
                         final data = _safeData(doc.data());
                         double discount = _safeDouble(
-                            data['discountAmount'] ?? data['discount']);
+                          data['discountAmount'] ?? data['discount'],
+                        );
                         if (discount > 0) {
-                          totalRevenue += _safeDouble(data['totalAmount'] ??
-                              data['grandTotal'] ??
-                              data['amount']);
+                          totalRevenue += _safeDouble(
+                            data['totalAmount'] ??
+                                data['grandTotal'] ??
+                                data['amount'],
+                          );
                           ordersWithDiscount++;
                           uniqueCustomers.add(
-                              data['customerName']?.toString() ??
-                                  data['customerPhone']?.toString() ??
-                                  'Guest');
+                            data['customerName']?.toString() ??
+                                data['customerPhone']?.toString() ??
+                                'Guest',
+                          );
                         }
                       }
                     }
@@ -892,59 +1111,56 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     double redemptionRate =
                         (ordersWithDiscount / totalOrders) * 100;
 
-                    return IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(
-                              child: _buildKPICard(
-                                  'Deal Revenue',
-                                  CurrencyFormatter.format(totalRevenue),
-                                  '+12.4%',
-                                  Icons.monetization_on,
-                                  primaryColor,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow)),
-                          const SizedBox(width: 24),
-                          Expanded(
-                              child: _buildKPICard(
-                                  'Active Campaigns',
-                                  activePromos.toString(),
-                                  'In Market',
-                                  Icons.campaign,
-                                  Colors.blue,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow)),
-                          const SizedBox(width: 24),
-                          Expanded(
-                              child: _buildKPICard(
-                                  'Redemption Rate',
-                                  '${redemptionRate.toStringAsFixed(1)}%',
-                                  '${ordersWithDiscount} Uses',
-                                  Icons.confirmation_number,
-                                  Colors.orange,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow,
-                                  isProgress: true,
-                                  progress: totalOrders > 0
-                                      ? ordersWithDiscount / totalOrders
-                                      : 0)),
-                          const SizedBox(width: 24),
-                          Expanded(
-                              child: _buildKPICard(
-                                  'Customer Reach',
-                                  uniqueCustomers.length.toString(),
-                                  'Unique users',
-                                  Icons.groups,
-                                  Colors.teal,
-                                  cardBg,
-                                  glassBorder,
-                                  premiumShadow)),
-                        ],
-                      ),
+                    final appText =
+                        Theme.of(context).textTheme.bodyLarge?.color ??
+                            Colors.black87;
+                    final appTextVariant = Theme.of(context).hintColor;
+
+                    return LargeKpiGrid(
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                      appTextVariant: appTextVariant,
+                      appText: appText,
+                      metrics: [
+                        LargeKpiMetric(
+                          label: 'Deal Revenue',
+                          value: CurrencyFormatter.format(totalRevenue),
+                          trend: '+12.4%',
+                          icon: Icons.monetization_on,
+                          color: primaryColor,
+                          progress: totalRevenue > 0 ? 0.86 : 0,
+                        ),
+                        LargeKpiMetric(
+                          label: 'Active Campaigns',
+                          value: activePromos.toString(),
+                          trend: 'In Market',
+                          icon: Icons.campaign,
+                          color: Colors.blue,
+                          progress:
+                              (activePromos / 20).clamp(0.0, 1.0).toDouble(),
+                        ),
+                        LargeKpiMetric(
+                          label: 'Redemption Rate',
+                          value: '${redemptionRate.toStringAsFixed(1)}%',
+                          trend: '$ordersWithDiscount uses',
+                          icon: Icons.confirmation_number,
+                          color: Colors.orange,
+                          progress: totalOrders > 0
+                              ? ordersWithDiscount / totalOrders
+                              : 0,
+                        ),
+                        LargeKpiMetric(
+                          label: 'Customer Reach',
+                          value: uniqueCustomers.length.toString(),
+                          trend: 'Unique users',
+                          icon: Icons.groups,
+                          color: Colors.teal,
+                          progress: (uniqueCustomers.length / 100)
+                              .clamp(0.0, 1.0)
+                              .toDouble(),
+                        ),
+                      ],
                     );
                   },
                 );
@@ -956,140 +1172,50 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildKPICard(
-      String label,
-      String value,
-      String subtext,
-      IconData icon,
-      Color color,
-      Color cardBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      {bool isProgress = false,
-      double progress = 0}) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                    color: color.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(10)),
-                child: Icon(icon, color: color, size: 20),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label.toUpperCase(),
-                style: TextStyle(
-                    color: Theme.of(context).hintColor,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.2),
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 4),
-              Text(value,
-                  style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -1),
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1),
-              if (isProgress) ...[
-                const SizedBox(height: 12),
-                Container(
-                  height: 6,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                      color: glassBorder,
-                      borderRadius: BorderRadius.circular(3)),
-                  child: FractionallySizedBox(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: progress.clamp(0.0, 1.0),
-                    child: Container(
-                        decoration: BoxDecoration(
-                            color: color,
-                            borderRadius: BorderRadius.circular(3))),
-                  ),
-                ),
-              ] else ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    if (subtext.contains('%'))
-                      Icon(Icons.trending_up, color: color, size: 12),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        subtext,
-                        style: TextStyle(
-                          color: subtext.contains('%')
-                              ? color
-                              : Theme.of(context).hintColor,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildMainWorkspace(
-      List<String> filterBranchIds,
-      TextTheme textTheme,
-      Color primaryColor,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      bool isDark) {
+    List<String> filterBranchIds,
+    TextTheme textTheme,
+    Color primaryColor,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    bool isDark,
+  ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildInventoryTableContainer(filterBranchIds, textTheme, primaryColor,
-            cardBg, innerBoxBg, glassBorder, premiumShadow, isDark),
+        _buildInventoryTableContainer(
+          filterBranchIds,
+          textTheme,
+          primaryColor,
+          cardBg,
+          innerBoxBg,
+          glassBorder,
+          premiumShadow,
+          isDark,
+        ),
         const SizedBox(height: 32),
         _buildPerformanceChart(
-            cardBg, glassBorder, premiumShadow, primaryColor),
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          primaryColor,
+        ),
       ],
     );
   }
 
   Widget _buildInventoryTableContainer(
-      List<String> filterBranchIds,
-      TextTheme textTheme,
-      Color primaryColor,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      bool isDark) {
+    List<String> filterBranchIds,
+    TextTheme textTheme,
+    Color primaryColor,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    bool isDark,
+  ) {
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -1107,16 +1233,21 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Campaign Inventory',
-                        style: textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.bold,
-                            color:
-                                Theme.of(context).textTheme.bodyLarge?.color)),
+                    Text(
+                      'Campaign Inventory',
+                      style: textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text(
-                        'Managing Active ${_selectedCategory.replaceAll('_', ' ')} Bundles',
-                        style: TextStyle(
-                            color: Theme.of(context).hintColor, fontSize: 13)),
+                      'Managing Active ${_selectedCategory.replaceAll('_', ' ')} Bundles',
+                      style: TextStyle(
+                        color: Theme.of(context).hintColor,
+                        fontSize: 13,
+                      ),
+                    ),
                   ],
                 ),
                 Row(
@@ -1129,8 +1260,25 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ],
             ),
           ),
-          _buildStreamedTable(
-              filterBranchIds, primaryColor, isDark, innerBoxBg, glassBorder),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final tableWidth =
+                  constraints.maxWidth < 980 ? 980.0 : constraints.maxWidth;
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: tableWidth,
+                  child: _buildStreamedTable(
+                    filterBranchIds,
+                    primaryColor,
+                    isDark,
+                    innerBoxBg,
+                    glassBorder,
+                  ),
+                ),
+              );
+            },
+          ),
           _buildTableFooter(glassBorder, primaryColor),
         ],
       ),
@@ -1142,172 +1290,194 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       children: [
         Icon(icon, color: Theme.of(context).hintColor, size: 16),
         const SizedBox(width: 6),
-        Text(label,
-            style: TextStyle(
-                color: Theme.of(context).hintColor,
-                fontSize: 12,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1)),
+        Text(
+          label,
+          style: TextStyle(
+            color: Theme.of(context).hintColor,
+            fontSize: 12,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 1,
+          ),
+        ),
       ],
     );
   }
 
-  Widget _buildStreamedTable(List<String> filterBranchIds, Color primaryColor,
-      bool isDark, Color innerBoxBg, Color glassBorder) {
+  Widget _buildStreamedTable(
+    List<String> filterBranchIds,
+    Color primaryColor,
+    bool isDark,
+    Color innerBoxBg,
+    Color glassBorder,
+  ) {
     return StreamBuilder<QuerySnapshot>(
-        stream: _orderKPIStream,
-        builder: (context, orderSnapshot) {
-          final List<QueryDocumentSnapshot> allOrders =
-              orderSnapshot.data?.docs ?? [];
+      stream: _orderKPIStream,
+      builder: (context, orderSnapshot) {
+        final List<QueryDocumentSnapshot> allOrders =
+            orderSnapshot.data?.docs ?? [];
 
-          return StreamBuilder<QuerySnapshot>(
-            stream: _inventoryStream,
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(
-                    child: Padding(
-                        padding: EdgeInsets.all(32),
-                        child: CircularProgressIndicator()));
-              }
-              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-                return _buildEmptyState();
-              }
+        return StreamBuilder<QuerySnapshot>(
+          stream: _inventoryStream,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: CircularProgressIndicator(),
+                ),
+              );
+            }
+            if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+              return _buildEmptyState();
+            }
 
-              var docs = snapshot.data!.docs;
+            var docs = snapshot.data!.docs;
 
-              // Auto-cleanup worker function
-              Future<void> autoDeactivateExpiredPromo(
-                  QueryDocumentSnapshot doc, String statusField) async {
-                if (_processingExpirations.contains(doc.id)) return;
-                _processingExpirations.add(doc.id);
+            // Auto-cleanup worker function
+            Future<void> autoDeactivateExpiredPromo(
+              QueryDocumentSnapshot doc,
+              String statusField,
+            ) async {
+              if (_processingExpirations.contains(doc.id)) return;
+              _processingExpirations.add(doc.id);
 
-                try {
-                  String collection = _selectedCategory == 'sales'
-                      ? 'promoSales'
-                      : (_selectedCategory == 'combos' ? 'combos' : 'coupons');
-                  await FirebaseFirestore.instance
-                      .collection(collection)
-                      .doc(doc.id)
-                      .update({
-                    statusField: false,
-                  });
+              try {
+                String collection = _selectedCategory == 'sales'
+                    ? 'promoSales'
+                    : (_selectedCategory == 'combos' ? 'combos' : 'coupons');
+                await FirebaseFirestore.instance
+                    .collection(collection)
+                    .doc(doc.id)
+                    .update({statusField: false});
 
-                  final data = _safeData(doc.data());
-                  if (collection == 'promoSales' &&
-                      data['targetType'] == 'specific_items') {
-                    final itemNames = List<String>.from(
-                        data['itemNames'] ?? data['targetItemIds'] ?? []);
-                    if (itemNames.isNotEmpty) {
-                      final batch = FirebaseFirestore.instance.batch();
-                      final uniqueNames = itemNames
-                          .map((name) => name.toString().trim())
-                          .where((name) => name.isNotEmpty)
-                          .toSet()
-                          .toList();
-                      for (final chunk
-                          in BranchQuerySnapshotHelper.chunks(uniqueNames)) {
-                        final itemsQuery = await FirebaseFirestore.instance
-                            .collection('menuItems')
-                            .where('name', whereIn: chunk)
-                            .get();
-                        for (var itemDoc in itemsQuery.docs) {
-                          batch.update(itemDoc.reference, {
-                            'discountedPrice': FieldValue.delete(),
-                          });
-                        }
+                final data = _safeData(doc.data());
+                if (collection == 'promoSales' &&
+                    data['targetType'] == 'specific_items') {
+                  final itemNames = List<String>.from(
+                    data['itemNames'] ?? data['targetItemIds'] ?? [],
+                  );
+                  if (itemNames.isNotEmpty) {
+                    final batch = FirebaseFirestore.instance.batch();
+                    final uniqueNames = itemNames
+                        .map((name) => name.toString().trim())
+                        .where((name) => name.isNotEmpty)
+                        .toSet()
+                        .toList();
+                    for (final chunk in BranchQuerySnapshotHelper.chunks(
+                      uniqueNames,
+                    )) {
+                      final itemsQuery = await FirebaseFirestore.instance
+                          .collection('menuItems')
+                          .where('name', whereIn: chunk)
+                          .get();
+                      for (var itemDoc in itemsQuery.docs) {
+                        batch.update(itemDoc.reference, {
+                          'discountedPrice': FieldValue.delete(),
+                        });
                       }
-                      await batch.commit();
                     }
+                    await batch.commit();
                   }
-                } catch (e) {
-                  debugPrint('Error auto-deactivating promo ${doc.id}: $e');
-                } finally {
-                  _processingExpirations.remove(doc.id);
                 }
+              } catch (e) {
+                debugPrint('Error auto-deactivating promo ${doc.id}: $e');
+              } finally {
+                _processingExpirations.remove(doc.id);
               }
+            }
 
-              // Functional Search Filtering
-              if (_searchController.text.isNotEmpty) {
-                final keyword = _searchController.text.toLowerCase();
-                docs = docs.where((doc) {
-                  final data = _safeData(doc.data());
-                  final name = (data['name'] ?? data['title'] ?? '')
-                      .toString()
-                      .toLowerCase();
-                  final code = (data['code'] ?? '').toString().toLowerCase();
-                  final desc =
-                      (data['description'] ?? '').toString().toLowerCase();
-                  return name.contains(keyword) ||
-                      code.contains(keyword) ||
-                      desc.contains(keyword);
-                }).toList();
-              }
-
-              if (docs.isEmpty) return _buildEmptyState();
-
-              // Status Filtering
-              final now = TimeUtils.nowQatar();
-              final isCoupon = _selectedCategory == 'coupons';
-              final statusField = isCoupon ? 'active' : 'isActive';
-
+            // Functional Search Filtering
+            if (_searchController.text.isNotEmpty) {
+              final keyword = _searchController.text.toLowerCase();
               docs = docs.where((doc) {
                 final data = _safeData(doc.data());
-                final bool isFieldActive = _safeBool(data[statusField]);
-                final startTime =
-                    _safeDate(data['valid_from'] ?? data['startDate']);
-                final endTime =
-                    _safeDate(data['valid_until'] ?? data['endDate']);
+                final name = (data['name'] ?? data['title'] ?? '')
+                    .toString()
+                    .toLowerCase();
+                final code = (data['code'] ?? '').toString().toLowerCase();
+                final desc =
+                    (data['description'] ?? '').toString().toLowerCase();
+                return name.contains(keyword) ||
+                    code.contains(keyword) ||
+                    desc.contains(keyword);
+              }).toList();
+            }
 
-                if (filterBranchIds.isNotEmpty) {
-                  if (!_matchesBranchScope(data, filterBranchIds)) {
-                    return false;
-                  }
-                }
+            if (docs.isEmpty) return _buildEmptyState();
 
-                bool isExpired = endTime != null && endTime.isBefore(now);
-                if (isFieldActive && isExpired) {
-                  WidgetsBinding.instance.addPostFrameCallback(
-                      (_) => autoDeactivateExpiredPromo(doc, statusField));
-                  if (_selectedFilter == 'Archived') return true;
+            // Status Filtering
+            final now = TimeUtils.nowQatar();
+            final isCoupon = _selectedCategory == 'coupons';
+            final statusField = isCoupon ? 'active' : 'isActive';
+
+            docs = docs.where((doc) {
+              final data = _safeData(doc.data());
+              final bool isFieldActive = _safeBool(data[statusField]);
+              final startTime = _safeDate(
+                data['valid_from'] ?? data['startDate'],
+              );
+              final endTime = _safeDate(data['valid_until'] ?? data['endDate']);
+
+              if (filterBranchIds.isNotEmpty) {
+                if (!_matchesBranchScope(data, filterBranchIds)) {
                   return false;
                 }
+              }
 
-                if (_selectedFilter == 'Scheduled') {
-                  return isFieldActive &&
-                      startTime != null &&
-                      startTime.isAfter(now);
-                } else if (_selectedFilter == 'Active') {
-                  bool isStarted = startTime == null || startTime.isBefore(now);
-                  bool isNotEnded = endTime == null || endTime.isAfter(now);
-                  return isFieldActive && isStarted && isNotEnded;
-                } else if (_selectedFilter == 'Archived') {
-                  bool isInactive = !isFieldActive;
-                  return isInactive || isExpired;
-                }
-                return true;
-              }).toList();
+              bool isExpired = endTime != null && endTime.isBefore(now);
+              if (isFieldActive && isExpired) {
+                WidgetsBinding.instance.addPostFrameCallback(
+                  (_) => autoDeactivateExpiredPromo(doc, statusField),
+                );
+                if (_selectedFilter == 'Archived') return true;
+                return false;
+              }
 
-              if (docs.isEmpty) return _buildEmptyState();
+              if (_selectedFilter == 'Scheduled') {
+                return isFieldActive &&
+                    startTime != null &&
+                    startTime.isAfter(now);
+              } else if (_selectedFilter == 'Active') {
+                bool isStarted = startTime == null || startTime.isBefore(now);
+                bool isNotEnded = endTime == null || endTime.isAfter(now);
+                return isFieldActive && isStarted && isNotEnded;
+              } else if (_selectedFilter == 'Archived') {
+                bool isInactive = !isFieldActive;
+                return isInactive || isExpired;
+              }
+              return true;
+            }).toList();
 
-              return Column(
-                children: [
-                  _buildTableHeaderUI(isDark, innerBoxBg, glassBorder),
-                  ...docs.map((doc) => _buildTableRowUI(
-                      doc, allOrders, glassBorder, primaryColor)),
-                ],
-              );
-            },
-          );
-        });
+            if (docs.isEmpty) return _buildEmptyState();
+
+            return Column(
+              children: [
+                _buildTableHeaderUI(isDark, innerBoxBg, glassBorder),
+                ...docs.map(
+                  (doc) => _buildTableRowUI(
+                    doc,
+                    allOrders,
+                    glassBorder,
+                    primaryColor,
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _buildTableHeaderUI(bool isDark, Color innerBoxBg, Color glassBorder) {
     return Container(
       decoration: BoxDecoration(
-          color: innerBoxBg,
-          border: Border(
-              bottom: BorderSide(color: glassBorder),
-              top: BorderSide(color: glassBorder))),
+        color: innerBoxBg,
+        border: Border(
+          bottom: BorderSide(color: glassBorder),
+          top: BorderSide(color: glassBorder),
+        ),
+      ),
       padding: const EdgeInsets.symmetric(vertical: 16),
       child: Row(
         children: [
@@ -1322,28 +1492,35 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildHeaderCellUI(String label,
-      {int flex = 1, TextAlign align = TextAlign.left}) {
+  Widget _buildHeaderCellUI(
+    String label, {
+    int flex = 1,
+    TextAlign align = TextAlign.left,
+  }) {
     return Expanded(
       flex: flex,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Text(label.toUpperCase(),
-            textAlign: align,
-            style: TextStyle(
-                color: Theme.of(context).hintColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.2)),
+        child: Text(
+          label.toUpperCase(),
+          textAlign: align,
+          style: TextStyle(
+            color: Theme.of(context).hintColor,
+            fontSize: 11,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.2,
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildTableRowUI(
-      QueryDocumentSnapshot doc,
-      List<QueryDocumentSnapshot> allOrders,
-      Color glassBorder,
-      Color primaryColor) {
+    QueryDocumentSnapshot doc,
+    List<QueryDocumentSnapshot> allOrders,
+    Color glassBorder,
+    Color primaryColor,
+  ) {
     final data = _safeData(doc.data());
     bool isActive = false;
     String title = '';
@@ -1422,7 +1599,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       impactLabel = 'USES';
 
       int uses = _safeInt(
-          data['usageCount'] ?? data['totalUses'] ?? data['redemptions'] ?? 0);
+        data['usageCount'] ?? data['totalUses'] ?? data['redemptions'] ?? 0,
+      );
       if (uses == 0) {
         uses = allOrders.where((o) {
           final oData = _safeData(o.data());
@@ -1461,18 +1639,28 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         child: Row(
           children: [
             Expanded(
-                flex: 25,
-                child: _buildDetailsCell(title, sub, isSelected, primaryColor)),
+              flex: 25,
+              child: _buildDetailsCell(title, sub, isSelected, primaryColor),
+            ),
             Expanded(
-                flex: 18,
-                child: _buildPricingCell(pricing, savings, primaryColor)),
+              flex: 18,
+              child: _buildPricingCell(pricing, savings, primaryColor),
+            ),
             Expanded(
-                flex: 15,
-                child: _buildImpactCell(impactLabel, impactVal, progress,
-                    primaryColor, glassBorder)),
+              flex: 15,
+              child: _buildImpactCell(
+                impactLabel,
+                impactVal,
+                progress,
+                primaryColor,
+                glassBorder,
+              ),
+            ),
             Expanded(flex: 12, child: _buildTextCell(duration)),
             Expanded(
-                flex: 10, child: _buildStatusCell(isActive, doc, primaryColor)),
+              flex: 10,
+              child: _buildStatusCell(isActive, doc, primaryColor),
+            ),
             Expanded(flex: 6, child: _buildEditCell(doc)),
           ],
         ),
@@ -1486,26 +1674,36 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildDetailsCell(
-      String title, String sub, bool selected, Color primaryColor) {
+    String title,
+    String sub,
+    bool selected,
+    Color primaryColor,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style: TextStyle(
-                  color: selected
-                      ? primaryColor
-                      : Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold)),
+          Text(
+            title,
+            style: TextStyle(
+              color: selected
+                  ? primaryColor
+                  : Theme.of(context).textTheme.bodyLarge?.color,
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 6),
-          Text(sub.toUpperCase(),
-              style: TextStyle(
-                  color: Theme.of(context).hintColor,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5)),
+          Text(
+            sub.toUpperCase(),
+            style: TextStyle(
+              color: Theme.of(context).hintColor,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.5,
+            ),
+          ),
         ],
       ),
     );
@@ -1517,24 +1715,35 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(price,
-              style: TextStyle(
-                  color: primaryColor,
-                  fontSize: 15,
-                  fontWeight: FontWeight.bold)),
+          Text(
+            price,
+            style: TextStyle(
+              color: primaryColor,
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 6),
-          Text(savings,
-              style: TextStyle(
-                  color: Theme.of(context).hintColor,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w900)),
+          Text(
+            savings,
+            style: TextStyle(
+              color: Theme.of(context).hintColor,
+              fontSize: 10,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildImpactCell(String label, String value, double progress,
-      Color primaryColor, Color glassBorder) {
+  Widget _buildImpactCell(
+    String label,
+    String value,
+    double progress,
+    Color primaryColor,
+    Color glassBorder,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: Column(
@@ -1543,16 +1752,22 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(label,
-                  style: TextStyle(
-                      color: Theme.of(context).hintColor,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900)),
-              Text(value,
-                  style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold)),
+              Text(
+                label,
+                style: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              Text(
+                value,
+                style: TextStyle(
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1560,14 +1775,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             height: 6,
             width: double.infinity,
             decoration: BoxDecoration(
-                color: glassBorder, borderRadius: BorderRadius.circular(3)),
+              color: glassBorder,
+              borderRadius: BorderRadius.circular(3),
+            ),
             child: FractionallySizedBox(
               alignment: Alignment.centerLeft,
               widthFactor: progress,
               child: Container(
-                  decoration: BoxDecoration(
-                      color: primaryColor,
-                      borderRadius: BorderRadius.circular(3))),
+                decoration: BoxDecoration(
+                  color: primaryColor,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
             ),
           ),
         ],
@@ -1578,16 +1797,22 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   Widget _buildTextCell(String text) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      child: Text(text,
-          style: TextStyle(
-              color: Theme.of(context).hintColor,
-              fontSize: 13,
-              fontWeight: FontWeight.w500)),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: Theme.of(context).hintColor,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
     );
   }
 
   Widget _buildStatusCell(
-      bool active, QueryDocumentSnapshot doc, Color primaryColor) {
+    bool active,
+    QueryDocumentSnapshot doc,
+    Color primaryColor,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: InkWell(
@@ -1600,7 +1825,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 .doc(doc.id)
                 .update({
               field: !active,
-              'lastUpdated': FieldValue.serverTimestamp()
+              'lastUpdated': FieldValue.serverTimestamp(),
             });
           } catch (e) {
             _showSnack('Unable to update campaign status: $e', isError: true);
@@ -1626,7 +1851,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 color: active ? primaryColor : Colors.white,
                 shape: BoxShape.circle,
                 boxShadow: const [
-                  BoxShadow(color: Colors.black12, blurRadius: 2)
+                  BoxShadow(color: Colors.black12, blurRadius: 2),
                 ],
               ),
             ),
@@ -1641,8 +1866,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       child: IconButton(
-        icon: Icon(Icons.edit_outlined,
-            color: Theme.of(context).hintColor, size: 20),
+        icon: Icon(
+          Icons.edit_outlined,
+          color: Theme.of(context).hintColor,
+          size: 20,
+        ),
         onPressed: () => _editPromo(doc.id, data),
       ),
     );
@@ -1656,11 +1884,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         children: [
           Icon(Icons.inventory_2_outlined, size: 64, color: Colors.grey[300]),
           const SizedBox(height: 16),
-          Text('No campaigns found',
-              style: TextStyle(
-                  color: Theme.of(context).hintColor,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold)),
+          Text(
+            'No campaigns found',
+            style: TextStyle(
+              color: Theme.of(context).hintColor,
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
         ],
       ),
     );
@@ -1696,8 +1927,12 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildPerformanceChart(Color cardBg, Color glassBorder,
-      List<BoxShadow> premiumShadow, Color primaryColor) {
+  Widget _buildPerformanceChart(
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    Color primaryColor,
+  ) {
     return StreamBuilder<QuerySnapshot>(
       stream: _orderKPIStream,
       builder: (context, snapshot) {
@@ -1717,9 +1952,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             if (date != null) {
               final key = '${date.day}/${date.month}';
               if (dailyRedemptions.containsKey(key)) {
-                if (_safeDouble(data['discount'] ??
-                        data['discountAmount'] ??
-                        data['couponDiscount']) >
+                if (_safeDouble(
+                      data['discount'] ??
+                          data['discountAmount'] ??
+                          data['couponDiscount'],
+                    ) >
                     0) {
                   dailyRedemptions[key] = (dailyRedemptions[key] ?? 0) + 1;
                 }
@@ -1736,32 +1973,42 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         return Container(
           padding: const EdgeInsets.all(32),
           decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: glassBorder),
-              boxShadow: premiumShadow),
+            color: cardBg,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: glassBorder),
+            boxShadow: premiumShadow,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('Daily Redemption Trends',
-                      style: TextStyle(
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900)),
+                  Text(
+                    'Daily Redemption Trends',
+                    style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
-                        color: primaryColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8)),
-                    child: Text('PEAK: $maxCount',
-                        style: TextStyle(
-                            color: primaryColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold)),
+                      color: primaryColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      'PEAK: $maxCount',
+                      style: TextStyle(
+                        color: primaryColor,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -1773,8 +2020,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   children: [
                     ...last7Days.map((key) {
                       int count = dailyRedemptions[key] ?? 0;
-                      double heightFactor =
-                          (count / displayMax).clamp(0.01, 1.0);
+                      double heightFactor = (count / displayMax).clamp(
+                        0.01,
+                        1.0,
+                      );
                       return Expanded(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1784,11 +2033,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
                                 if (count > 0)
-                                  Text(count.toString(),
-                                      style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: primaryColor)),
+                                  Text(
+                                    count.toString(),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: primaryColor,
+                                    ),
+                                  ),
                                 const SizedBox(height: 6),
                                 AnimatedContainer(
                                   duration: const Duration(milliseconds: 500),
@@ -1799,16 +2051,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                       end: Alignment.bottomCenter,
                                       colors: [
                                         primaryColor.withOpacity(0.8),
-                                        primaryColor.withOpacity(0.3)
+                                        primaryColor.withOpacity(0.3),
                                       ],
                                     ),
                                     borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(8)),
+                                      top: Radius.circular(8),
+                                    ),
                                     boxShadow: [
                                       BoxShadow(
-                                          color: primaryColor.withOpacity(0.15),
-                                          blurRadius: 8,
-                                          offset: const Offset(0, 4)),
+                                        color: primaryColor.withOpacity(0.15),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 4),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -1825,15 +2079,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  ...last7Days.map((d) => Expanded(
-                        child: Text(d.split(' ')[0],
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                                color: Theme.of(context).hintColor,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.5)),
-                      )),
+                  ...last7Days.map(
+                    (d) => Expanded(
+                      child: Text(
+                        d.split(' ')[0],
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Theme.of(context).hintColor,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -1844,22 +2103,34 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildEditorSidebar(
-      TextTheme textTheme,
-      UserScopeService userScope,
-      List<String> filterBranchIds,
-      Color primaryColor,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      bool isDark) {
+    TextTheme textTheme,
+    UserScopeService userScope,
+    List<String> filterBranchIds,
+    Color primaryColor,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    bool isDark, {
+    bool compactLayout = false,
+  }) {
+    final borderRadius = BorderRadius.circular(compactLayout ? 18 : 24);
+    final headerPadding = compactLayout
+        ? const EdgeInsets.fromLTRB(20, 14, 12, 12)
+        : const EdgeInsets.all(32);
+    final bodyPadding = compactLayout
+        ? const EdgeInsets.symmetric(horizontal: 20)
+        : const EdgeInsets.symmetric(horizontal: 32);
+
     if (_selectedPromoId == null) {
       return Container(
-        width: 420,
-        margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
+        width: compactLayout ? double.infinity : 420,
+        margin: compactLayout
+            ? const EdgeInsets.fromLTRB(20, 0, 20, 20)
+            : const EdgeInsets.fromLTRB(0, 32, 32, 32),
         decoration: BoxDecoration(
           color: cardBg,
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: borderRadius,
           border: Border.all(color: glassBorder),
           boxShadow: premiumShadow,
         ),
@@ -1875,8 +2146,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     color: primaryColor.withOpacity(0.05),
                     shape: BoxShape.circle,
                   ),
-                  child: Icon(Icons.edit_note_rounded,
-                      size: 64, color: primaryColor),
+                  child: Icon(
+                    Icons.edit_note_rounded,
+                    size: 64,
+                    color: primaryColor,
+                  ),
                 ),
                 const SizedBox(height: 32),
                 Text(
@@ -1906,314 +2180,463 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
 
     return Container(
-      width: 420,
-      margin: const EdgeInsets.fromLTRB(0, 32, 32, 32),
+      width: compactLayout ? double.infinity : 420,
+      margin: compactLayout
+          ? const EdgeInsets.fromLTRB(20, 0, 20, 20)
+          : const EdgeInsets.fromLTRB(0, 32, 32, 32),
       decoration: BoxDecoration(
         color: cardBg,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: borderRadius,
         border: Border.all(color: glassBorder),
         boxShadow: premiumShadow,
       ),
       child: Column(
         children: [
+          if (compactLayout)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Container(
+                width: 44,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).hintColor.withValues(alpha: 0.28),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.all(32),
+            padding: headerPadding,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Campaign Editor',
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Campaign Editor',
                         style: textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w900,
-                            color:
-                                Theme.of(context).textTheme.bodyLarge?.color)),
-                    const SizedBox(height: 4),
-                    Text(
+                          fontWeight: FontWeight.w900,
+                          fontSize: compactLayout ? 18 : null,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
                         'Configuring ${_selectedCategory.replaceAll('_', ' ')}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            color: Theme.of(context).hintColor,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1)),
-                  ],
+                          color: Theme.of(context).hintColor,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 1,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 IconButton(
-                    icon: Icon(Icons.close, color: Theme.of(context).hintColor),
-                    onPressed: () => setState(() => _selectedPromoId = null)),
+                  icon: Icon(Icons.close, color: Theme.of(context).hintColor),
+                  onPressed: () => setState(() => _selectedPromoId = null),
+                ),
               ],
             ),
           ),
           Expanded(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
+              padding: bodyPadding,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (_selectedCategory == 'coupons') ...[
                     _buildEditorSection('Coupon Identity', [
-                      _buildEditableField('Title (EN)', _nameController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('title', v)),
-                      _buildEditableField('Title (AR)', _nameArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('title_ar', v)),
-                      _buildEditableField('Coupon Code', _codeController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          isHighlight: true,
-                          onSaved: (v) => _updateProperty('code', v)),
-                      _buildEditableField('Description (EN)', _descController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('description', v)),
-                      _buildEditableField('Description (AR)', _descArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('description_ar', v)),
+                      _buildEditableField(
+                        'Title (EN)',
+                        _nameController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('title', v),
+                      ),
+                      _buildEditableField(
+                        'Title (AR)',
+                        _nameArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('title_ar', v),
+                      ),
+                      _buildEditableField(
+                        'Coupon Code',
+                        _codeController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        isHighlight: true,
+                        onSaved: (v) => _updateProperty('code', v),
+                      ),
+                      _buildEditableField(
+                        'Description (EN)',
+                        _descController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('description', v),
+                      ),
+                      _buildEditableField(
+                        'Description (AR)',
+                        _descArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('description_ar', v),
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Applicable Branches', [
                       if (userScope.isSuperAdmin)
                         _buildBranchMultiSelector(
-                            userScope.branchIds, primaryColor)
+                          userScope.branchIds,
+                          primaryColor,
+                        )
                       else
-                        _buildTagList(_rawList(_selectedPromoData['branchIds']),
-                            innerBoxBg, glassBorder),
+                        _buildTagList(
+                          _rawList(_selectedPromoData['branchIds']),
+                          innerBoxBg,
+                          glassBorder,
+                        ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Discount Configuration', [
                       Row(
                         children: [
                           Expanded(
-                              child: _buildDropdownField(
-                                  'Type',
-                                  _selectedPromoData['type'] ?? 'percentage',
-                                  ['percentage', 'flat'],
-                                  innerBoxBg,
-                                  glassBorder,
-                                  (v) => _updateProperty('type', v))),
+                            child: _buildDropdownField(
+                              'Type',
+                              _selectedPromoData['type'] ?? 'percentage',
+                              ['percentage', 'flat'],
+                              innerBoxBg,
+                              glassBorder,
+                              (v) => _updateProperty('type', v),
+                            ),
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
-                              child: _buildPricingField(
-                                  'Value',
-                                  _valueController,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  primaryColor,
-                                  onSaved: (v) => _updateProperty(
-                                      'value', double.tryParse(v) ?? 0))),
+                            child: _buildPricingField(
+                              'Value',
+                              _valueController,
+                              innerBoxBg,
+                              glassBorder,
+                              primaryColor,
+                              onSaved: (v) => _updateProperty(
+                                'value',
+                                double.tryParse(v) ?? 0,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       Row(
                         children: [
                           Expanded(
-                              child: _buildPricingField(
-                                  'Min Subtotal',
-                                  _minSubtotalController,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  primaryColor,
-                                  onSaved: (v) => _updateProperty(
-                                      'min_subtotal',
-                                      double.tryParse(v) ?? 0))),
+                            child: _buildPricingField(
+                              'Min Subtotal',
+                              _minSubtotalController,
+                              innerBoxBg,
+                              glassBorder,
+                              primaryColor,
+                              onSaved: (v) => _updateProperty(
+                                'min_subtotal',
+                                double.tryParse(v) ?? 0,
+                              ),
+                            ),
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
-                              child: _buildPricingField(
-                                  'Max Discount',
-                                  _maxDiscountController,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  primaryColor,
-                                  onSaved: (v) => _updateProperty(
-                                      'max_discount',
-                                      double.tryParse(v) ?? 0))),
+                            child: _buildPricingField(
+                              'Max Discount',
+                              _maxDiscountController,
+                              innerBoxBg,
+                              glassBorder,
+                              primaryColor,
+                              onSaved: (v) => _updateProperty(
+                                'max_discount',
+                                double.tryParse(v) ?? 0,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Usage & Status', [
                       _buildEditableField(
-                          'Max Uses Per User',
-                          _maxUsesController,
-                          innerBoxBg,
-                          glassBorder,
-                          primaryColor,
-                          onSaved: (v) => _updateProperty(
-                              'maxUsesPerUser', int.tryParse(v))),
+                        'Max Uses Per User',
+                        _maxUsesController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) =>
+                            _updateProperty('maxUsesPerUser', int.tryParse(v)),
+                      ),
                       _buildToggleField(
-                          'Active Status',
-                          _selectedPromoData['active'] ?? true,
-                          (v) => _updateProperty('active', v),
-                          primaryColor),
+                        'Active Status',
+                        _selectedPromoData['active'] ?? true,
+                        (v) => _updateProperty('active', v),
+                        primaryColor,
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Validity Period', [
                       _buildDatePickerField(
-                          'Valid From',
-                          _selectedPromoData['valid_from'] ??
-                              _selectedPromoData['startDate'],
-                          innerBoxBg,
-                          glassBorder, (v) {
-                        final field = _selectedCategory == 'sales'
-                            ? 'startDate'
-                            : 'valid_from';
-                        _updateProperty(field, v);
-                      }),
+                        'Valid From',
+                        _selectedPromoData['valid_from'] ??
+                            _selectedPromoData['startDate'],
+                        innerBoxBg,
+                        glassBorder,
+                        (v) {
+                          final field = _selectedCategory == 'sales'
+                              ? 'startDate'
+                              : 'valid_from';
+                          _updateProperty(field, v);
+                        },
+                      ),
                       _buildDatePickerField(
-                          'Valid Until',
-                          _selectedPromoData['valid_until'] ??
-                              _selectedPromoData['endDate'],
-                          innerBoxBg,
-                          glassBorder, (v) {
-                        final field = _selectedCategory == 'sales'
-                            ? 'endDate'
-                            : 'valid_until';
-                        _updateProperty(field, v);
-                      }),
+                        'Valid Until',
+                        _selectedPromoData['valid_until'] ??
+                            _selectedPromoData['endDate'],
+                        innerBoxBg,
+                        glassBorder,
+                        (v) {
+                          final field = _selectedCategory == 'sales'
+                              ? 'endDate'
+                              : 'valid_until';
+                          _updateProperty(field, v);
+                        },
+                      ),
                     ]),
                   ] else if (_selectedCategory == 'combos') ...[
                     _buildEditorSection('Combo Identity', [
-                      _buildEditableField('Combo Name (EN)', _nameController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('name', v)),
-                      _buildEditableField('Combo Name (AR)', _nameArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('nameAr', v)),
-                      _buildEditableField('Description (EN)', _descController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('description', v)),
-                      _buildEditableField('Description (AR)', _descArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('descriptionAr', v)),
+                      _buildEditableField(
+                        'Combo Name (EN)',
+                        _nameController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('name', v),
+                      ),
+                      _buildEditableField(
+                        'Combo Name (AR)',
+                        _nameArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('nameAr', v),
+                      ),
+                      _buildEditableField(
+                        'Description (EN)',
+                        _descController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('description', v),
+                      ),
+                      _buildEditableField(
+                        'Description (AR)',
+                        _descArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('descriptionAr', v),
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Bundle Components', [
-                      ..._rawList(_selectedPromoData['itemNames'] ??
-                              _selectedPromoData['itemIds'] ??
-                              _selectedPromoData['targetItemIds'])
-                          .map((name) => _buildRemovableItem(
-                              name.toString(), innerBoxBg, glassBorder))
+                      ..._rawList(
+                        _selectedPromoData['itemNames'] ??
+                            _selectedPromoData['itemIds'] ??
+                            _selectedPromoData['targetItemIds'],
+                      )
+                          .map(
+                            (name) => _buildRemovableItem(
+                              name.toString(),
+                              innerBoxBg,
+                              glassBorder,
+                            ),
+                          )
                           .toList(),
                       _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Pricing & Availability', [
-                      _buildPricingField('Combo Price', _valueController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty(
-                              'comboPrice', double.tryParse(v) ?? 0)),
+                      _buildPricingField(
+                        'Combo Price',
+                        _valueController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty(
+                          'comboPrice',
+                          double.tryParse(v) ?? 0,
+                        ),
+                      ),
                       _buildEditableField(
-                          'Max Qty Per Order',
-                          _maxUsesController,
-                          innerBoxBg,
-                          glassBorder,
-                          primaryColor,
-                          onSaved: (v) => _updateProperty(
-                              'maxQuantityPerOrder', int.tryParse(v))),
+                        'Max Qty Per Order',
+                        _maxUsesController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty(
+                          'maxQuantityPerOrder',
+                          int.tryParse(v),
+                        ),
+                      ),
                       _buildToggleField(
-                          'Active Status',
-                          _selectedPromoData['isActive'] ?? true,
-                          (v) => _updateProperty('isActive', v),
-                          primaryColor),
+                        'Active Status',
+                        _selectedPromoData['isActive'] ?? true,
+                        (v) => _updateProperty('isActive', v),
+                        primaryColor,
+                      ),
                       _buildToggleField(
-                          'Limited Time',
-                          _selectedPromoData['isLimitedTime'] ?? false,
-                          (v) => _updateProperty('isLimitedTime', v),
-                          primaryColor),
+                        'Limited Time',
+                        _selectedPromoData['isLimitedTime'] ?? false,
+                        (v) => _updateProperty('isLimitedTime', v),
+                        primaryColor,
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     if (userScope.isSuperAdmin)
                       _buildEditorSection('Branch Control (Super Admin)', [
                         _buildBranchMultiSelector(
-                            userScope.branchIds, primaryColor),
+                          userScope.branchIds,
+                          primaryColor,
+                        ),
                       ]),
                     if (_selectedPromoData['isLimitedTime'] == true) ...[
                       const SizedBox(height: 32),
                       _buildEditorSection('Combo Validity', [
                         _buildDatePickerField(
-                            'Start Date',
-                            _selectedPromoData['startDate'],
-                            innerBoxBg,
-                            glassBorder,
-                            (v) => _updateProperty('startDate', v)),
+                          'Start Date',
+                          _selectedPromoData['startDate'],
+                          innerBoxBg,
+                          glassBorder,
+                          (v) => _updateProperty('startDate', v),
+                        ),
                         _buildDatePickerField(
-                            'End Date',
-                            _selectedPromoData['endDate'],
-                            innerBoxBg,
-                            glassBorder,
-                            (v) => _updateProperty('endDate', v)),
+                          'End Date',
+                          _selectedPromoData['endDate'],
+                          innerBoxBg,
+                          glassBorder,
+                          (v) => _updateProperty('endDate', v),
+                        ),
                       ]),
                     ],
                   ] else if (_selectedCategory == 'sales') ...[
                     _buildEditorSection('Sale Identity', [
-                      _buildEditableField('Sale Name (EN)', _nameController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('name', v)),
-                      _buildEditableField('Sale Name (AR)', _nameArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) => _updateProperty('nameAr', v)),
-                      _buildEditableField('Description (EN)', _descController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('description', v)),
-                      _buildEditableField('Description (AR)', _descArController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          maxLines: 3,
-                          onSaved: (v) => _updateProperty('descriptionAr', v)),
                       _buildEditableField(
-                          'Banner Image URL',
-                          _imageUrlController,
-                          innerBoxBg,
-                          glassBorder,
-                          primaryColor,
-                          onSaved: (v) => _updateProperty('imageUrl', v)),
+                        'Sale Name (EN)',
+                        _nameController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('name', v),
+                      ),
+                      _buildEditableField(
+                        'Sale Name (AR)',
+                        _nameArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('nameAr', v),
+                      ),
+                      _buildEditableField(
+                        'Description (EN)',
+                        _descController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('description', v),
+                      ),
+                      _buildEditableField(
+                        'Description (AR)',
+                        _descArController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        maxLines: 3,
+                        onSaved: (v) => _updateProperty('descriptionAr', v),
+                      ),
+                      _buildEditableField(
+                        'Banner Image URL',
+                        _imageUrlController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty('imageUrl', v),
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Discount Config', [
                       Row(
                         children: [
                           Expanded(
-                              child: _buildDropdownField(
-                                  'Type',
-                                  _selectedPromoData['discountType'] ??
-                                      'percentage',
-                                  ['percentage', 'flat'],
-                                  innerBoxBg,
-                                  glassBorder,
-                                  (v) => _updateProperty('discountType', v))),
+                            child: _buildDropdownField(
+                              'Type',
+                              _selectedPromoData['discountType'] ??
+                                  'percentage',
+                              ['percentage', 'flat'],
+                              innerBoxBg,
+                              glassBorder,
+                              (v) => _updateProperty('discountType', v),
+                            ),
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
-                              child: _buildPricingField(
-                                  'Value',
-                                  _valueController,
-                                  innerBoxBg,
-                                  glassBorder,
-                                  primaryColor,
-                                  onSaved: (v) => _updateProperty(
-                                      'discountValue',
-                                      double.tryParse(v) ?? 0))),
+                            child: _buildPricingField(
+                              'Value',
+                              _valueController,
+                              innerBoxBg,
+                              glassBorder,
+                              primaryColor,
+                              onSaved: (v) => _updateProperty(
+                                'discountValue',
+                                double.tryParse(v) ?? 0,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                       _buildDropdownField(
-                          'Target Type',
-                          _selectedPromoData['targetType'] ?? 'all',
-                          ['all', 'category', 'specific_items'],
-                          innerBoxBg,
-                          glassBorder,
-                          (v) => _updateProperty('targetType', v)),
+                        'Target Type',
+                        _selectedPromoData['targetType'] ?? 'all',
+                        ['all', 'category', 'specific_items'],
+                        innerBoxBg,
+                        glassBorder,
+                        (v) => _updateProperty('targetType', v),
+                      ),
                     ]),
                     if (_selectedPromoData['targetType'] ==
                         'specific_items') ...[
                       const SizedBox(height: 32),
                       _buildEditorSection('Bundle Components', [
-                        ..._rawList(_selectedPromoData['itemNames'] ??
-                                _selectedPromoData['itemIds'] ??
-                                _selectedPromoData['targetItemIds'])
-                            .map((name) => _buildRemovableItem(
-                                name.toString(), innerBoxBg, glassBorder))
+                        ..._rawList(
+                          _selectedPromoData['itemNames'] ??
+                              _selectedPromoData['itemIds'] ??
+                              _selectedPromoData['targetItemIds'],
+                        )
+                            .map(
+                              (name) => _buildRemovableItem(
+                                name.toString(),
+                                innerBoxBg,
+                                glassBorder,
+                              ),
+                            )
                             .toList(),
                         _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                       ]),
@@ -2222,8 +2645,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       const SizedBox(height: 32),
                       _buildEditorSection('Target Categories', [
                         ..._rawList(_selectedPromoData['targetCategoryIds'])
-                            .map((id) => _buildRemovableCategory(
-                                id.toString(), innerBoxBg, glassBorder))
+                            .map(
+                              (id) => _buildRemovableCategory(
+                                id.toString(),
+                                innerBoxBg,
+                                glassBorder,
+                              ),
+                            )
                             .toList(),
                         _buildAddCategoryBtn('+ ADD CATEGORY', primaryColor),
                       ]),
@@ -2231,70 +2659,104 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                     const SizedBox(height: 32),
                     _buildEditorSection('Sale Period', [
                       _buildDatePickerField(
-                          'Start Date',
-                          _selectedPromoData['startDate'] ??
-                              _selectedPromoData['valid_from'],
-                          innerBoxBg,
-                          glassBorder,
-                          (v) => _updateProperty('startDate', v)),
+                        'Start Date',
+                        _selectedPromoData['startDate'] ??
+                            _selectedPromoData['valid_from'],
+                        innerBoxBg,
+                        glassBorder,
+                        (v) => _updateProperty('startDate', v),
+                      ),
                       _buildDatePickerField(
-                          'End Date',
-                          _selectedPromoData['endDate'] ??
-                              _selectedPromoData['valid_until'],
-                          innerBoxBg,
-                          glassBorder,
-                          (v) => _updateProperty('endDate', v)),
+                        'End Date',
+                        _selectedPromoData['endDate'] ??
+                            _selectedPromoData['valid_until'],
+                        innerBoxBg,
+                        glassBorder,
+                        (v) => _updateProperty('endDate', v),
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     _buildEditorSection('Rules & Constraints', [
                       _buildPricingField(
-                          'Min Order Value',
-                          _minSubtotalController,
-                          innerBoxBg,
-                          glassBorder,
-                          primaryColor,
-                          onSaved: (v) => _updateProperty(
-                              'minOrderValue', double.tryParse(v) ?? 0)),
+                        'Min Order Value',
+                        _minSubtotalController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty(
+                          'minOrderValue',
+                          double.tryParse(v) ?? 0,
+                        ),
+                      ),
                       _buildPricingField(
-                          'Max Discount Cap',
-                          _maxDiscountController,
-                          innerBoxBg,
-                          glassBorder,
-                          primaryColor,
-                          onSaved: (v) => _updateProperty(
-                              'maxDiscountCap', double.tryParse(v) ?? 0)),
+                        'Max Discount Cap',
+                        _maxDiscountController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) => _updateProperty(
+                          'maxDiscountCap',
+                          double.tryParse(v) ?? 0,
+                        ),
+                      ),
                       _buildToggleField(
-                          'Active Status',
-                          _selectedPromoData['isActive'] ?? true,
-                          (v) => _updateProperty('isActive', v),
-                          primaryColor),
+                        'Active Status',
+                        _selectedPromoData['isActive'] ?? true,
+                        (v) => _updateProperty('isActive', v),
+                        primaryColor,
+                      ),
                       _buildToggleField(
-                          'Stackable with Coupons',
-                          _selectedPromoData['stackableWithCoupons'] ?? false,
-                          (v) => _updateProperty('stackableWithCoupons', v),
-                          primaryColor),
-                      _buildEditableField('Priority', _priorityController,
-                          innerBoxBg, glassBorder, primaryColor,
-                          onSaved: (v) =>
-                              _updateProperty('priority', int.tryParse(v))),
+                        'Stackable with Coupons',
+                        _selectedPromoData['stackableWithCoupons'] ?? false,
+                        (v) => _updateProperty('stackableWithCoupons', v),
+                        primaryColor,
+                      ),
+                      _buildEditableField(
+                        'Priority',
+                        _priorityController,
+                        innerBoxBg,
+                        glassBorder,
+                        primaryColor,
+                        onSaved: (v) =>
+                            _updateProperty('priority', int.tryParse(v)),
+                      ),
                     ]),
                     const SizedBox(height: 32),
                     if (userScope.isSuperAdmin)
                       _buildEditorSection('Branch Control (Super Admin)', [
                         _buildBranchMultiSelector(
-                            userScope.branchIds, primaryColor),
+                          userScope.branchIds,
+                          primaryColor,
+                        ),
                       ]),
                   ],
-                  const SizedBox(height: 48),
-                  if (_isSaving)
-                    const Center(child: CircularProgressIndicator())
-                  else
-                    _buildEditorFooter(
-                        userScope.isSuperAdmin, filterBranchIds, primaryColor),
-                  const SizedBox(height: 48),
+                  const SizedBox(height: 20),
                 ],
               ),
             ),
+          ),
+          Container(
+            padding: EdgeInsets.fromLTRB(
+              compactLayout ? 20 : 32,
+              compactLayout ? 12 : 18,
+              compactLayout ? 20 : 32,
+              compactLayout ? 14 : 24,
+            ),
+            decoration: BoxDecoration(
+              color: cardBg,
+              border: Border(top: BorderSide(color: glassBorder)),
+            ),
+            child: _isSaving
+                ? SizedBox(
+                    height: compactLayout ? 48 : 56,
+                    child: const Center(child: CircularProgressIndicator()),
+                  )
+                : _buildEditorFooter(
+                    userScope.isSuperAdmin,
+                    filterBranchIds,
+                    primaryColor,
+                    compactLayout: compactLayout,
+                  ),
           ),
         ],
       ),
@@ -2305,24 +2767,32 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label.toUpperCase(),
-            style: TextStyle(
-                color: Theme.of(context).hintColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 1.5)),
+        Text(
+          label.toUpperCase(),
+          style: TextStyle(
+            color: Theme.of(context).hintColor,
+            fontSize: 11,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 1.5,
+          ),
+        ),
         const SizedBox(height: 16),
         ...children,
       ],
     );
   }
 
-  Widget _buildEditableField(String label, TextEditingController controller,
-      Color innerBoxBg, Color glassBorder, Color primaryColor,
-      {bool isHighlight = false,
-      int maxLines = 1,
-      bool readOnly = false,
-      required Function(String) onSaved}) {
+  Widget _buildEditableField(
+    String label,
+    TextEditingController controller,
+    Color innerBoxBg,
+    Color glassBorder,
+    Color primaryColor, {
+    bool isHighlight = false,
+    int maxLines = 1,
+    bool readOnly = false,
+    required Function(String) onSaved,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(
@@ -2331,11 +2801,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(label,
-                  style: TextStyle(
-                      color: Theme.of(context).hintColor,
-                      fontSize: 11,
-                      fontWeight: FontWeight.bold)),
+              Text(
+                label,
+                style: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               if (isHighlight)
                 Icon(Icons.verified, color: primaryColor, size: 16),
             ],
@@ -2348,29 +2821,35 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               maxLines: maxLines,
               readOnly: readOnly,
               style: TextStyle(
-                  color: isHighlight
-                      ? primaryColor
-                      : Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 14,
-                  fontWeight: isHighlight ? FontWeight.bold : FontWeight.w600),
+                color: isHighlight
+                    ? primaryColor
+                    : Theme.of(context).textTheme.bodyLarge?.color,
+                fontSize: 14,
+                fontWeight: isHighlight ? FontWeight.bold : FontWeight.w600,
+              ),
               decoration: InputDecoration(
-                  filled: true,
-                  fillColor:
-                      isHighlight ? primaryColor.withOpacity(0.08) : innerBoxBg,
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: glassBorder)),
-                  enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(
-                          color: isHighlight
-                              ? primaryColor.withOpacity(0.28)
-                              : glassBorder)),
-                  focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: primaryColor, width: 2)),
-                  isDense: true,
-                  contentPadding: const EdgeInsets.all(16)),
+                filled: true,
+                fillColor:
+                    isHighlight ? primaryColor.withOpacity(0.08) : innerBoxBg,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: glassBorder),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(
+                    color: isHighlight
+                        ? primaryColor.withOpacity(0.28)
+                        : glassBorder,
+                  ),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: primaryColor, width: 2),
+                ),
+                isDense: true,
+                contentPadding: const EdgeInsets.all(16),
+              ),
               onSubmitted: onSaved,
               onEditingComplete: () => onSaved(controller.text),
             ),
@@ -2380,18 +2859,27 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildDropdownField(String label, String value, List<String> options,
-      Color innerBoxBg, Color glassBorder, Function(String) onChanged) {
+  Widget _buildDropdownField(
+    String label,
+    String value,
+    List<String> options,
+    Color innerBoxBg,
+    Color glassBorder,
+    Function(String) onChanged,
+  ) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: TextStyle(
-                  color: Theme.of(context).hintColor,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold)),
+          Text(
+            label,
+            style: TextStyle(
+              color: Theme.of(context).hintColor,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -2401,32 +2889,38 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               border: Border.all(color: glassBorder),
             ),
             child: DropdownButtonHideUnderline(
-              child: Builder(builder: (context) {
-                final displayItems = SafeDropdown.uniqueItems<String>(
-                  options.map(
-                    (option) => DropdownMenuItem<String>(
-                      value: option,
-                      child: Text(option, style: const TextStyle(fontSize: 14)),
+              child: Builder(
+                builder: (context) {
+                  final displayItems = SafeDropdown.uniqueItems<String>(
+                    options.map(
+                      (option) => DropdownMenuItem<String>(
+                        value: option,
+                        child: Text(
+                          option,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                      ),
                     ),
-                  ),
-                );
-                final safeValue =
-                    SafeDropdown.value<String>(value, displayItems) ??
-                        SafeDropdown.fallbackValue(displayItems);
-                return DropdownButton<String>(
-                  value: safeValue,
-                  dropdownColor: Theme.of(context).cardColor,
-                  style: TextStyle(
+                  );
+                  final safeValue =
+                      SafeDropdown.value<String>(value, displayItems) ??
+                          SafeDropdown.fallbackValue(displayItems);
+                  return DropdownButton<String>(
+                    value: safeValue,
+                    dropdownColor: Theme.of(context).cardColor,
+                    style: TextStyle(
                       color: Theme.of(context).textTheme.bodyLarge?.color,
                       fontSize: 14,
-                      fontWeight: FontWeight.w600),
-                  items: displayItems,
-                  onChanged: (v) {
-                    if (v != null) onChanged(v);
-                  },
-                  isExpanded: true,
-                );
-              }),
+                      fontWeight: FontWeight.w600,
+                    ),
+                    items: displayItems,
+                    onChanged: (v) {
+                      if (v != null) onChanged(v);
+                    },
+                    isExpanded: true,
+                  );
+                },
+              ),
             ),
           ),
         ],
@@ -2434,19 +2928,27 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildDatePickerField(String label, dynamic value, Color innerBoxBg,
-      Color glassBorder, Function(Timestamp) onSelected) {
+  Widget _buildDatePickerField(
+    String label,
+    dynamic value,
+    Color innerBoxBg,
+    Color glassBorder,
+    Function(Timestamp) onSelected,
+  ) {
     final DateTime date = _safeDate(value) ?? TimeUtils.nowQatar();
     return InkWell(
       onTap: () async {
         final pickedDate = await showDatePicker(
-            context: context,
-            initialDate: date,
-            firstDate: DateTime(2020),
-            lastDate: DateTime(2030));
+          context: context,
+          initialDate: date,
+          firstDate: DateTime(2020),
+          lastDate: DateTime(2030),
+        );
         if (pickedDate != null) {
           final pickedTime = await showTimePicker(
-              context: context, initialTime: TimeOfDay.fromDateTime(date));
+            context: context,
+            initialTime: TimeOfDay.fromDateTime(date),
+          );
           if (pickedTime != null) {
             final finalDate = TimeUtils.restaurantDateTime(
               pickedDate.year,
@@ -2460,13 +2962,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         }
       },
       child: _buildEditableField(
-          label,
-          TextEditingController(text: _formatTs(value)),
-          innerBoxBg,
-          glassBorder,
-          Theme.of(context).colorScheme.primary,
-          readOnly: true,
-          onSaved: (_) {}),
+        label,
+        TextEditingController(text: _formatTs(value)),
+        innerBoxBg,
+        glassBorder,
+        Theme.of(context).colorScheme.primary,
+        readOnly: true,
+        onSaved: (_) {},
+      ),
     );
   }
 
@@ -2483,18 +2986,24 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        ...tags.map((t) => Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                  color: innerBoxBg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: glassBorder)),
-              child: Text(t.toString(),
-                  style: TextStyle(
-                      color: Theme.of(context).hintColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold)),
-            )),
+        ...tags.map(
+          (t) => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: innerBoxBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glassBorder),
+            ),
+            child: Text(
+              t.toString(),
+              style: TextStyle(
+                color: Theme.of(context).hintColor,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -2504,26 +3013,36 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-          color: innerBoxBg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: glassBorder)),
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: glassBorder),
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-              child: Text(name,
-                  style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis)),
+            child: Text(
+              name,
+              style: TextStyle(
+                color: Theme.of(context).textTheme.bodyLarge?.color,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
           IconButton(
-            icon: Icon(Icons.delete_outline,
-                color: Theme.of(context).hintColor, size: 20),
+            icon: Icon(
+              Icons.delete_outline,
+              color: Theme.of(context).hintColor,
+              size: 20,
+            ),
             onPressed: () {
-              final items = _stringList(_selectedPromoData['itemNames'] ??
-                  _selectedPromoData['itemIds'] ??
-                  _selectedPromoData['targetItemIds']);
+              final items = _stringList(
+                _selectedPromoData['itemNames'] ??
+                    _selectedPromoData['itemIds'] ??
+                    _selectedPromoData['targetItemIds'],
+              );
               items.remove(name);
               String field = _selectedPromoData.containsKey('itemNames')
                   ? 'itemNames'
@@ -2548,14 +3067,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: double.infinity,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
-            borderRadius: BorderRadius.circular(12)),
-        child: Text(label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: primaryColor,
-                fontSize: 12,
-                fontWeight: FontWeight.bold)),
+          border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: primaryColor,
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
       ),
     );
   }
@@ -2563,8 +3086,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   void _showItemPicker() async {
     final userScope = context.read<UserScopeService>();
     final branchFilter = context.read<BranchFilterService>();
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
     final itemStream = BranchQuerySnapshotHelper.streamByBranches(
       baseQuery: FirebaseFirestore.instance
           .collection(AppConstants.collectionMenuItems)
@@ -2608,9 +3132,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
 
     if (result != null && _selectedPromoId != null) {
-      final items = _stringList(_selectedPromoData['itemNames'] ??
-          _selectedPromoData['itemIds'] ??
-          _selectedPromoData['targetItemIds']);
+      final items = _stringList(
+        _selectedPromoData['itemNames'] ??
+            _selectedPromoData['itemIds'] ??
+            _selectedPromoData['targetItemIds'],
+      );
       if (!items.contains(result)) {
         items.add(result);
         String field = _selectedPromoData.containsKey('itemNames')
@@ -2624,30 +3150,42 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildRemovableCategory(
-      String categoryId, Color innerBoxBg, Color glassBorder) {
+    String categoryId,
+    Color innerBoxBg,
+    Color glassBorder,
+  ) {
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
-          color: innerBoxBg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: glassBorder)),
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: glassBorder),
+      ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-              child: Text('Category ID: $categoryId',
-                  style: TextStyle(
-                      color: Theme.of(context).textTheme.bodyLarge?.color,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis)),
+            child: Text(
+              'Category ID: $categoryId',
+              style: TextStyle(
+                color: Theme.of(context).textTheme.bodyLarge?.color,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
           IconButton(
-            icon: Icon(Icons.delete_outline,
-                color: Theme.of(context).hintColor, size: 20),
+            icon: Icon(
+              Icons.delete_outline,
+              color: Theme.of(context).hintColor,
+              size: 20,
+            ),
             onPressed: () {
               final cats = List<String>.from(
-                  _selectedPromoData['targetCategoryIds'] ?? []);
+                _selectedPromoData['targetCategoryIds'] ?? [],
+              );
               cats.remove(categoryId);
               _updateProperty('targetCategoryIds', cats);
             },
@@ -2667,14 +3205,18 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: double.infinity,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-            border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
-            borderRadius: BorderRadius.circular(12)),
-        child: Text(label,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: primaryColor,
-                fontSize: 12,
-                fontWeight: FontWeight.bold)),
+          border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: primaryColor,
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
       ),
     );
   }
@@ -2682,11 +3224,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   void _showCategoryPicker() async {
     final userScope = context.read<UserScopeService>();
     final branchFilter = context.read<BranchFilterService>();
-    final filterBranchIds =
-        branchFilter.getFilterBranchIds(userScope.branchIds);
+    final filterBranchIds = branchFilter.getFilterBranchIds(
+      userScope.branchIds,
+    );
     final categoryStream = BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: FirebaseFirestore.instance
-          .collection(AppConstants.collectionMenuCategories),
+      baseQuery: FirebaseFirestore.instance.collection(
+        AppConstants.collectionMenuCategories,
+      ),
       branchIds: filterBranchIds,
       isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
           filterBranchIds.isEmpty,
@@ -2736,46 +3280,60 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     }
   }
 
-  Widget _buildPricingField(String label, TextEditingController controller,
-      Color innerBoxBg, Color glassBorder, Color primaryColor,
-      {required Function(String) onSaved}) {
+  Widget _buildPricingField(
+    String label,
+    TextEditingController controller,
+    Color innerBoxBg,
+    Color glassBorder,
+    Color primaryColor, {
+    required Function(String) onSaved,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label,
-              style: TextStyle(
-                  color: Theme.of(context).hintColor,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold)),
+          Text(
+            label,
+            style: TextStyle(
+              color: Theme.of(context).hintColor,
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 8),
           TextField(
             controller: controller,
             keyboardType: TextInputType.number,
             style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color,
-                fontSize: 16,
-                fontWeight: FontWeight.bold),
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+            ),
             decoration: InputDecoration(
-                prefixText: 'QAR ',
-                prefixStyle: TextStyle(
-                    color: primaryColor,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16),
-                filled: true,
-                fillColor: innerBoxBg,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: glassBorder)),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: glassBorder)),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(color: primaryColor, width: 2)),
-                isDense: true,
-                contentPadding: const EdgeInsets.all(16)),
+              prefixText: 'QAR ',
+              prefixStyle: TextStyle(
+                color: primaryColor,
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+              ),
+              filled: true,
+              fillColor: innerBoxBg,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: glassBorder),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: glassBorder),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: primaryColor, width: 2),
+              ),
+              isDense: true,
+              contentPadding: const EdgeInsets.all(16),
+            ),
             onSubmitted: onSaved,
             onEditingComplete: () => onSaved(controller.text),
           ),
@@ -2785,217 +3343,273 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   Widget _buildToggleField(
-      String label, bool value, Function(bool) onChanged, Color primaryColor) {
+    String label,
+    bool value,
+    Function(bool) onChanged,
+    Color primaryColor,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600)),
-          Switch(
-            value: value,
-            onChanged: onChanged,
-            activeColor: primaryColor,
+          Text(
+            label,
+            style: TextStyle(
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
           ),
+          Switch(value: value, onChanged: onChanged, activeColor: primaryColor),
         ],
       ),
     );
   }
 
-  Widget _buildEditorFooter(bool isSuperAdmin,
-      List<String> userAssignedBranches, Color primaryColor) {
-    return Column(
-      children: [
-        ElevatedButton(
-          onPressed: () async {
-            if (_selectedPromoId == null) return;
-            final validationMessage = _validateCampaignInputs();
-            if (validationMessage != null) {
-              _showSnack(validationMessage, isError: true);
-              return;
-            }
+  Widget _buildEditorFooter(
+    bool isSuperAdmin,
+    List<String> userAssignedBranches,
+    Color primaryColor, {
+    bool compactLayout = false,
+  }) {
+    final buttonHeight = compactLayout ? 48.0 : 56.0;
+    final buttonRadius = compactLayout ? 12.0 : 16.0;
+    final buttonFontSize = compactLayout ? 14.0 : 16.0;
+    final saveButton = ElevatedButton(
+      onPressed: () async {
+        if (_selectedPromoId == null) return;
+        final validationMessage = _validateCampaignInputs();
+        if (validationMessage != null) {
+          _showSnack(validationMessage, isError: true);
+          return;
+        }
 
-            final nameField = _selectedCategory == 'coupons' ? 'title' : 'name';
-            final Map<String, dynamic> updates = {
-              nameField: _nameController.text,
-              if (_selectedCategory == 'coupons')
-                'title_ar': _nameArController.text,
-              if (_selectedCategory != 'coupons')
-                'nameAr': _nameArController.text,
-              'description': _descController.text,
-              if (_selectedCategory == 'coupons')
-                'description_ar': _descArController.text,
-              if (_selectedCategory != 'coupons')
-                'descriptionAr': _descArController.text,
-              if (_selectedCategory == 'coupons') 'code': _codeController.text,
-              if (_selectedCategory == 'combos')
-                'comboPrice': double.tryParse(_valueController.text) ?? 0.0,
-              if (_selectedCategory == 'sales')
-                'discountValue': double.tryParse(_valueController.text) ?? 0.0,
-              if (_selectedCategory == 'coupons')
-                'value': double.tryParse(_valueController.text) ?? 0.0,
-              if (_selectedCategory == 'coupons')
-                'min_subtotal':
-                    double.tryParse(_minSubtotalController.text) ?? 0.0,
-              if (_selectedCategory != 'coupons')
-                'minOrderValue':
-                    double.tryParse(_minSubtotalController.text) ?? 0.0,
-              if (_selectedCategory == 'coupons')
-                'max_discount':
-                    double.tryParse(_maxDiscountController.text) ?? 0.0,
-              if (_selectedCategory != 'coupons')
-                'maxDiscountCap':
-                    double.tryParse(_maxDiscountController.text) ?? 0.0,
-              'maxUsesPerUser': int.tryParse(_maxUsesController.text) ?? 0,
-              'priority': int.tryParse(_priorityController.text) ?? 0,
-              'active': _selectedPromoData['active'] ?? true,
-              'isActive': _selectedPromoData['isActive'] ?? true,
-              if (_selectedCategory == 'sales')
-                'discountType':
-                    _selectedPromoData['discountType'] ?? 'percentage',
-              if (_selectedCategory == 'sales')
-                'targetType': _selectedPromoData['targetType'] ??
-                    _targetTypeController.text,
-              if (_selectedCategory == 'sales')
-                'imageUrl': _imageUrlController.text,
-              if (_selectedCategory == 'sales')
-                'stackableWithCoupons':
-                    _selectedPromoData['stackableWithCoupons'] ?? false,
-              if (_selectedCategory == 'combos')
-                'isLimitedTime': _selectedPromoData['isLimitedTime'] ?? false,
-              if (_selectedCategory == 'coupons')
-                'type': _selectedPromoData['type'] ?? 'percentage',
-              if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
-                'startDate': _selectedPromoData['startDate'] ??
-                    _selectedPromoData['valid_from'],
-              if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
-                'endDate': _selectedPromoData['endDate'] ??
-                    _selectedPromoData['valid_until'],
-              if (_selectedCategory == 'coupons')
-                'valid_from': _selectedPromoData['valid_from'] ??
-                    _selectedPromoData['startDate'],
-              if (_selectedCategory == 'coupons')
-                'valid_until': _selectedPromoData['valid_until'] ??
-                    _selectedPromoData['endDate'],
-              'branchIds': _editingBranchIds,
-              'lastUpdated': FieldValue.serverTimestamp(),
-            };
+        final nameField = _selectedCategory == 'coupons' ? 'title' : 'name';
+        final Map<String, dynamic> updates = {
+          nameField: _nameController.text,
+          if (_selectedCategory == 'coupons')
+            'title_ar': _nameArController.text,
+          if (_selectedCategory != 'coupons') 'nameAr': _nameArController.text,
+          'description': _descController.text,
+          if (_selectedCategory == 'coupons')
+            'description_ar': _descArController.text,
+          if (_selectedCategory != 'coupons')
+            'descriptionAr': _descArController.text,
+          if (_selectedCategory == 'coupons') 'code': _codeController.text,
+          if (_selectedCategory == 'combos')
+            'comboPrice': double.tryParse(_valueController.text) ?? 0.0,
+          if (_selectedCategory == 'sales')
+            'discountValue': double.tryParse(_valueController.text) ?? 0.0,
+          if (_selectedCategory == 'coupons')
+            'value': double.tryParse(_valueController.text) ?? 0.0,
+          if (_selectedCategory == 'coupons')
+            'min_subtotal': double.tryParse(_minSubtotalController.text) ?? 0.0,
+          if (_selectedCategory != 'coupons')
+            'minOrderValue':
+                double.tryParse(_minSubtotalController.text) ?? 0.0,
+          if (_selectedCategory == 'coupons')
+            'max_discount': double.tryParse(_maxDiscountController.text) ?? 0.0,
+          if (_selectedCategory != 'coupons')
+            'maxDiscountCap':
+                double.tryParse(_maxDiscountController.text) ?? 0.0,
+          'maxUsesPerUser': int.tryParse(_maxUsesController.text) ?? 0,
+          'priority': int.tryParse(_priorityController.text) ?? 0,
+          'active': _selectedPromoData['active'] ?? true,
+          'isActive': _selectedPromoData['isActive'] ?? true,
+          if (_selectedCategory == 'sales')
+            'discountType': _selectedPromoData['discountType'] ?? 'percentage',
+          if (_selectedCategory == 'sales')
+            'targetType':
+                _selectedPromoData['targetType'] ?? _targetTypeController.text,
+          if (_selectedCategory == 'sales')
+            'imageUrl': _imageUrlController.text,
+          if (_selectedCategory == 'sales')
+            'stackableWithCoupons':
+                _selectedPromoData['stackableWithCoupons'] ?? false,
+          if (_selectedCategory == 'combos')
+            'isLimitedTime': _selectedPromoData['isLimitedTime'] ?? false,
+          if (_selectedCategory == 'coupons')
+            'type': _selectedPromoData['type'] ?? 'percentage',
+          if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
+            'startDate': _selectedPromoData['startDate'] ??
+                _selectedPromoData['valid_from'],
+          if (_selectedCategory == 'sales' || _selectedCategory == 'combos')
+            'endDate': _selectedPromoData['endDate'] ??
+                _selectedPromoData['valid_until'],
+          if (_selectedCategory == 'coupons')
+            'valid_from': _selectedPromoData['valid_from'] ??
+                _selectedPromoData['startDate'],
+          if (_selectedCategory == 'coupons')
+            'valid_until': _selectedPromoData['valid_until'] ??
+                _selectedPromoData['endDate'],
+          'branchIds': _editingBranchIds,
+          'lastUpdated': FieldValue.serverTimestamp(),
+        };
 
-            // Branch Assignment RBAC
-            if (isSuperAdmin) {
-              updates['branchIds'] = _editingBranchIds;
-            } else {
-              if (userAssignedBranches.isNotEmpty &&
-                  (_editingBranchIds.isEmpty)) {
-                updates['branchIds'] = userAssignedBranches;
-              } else {
-                updates['branchIds'] = _editingBranchIds;
-              }
-            }
-
-            if (mounted) setState(() => _isSaving = true);
-            try {
-              final collection = _collectionForSelectedCategory();
-              await FirebaseFirestore.instance
-                  .collection(collection)
-                  .doc(_selectedPromoId)
-                  .update(updates);
-
-              if (!mounted) return;
-              setState(() {
-                updates.forEach((key, value) {
-                  _selectedPromoData[key] = value;
-                });
-              });
-
-              _showSnack('Campaign updates saved successfully');
-            } catch (e) {
-              _showSnack('Save failed: $e', isError: true);
-            } finally {
-              if (mounted) setState(() => _isSaving = false);
-            }
-          },
-          style: ElevatedButton.styleFrom(
-            backgroundColor: primaryColor,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(double.infinity, 56),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            elevation: 0,
-            shadowColor: Colors.transparent,
-          ),
-          child: const Text('Save Campaign Updates',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-        ),
-        const SizedBox(height: 16),
-        _buildSecondaryBtn('Archive Campaign', () async {
-          if (_selectedPromoId == null) return;
-          String field = _selectedCategory == 'coupons' ? 'active' : 'isActive';
-
-          final confirm = await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: const Text('Archive Campaign?'),
-              content: const Text(
-                  'This will hide the campaign from customers and move it to the Archived tab.'),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('CANCEL')),
-                ElevatedButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    style:
-                        ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                    child: const Text('ARCHIVE')),
-              ],
-            ),
-          );
-
-          if (confirm == true) {
-            await _updateProperty(field, false);
-            setState(() => _selectedPromoId = null);
-            _showSnack('Campaign archived successfully');
+        // Branch Assignment RBAC
+        if (isSuperAdmin) {
+          updates['branchIds'] = _editingBranchIds;
+        } else {
+          if (userAssignedBranches.isNotEmpty && (_editingBranchIds.isEmpty)) {
+            updates['branchIds'] = userAssignedBranches;
+          } else {
+            updates['branchIds'] = _editingBranchIds;
           }
-        }, primaryColor),
+        }
+
+        final proposedData = Map<String, dynamic>.from(_selectedPromoData)
+          ..addAll(updates);
+        final comboBlock = await _comboAvailabilityBlockReason(proposedData);
+        if (comboBlock != null) {
+          _showSnack(comboBlock, isError: true);
+          return;
+        }
+
+        if (mounted) setState(() => _isSaving = true);
+        try {
+          final collection = _collectionForSelectedCategory();
+          await FirebaseFirestore.instance
+              .collection(collection)
+              .doc(_selectedPromoId)
+              .update(updates);
+
+          if (!mounted) return;
+          setState(() {
+            updates.forEach((key, value) {
+              _selectedPromoData[key] = value;
+            });
+          });
+
+          _showSnack('Campaign updates saved successfully');
+        } catch (e) {
+          _showSnack('Save failed: $e', isError: true);
+        } finally {
+          if (mounted) setState(() => _isSaving = false);
+        }
+      },
+      style: ElevatedButton.styleFrom(
+        backgroundColor: primaryColor,
+        foregroundColor: Colors.white,
+        minimumSize: Size(double.infinity, buttonHeight),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(buttonRadius),
+        ),
+        elevation: 0,
+        shadowColor: Colors.transparent,
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          'Save Campaign Updates',
+          maxLines: 1,
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: buttonFontSize,
+          ),
+        ),
+      ),
+    );
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(flex: 2, child: saveButton),
+        SizedBox(width: compactLayout ? 10 : 14),
+        Expanded(
+          child: _buildSecondaryBtn(
+            'Archive Campaign',
+            () async {
+              if (_selectedPromoId == null) return;
+              String field =
+                  _selectedCategory == 'coupons' ? 'active' : 'isActive';
+
+              final confirm = await showDialog<bool>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('Archive Campaign?'),
+                  content: const Text(
+                    'This will hide the campaign from customers and move it to the Archived tab.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('CANCEL'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red,
+                      ),
+                      child: const Text('ARCHIVE'),
+                    ),
+                  ],
+                ),
+              );
+
+              if (confirm == true) {
+                await _updateProperty(field, false);
+                setState(() => _selectedPromoId = null);
+                _showSnack('Campaign archived successfully');
+              }
+            },
+            primaryColor,
+            height: buttonHeight,
+            radius: buttonRadius,
+            fontSize: buttonFontSize,
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildSecondaryBtn(
-      String label, VoidCallback onTap, Color primaryColor) {
+    String label,
+    VoidCallback onTap,
+    Color primaryColor, {
+    double height = 56,
+    double radius = 16,
+    double fontSize = 16,
+  }) {
     return InkWell(
       onTap: onTap,
       child: Container(
         width: double.infinity,
-        height: 56,
+        height: height,
         decoration: BoxDecoration(
           color: Theme.of(context).brightness == Brightness.dark
               ? primaryColor.withOpacity(0.14)
               : Colors.grey[100],
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(radius),
           border: Border.all(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? primaryColor
-                  : Colors.transparent),
+            color: Theme.of(context).brightness == Brightness.dark
+                ? primaryColor
+                : Colors.transparent,
+          ),
         ),
         alignment: Alignment.center,
-        child: Text(label,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            label,
+            maxLines: 1,
             style: TextStyle(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white
-                    : Theme.of(context).hintColor,
-                fontWeight: FontWeight.bold,
-                fontSize: 16)),
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white
+                  : Theme.of(context).hintColor,
+              fontWeight: FontWeight.bold,
+              fontSize: fontSize,
+            ),
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildBranchMultiSelector(
-      List<String> userAssignedBranches, Color primaryColor) {
+    List<String> userAssignedBranches,
+    Color primaryColor,
+  ) {
     final bool allSelected = userAssignedBranches.isNotEmpty &&
         userAssignedBranches.every((id) => _editingBranchIds.contains(id));
 
@@ -3005,11 +3619,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text('Assigned Branches',
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: Theme.of(context).hintColor)),
+            Text(
+              'Assigned Branches',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: Theme.of(context).hintColor,
+              ),
+            ),
             TextButton(
               onPressed: () {
                 setState(() {
@@ -3020,11 +3637,14 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   }
                 });
               },
-              child: Text(allSelected ? 'CLEAR ALL' : 'SELECT ALL',
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w900,
-                      color: primaryColor)),
+              child: Text(
+                allSelected ? 'CLEAR ALL' : 'SELECT ALL',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                  color: primaryColor,
+                ),
+              ),
             ),
           ],
         ),
@@ -3046,13 +3666,16 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ...userAssignedBranches.map((id) {
                 final isSelected = _editingBranchIds.contains(id);
                 return FilterChip(
-                  label: Text(id,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: isSelected
-                              ? Colors.white
-                              : Theme.of(context).textTheme.bodyLarge?.color,
-                          fontWeight: FontWeight.bold)),
+                  label: Text(
+                    id,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isSelected
+                          ? Colors.white
+                          : Theme.of(context).textTheme.bodyLarge?.color,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                   selected: isSelected,
                   onSelected: (val) {
                     setState(() {
@@ -3069,7 +3692,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   backgroundColor: Theme.of(context).cardColor,
                   checkmarkColor: Colors.white,
                   shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 );
               }),
             ],

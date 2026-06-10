@@ -445,7 +445,13 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
             SliverToBoxAdapter(child: _buildPanelSelector(service)),
             if (_selectedPanel == 'logs')
               SliverToBoxAdapter(child: _buildLogsPanel(service))
-            else
+            else ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                  child: _buildSubscriptionControlCard(context, service),
+                ),
+              ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
                 sliver: SliverList.separated(
@@ -456,6 +462,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                   },
                 ),
               ),
+            ],
           ],
         ),
       ),
@@ -1605,5 +1612,314 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
       default:
         return Icons.tune_rounded;
     }
+  }
+
+  Widget _buildSubscriptionControlCard(
+    BuildContext context,
+    AppFeatureService service,
+  ) {
+    final colors = context.appColors;
+    final hasDate = service.subscriptionEndDate != null;
+    final isExpired = service.isSubscriptionExpired;
+    final isExpiringSoon = service.isSubscriptionExpiringSoon;
+
+    Color statusColor;
+    String statusText;
+    IconData statusIcon;
+
+    if (!hasDate) {
+      statusColor = colors.success;
+      statusText = 'Active (Unlimited)';
+      statusIcon = Icons.all_inclusive_rounded;
+    } else if (isExpired) {
+      statusColor = colors.danger;
+      statusText = 'Expired';
+      statusIcon = Icons.error_outline_rounded;
+    } else if (isExpiringSoon) {
+      statusColor = colors.warning;
+      statusText = 'Expiring Soon';
+      statusIcon = Icons.warning_amber_rounded;
+    } else {
+      statusColor = colors.success;
+      statusText = 'Active';
+      statusIcon = Icons.check_circle_outline_rounded;
+    }
+
+    final dateText = hasDate
+        ? DateFormat('d MMM yyyy').format(service.subscriptionEndDate!)
+        : 'None (Lifetime Plan)';
+
+    final daysRemaining = service.subscriptionDaysRemaining;
+    final daysText = daysRemaining != null
+        ? '$daysRemaining day(s) remaining'
+        : 'Unlimited access';
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 16, y: 6),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(statusIcon, color: statusColor, size: 22),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      'Client Subscription Status',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: statusColor.withValues(alpha: 0.35),
+                          width: 1,
+                        ),
+                      ),
+                      child: Text(
+                        statusText.toUpperCase(),
+                        style: TextStyle(
+                          color: statusColor,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'End Date: $dateText • $daysText',
+                  style: TextStyle(
+                    color: colors.textSecondary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Changing the subscription end date simulates the expiring warnings or lockouts instantly across the system.',
+                  style: TextStyle(
+                    color: colors.textMuted,
+                    fontSize: 11.5,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 16),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => _manageSubscriptionDialog(context, service),
+            icon: const Icon(Icons.calendar_month_rounded, size: 16),
+            label: const Text(
+              'Manage License',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _manageSubscriptionDialog(
+    BuildContext context,
+    AppFeatureService service,
+  ) async {
+    final colors = context.appColors;
+    DateTime? selectedDate = service.subscriptionEndDate;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final hasDate = selectedDate != null;
+            final readableDate = hasDate
+                ? DateFormat('d MMMM yyyy').format(selectedDate!)
+                : 'Lifetime / No Expiration';
+
+            return AlertDialog(
+              backgroundColor: colors.surfaceRaised,
+              title: Text(
+                'Manage Client Subscription',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Define the license end date for the active tenant. A warning banner will trigger 7 days before, and total access will block immediately after this date.',
+                    style: TextStyle(
+                      color: colors.textSecondary,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.calendar_today_rounded,
+                          color: colors.primary,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Subscription End Date',
+                                style: TextStyle(
+                                  color: colors.textMuted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                readableDate,
+                                style: TextStyle(
+                                  color: colors.textPrimary,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: selectedDate ?? DateTime.now().add(const Duration(days: 30)),
+                              firstDate: DateTime.now().subtract(const Duration(days: 365)),
+                              lastDate: DateTime.now().add(const Duration(days: 3650)),
+                            );
+                            if (picked != null) {
+                              setDialogState(() {
+                                // Set to 23:59:59 of the selected date so it doesn't expire prematurely at midnight
+                                selectedDate = DateTime(picked.year, picked.month, picked.day, 23, 59, 59);
+                              });
+                            }
+                          },
+                          child: const Text('Change'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (hasDate)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.danger,
+                        ),
+                        onPressed: () {
+                          setDialogState(() {
+                            selectedDate = null;
+                          });
+                        },
+                        icon: const Icon(Icons.remove_circle_outline_rounded, size: 16),
+                        label: const Text('Remove Expiration (Lifetime)'),
+                      ),
+                    ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colors.primary,
+                    foregroundColor: colors.onPrimary,
+                  ),
+                  onPressed: () async {
+                    Navigator.of(dialogContext).pop();
+                    const busyKey = 'subscription-update';
+                    setState(() => _busyKeys.add(busyKey));
+                    try {
+                      await service.updateSubscriptionEndDate(selectedDate);
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Subscription settings saved successfully!'),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                      }
+                    } catch (e) {
+                      if (mounted) {
+                        showAppErrorDialog(
+                          context,
+                          e,
+                          title: 'Subscription Error',
+                        );
+                      }
+                    } finally {
+                      if (mounted) {
+                        setState(() => _busyKeys.remove(busyKey));
+                      }
+                    }
+                  },
+                  child: const Text('Save Settings'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 }

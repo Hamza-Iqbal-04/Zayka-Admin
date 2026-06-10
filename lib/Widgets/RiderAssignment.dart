@@ -3,7 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
-import '../services/aggregators/aggregator_service.dart';
+import '../services/orders/order_mutation_service.dart';
 
 /// Result type for manual rider assignment
 enum RiderAssignmentResult {
@@ -63,52 +63,17 @@ class RiderAssignmentService {
   static final FirebaseFunctions _functions =
       FirebaseFunctions.instanceFor(region: 'us-central1');
 
-  /// Starts the auto-assignment workflow by updating the order.
-  /// This triggers the Cloud Function 'startAssignmentWorkflowV2'.
+  /// Starts the auto-assignment workflow through the server so order
+  /// lifecycle fields are never written directly by the client.
   static Future<bool> autoAssignRider({
     required String orderId,
   }) async {
     try {
-      final orderDoc = await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .get()
-          .timeout(AppConstants.firestoreTimeout);
-
-      if (!orderDoc.exists) return false;
-
-      final data = orderDoc.data() as Map<String, dynamic>;
-      final status =
-          AppConstants.normalizeStatus(data['status'] as String? ?? '');
-      final currentRider = data['riderId'] as String? ?? '';
-      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
-      final aggregatorCharge = AggregatorService.calculateOrderCharge(
-        data,
-        configs: aggregatorConfigs,
+      final result = await OrderMutationService().riderAssignmentAction(
+        action: 'start_auto',
+        orderId: orderId,
       );
-      if (aggregatorCharge.isAggregator && !aggregatorCharge.requiresOwnRider) {
-        debugPrint(
-            'Skipping auto-assignment for aggregator-rider order $orderId');
-        return false;
-      }
-
-      // Prevent triggering if already assigned or in a terminal state
-      if (currentRider.isNotEmpty) return false;
-      if (AppConstants.isTerminalStatus(status) ||
-          status == AppConstants.statusRiderAssigned) {
-        return false;
-      }
-
-      // Mark the order to start the background search loop in Cloud Functions
-      await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .update({
-        'autoAssignStarted': FieldValue.serverTimestamp(),
-        'lastAssignmentUpdate': FieldValue.serverTimestamp(),
-      }).timeout(AppConstants.firestoreWriteTimeout);
-
-      return true;
+      return result['skipped'] != true && result['alreadyHandled'] != true;
     } on TimeoutException {
       debugPrint("Timeout starting auto-assignment for order $orderId");
       return false;
@@ -118,12 +83,8 @@ class RiderAssignmentService {
     }
   }
 
-  /// Transaction-based Manual Assignment.
-  /// Returns a RiderAssignmentResult to let the caller handle UI feedback.
-  /// This avoids context issues when the calling widget is disposed.
-  ///
-  /// [forceAssign] — when `true`, allows assigning a busy rider by clearing
-  /// their current order link. Use for admin override of busy riders.
+  /// Transaction-based Manual Assignment, owned by Cloud Functions.
+  /// Returns a RiderAssignmentResult to let callers handle UI feedback.
   static Future<RiderAssignmentResult> manualAssignRider({
     required String orderId,
     required String riderId,
@@ -132,143 +93,15 @@ class RiderAssignmentService {
     String? assignedByName,
   }) async {
     try {
-      final cleanAssignedBy =
-          assignedBy?.trim().isNotEmpty == true ? assignedBy!.trim() : 'admin';
-      final cleanAssignedByName = assignedByName?.trim().isNotEmpty == true
-          ? assignedByName!.trim()
-          : cleanAssignedBy;
-      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
-      await _firestore.runTransaction((transaction) async {
-        final orderRef =
-            _firestore.collection(AppConstants.collectionOrders).doc(orderId);
-        final riderRef =
-            _firestore.collection(AppConstants.collectionStaff).doc(riderId);
-        final assignmentRef = _firestore
-            .collection(AppConstants.collectionRiderAssignments)
-            .doc(orderId);
+      await OrderMutationService().riderAssignmentAction(
+        action: 'manual_assign',
+        orderId: orderId,
+        riderId: riderId,
+        forceAssign: forceAssign,
+      );
 
-        // ✅ ALL READS MUST COME FIRST (Firestore transaction rule)
-        final orderDoc = await transaction.get(orderRef);
-        final riderDoc = await transaction.get(riderRef);
-        final assignmentDoc = await transaction.get(assignmentRef);
-
-        if (!orderDoc.exists) throw Exception("ORDER_NOT_FOUND");
-        if (!riderDoc.exists) throw Exception("RIDER_NOT_FOUND");
-
-        final orderData = orderDoc.data() as Map<String, dynamic>;
-        final riderData = riderDoc.data() as Map<String, dynamic>;
-        final String currentStatus =
-            AppConstants.normalizeStatus(orderData['status'] ?? '');
-        final String riderStatus =
-            (riderData['status'] ?? '').toString().toLowerCase();
-        final String riderAssignedOrderId =
-            (riderData['assignedOrderId'] ?? '').toString();
-        final bool riderIsActive = riderData['isActive'] != false;
-        final bool riderCanReceive = riderIsActive &&
-            riderStatus == 'online' &&
-            riderData['isAvailable'] == true &&
-            riderAssignedOrderId.isEmpty;
-        final aggregatorCharge = AggregatorService.calculateOrderCharge(
-          orderData,
-          configs: aggregatorConfigs,
-        );
-
-        if (aggregatorCharge.isThirdPartyRiderFlow) {
-          throw Exception("EXTERNAL_AGGREGATOR_RIDER");
-        }
-
-        // Block assignment if the order is already finished or cancelled
-        if (AppConstants.isTerminalStatus(currentStatus)) {
-          throw Exception("ORDER_COMPLETED");
-        }
-
-        if (!forceAssign &&
-            !riderCanReceive &&
-            riderAssignedOrderId != orderId) {
-          throw Exception("RIDER_UNAVAILABLE");
-        }
-
-        // --- Force-assign: clear previous order link for the busy rider ---
-        DocumentSnapshot? previousOrderDoc;
-        final String previousOrderId = riderAssignedOrderId;
-        if (forceAssign &&
-            previousOrderId.isNotEmpty &&
-            previousOrderId != orderId) {
-          final previousOrderRef = _firestore
-              .collection(AppConstants.collectionOrders)
-              .doc(previousOrderId);
-          previousOrderDoc = await transaction.get(previousOrderRef);
-        }
-
-        // Simplified status flow: pending -> preparing -> rider_assigned
-        // When a rider is manually assigned, advance to rider_assigned
-        String statusToSet;
-        if (currentStatus == AppConstants.statusPending) {
-          // If pending, move to rider_assigned (rider will wait for food)
-          statusToSet = AppConstants.statusRiderAssigned;
-        } else if (currentStatus == AppConstants.statusPreparing ||
-            currentStatus == AppConstants.statusNeedsAssignment) {
-          // Preparing or needs assignment - advance to rider_assigned
-          statusToSet = AppConstants.statusRiderAssigned;
-        } else if (currentStatus == AppConstants.statusRiderAssigned) {
-          // Already assigned - don't change status
-          statusToSet = currentStatus;
-        } else {
-          // For any other status, don't change it
-          statusToSet = currentStatus;
-        }
-
-        // ✅ ALL WRITES COME AFTER ALL READS
-        // 0. Force-assign: remove rider from previous order
-        if (forceAssign &&
-            previousOrderDoc != null &&
-            previousOrderDoc.exists) {
-          final prevData = previousOrderDoc.data() as Map<String, dynamic>?;
-          final prevStatus =
-              AppConstants.normalizeStatus(prevData?['status'] ?? '');
-          // Only clear if the previous order isn't already terminal
-          if (!AppConstants.isTerminalStatus(prevStatus)) {
-            transaction.update(previousOrderDoc.reference, {
-              'riderId': FieldValue.delete(),
-              'status': AppConstants.statusNeedsAssignment,
-              'assignmentNotes': 'Rider reassigned to another order by admin',
-              'lastAssignmentUpdate': FieldValue.serverTimestamp(),
-            });
-          }
-        }
-
-        // 1. Update Order: Attach rider
-        transaction.update(orderRef, {
-          'riderId': riderId,
-          'status': statusToSet,
-          'timestamps.riderAssigned': FieldValue.serverTimestamp(),
-          'assignedBy': cleanAssignedBy,
-          'assignedByName': cleanAssignedByName,
-          'manualAssignmentResolvedAt': FieldValue.serverTimestamp(),
-          'manualAssignmentResolvedBy': cleanAssignedBy,
-          'manualAssignmentResolvedByName': cleanAssignedByName,
-          'manualAssignmentResolvedAction': 'assigned',
-          'assignmentNotes': forceAssign
-              ? 'Force-assigned by admin (rider was busy)'
-              : 'Manually assigned by admin',
-          'autoAssignStarted': FieldValue.delete(),
-          'lastAssignmentUpdate': FieldValue.serverTimestamp(),
-        });
-
-        // 2. Update Driver: Mark as busy
-        transaction.update(riderRef, {
-          'assignedOrderId': orderId,
-          'isAvailable': false,
-          'lastAssignedAt': FieldValue.serverTimestamp(),
-        });
-
-        // 3. Cleanup: Delete assignment record if it exists
-        if (assignmentDoc.exists) {
-          transaction.delete(assignmentRef);
-        }
-      }).timeout(AppConstants.firestoreWriteTimeout);
-
-      // Send notification to the rider after the DB update succeeds
+      // Send notification to the rider after the DB update succeeds. This is
+      // deliberately non-blocking for assignment correctness.
       _notifyRiderViaCloudFunction(orderId, riderId);
 
       return RiderAssignmentResult.success;
@@ -276,15 +109,20 @@ class RiderAssignmentService {
       return RiderAssignmentResult.timeout;
     } catch (e) {
       final errorStr = e.toString();
-      if (errorStr.contains("ORDER_NOT_FOUND")) {
+      if (errorStr.contains('Order was not found') ||
+          errorStr.contains('order_not_found')) {
         return RiderAssignmentResult.orderNotFound;
-      } else if (errorStr.contains("RIDER_NOT_FOUND")) {
+      } else if (errorStr.contains('Rider was not found') ||
+          errorStr.contains('rider_not_found')) {
         return RiderAssignmentResult.riderNotFound;
-      } else if (errorStr.contains("RIDER_UNAVAILABLE")) {
+      } else if (errorStr.contains('not available') ||
+          errorStr.contains('rider_unavailable')) {
         return RiderAssignmentResult.riderUnavailable;
-      } else if (errorStr.contains("ORDER_COMPLETED")) {
+      } else if (errorStr.contains('already closed') ||
+          errorStr.contains('order_already_closed')) {
         return RiderAssignmentResult.orderAlreadyCompleted;
-      } else if (errorStr.contains("EXTERNAL_AGGREGATOR_RIDER")) {
+      } else if (errorStr.contains('aggregator rider') ||
+          errorStr.contains('external_aggregator_rider')) {
         return RiderAssignmentResult.externalAggregatorRider;
       }
       debugPrint("Manual assignment error: $e");
@@ -327,76 +165,10 @@ class RiderAssignmentService {
   /// Use this when admin wants to manually assign or cancel the order.
   static Future<void> cancelAutoAssignment(String orderId) async {
     try {
-      final orderDoc = await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .get()
-          .timeout(AppConstants.firestoreTimeout);
-      final orderData = orderDoc.data();
-      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
-      final aggregatorCharge = orderData == null
-          ? null
-          : AggregatorService.calculateOrderCharge(
-              orderData,
-              configs: aggregatorConfigs,
-            );
-      final currentStatus =
-          AppConstants.normalizeStatus(orderData?['status']?.toString());
-      final shouldMoveToManualQueue = orderDoc.exists &&
-          aggregatorCharge?.isThirdPartyRiderFlow != true &&
-          !AppConstants.isTerminalStatus(currentStatus) &&
-          currentStatus != AppConstants.statusCancelled;
-
-      // 1. Check if there's an active assignment
-      final assignmentDoc = await _firestore
-          .collection(AppConstants.collectionRiderAssignments)
-          .doc(orderId)
-          .get()
-          .timeout(AppConstants.firestoreTimeout);
-
-      // 2. If assignment exists, unlock the rider first
-      if (assignmentDoc.exists) {
-        final assignmentData = assignmentDoc.data() as Map<String, dynamic>;
-        final riderId = assignmentData['riderId'] as String?;
-
-        // Unlock the rider if one was assigned
-        if (riderId != null &&
-            riderId.isNotEmpty &&
-            riderId != 'RETRY_SEARCH') {
-          await _firestore
-              .collection(AppConstants.collectionStaff)
-              .doc(riderId)
-              .update({
-            'isAvailable': true,
-            'currentOfferOrderId': FieldValue.delete(),
-          }).timeout(AppConstants.firestoreWriteTimeout);
-          debugPrint(
-              'Unlocked rider $riderId after cancelling auto-assignment');
-        }
-
-        // Delete the assignment record
-        await _firestore
-            .collection(AppConstants.collectionRiderAssignments)
-            .doc(orderId)
-            .delete()
-            .timeout(AppConstants.firestoreWriteTimeout);
-      }
-
-      // 3. Update order to remove auto-assignment markers
-      await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .update({
-        'autoAssignStarted': FieldValue.delete(),
-        'lastAssignmentUpdate': FieldValue.serverTimestamp(),
-        'assignmentNotes': aggregatorCharge?.isThirdPartyRiderFlow == true
-            ? 'Aggregator rider order - handled by third party'
-            : shouldMoveToManualQueue
-                ? 'Auto-assignment cancelled by admin'
-                : FieldValue.delete(),
-        if (shouldMoveToManualQueue)
-          'status': AppConstants.statusNeedsAssignment,
-      }).timeout(AppConstants.firestoreWriteTimeout);
+      await OrderMutationService().riderAssignmentAction(
+        action: 'cancel_auto',
+        orderId: orderId,
+      );
     } on TimeoutException {
       debugPrint('Timeout cancelling auto-assignment for order $orderId');
     } catch (e) {
@@ -411,61 +183,11 @@ class RiderAssignmentService {
     required String orderId,
   }) async {
     try {
-      // 1. First, cancel any existing assignment
-      await cancelAutoAssignment(orderId);
-
-      // 2. Short delay to ensure cleanup is complete
-      await Future.delayed(const Duration(milliseconds: 500));
-
-      // 3. Verify order still needs a rider
-      final orderDoc = await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .get()
-          .timeout(AppConstants.firestoreTimeout);
-
-      if (!orderDoc.exists) {
-        debugPrint('Order $orderId not found for restart');
-        return false;
-      }
-
-      final data = orderDoc.data() as Map<String, dynamic>;
-      final currentRider = data['riderId'] as String? ?? '';
-      final status =
-          AppConstants.normalizeStatus(data['status'] as String? ?? '');
-      final aggregatorConfigs = await AggregatorService().getConfigsOnce();
-      final aggregatorCharge = AggregatorService.calculateOrderCharge(
-        data,
-        configs: aggregatorConfigs,
+      final result = await OrderMutationService().riderAssignmentAction(
+        action: 'restart_auto',
+        orderId: orderId,
       );
-      if (aggregatorCharge.isAggregator && !aggregatorCharge.requiresOwnRider) {
-        debugPrint(
-            'Skipping auto-assignment restart for aggregator-rider order $orderId');
-        return false;
-      }
-
-      // Don't restart if already assigned or terminal
-      if (currentRider.isNotEmpty) {
-        debugPrint('Order $orderId already has rider assigned');
-        return false;
-      }
-      if (AppConstants.isTerminalStatus(status)) {
-        debugPrint('Order $orderId is in terminal status: $status');
-        return false;
-      }
-
-      // 4. Trigger fresh auto-assignment
-      await _firestore
-          .collection(AppConstants.collectionOrders)
-          .doc(orderId)
-          .update({
-        'autoAssignStarted': FieldValue.serverTimestamp(),
-        'lastAssignmentUpdate': FieldValue.serverTimestamp(),
-        'assignmentNotes': FieldValue.delete(),
-      }).timeout(AppConstants.firestoreWriteTimeout);
-
-      debugPrint('✅ Restarted auto-assignment for order $orderId');
-      return true;
+      return result['skipped'] != true && result['alreadyHandled'] != true;
     } on TimeoutException {
       debugPrint('Timeout restarting auto-assignment for order $orderId');
       return false;

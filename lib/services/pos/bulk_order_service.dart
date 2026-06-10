@@ -3,12 +3,13 @@
 // Handles ingredient pre-reservation so event stock is locked before the event date.
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../ingredients/ingredient_service.dart';
 import 'bulk_order_model.dart';
+import 'pos_firestore_mutation_service.dart';
+import 'pos_models.dart';
 
 class BulkOrderService {
   static const String _bulkOrdersSubcollection = 'bulkOrders';
@@ -19,7 +20,6 @@ class BulkOrderService {
       AppConstants.collectionIngredients;
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final FirebaseFunctions _functions = FirebaseFunctions.instance;
 
   // ── Collection Refs ─────────────────────────────────────────────────────────
 
@@ -646,17 +646,133 @@ class BulkOrderService {
     if (orderId.trim().isEmpty) {
       throw ArgumentError('Bulk order ID is required.');
     }
-    final callable = _functions.httpsCallable('posFulfillBulkOrder');
-    final response = await callable.call({
-      'branchId': branchId.trim(),
-      'orderId': orderId.trim(),
-      if (payment != null && payment.isNotEmpty)
-        'payment': _callablePaymentMap(payment),
-      if (provider != null && provider.isNotEmpty) 'provider': provider,
+    if (provider != null && provider.isNotEmpty) {
+      debugPrint(
+          'BulkOrderService: provider data ignored for POS tender flow.');
+    }
+
+    final orderRef = _bulkOrdersRef(branchId).doc(orderId);
+    final snap = await orderRef.get();
+    if (!snap.exists) {
+      throw StateError('Bulk order no longer exists.');
+    }
+    final bulkOrder = BulkOrder.fromFirestore(snap);
+    if (bulkOrder.isFulfilled) {
+      return {
+        'orderId': bulkOrder.fulfilledOrderId,
+        'alreadyHandled': true,
+      };
+    }
+    if (bulkOrder.isCancelled) {
+      throw StateError('Cancelled bulk orders cannot be fulfilled.');
+    }
+    if (!bulkOrder.isConfirmed) {
+      throw StateError('Only confirmed bulk orders can be fulfilled.');
+    }
+
+    final items = bulkOrder.lineItems
+        .map((line) => {
+              'productId': line.menuItemId,
+              'menuItemId': line.menuItemId,
+              'itemId': line.menuItemId,
+              'name': line.menuItemName,
+              'categoryName': line.categoryName,
+              'price': line.unitPrice,
+              'quantity': line.quantity,
+              'total': line.subtotal,
+              if (line.notes != null && line.notes!.isNotEmpty)
+                'notes': line.notes,
+            })
+        .toList(growable: false);
+    final alreadyPaid = double.parse(bulkOrder.paidAmount.toStringAsFixed(2));
+    final balanceDue = double.parse(
+      (bulkOrder.totalAmount - alreadyPaid)
+          .clamp(0.0, double.infinity)
+          .toStringAsFixed(2),
+    );
+    final operationId =
+        'bulk_fulfill_${branchId}_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
+    final actor = PosMutationActor.current(fallbackId: bulkOrder.createdBy);
+    final posResult = await PosFirestoreMutationService.instance.submitOrder(
+      orderData: {
+        'branchIds': <String>[branchId],
+        'Order_type': AppConstants.orderTypeTakeaway,
+        'orderType': AppConstants.orderTypeTakeaway,
+        'source': AppConstants.orderSourcePos,
+        'orderSource': AppConstants.orderSourcePos,
+        'status': AppConstants.statusPending,
+        'items': items,
+        'customerName': bulkOrder.customerName,
+        if (bulkOrder.customerPhone != null)
+          'customerPhone': bulkOrder.customerPhone,
+        if (bulkOrder.notes != null) 'notes': bulkOrder.notes,
+        'subtotal': bulkOrder.totalAmount,
+        'discount': 0,
+        'discountPercent': 0,
+        'totalAmount': bulkOrder.totalAmount,
+        'advanceDeposit': bulkOrder.advanceDeposit,
+        'paidAmount': alreadyPaid,
+        'amountPaid': alreadyPaid,
+        'balanceDue': balanceDue,
+        'paymentStatus': _paymentStatusFor(
+          totalAmount: bulkOrder.totalAmount,
+          paidAmount: alreadyPaid,
+        ),
+        'paymentHistory': bulkOrder.paymentHistory
+            .map((payment) => Map<String, dynamic>.from(payment))
+            .toList(growable: false),
+        if (alreadyPaid >= bulkOrder.totalAmount - 0.01) 'isPaid': true,
+        'itemCount': items.fold<int>(
+          0,
+          (runningCount, item) =>
+              runningCount + ((item['quantity'] as num?)?.toInt() ?? 1),
+        ),
+        'bulkOrderId': orderId,
+        'eventName': bulkOrder.eventName,
+      },
+      branchId: branchId,
+      operationId: operationId,
+      actor: actor,
+    );
+
+    if (payment != null && payment.isNotEmpty) {
+      final tender = _paymentFromMap(payment);
+      if (tender.appliedAmount > 0) {
+        await PosFirestoreMutationService.instance.finalizePayment(
+          orderIds: <String>[posResult.orderId],
+          payment: tender,
+          operationId:
+              'bulkpay_${branchId}_${orderId}_${DateTime.now().microsecondsSinceEpoch}',
+          actor: actor,
+        );
+      }
+    }
+
+    await _db.runTransaction((txn) async {
+      final liveSnap = await txn.get(orderRef);
+      if (!liveSnap.exists) return;
+      final live = BulkOrder.fromFirestore(liveSnap);
+      if (live.isFulfilled) return;
+      final branchRef = _branchRef(branchId);
+      final updates = <String, dynamic>{
+        'status': BulkOrderStatus.fulfilled.firestoreValue,
+        'fulfilledAt': FieldValue.serverTimestamp(),
+        'fulfilledOrderId': posResult.orderId,
+        'lastUpdated': FieldValue.serverTimestamp(),
+      };
+      txn.update(orderRef, updates);
+      for (final reservation in live.immediateReservations) {
+        txn.update(branchRef, {
+          'bulkIngredientReservations.${reservation.ingredientId}':
+              FieldValue.increment(-reservation.totalQty),
+        });
+      }
     });
-    final data = response.data;
-    if (data is Map) return Map<String, dynamic>.from(data);
-    return <String, dynamic>{};
+
+    return {
+      'orderId': posResult.orderId,
+      'bulkOrderId': orderId,
+    };
   }
 
   // ── Update Bulk Order (Handles confirmed & draft) ──────────────────────────
@@ -1023,20 +1139,28 @@ class BulkOrderService {
   }
 }
 
-Map<String, dynamic> _callablePaymentMap(Map<String, dynamic> payment) {
-  final result = <String, dynamic>{};
-  for (final key in ['method', 'label', 'amount', 'change', 'appliedAmount']) {
-    final value = payment[key];
-    if (value != null) result[key] = value;
-  }
+PosPayment _paymentFromMap(Map<String, dynamic> payment) {
   final rawSplits = payment['payments'];
-  if (rawSplits is Iterable) {
-    result['payments'] = rawSplits
-        .whereType<Map>()
-        .map((entry) => _callablePaymentMap(Map<String, dynamic>.from(entry)))
-        .toList();
-  }
-  return result;
+  final splits = rawSplits is Iterable
+      ? rawSplits
+          .whereType<Map>()
+          .map((entry) => _paymentFromMap(Map<String, dynamic>.from(entry)))
+          .toList(growable: false)
+      : const <PosPayment>[];
+  return PosPayment(
+    method:
+        payment['method']?.toString() ?? (splits.isEmpty ? 'cash' : 'split'),
+    label: payment['label']?.toString(),
+    amount: _safeDouble(payment['amount']),
+    change: _safeDouble(payment['change']),
+    appliedAmount: _safeDouble(payment['appliedAmount']),
+    splits: splits,
+    walletHoldId: payment['walletHoldId']?.toString().trim(),
+    walletAccountId: payment['walletAccountId']?.toString().trim(),
+    walletPoints: _safeIntOrNull(payment['walletPoints']),
+    walletValueMinor: _safeIntOrNull(payment['walletValueMinor']),
+    walletRateVersion: _safeIntOrNull(payment['walletRateVersion']),
+  );
 }
 
 String _paymentStatusFor({

@@ -7,11 +7,14 @@ import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/BranchSelectorDialog.dart';
+import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/timings/working_hours_utils.dart';
 import '../../constants.dart';
 import '../../utils/responsive_helper.dart';
 import '../core/ConnectionUtils.dart';
 import '../large/RestaurantTimingScreenLarge.dart';
+import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class RestaurantTimingScreen extends StatefulWidget {
   const RestaurantTimingScreen({super.key});
@@ -354,11 +357,11 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         return;
       }
 
-      await FirebaseFirestore.instance
-          .collection(AppConstants.collectionBranch)
-          .doc(_selectedBranchId)
-          .set({'workingHours': validation.normalizedWorkingHours},
-              SetOptions(merge: true)).timeout(const Duration(seconds: 15));
+      await RestaurantStatusService.updateTimingConfig(
+        branchId: _selectedBranchId!,
+        updates: {'workingHours': validation.normalizedWorkingHours},
+        description: 'Updated working hours',
+      ).timeout(const Duration(seconds: 15));
 
       if (mounted) {
         final branchName = _selectedBranchId;
@@ -379,7 +382,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(context, Exception('Error saving: $e'));
+        showAppErrorDialog(
+          context,
+          Exception(RestaurantStatusService.displayError(e)),
+        );
         setState(() => _isSaving = false);
       }
     }
@@ -507,13 +513,11 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   /// Performs the Firestore update with exponential backoff retry logic
   Future<void> _performUpdateWithRetry(int clampedValue) async {
     try {
-      await FirebaseFirestore.instance
-          .collection(AppConstants.collectionBranch)
-          .doc(_selectedBranchId)
-          .set({
-        'estimatedTime': clampedValue,
-        'estimatedTimeUpdatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true)).timeout(const Duration(seconds: 10));
+      await RestaurantStatusService.updateTimingConfig(
+        branchId: _selectedBranchId!,
+        updates: {'estimatedTime': clampedValue},
+        description: 'Updated estimated prep time to $clampedValue mins',
+      ).timeout(const Duration(seconds: 10));
 
       // Update last saved value and timestamp on success
       _lastSavedPrepTime = clampedValue;
@@ -561,7 +565,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         showAppErrorDialog(
           context,
           Exception(
-            'Failed after $_maxRetries retries. Reverted to $_lastSavedPrepTime mins.',
+            '${RestaurantStatusService.displayError(e)} Reverted to $_lastSavedPrepTime mins.',
           ),
         );
       }
@@ -1038,29 +1042,22 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(
-        body:
-            Center(child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
+      return const QoreMobileScaffold(
+        child: QoreMobileAsyncState(
+          title: 'Loading timings',
+          message: 'Preparing branch opening hours.',
+          isLoading: true,
+        ),
       );
     }
 
     if (_hasError) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Restaurant Timings')),
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Icon(Icons.error_outline, size: 48, color: Colors.red),
-              const SizedBox(height: 16),
-              Text(_errorMessage ?? 'An error occurred'),
-              const SizedBox(height: 16),
-              ElevatedButton(
-                onPressed: _initializeScreen,
-                child: const Text('Retry'),
-              ),
-            ],
-          ),
+      return QoreMobileScaffold(
+        child: QoreMobileAsyncState(
+          title: 'Could not load timings',
+          message: _errorMessage ?? 'Please retry.',
+          icon: Icons.error_outline_rounded,
+          onRetry: _initializeScreen,
         ),
       );
     }
@@ -1075,50 +1072,25 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   Widget _buildMobileLayout() {
     if (_isLoading) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(color: Color(0xFF8AB4F8)),
-            SizedBox(height: 16),
-            Text('Loading timings...', style: TextStyle(color: Colors.grey)),
-          ],
-        ),
+      return const QoreMobileAsyncState(
+        title: 'Loading timings',
+        message: 'Preparing branch opening hours.',
+        isLoading: true,
       );
     }
 
     if (_hasError) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.error_outline, size: 64, color: Colors.red[300]),
-              const SizedBox(height: 16),
-              Text(
-                _errorMessage ?? 'An error occurred',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.grey, fontSize: 16),
-              ),
-              const SizedBox(height: 24),
-              ElevatedButton.icon(
-                onPressed: _initializeScreen,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF8AB4F8),
-                  foregroundColor: Colors.white,
-                ),
-              ),
-            ],
-          ),
-        ),
+      return QoreMobileAsyncState(
+        title: 'Could not load timings',
+        message: _errorMessage ?? 'Please retry.',
+        icon: Icons.error_outline_rounded,
+        onRetry: _initializeScreen,
       );
     }
 
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final colors = context.appColors;
 
     return Column(
       children: [
@@ -1179,15 +1151,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               decoration: BoxDecoration(
-                color: Colors.white,
-                border: Border(top: BorderSide(color: Colors.grey.shade200)),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.04),
-                    blurRadius: 12,
-                    offset: const Offset(0, -4),
-                  ),
-                ],
+                color: colors.surface,
+                border: Border(top: BorderSide(color: colors.border)),
+                boxShadow: colors.panelShadow(blur: 14, y: -4),
               ),
               child: ElevatedButton.icon(
                 onPressed:

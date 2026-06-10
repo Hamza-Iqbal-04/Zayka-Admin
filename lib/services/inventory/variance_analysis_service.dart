@@ -211,10 +211,10 @@ class VarianceAnalysisService {
         report.where((v) => v.varianceCategory == 'acceptable').length;
 
     final totalVarianceValue =
-        report.fold<double>(0, (sum, v) => sum + v.variance.abs());
+        report.fold<double>(0, (runningSum, v) => runningSum + v.variance.abs());
     final avgVariancePercent = report.isEmpty
         ? 0.0
-        : report.fold<double>(0, (sum, v) => sum + v.variancePercent.abs()) /
+        : report.fold<double>(0, (runningSum, v) => runningSum + v.variancePercent.abs()) /
             report.length;
 
     return {

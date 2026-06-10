@@ -12,8 +12,11 @@ import '../../../../Widgets/CancellationDialog.dart';
 import '../../../../Widgets/TimeUtils.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
-import '../../../../services/pos/pos_order_lifecycle.dart';
+import '../../../../services/wallet/wallet_pos_payment_settlement.dart';
+import '../../services/core/critical_modal_service.dart';
+import '../../services/qr/qr_token_service.dart';
 import '../../../../Widgets/PrintingService.dart';
+import 'force_clear_pin_dialog.dart';
 import 'pos_payment_dialog.dart';
 
 enum TableOrdersInitialAction { none, bill }
@@ -45,6 +48,17 @@ class TableOrdersDialog extends StatefulWidget {
 
 class _TableOrdersDialogState extends State<TableOrdersDialog> {
   bool _autoBillAttempted = false;
+  bool _isPaymentDialogOpen = false;
+  // True while Firestore write is in-flight after payment dialog closes.
+  // Shows an explicit spinner instead of the opaque overlay that looked frozen.
+  bool _isSubmitting = false;
+  bool _paymentCompleted = false;
+  bool _paymentCloseScheduled = false;
+  final WalletPosPaymentSettlement _walletSettlement =
+      WalletPosPaymentSettlement();
+  String _paymentCompletedMessage =
+      'Payment collected. QR bill request resolved.';
+  Route<dynamic>? _dialogRoute;
 
   String get tableId => widget.tableId;
   String get tableName => widget.tableName;
@@ -53,6 +67,56 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       .map((id) => id.trim())
       .firstWhere((id) => id.isNotEmpty, orElse: () => '');
   VoidCallback get onAddItems => widget.onAddItems;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dialogRoute ??= ModalRoute.of(context);
+  }
+
+  void _closeOwnDialog([Object? result]) {
+    if (!mounted) return;
+    final navigator = Navigator.maybeOf(context);
+    final route = _dialogRoute;
+    if (navigator == null || route == null) return;
+    if (!route.isActive) return; // already removed from the navigator stack
+    if (route.isCurrent) {
+      navigator.pop(result);
+    }
+    // Intentionally do NOT call removeRoute when not current.
+    // Another dialog (e.g., new-order popup) may be on top — forcibly removing
+    // ourselves would orphan that dialog and could crash the app.
+    // The auto-close timer (_tryAutoClose) will retry once that dialog is gone.
+  }
+
+  /// Called when the user explicitly taps "Close" after payment success.
+  ///
+  /// More aggressive than [_closeOwnDialog]: if this dialog is currently
+  /// obscured by another dialog, it force-removes itself so the user is
+  /// never left with a stuck screen after a successful payment.
+  void _forceCloseForUserAction() {
+    if (!mounted) return;
+    final navigator = Navigator.maybeOf(context);
+    final route = _dialogRoute;
+    if (navigator == null || route == null) return;
+    if (!route.isActive) return;
+    try {
+      if (route.isCurrent) {
+        navigator.pop(true);
+      } else {
+        // The user explicitly requested close — safe to remove the route
+        // even when another dialog is on top, because this is a deliberate
+        // user action (not an auto-close that could race with other UI).
+        navigator.removeRoute(route);
+      }
+    } catch (e) {
+      debugPrint('⚠️ TableOrdersDialog: force-close failed: $e');
+      // Last-resort: attempt a regular pop and swallow any error.
+      try {
+        navigator.pop(true);
+      } catch (_) {}
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -71,14 +135,147 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           maxHeight: MediaQuery.sizeOf(context).height * 0.82,
           maxWidth: MediaQuery.sizeOf(context).width * 0.96,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _buildHeader(context),
-            const Divider(height: 1),
-            Flexible(child: _buildOrdersList(context)),
-          ],
-        ),
+        child: _paymentCompleted
+            ? _buildPaymentCollectedState(context)
+            : _isSubmitting
+                ? _buildSubmittingState(context)
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildHeader(context),
+                      const Divider(height: 1),
+                      Flexible(child: _buildOrdersList(context)),
+                    ],
+                  ),
+      ),
+    );
+  }
+
+  Widget _buildPaymentCollectedState(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 30, 28, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.check_circle_rounded,
+              color: Colors.green,
+              size: 46,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            'Payment collected',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                  color: colors.onSurface,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _paymentCompletedMessage,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _forceCloseForUserAction,
+            icon: const Icon(Icons.close_rounded, size: 18),
+            label: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showPaymentCollectedState(String message) {
+    if (!mounted) return;
+    setState(() {
+      _paymentCompleted = true;
+      _paymentCompletedMessage = message;
+    });
+    if (_paymentCloseScheduled) return;
+    _paymentCloseScheduled = true;
+    // Allow the success animation to play fully, then attempt a route-aware close.
+    Future<void>.delayed(const Duration(milliseconds: 3200), _tryAutoClose);
+  }
+
+  /// Pops this dialog once it is the topmost route.
+  ///
+  /// If another dialog (e.g., a new-order popup that arrived during payment)
+  /// is currently on top, we retry every 500 ms rather than forcibly removing
+  /// ourselves with [Navigator.removeRoute], which would orphan the dialog
+  /// above us and crash the app.
+  void _tryAutoClose({int attempt = 0}) {
+    if (!mounted || !_paymentCompleted) return;
+    final route = _dialogRoute;
+    if (route == null || !route.isActive) return;
+    try {
+      final navigator = Navigator.maybeOf(context);
+      if (navigator == null) return;
+      if (route.isCurrent) {
+        navigator.pop(true);
+        return;
+      }
+    } catch (_) {
+      return;
+    }
+    // Route is obscured by another dialog — retry once that dialog is gone.
+    // Retry for up to 20 s (40 × 500 ms). The "Close" button in the
+    // success state is always tappable as a manual fallback.
+    if (attempt < 40) {
+      Future<void>.delayed(const Duration(milliseconds: 500), () {
+        _tryAutoClose(attempt: attempt + 1);
+      });
+    }
+  }
+
+  /// Shown while the Firestore payment write is in-flight.
+  /// Replaces the opaque OverlayEntry that made the screen look frozen.
+  Widget _buildSubmittingState(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 64, horizontal: 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(
+            width: 56,
+            height: 56,
+            child: CircularProgressIndicator(
+              color: Color(0xFF8AB4F8),
+              strokeWidth: 3,
+            ),
+          ),
+          const SizedBox(height: 24),
+          Text(
+            'Processing payment\u2026',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: colors.onSurface,
+                ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Please wait, do not close this dialog.',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+          ),
+        ],
       ),
     );
   }
@@ -218,7 +415,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             message: 'Add Items to table',
             child: ElevatedButton.icon(
               onPressed: () {
-                Navigator.pop(context); // close this dialog
+                _closeOwnDialog();
                 onAddItems();
               },
               icon: const Icon(Icons.add_circle_outline, size: 18),
@@ -239,8 +436,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             ),
           ),
           const SizedBox(width: 4),
-          // Force Clear (SuperAdmin only)
-          if (context.read<UserScopeService>().isSuperAdmin)
+          // Force Clear (manager PIN protected)
+          if (PosService.canManageForceClearPin(
+              context.read<UserScopeService>()))
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: IconButton(
@@ -254,7 +452,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
             ),
           // Close
           IconButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () => _closeOwnDialog(),
             icon: const Icon(Icons.close, color: Colors.grey, size: 20),
             padding: const EdgeInsets.all(4),
             constraints: const BoxConstraints(),
@@ -274,30 +472,14 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
       return;
     }
 
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Force Clear Table?'),
-        content: const Text(
-          'This will close any stuck orders, terminate active QR sessions, resolve table requests, and make the table available again.\n\n'
-          'Use this ONLY if the table is stuck or customers have left without payment.',
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red, foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Force Clear'),
-          ),
-        ],
-      ),
+    final managerPin = await showForceClearPinDialog(
+      context,
+      tableName: tableName,
+      message:
+          'This will close any stuck orders, terminate active QR sessions, resolve table requests, and make the table available again. Use it only if the table is stuck or customers have left without payment.',
     );
 
-    if (confirm == true && context.mounted) {
+    if (managerPin != null && context.mounted) {
       try {
         final pos = context.read<PosService>();
         final userScope = context.read<UserScopeService>();
@@ -306,10 +488,34 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           tableId: tableId,
           tableName: tableName,
           userScope: userScope,
+          managerPin: managerPin,
         );
 
         if (context.mounted) {
-          Navigator.pop(context);
+          // Close QR session as part of force clear
+          try {
+            final qrService = QrTokenService();
+            final activeSession = await qrService.getActiveSession(
+              branchId: _primaryBranchId,
+              tableId: tableId,
+            );
+            if (activeSession != null) {
+              final sessionId = activeSession['id'] as String?;
+              if (sessionId != null && sessionId.isNotEmpty) {
+                await qrService.closeSession(
+                  sessionId,
+                  reason: 'force_clear',
+                );
+                debugPrint(
+                    '✅ TableOrdersDialog: QR session $sessionId closed successfully after Force Clear.');
+              }
+            }
+          } catch (qrSessionError) {
+            debugPrint(
+                '⚠️ TableOrdersDialog: QR session cleanup after Force Clear failed: $qrSessionError');
+          }
+
+          _closeOwnDialog(true);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
@@ -323,7 +529,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         if (context.mounted) {
           showAppErrorDialog(
             context,
-            Exception('Could not force clear table: $e'),
+            Exception(PosService.displayTableActionError(e)),
           );
         }
       }
@@ -348,12 +554,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           .where('branchIds', arrayContains: _primaryBranchId)
           .where('tableId', isEqualTo: tableId)
           .where('Order_type', isEqualTo: 'dine_in')
-          .where('status', whereIn: [
-        AppConstants.statusPending,
-        AppConstants.statusPreparing,
-        AppConstants.statusPrepared,
-        AppConstants.statusServed,
-      ]).snapshots(),
+          .limit(100)
+          .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Padding(
@@ -384,8 +586,14 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           );
         }).toList(growable: false)
           ..sort((a, b) {
-            final aData = (a.data() as Map).cast<String, dynamic>();
-            final bData = (b.data() as Map).cast<String, dynamic>();
+            final aRaw = a.data();
+            final bRaw = b.data();
+            final aData = aRaw is Map
+                ? Map<String, dynamic>.from(aRaw)
+                : <String, dynamic>{};
+            final bData = bRaw is Map
+                ? Map<String, dynamic>.from(bRaw)
+                : <String, dynamic>{};
             final byTime = _orderTimestampMs(aData).compareTo(
               _orderTimestampMs(bData),
             );
@@ -411,6 +619,34 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                   Text(
                     'Table is clear',
                     style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+                  ),
+                  const SizedBox(height: 20),
+                  ElevatedButton.icon(
+                    onPressed: () async {
+                      final pos = context.read<PosService>();
+                      await pos.freeTable(
+                        branchIds: branchIds,
+                        tableId: tableId,
+                      );
+                      if (context.mounted) {
+                        _closeOwnDialog();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Table $tableName released.'),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.check, size: 16),
+                    label: const Text('Release Table'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green[600],
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -556,11 +792,6 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     _autoBillAttempted = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !context.mounted) return;
-      if (payableOrders.length == 1) {
-        _payAllOrders(context, payableOrders, outstandingTotal);
-        return;
-      }
-
       final messenger = ScaffoldMessenger.maybeOf(context);
       if (payableOrders.isEmpty) {
         messenger
@@ -578,7 +809,9 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           ..showSnackBar(
             SnackBar(
               content: Text(
-                '${payableOrders.length} payable orders found. Choose Collect Payment to settle the table.',
+                payableOrders.length == 1
+                    ? 'Customer requested the bill. Review the order, then choose Collect Payment.'
+                    : '${payableOrders.length} payable orders found. Choose Collect Payment to settle the table.',
               ),
               behavior: SnackBarBehavior.floating,
             ),
@@ -679,40 +912,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                     ? null
                     : () async {
                         if (!allServedAndPaid) {
-                          final confirm = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Orders Not Served'),
-                              content: const Text(
-                                'Some orders on this table are not yet marked as SERVED by the kitchen.\n\n'
-                                'Since the bill is fully paid, do you want to force complete the orders and clear the table?',
-                              ),
-                              actions: [
-                                TextButton(
-                                    onPressed: () => Navigator.pop(ctx, false),
-                                    child: const Text('Cancel')),
-                                ElevatedButton(
-                                  style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF8AB4F8),
-                                      foregroundColor: Colors.white),
-                                  onPressed: () => Navigator.pop(ctx, true),
-                                  child: const Text('Force Complete'),
-                                ),
-                              ],
-                            ),
-                          );
-                          if (confirm != true) return;
-
-                          // Force complete the orders first
-                          final batch = FirebaseFirestore.instance.batch();
-                          for (final doc in orders) {
-                            batch.update(doc.reference, {
-                              'status': AppConstants.statusPaid,
-                              'orderStatus': PosOrderLifecycle.stageCompleted,
-                              'completedAt': FieldValue.serverTimestamp(),
-                            });
-                          }
-                          await batch.commit();
+                          _showCompletionErrorDialog(context);
+                          return;
                         }
 
                         if (!context.mounted) return;
@@ -727,7 +928,30 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                         if (!success && context.mounted) {
                           _showCompletionErrorDialog(context);
                         } else if (context.mounted) {
-                          Navigator.pop(context); // Close dialog on success
+                          // Try to close active QR session as well
+                          try {
+                            final qrService = QrTokenService();
+                            final activeSession =
+                                await qrService.getActiveSession(
+                              branchId: _primaryBranchId,
+                              tableId: tableId,
+                            );
+                            if (activeSession != null) {
+                              final sessionId = activeSession['id'] as String?;
+                              if (sessionId != null && sessionId.isNotEmpty) {
+                                await qrService.closeSession(
+                                  sessionId,
+                                  reason: 'table_completed',
+                                );
+                                debugPrint(
+                                    '✅ TableOrdersDialog: QR session $sessionId closed successfully after Complete Table.');
+                              }
+                            }
+                          } catch (qrSessionError) {
+                            debugPrint(
+                                '⚠️ TableOrdersDialog: QR session cleanup after Complete Table failed: $qrSessionError');
+                          }
+                          _closeOwnDialog(true);
                         }
                       },
                 icon: const Icon(Icons.check_circle, size: 20),
@@ -807,120 +1031,241 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     List<DocumentSnapshot> orders,
     double _grandTotal,
   ) async {
-    final posService = context.read<PosService>();
+    if (_isPaymentDialogOpen) return;
+    _isPaymentDialogOpen = true;
 
-    if (posService.cartItems.isNotEmpty) {
-      showAppErrorDialog(
-        context,
-        Exception(
-          'Cannot proceed with Pay All. Please clear your current POS cart first to avoid mixing items.',
+    // Using a nullable local so we can precisely control when the lease is
+    // released: immediately on cancel/error, or deferred until after the
+    // success animation to prevent the new-order popup from appearing mid-animation.
+    CriticalModalLease? criticalLease;
+
+    try {
+      final posService = context.read<PosService>();
+
+      if (posService.cartItems.isNotEmpty) {
+        showAppErrorDialog(
+          context,
+          Exception(
+            'Cannot proceed with Pay All. Please clear your current POS cart first to avoid mixing items.',
+          ),
+        );
+        return;
+      }
+
+      final List<DocumentSnapshot> ordersToPay;
+      double totalDue;
+      try {
+        final freshOrders = await posService.fetchActiveDineInOrdersForTable(
+          tableId: tableId,
+          branchIds: branchIds,
+        );
+        final payableFreshOrders = freshOrders.where((doc) {
+          final data = doc.data();
+          return PosService.getOutstandingAmount(data) > 0.001;
+        }).toList(growable: false);
+        ordersToPay = List<DocumentSnapshot>.from(payableFreshOrders);
+        totalDue = double.parse(payableFreshOrders.fold<double>(0, (sum, doc) {
+          final data = doc.data();
+          return sum + PosService.getOutstandingAmount(data);
+        }).toStringAsFixed(2));
+      } catch (e) {
+        debugPrint('TableOrdersDialog: bill refresh failed before payment: $e');
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(
+              'Could not refresh the table bill before payment. Refresh the table and try again.',
+            ),
+          );
+        }
+        return;
+      }
+
+      if (ordersToPay.isEmpty || totalDue <= 0.001) {
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception('No payable order is currently open for this table.'),
+          );
+        }
+        return;
+      }
+
+      criticalLease =
+          context.read<CriticalModalService>().acquire('qr_bill_payment_flow');
+
+      final result = await showDialog<PosPayment>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => ChangeNotifierProvider.value(
+          value: posService,
+          child: PosPaymentDialog(
+            totalAmount: totalDue,
+            branchIds: branchIds,
+            onPaymentComplete: (_) {},
+            returnPaymentOnly: true,
+          ),
         ),
       );
-      return;
-    }
 
-    final List<DocumentSnapshot> ordersToPay;
-    double totalDue;
+      if (result == null || !mounted) {
+        // User cancelled — lease will be released by the outer finally.
+        return;
+      }
+
+      // Switch the dialog to an explicit loading state instead of an opaque
+      // overlay that made the screen look frozen with no feedback.
+      if (mounted) setState(() => _isSubmitting = true);
+
+      try {
+        final userScope = context.read<UserScopeService>();
+
+        final paidOrderId = await posService.submitOrderWithPayment(
+          userScope: userScope,
+          branchIds: branchIds,
+          payment: result,
+          existingOrders: ordersToPay,
+        );
+        _walletSettlement.capturePaymentEventually(
+          payment: result,
+          branchId: _primaryBranchId,
+          orderId: paidOrderId,
+          orderIds: ordersToPay.map((doc) => doc.id),
+          source: 'table_bill',
+        );
+
+        // ── Post-payment cleanup (non-fatal; must not block success UI) ──
+        try {
+          await PosService.cleanupTableIfEmpty(
+            branchIds: branchIds,
+            tableId: tableId,
+          );
+        } catch (cleanupError) {
+          debugPrint(
+              '⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
+        }
+
+        final requestId = widget.sourceRequestId?.trim() ?? '';
+        final resolveScope = mounted ? context.read<UserScopeService>() : null;
+
+        // Close the customer QR session after bill payment. The paid
+        // dine-in ticket remains active for staff/KDS until it is served.
+        try {
+          final qrService = QrTokenService();
+          final activeSession = await qrService.getActiveSession(
+            branchId: _primaryBranchId,
+            tableId: tableId,
+          );
+          if (activeSession != null) {
+            final sessionId = activeSession['id'] as String?;
+            final canClose = await _canCloseQrSessionAfterPayment(posService);
+            if (canClose && sessionId != null && sessionId.isNotEmpty) {
+              await qrService.closeSession(
+                sessionId,
+                reason: 'payment_collected',
+              );
+              debugPrint(
+                  '\u2705 TableOrdersDialog: QR session $sessionId closed after Pay All.');
+            } else {
+              debugPrint(
+                'ℹ️ TableOrdersDialog: QR session kept open until orders are served.',
+              );
+            }
+          }
+        } catch (qrSessionError) {
+          debugPrint(
+              '\u26a0\ufe0f TableOrdersDialog: QR session closure failed: $qrSessionError');
+        }
+
+        // Resolve the "Request Bill" service request if opened from one.
+        if (requestId.isNotEmpty && resolveScope != null) {
+          try {
+            await QrTokenService().resolveServiceRequest(
+              requestId: requestId,
+              staffEmail: resolveScope.userEmail,
+              resolution: 'payment_collected',
+            );
+          } catch (requestError) {
+            debugPrint(
+                '\u26a0\ufe0f TableOrdersDialog: QR bill request resolve failed: $requestError');
+          }
+        }
+
+        // Show the payment success animation.
+        if (mounted) {
+          setState(() => _isSubmitting = false);
+          _showPaymentCollectedState(
+            requestId.isNotEmpty
+                ? 'Payment collected. QR bill request resolved.'
+                : 'The table payment was recorded successfully.',
+          );
+        }
+
+        // Defer critical lease release until AFTER the success animation plays
+        // (3.2 s animation + 500 ms buffer). This prevents the new-order popup
+        // from appearing during the animation and triggering a race-condition
+        // close on this dialog.
+        final leaseToDeferRelease = criticalLease;
+        criticalLease =
+            null; // nulled so the outer finally does NOT double-release
+        Future<void>.delayed(const Duration(milliseconds: 3700), () {
+          leaseToDeferRelease.release();
+        });
+      } catch (e) {
+        _walletSettlement.releasePaymentEventually(
+          payment: result,
+          branchId: _primaryBranchId,
+          reason: 'table_bill_payment_failed',
+        );
+        final errorMessage = PosService.displayPaymentError(e);
+        if (mounted) {
+          setState(() => _isSubmitting = false);
+          showAppErrorDialog(
+            context,
+            Exception('Payment failed: $errorMessage'),
+          );
+        }
+        // On error the lease falls through to the outer finally and is
+        // released immediately (criticalLease is still non-null here).
+      }
+    } finally {
+      // Releases the lease only when it was NOT deferred above (i.e., on
+      // cancel, validation failure, or payment error paths).
+      criticalLease?.release();
+      _isPaymentDialogOpen = false;
+    }
+  }
+
+  Future<bool> _canCloseQrSessionAfterPayment(PosService posService) async {
     try {
       final freshOrders = await posService.fetchActiveDineInOrdersForTable(
         tableId: tableId,
         branchIds: branchIds,
       );
-      final payableFreshOrders = freshOrders.where((doc) {
-        final data = doc.data();
-        return PosService.getOutstandingAmount(data) > 0.001;
-      }).toList(growable: false);
-      ordersToPay = List<DocumentSnapshot>.from(payableFreshOrders);
-      totalDue = double.parse(payableFreshOrders.fold<double>(0, (sum, doc) {
-        final data = doc.data();
-        return sum + PosService.getOutstandingAmount(data);
-      }).toStringAsFixed(2));
+      if (freshOrders.isEmpty) return true;
+      return freshOrders.every((doc) {
+        final data = Map<String, dynamic>.from(doc.data() as Map);
+        final status = (data['status'] ?? data['orderStatus'] ?? '')
+            .toString()
+            .toLowerCase();
+        final paymentStatus =
+            (data['paymentStatus'] ?? '').toString().toLowerCase();
+        final isPaid = data['isPaid'] == true ||
+            paymentStatus == 'paid' ||
+            paymentStatus == 'settled' ||
+            paymentStatus == 'collected';
+        final isCancelled =
+            status == 'cancelled' || status == 'canceled' || status == 'voided';
+        final isClosedLifecycle = status == 'completed' ||
+            status == 'closed' ||
+            status == 'delivered' ||
+            status == 'collected';
+        return isCancelled || isPaid || isClosedLifecycle;
+      });
     } catch (e) {
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('Could not refresh table bill before payment: $e'),
-        );
-      }
-      return;
-    }
-
-    if (ordersToPay.isEmpty || totalDue <= 0.001) {
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('No payable order is currently open for this table.'),
-        );
-      }
-      return;
-    }
-
-    final result = await showDialog<PosPayment>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => ChangeNotifierProvider.value(
-        value: posService,
-        child: PosPaymentDialog(
-          totalAmount: totalDue,
-          branchIds: branchIds,
-          onPaymentComplete: (_) {},
-          returnPaymentOnly: true,
-        ),
-      ),
-    );
-
-    if (result == null || !context.mounted) {
-      return; // User cancelled or unmounted
-    }
-
-    late final OverlayEntry loadingOverlay;
-    loadingOverlay = OverlayEntry(
-      builder: (_) => Container(
-        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.54),
-        child: const Center(
-            child: CircularProgressIndicator(color: Color(0xFF8AB4F8))),
-      ),
-    );
-    Overlay.of(context).insert(loadingOverlay);
-
-    try {
-      final userScope = context.read<UserScopeService>();
-
-      await posService.submitOrderWithPayment(
-        userScope: userScope,
-        branchIds: branchIds,
-        payment: result,
-        existingOrders: ordersToPay,
-      );
-
-      // ✅ FIX: Explicitly trigger table cleanup after Pay All.
-      // submitOrderWithPayment may not fire cleanup if orders aren't in 'served'
-      // state yet. This guarantees the dirty state is always set.
-      try {
-        await PosService.cleanupTableIfEmpty(
-          branchIds: branchIds,
-          tableId: tableId,
-        );
-      } catch (cleanupError) {
-        debugPrint(
-            '⚠️ TableOrdersDialog: Cleanup after Pay All failed: $cleanupError');
-      }
-
-      if (context.mounted) {
-        Navigator.pop(context); // close table orders dialog
-      }
-    } catch (e) {
-      final errorMessage = PosService.displayPaymentError(e);
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('Payment failed: $errorMessage'),
-        );
-      }
-    } finally {
-      if (loadingOverlay.mounted) {
-        loadingOverlay.remove();
-      }
+      debugPrint(
+          '⚠️ TableOrdersDialog: Could not verify QR session close readiness: $e');
+      return false;
     }
   }
 
@@ -939,8 +1284,6 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         .doc(_primaryBranchId)
         .get();
     final rawTables = snap.data()?['Tables'] ?? snap.data()?['tables'];
-    final tableRootKey =
-        snap.data()?.containsKey('Tables') == true ? 'Tables' : 'tables';
     final tablesMap = rawTables is Map
         ? rawTables.map((key, value) => MapEntry(key.toString(), value))
         : <String, dynamic>{};
@@ -967,234 +1310,97 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Transfer to Table'),
-        content: SizedBox(
-          width: 300,
-          child: ListView.separated(
-            shrinkWrap: true,
-            itemCount: availableTables.length,
-            separatorBuilder: (_, __) => const Divider(),
-            itemBuilder: (ctx, i) {
-              final t = availableTables[i];
-              final tableData = t.value is Map
-                  ? Map<String, dynamic>.from(t.value as Map)
-                  : <String, dynamic>{};
-              final targetTableName =
-                  tableData['name']?.toString() ?? 'Table ${t.key}';
-              return ListTile(
-                title: Text(targetTableName),
-                onTap: () async {
+      barrierDismissible: true,
+      builder: (dialogContext) {
+        String? transferringTableId;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text('Transfer to Table'),
+            content: SizedBox(
+              width: 340,
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: availableTables.length,
+                separatorBuilder: (_, __) => const Divider(),
+                itemBuilder: (ctx, i) {
+                  final t = availableTables[i];
+                  final tableData = t.value is Map
+                      ? Map<String, dynamic>.from(t.value as Map)
+                      : <String, dynamic>{};
                   final targetTableId = t.key.toString();
-                  try {
-                    final ordersSnap = await FirebaseFirestore.instance
-                        .collection(AppConstants.collectionOrders)
-                        .where('branchIds', arrayContains: _primaryBranchId)
-                        .where('tableId', isEqualTo: tableId)
-                        .where('Order_type', isEqualTo: 'dine_in')
-                        .where('status', whereIn: [
-                      AppConstants.statusPending,
-                      AppConstants.statusPreparing,
-                      AppConstants.statusPrepared,
-                      AppConstants.statusServed,
-                    ]).get();
+                  final targetTableName =
+                      tableData['name']?.toString() ?? 'Table $targetTableId';
+                  final isBusy = transferringTableId == targetTableId;
+                  final transferInProgress = transferringTableId != null;
+                  return ListTile(
+                    enabled: !transferInProgress,
+                    title: Text(targetTableName),
+                    subtitle: isBusy
+                        ? const Text(
+                            'Moving orders, QR session, and requests...')
+                        : null,
+                    trailing: isBusy
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                    onTap: transferInProgress
+                        ? null
+                        : () async {
+                            setDialogState(
+                                () => transferringTableId = targetTableId);
+                            try {
+                              final result = await PosService.transferTable(
+                                branchId: _primaryBranchId,
+                                sourceTableId: tableId,
+                                sourceTableName: tableName,
+                                targetTableId: targetTableId,
+                                targetTableName: targetTableName,
+                              );
 
-                    final orderRefs = ordersSnap.docs
-                        .map((doc) => doc.reference)
-                        .toList(growable: false);
-                    if (orderRefs.isEmpty) {
-                      throw Exception(
-                          'No active orders to transfer. Refresh the table.');
-                    }
-
-                    await FirebaseFirestore.instance
-                        .runTransaction<void>((transaction) async {
-                      final branchRef = FirebaseFirestore.instance
-                          .collection('Branch')
-                          .doc(_primaryBranchId);
-                      final freshBranchSnap = await transaction.get(branchRef);
-                      if (!freshBranchSnap.exists) {
-                        throw Exception('Branch table data was not found.');
-                      }
-                      final freshBranchData =
-                          freshBranchSnap.data() ?? <String, dynamic>{};
-                      final freshTableRootKey =
-                          freshBranchData.containsKey('Tables')
-                              ? 'Tables'
-                              : freshBranchData.containsKey('tables')
-                                  ? 'tables'
-                                  : tableRootKey;
-                      final freshTablesRaw = freshBranchData[freshTableRootKey];
-                      final freshTables = freshTablesRaw is Map
-                          ? freshTablesRaw.map(
-                              (key, value) => MapEntry(key.toString(), value))
-                          : <String, dynamic>{};
-                      final targetDataRaw = freshTables[targetTableId];
-                      if (!freshTables.containsKey(targetTableId)) {
-                        throw Exception(
-                            'Target table was removed. Refresh floor plan.');
-                      }
-                      final targetData = targetDataRaw is Map
-                          ? Map<String, dynamic>.from(targetDataRaw)
-                          : <String, dynamic>{};
-                      final targetStatus = (targetData['status'] ?? 'available')
-                          .toString()
-                          .toLowerCase();
-                      if (targetStatus != 'available') {
-                        throw Exception(
-                            'Target table is no longer available. Refresh floor plan.');
-                      }
-
-                      final activeOrderSnaps =
-                          <DocumentSnapshot<Map<String, dynamic>>>[];
-                      for (final ref in orderRefs) {
-                        final freshOrder = await transaction.get(ref);
-                        if (!freshOrder.exists) continue;
-                        final data = PosService.normalizeOrderDataForPos(
-                          freshOrder.data() ?? <String, dynamic>{},
-                          fallbackOrderId: freshOrder.id,
-                        );
-                        if (PosService.isActiveTableOccupyingOrderData(
-                          data,
-                          tableId: tableId,
-                          tableName: tableName,
-                        )) {
-                          activeOrderSnaps.add(freshOrder);
-                        }
-                      }
-                      if (activeOrderSnaps.isEmpty) {
-                        throw Exception(
-                            'No active orders to transfer. Mark the table clean if it is already finished.');
-                      }
-
-                      for (final doc in activeOrderSnaps) {
-                        transaction.update(doc.reference, {
-                          'tableId': targetTableId,
-                          'tableName': targetTableName,
-                          'tableNumber': targetTableName,
-                          'previousTableId': tableId,
-                          'previousTableName': tableName,
-                          'tableTransferredAt': FieldValue.serverTimestamp(),
-                        });
-                      }
-
-                      final sourceDataRaw = freshTables[tableId];
-                      final sourceData = sourceDataRaw is Map
-                          ? Map<String, dynamic>.from(sourceDataRaw)
-                          : <String, dynamic>{};
-                      final updates = <String, dynamic>{
-                        '$freshTableRootKey.$targetTableId.status': 'occupied',
-                        '$freshTableRootKey.$targetTableId.currentOrderId':
-                            activeOrderSnaps.first.id,
-                        '$freshTableRootKey.$targetTableId.qrSessionActive':
-                            sourceData['qrSessionActive'] == true,
-                        '$freshTableRootKey.$tableId.status': 'dirty',
-                        '$freshTableRootKey.$tableId.dirtyAt':
-                            FieldValue.serverTimestamp(),
-                        '$freshTableRootKey.$tableId.currentOrderId':
-                            FieldValue.delete(),
-                        '$freshTableRootKey.$tableId.occupiedAt':
-                            FieldValue.delete(),
-                        '$freshTableRootKey.$tableId.qrSessionActive': false,
-                        '$freshTableRootKey.$tableId.qrSessionId':
-                            FieldValue.delete(),
-                      };
-                      if (targetData['occupiedAt'] == null) {
-                        updates['$freshTableRootKey.$targetTableId.occupiedAt'] =
-                            FieldValue.serverTimestamp();
-                      }
-                      transaction.update(branchRef, updates);
-                    }).timeout(const Duration(seconds: 30));
-                  } catch (e) {
-                    if (context.mounted) {
-                      showAppErrorDialog(
-                        context,
-                        Exception(PosService.displayTableActionError(e)),
-                      );
-                    }
-                    return;
-                  }
-
-                  // H4 FIX: Migrate active QR sessions to the new table so the
-                  // customer's QR app continues working after transfer.
-                  try {
-                    final sessions = await FirebaseFirestore.instance
-                        .collection('qr_sessions')
-                        .where('branchIds', arrayContains: _primaryBranchId)
-                        .where('tableId', isEqualTo: tableId)
-                        .where('status', whereIn: [
-                      'open',
-                      'ordering',
-                      'waiting_payment'
-                    ]).get();
-                    if (sessions.docs.isNotEmpty) {
-                      final sessionBatch = FirebaseFirestore.instance.batch();
-                      for (final doc in sessions.docs) {
-                        sessionBatch.update(doc.reference, {
-                          'tableId': targetTableId,
-                          'tableName': targetTableName,
-                          'previousTableId': tableId,
-                          'tableTransferredAt': FieldValue.serverTimestamp(),
-                        });
-                      }
-                      await sessionBatch.commit();
-                    }
-                  } catch (e) {
-                    debugPrint(
-                        '⚠️ TableTransfer: QR session migration failed: $e');
-                  }
-
-                  // H4 FIX: Migrate pending service requests so staff
-                  // notifications route to the correct (new) table.
-                  try {
-                    final requests = await FirebaseFirestore.instance
-                        .collection('qr_service_requests')
-                        .where('branchIds', arrayContains: _primaryBranchId)
-                        .where('tableId', isEqualTo: tableId)
-                        .where('status',
-                            whereIn: ['pending', 'acknowledged']).get();
-                    if (requests.docs.isNotEmpty) {
-                      final requestBatch = FirebaseFirestore.instance.batch();
-                      for (final doc in requests.docs) {
-                        requestBatch.update(doc.reference, {
-                          'tableId': targetTableId,
-                          'tableName': targetTableName,
-                          'previousTableId': tableId,
-                          'tableTransferredAt': FieldValue.serverTimestamp(),
-                        });
-                      }
-                      await requestBatch.commit();
-                    }
-                  } catch (e) {
-                    debugPrint(
-                        '⚠️ TableTransfer: Service request migration failed: $e');
-                  }
-
-                  if (ctx.mounted) {
-                    // Pop the transfer picker dialog
-                    Navigator.pop(ctx);
-                    // Use microtask so the Navigator is fully unlocked before
-                    // popping the parent TableOrdersDialog — prevents
-                    // the `!_debugLocked` assertion crash on web/desktop.
-                    if (context.mounted) {
-                      Future.microtask(() {
-                        if (context.mounted) Navigator.pop(context);
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text('Transferred to $targetTableName'),
-                          backgroundColor: Colors.green,
-                          duration: const Duration(seconds: 2),
-                        ),
-                      );
-                    }
-                  }
+                              if (!context.mounted) return;
+                              final messenger =
+                                  ScaffoldMessenger.maybeOf(context);
+                              if (dialogContext.mounted) {
+                                Navigator.of(dialogContext).pop();
+                              }
+                              if (context.mounted) {
+                                _closeOwnDialog(true);
+                                final msg = result['message']?.toString() ??
+                                    'Transferred to $targetTableName';
+                                messenger
+                                  ?..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      content: Text(msg),
+                                      backgroundColor: Colors.green,
+                                      duration: const Duration(seconds: 2),
+                                    ),
+                                  );
+                              }
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setDialogState(
+                                    () => transferringTableId = null);
+                              }
+                              if (context.mounted) {
+                                showAppErrorDialog(
+                                  context,
+                                  Exception(
+                                      PosService.displayTableActionError(e)),
+                                );
+                              }
+                            }
+                          },
+                  );
                 },
-              );
-            },
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -1292,8 +1498,14 @@ class _TableOrderCardState extends State<_TableOrderCard> {
     final hasPendingCancellation =
         PosService.hasPendingCancellationRequest(widget.data);
     final canCancel = PosService.canCreateCancellationRequest(widget.data);
+    final displayStatus = PosService.getCustomerDisplayStatus(widget.data);
     Color statusColor;
-    switch (_status) {
+    switch (displayStatus) {
+      case AppConstants.statusPaid:
+      case AppConstants.statusCollected:
+      case AppConstants.statusDelivered:
+        statusColor = Colors.green;
+        break;
       case AppConstants.statusPending:
         statusColor = Colors.orange;
         break;
@@ -1336,9 +1548,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           ),
           const Spacer(),
           // ── DUAL STATUS BADGES ──
-          _buildStatusBadge(PosService.getOrderStatus(widget.data)),
-          const SizedBox(width: 8),
-          _buildPaymentBadge(PosService.getPaymentStatus(widget.data)),
+          _buildStatusBadge(displayStatus),
+          if (displayStatus != AppConstants.statusPaid) ...[
+            const SizedBox(width: 8),
+            _buildPaymentBadge(PosService.getPaymentStatus(widget.data)),
+          ],
           const SizedBox(width: 8),
           if (hasPendingCancellation && canApproveCancellation) ...[
             IconButton(
@@ -1516,6 +1730,11 @@ class _TableOrderCardState extends State<_TableOrderCard> {
     Color statusColor;
     final s = AppConstants.normalizeStatus(status);
     switch (s) {
+      case AppConstants.statusPaid:
+      case AppConstants.statusCollected:
+      case AppConstants.statusDelivered:
+        statusColor = Colors.green;
+        break;
       case AppConstants.statusPending:
         statusColor = Colors.blue;
         break;
@@ -1542,7 +1761,7 @@ class _TableOrderCardState extends State<_TableOrderCard> {
         border: Border.all(color: statusColor, width: 0.5),
       ),
       child: Text(
-        status.toUpperCase(),
+        AppConstants.getStatusDisplayText(s).toUpperCase(),
         style: TextStyle(
             fontSize: 9, fontWeight: FontWeight.w800, color: statusColor),
       ),
@@ -1568,14 +1787,16 @@ class _TableOrderCardState extends State<_TableOrderCard> {
   }
 
   Widget _buildCardFooter(BuildContext context, double totalAmount) {
-    final normalized =
-        AppConstants.normalizeStatus(widget.data['status']?.toString() ?? '');
+    final normalized = PosService.getCustomerDisplayStatus(widget.data);
     final statusColors = {
       AppConstants.statusPending: Colors.orange,
       AppConstants.statusPreparing: Colors.blue,
       AppConstants.statusPrepared: Colors.teal,
       AppConstants.statusServed: Colors.green,
       AppConstants.statusCancelled: Colors.red,
+      AppConstants.statusPaid: Colors.green,
+      AppConstants.statusCollected: Colors.green,
+      AppConstants.statusDelivered: Colors.green,
     };
     final statusColor = statusColors[normalized] ?? Colors.grey;
     final statusLabel = AppConstants.getStatusDisplayText(normalized);
@@ -1657,15 +1878,21 @@ class _TableOrderCardState extends State<_TableOrderCard> {
                   result.isCancelled ? Colors.green : Colors.orange,
             ),
           );
+          // ✅ Do NOT pop the TableOrdersDialog here.
+          // The Firestore StreamBuilder automatically removes the cancelled
+          // order from the list. If all orders are cancelled, the empty-state
+          // "Release Table" view renders without any manual navigation.
         }
       } catch (e) {
+        debugPrint('TableOrdersDialog: cancel/request cancellation failed: $e');
+        final message = PosService.displayTableActionError(e);
         if (mounted) {
           showAppErrorDialog(
             context,
             Exception(
               canCancelDirectly
-                  ? 'Failed to cancel order: $e'
-                  : 'Failed to request cancellation: $e',
+                  ? 'Could not cancel this order. $message'
+                  : 'Could not request cancellation. $message',
             ),
           );
         }
@@ -1730,14 +1957,19 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           backgroundColor: approve ? Colors.green : Colors.orange,
         ),
       );
+      // ✅ Do NOT pop the TableOrdersDialog.
+      // The Firestore StreamBuilder will automatically remove the approved-
+      // cancelled order from the list — no manual navigation required.
     } catch (e) {
+      debugPrint('TableOrdersDialog: cancellation review failed: $e');
+      final message = PosService.displayTableActionError(e);
       if (mounted) {
         showAppErrorDialog(
           context,
           Exception(
             approve
-                ? 'Failed to approve cancellation: $e'
-                : 'Failed to reject cancellation: $e',
+                ? 'Could not approve cancellation. $message'
+                : 'Could not reject cancellation. $message',
           ),
         );
       }
@@ -1795,10 +2027,13 @@ class _TableOrderCardState extends State<_TableOrderCard> {
           );
         }
       } catch (e) {
+        debugPrint('TableOrdersDialog: remove item failed: $e');
         if (mounted) {
           showAppErrorDialog(
             context,
-            Exception('Failed to remove item: $e'),
+            Exception(
+              'Could not remove this item. ${PosService.displayError(e)}',
+            ),
           );
         }
       } finally {

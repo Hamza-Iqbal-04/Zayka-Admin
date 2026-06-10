@@ -108,6 +108,7 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
   String _filter = 'unread';
   final Set<String> _busyIds = <String>{};
   bool _markingAll = false;
+  bool _dismissingAll = false;
 
   @override
   Widget build(BuildContext context) {
@@ -186,17 +187,41 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                       ],
                     ),
                   ),
-                  TextButton(
+                  TextButton.icon(
                     onPressed: visibleUnread == 0 || _markingAll
                         ? null
                         : () => _markAllRead(service),
-                    child: _markingAll
+                    icon: _markingAll
                         ? const SizedBox(
-                            width: 14,
-                            height: 14,
+                            width: 12,
+                            height: 12,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Text('Mark all read'),
+                        : const Icon(Icons.done_all_rounded, size: 16),
+                    label: const Text('Mark Read'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    onPressed: visible.isEmpty || _dismissingAll
+                        ? null
+                        : () => _dismissAll(service),
+                    icon: _dismissingAll
+                        ? const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.delete_sweep_rounded, size: 16),
+                    label: const Text('Clear All'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade600,
+                      visualDensity: VisualDensity.compact,
+                      textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Close',
@@ -279,12 +304,14 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                         );
                         final canOpen = item.routeKey.isNotEmpty &&
                             requirement.allowsOperational(featureService);
+                        final isUnread = !item.isReadBy(service.currentUserKey);
                         return _NotificationTile(
                           item: item,
                           isBusy: _busyIds.contains(item.id),
                           canOpen: canOpen,
                           disabledOpenLabel:
                               '${requirement.label} is disabled for this tier',
+                          isUnread: isUnread,
                           onOpen: () => _runItemAction(item.id, () async {
                             await service.markRead(item.id);
                             widget.onNavigate(item.routeKey, item.entityId);
@@ -318,6 +345,18 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
       showAppErrorDialog(context, Exception('Could not update notifications.'));
     } finally {
       if (mounted) setState(() => _markingAll = false);
+    }
+  }
+
+  Future<void> _dismissAll(AppNotificationService service) async {
+    setState(() => _dismissingAll = true);
+    try {
+      await service.dismissAll();
+    } catch (error) {
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Could not dismiss notifications.'));
+    } finally {
+      if (mounted) setState(() => _dismissingAll = false);
     }
   }
 
@@ -375,11 +414,12 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
-class _NotificationTile extends StatelessWidget {
+class _NotificationTile extends StatefulWidget {
   final AppNotificationItem item;
   final bool isBusy;
   final bool canOpen;
   final String disabledOpenLabel;
+  final bool isUnread;
   final Future<void> Function() onOpen;
   final Future<void> Function() onRead;
   final Future<void> Function() onDismiss;
@@ -389,140 +429,288 @@ class _NotificationTile extends StatelessWidget {
     required this.isBusy,
     required this.canOpen,
     required this.disabledOpenLabel,
+    required this.isUnread,
     required this.onOpen,
     required this.onRead,
     required this.onDismiss,
   });
 
   @override
+  State<_NotificationTile> createState() => _NotificationTileState();
+}
+
+class _NotificationTileState extends State<_NotificationTile> {
+  // Age labels update every minute while the dialog is open.
+  late final Stream<void> _tickStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _tickStream = Stream.periodic(const Duration(minutes: 1));
+  }
+
+  @override
   Widget build(BuildContext context) {
+    return StreamBuilder<void>(
+      stream: _tickStream,
+      builder: (context, _) => _buildTile(context),
+    );
+  }
+
+  Widget _buildTile(BuildContext context) {
+    final item = widget.item;
+    final isBusy = widget.isBusy;
+    final canOpen = widget.canOpen;
+    final isUnread = widget.isUnread;
     final colors = context.appColors;
     final severityColor = _severityColor(item.severity);
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: colors.border),
+    final direction = isUnread ? DismissDirection.horizontal : DismissDirection.endToStart;
+
+    return Dismissible(
+      key: Key(item.id),
+      direction: direction,
+      background: Container(
+        decoration: BoxDecoration(
+          color: Colors.green.shade600,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        alignment: Alignment.centerLeft,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+            SizedBox(width: 8),
+            Text(
+              'Mark Read',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      secondaryBackground: Container(
+        decoration: BoxDecoration(
+          color: Colors.red.shade600,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        alignment: Alignment.centerRight,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Dismiss',
+              style: TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
+              ),
+            ),
+            SizedBox(width: 8),
+            Icon(Icons.delete_sweep_rounded, color: Colors.white, size: 20),
+          ],
+        ),
+      ),
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.startToEnd) {
+          await widget.onRead();
+          return false;
+        } else if (direction == DismissDirection.endToStart) {
+          await widget.onDismiss();
+          return true;
+        }
+        return false;
+      },
+      child: Stack(
         children: [
           Container(
-            width: 36,
-            height: 36,
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: severityColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
+              color: isUnread
+                  ? (isDark
+                      ? colors.primary.withValues(alpha: 0.08)
+                      : colors.primary.withValues(alpha: 0.04))
+                  : colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isUnread
+                    ? colors.primary.withValues(alpha: 0.24)
+                    : colors.border,
+                width: isUnread ? 1.5 : 1.0,
+              ),
             ),
-            child:
-                Icon(_iconFor(item.category), color: severityColor, size: 20),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _ageLabel(item.createdAt),
-                      style: TextStyle(
-                        color: colors.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-                if (item.body.isNotEmpty) ...[
-                  const SizedBox(height: 5),
-                  Text(
-                    item.body,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.textSecondary,
-                      height: 1.35,
-                      fontSize: 12,
-                    ),
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: severityColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                ],
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    _MetaPill(label: item.category.replaceAll('_', ' ')),
-                    _MetaPill(label: item.severity),
-                    if (isBusy)
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                  child:
+                      Icon(_iconFor(item.category), color: severityColor, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.textPrimary,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (isUnread) ...[
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: colors.primary,
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: colors.primary.withValues(alpha: 0.5),
+                                        blurRadius: 4,
+                                        spreadRadius: 1,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Text(
+                                _ageLabel(item.createdAt),
+                                style: TextStyle(
+                                  color: isUnread ? colors.primary : colors.textMuted,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    if (item.isHandled)
-                      _MetaPill(
-                        label: item.handledByName.trim().isNotEmpty
-                            ? 'Handled by ${item.handledByName.trim()}'
-                            : 'Handled',
-                      ),
-                    if (item.routeKey.isNotEmpty)
-                      TextButton.icon(
-                        onPressed: isBusy || !canOpen ? null : onOpen,
-                        icon: Icon(
-                          canOpen
-                              ? Icons.open_in_new_rounded
-                              : Icons.block_rounded,
-                          size: 15,
+                      if (item.body.isNotEmpty) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          item.body,
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            height: 1.35,
+                            fontSize: 12,
+                          ),
                         ),
-                        label: Text(canOpen ? 'Open' : 'Disabled'),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          _MetaPill(label: item.category.replaceAll('_', ' ')),
+                          _MetaPill(label: item.severity),
+                          if (isBusy)
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          if (item.isHandled)
+                            _MetaPill(
+                              label: item.handledByName.trim().isNotEmpty
+                                  ? 'Handled by ${item.handledByName.trim()}'
+                                  : 'Handled',
+                            ),
+                          if (item.routeKey.isNotEmpty)
+                            TextButton.icon(
+                              onPressed: isBusy || !canOpen ? null : widget.onOpen,
+                              icon: Icon(
+                                canOpen
+                                    ? Icons.open_in_new_rounded
+                                    : Icons.block_rounded,
+                                size: 15,
+                              ),
+                              label: Text(canOpen ? 'Open' : 'Disabled'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                            ),
+                          if (item.routeKey.isNotEmpty && !canOpen)
+                            _MetaPill(label: widget.disabledOpenLabel),
+                          // isUnread is passed from the parent list, which already
+                          // reads it from the watched AppNotificationService —
+                          // no in-build context.read needed here.
+                          if (isUnread)
+                            TextButton(
+                              onPressed: isBusy ? null : widget.onRead,
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8),
+                              ),
+                              child: const Text('Read'),
+                            ),
+                          TextButton(
+                            onPressed: isBusy ? null : widget.onDismiss,
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            child: const Text('Dismiss'),
+                          ),
+                        ],
                       ),
-                    if (item.routeKey.isNotEmpty && !canOpen)
-                      _MetaPill(label: disabledOpenLabel),
-                    if (!item.isReadBy(
-                        context.read<AppNotificationService>().currentUserKey))
-                      TextButton(
-                        onPressed: isBusy ? null : onRead,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                        ),
-                        child: const Text('Read'),
-                      ),
-                    TextButton(
-                      onPressed: isBusy ? null : onDismiss,
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
-                      child: const Text('Dismiss'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
+          if (isUnread)
+            Positioned(
+              left: 0,
+              top: 14,
+              bottom: 14,
+              child: Container(
+                width: 4,
+                decoration: BoxDecoration(
+                  color: colors.primary,
+                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(4)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: colors.primary.withValues(alpha: 0.4),
+                      blurRadius: 6,
+                      spreadRadius: 1,
+                    )
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

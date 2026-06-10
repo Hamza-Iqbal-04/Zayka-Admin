@@ -11,6 +11,8 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
+import '../../Widgets/large_kpi_card.dart';
 import '../../Widgets/ProfessionalErrorWidget.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/SafeNetworkAvatar.dart';
@@ -458,7 +460,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
 
                         // Performance Metrics Row
                         _buildMetricsRow(
-                            theme.primaryColor, isDark, cardBg, premiumShadow),
+                          theme.primaryColor,
+                          cardBg,
+                          glassBorder,
+                          premiumShadow,
+                        ),
                         const SizedBox(height: 32),
 
                         // Three‑column grid
@@ -629,7 +635,11 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
   }
 
   Widget _buildMetricsRow(
-      Color primary, bool isDark, Color cardBg, List<BoxShadow> premiumShadow) {
+    Color primary,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
     final deliveryTarget = 30.0;
     final deliveryProgress = _avgDeliveryTime > 0
         ? (1.0 - ((_avgDeliveryTime - deliveryTarget) / deliveryTarget))
@@ -639,72 +649,53 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     final ordersTarget = 50;
     final ordersProgress = (_totalOrdersToday / ordersTarget).clamp(0.0, 1.0);
     final incidentProgress = (_activeIncidents / 10).clamp(0.0, 1.0);
+    final appText =
+        Theme.of(context).textTheme.bodyLarge?.color ?? Colors.black87;
+    final appTextVariant = Theme.of(context).hintColor;
 
-    return SizedBox(
-      width: double.infinity,
-      child: Center(
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _MetricCard(
-                title: 'Avg. Delivery Time',
-                value: '${_avgDeliveryTime.toStringAsFixed(1)} min',
-                change:
-                    _avgDeliveryTime <= deliveryTarget ? 'On Target' : 'Slow',
-                progress: deliveryProgress,
-                color: primary,
-                icon: Icons.timer_outlined,
-                cardBg: cardBg,
-                premiumShadow: premiumShadow,
-                isDark: isDark,
-              ),
-              const SizedBox(width: 16),
-              _MetricCard(
-                title: 'Total Orders Today',
-                value: '$_totalOrdersToday',
-                change: 'Live',
-                progress: ordersProgress,
-                color: Colors.blueAccent,
-                icon: Icons.delivery_dining_outlined,
-                cardBg: cardBg,
-                premiumShadow: premiumShadow,
-                isDark: isDark,
-              ),
-              const SizedBox(width: 16),
-              _MetricCard(
-                title: 'Customer Rating',
-                value: _avgRating.toStringAsFixed(2),
-                change: _avgRating >= 4.0
-                    ? 'Good'
-                    : (_avgRating >= 3.0 ? 'Fair' : 'Low'),
-                progress: _avgRating / 5,
-                color: Colors.orangeAccent,
-                icon: Icons.stars_outlined,
-                cardBg: cardBg,
-                premiumShadow: premiumShadow,
-                isDark: isDark,
-              ),
-              const SizedBox(width: 16),
-              _MetricCard(
-                title: 'Active Incidents',
-                value: '$_activeIncidents',
-                change: _activeIncidents == 0
-                    ? 'None'
-                    : (_activeIncidents <= 2 ? 'Low' : 'High'),
-                progress: incidentProgress,
-                color: Colors.redAccent,
-                isIncident: true,
-                icon: Icons.report_problem_outlined,
-                cardBg: cardBg,
-                premiumShadow: premiumShadow,
-                isDark: isDark,
-              ),
-            ],
-          ),
+    return LargeKpiGrid(
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appTextVariant: appTextVariant,
+      appText: appText,
+      metrics: [
+        LargeKpiMetric(
+          label: 'Avg. Delivery Time',
+          value: '${_avgDeliveryTime.toStringAsFixed(1)} min',
+          trend: _avgDeliveryTime <= deliveryTarget ? 'On Target' : 'Slow',
+          progress: deliveryProgress.toDouble(),
+          color: primary,
+          icon: Icons.timer_outlined,
         ),
-      ),
+        LargeKpiMetric(
+          label: 'Total Orders Today',
+          value: '$_totalOrdersToday',
+          trend: 'Live',
+          progress: ordersProgress.toDouble(),
+          color: Colors.blueAccent,
+          icon: Icons.delivery_dining_outlined,
+        ),
+        LargeKpiMetric(
+          label: 'Customer Rating',
+          value: _avgRating.toStringAsFixed(2),
+          trend:
+              _avgRating >= 4.0 ? 'Good' : (_avgRating >= 3.0 ? 'Fair' : 'Low'),
+          progress: (_avgRating / 5).clamp(0.0, 1.0).toDouble(),
+          color: Colors.orangeAccent,
+          icon: Icons.stars_outlined,
+        ),
+        LargeKpiMetric(
+          label: 'Active Incidents',
+          value: '$_activeIncidents',
+          trend: _activeIncidents == 0
+              ? 'None'
+              : (_activeIncidents <= 2 ? 'Low' : 'High'),
+          progress: incidentProgress.toDouble(),
+          color: Colors.redAccent,
+          icon: Icons.report_problem_outlined,
+        ),
+      ],
     );
   }
 
@@ -792,10 +783,13 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   _logFirestoreQueryError('Rider Directory', snapshot.error);
-                  return ProfessionalErrorWidget(
-                    title: 'Error',
-                    message: snapshot.error.toString(),
-                    icon: Icons.error_outline,
+                  return const LargeScreenErrorState(
+                    title: 'Rider directory unavailable',
+                    message:
+                        'Refresh this screen. If riders still do not load, contact an admin.',
+                    source: 'RidersScreenLarge.directory',
+                    icon: Icons.delivery_dining_outlined,
+                    compact: true,
                   );
                 }
                 if (!snapshot.hasData) {
@@ -2124,136 +2118,6 @@ class _DriverListTile extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-// ✅ 3. THE FIX: Perfectly Clean Premium KPI Cards (No Gradients)
-class _MetricCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final String change;
-  final double progress; // 0..1
-  final Color color;
-  final bool isIncident;
-  final IconData? icon;
-  final Color cardBg;
-  final List<BoxShadow> premiumShadow;
-  final bool isDark;
-
-  const _MetricCard({
-    required this.title,
-    required this.value,
-    required this.change,
-    required this.progress,
-    required this.color,
-    this.isIncident = false,
-    this.icon,
-    required this.cardBg,
-    required this.premiumShadow,
-    required this.isDark,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final statusColor = isIncident ? Colors.red : color;
-
-    return Container(
-      width: 220,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: cardBg, // ✅ Clean white floating background
-        borderRadius: BorderRadius.circular(24), // Matches all wrappers
-        border: Border.all(
-          color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : statusColor.withOpacity(0.15), // ✅ Hint of color on the border
-          width: 1,
-        ),
-        boxShadow: premiumShadow, // ✅ Deep elevated shadow
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: theme.textTheme.bodyMedium?.color
-                        ?.withOpacity(isDark ? 0.8 : 0.5),
-                  ),
-                ),
-              ),
-              if (icon != null)
-                Icon(
-                  icon,
-                  color: statusColor.withOpacity(isDark
-                      ? 0.8
-                      : 0.6), // ✅ Subtle hint of color for the icon
-                  size: 20,
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Expanded(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 32,
-                    fontWeight: FontWeight.w900,
-                    color: theme.textTheme.bodyLarge?.color,
-                    letterSpacing: -1.0,
-                  ),
-                ),
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: statusColor.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  change.toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: statusColor,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              minHeight: 6,
-              value: progress.clamp(0.0, 1.0),
-              backgroundColor: isDark
-                  ? Colors.white.withOpacity(0.08)
-                  : Colors.grey[200]!.withOpacity(0.5),
-              valueColor: AlwaysStoppedAnimation<Color>(statusColor),
-            ),
-          ),
-        ],
       ),
     );
   }

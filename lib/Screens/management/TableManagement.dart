@@ -5,10 +5,13 @@ import 'package:provider/provider.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart'; // UserScopeService
 import '../../Widgets/BranchFilterService.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
+import '../../services/pos/pos_service.dart';
 import '../../utils/responsive_helper.dart';
+import '../pos/force_clear_pin_dialog.dart';
 import 'TableDialogHelper.dart';
 import 'table_data_utils.dart';
 
@@ -35,7 +38,48 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
     });
   }
 
-  void _updateBranchStream(List<String> filterBranchIds, bool canSeeAllBranches) {
+  Future<void> _showForceClearPinSetup({
+    required String branchId,
+    required String branchName,
+  }) async {
+    final userScope = context.read<UserScopeService>();
+    if (!PosService.canManageForceClearPin(userScope)) {
+      showAppErrorDialog(
+        context,
+        Exception('Only managers and admins can set the Force Clear PIN.'),
+      );
+      return;
+    }
+
+    final pin = await showSetForceClearPinDialog(
+      context,
+      branchName: branchName,
+    );
+    if (pin == null || !mounted) return;
+
+    try {
+      await context.read<PosService>().setForceClearPin(
+            branchId: branchId,
+            pin: pin,
+            userScope: userScope,
+          );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Force Clear PIN saved for $branchName.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(
+        context,
+        Exception(PosService.displayTableActionError(e)),
+      );
+    }
+  }
+
+  void _updateBranchStream(
+      List<String> filterBranchIds, bool canSeeAllBranches) {
     final normalized = BranchQuerySnapshotHelper.normalizeBranchIds(
       filterBranchIds,
     );
@@ -190,9 +234,14 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
         }
 
         if (snapshot.hasError) {
-          return Center(
-              child: Text('Error: ${snapshot.error}',
-                  style: const TextStyle(color: Colors.red)));
+          return LargeScreenErrorState(
+            title: 'Tables could not load',
+            message:
+                'Refresh Tables. If table setup still does not load, contact an admin.',
+            source: 'TableManagement.branches',
+            error: snapshot.error,
+            compact: true,
+          );
         }
 
         final allBranches = snapshot.data ?? [];
@@ -238,6 +287,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
         if (isLargeScreen) {
           return _buildMasterDetailLayout(
               branches,
+              userScope,
               cardBg,
               innerBoxBg,
               glassBorder,
@@ -284,6 +334,7 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
   // ─── MASTER-DETAIL LAYOUT (Desktop / Tablet) ──────────────────────────────
   Widget _buildMasterDetailLayout(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> branches,
+      UserScopeService userScope,
       Color cardBg,
       Color innerBoxBg,
       Color glassBorder,
@@ -388,25 +439,56 @@ class _TableManagementScreenState extends State<TableManagementScreen> {
                                         color: appTextVariant,
                                         fontWeight: FontWeight.w600)),
                               ]),
-                          ElevatedButton.icon(
-                            onPressed: () => TableDialogHelper.showTableDialog(
-                                context,
-                                branchId: activeBranch.id,
-                                existingTableData: const {},
-                                isEdit: false),
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('New Table',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 13)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryColor,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 20, vertical: 16),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                              elevation: 0,
-                            ),
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 10,
+                            alignment: WrapAlignment.end,
+                            children: [
+                              if (PosService.canManageForceClearPin(userScope))
+                                OutlinedButton.icon(
+                                  onPressed: () => _showForceClearPinSetup(
+                                    branchId: activeBranch.id,
+                                    branchName: branchName.toString(),
+                                  ),
+                                  icon: const Icon(Icons.lock_reset_rounded,
+                                      size: 18),
+                                  label: const Text('Force Clear PIN',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 13)),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: primaryColor,
+                                    side: BorderSide(
+                                        color: primaryColor.withOpacity(0.45)),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 18, vertical: 16),
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ElevatedButton.icon(
+                                onPressed: () =>
+                                    TableDialogHelper.showTableDialog(context,
+                                        branchId: activeBranch.id,
+                                        existingTableData: const {},
+                                        isEdit: false),
+                                icon: const Icon(Icons.add, size: 18),
+                                label: const Text('New Table',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13)),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: primaryColor,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 20, vertical: 16),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                  elevation: 0,
+                                ),
+                              ),
+                            ],
                           )
                         ])),
                 Divider(height: 1, color: glassBorder),
