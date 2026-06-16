@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -20,6 +19,7 @@ import '../purchases/CreatePurchaseOrderScreen.dart';
 import 'components/expired_stock_review_panel.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import '../../Widgets/SafeDropdown.dart';
 
@@ -1825,10 +1825,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         isCritical ? Colors.red.shade200 : Colors.amber.shade400;
     final bgColor = isCritical ? Colors.red.shade50 : Colors.amber.shade50;
     final iconColor = isCritical ? Colors.red.shade700 : Colors.amber.shade800;
-    final titleColor =
-        isCritical ? Colors.red.shade900 : Colors.amber.shade900;
-    final textColor =
-        isCritical ? Colors.red.shade800 : Colors.amber.shade800;
+    final titleColor = isCritical ? Colors.red.shade900 : Colors.amber.shade900;
+    final textColor = isCritical ? Colors.red.shade800 : Colors.amber.shade800;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -2432,166 +2430,169 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   top: 16,
                   bottom: MediaQuery.of(ctx).viewInsets.bottom + 20,
                 ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    ingredient.name,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF8AB4F8),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Current stock: ${ingredient.getStockForBranches(actionBranchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${ingredient.unit}',
-                    style: TextStyle(color: Colors.grey[700]),
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: deltaController,
-                    keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true, signed: true),
-                    inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'[0-9.-]')),
-                    ],
-                    decoration: const InputDecoration(
-                      labelText: 'Adjustment delta (+/-)',
-                      hintText: 'e.g. -1.5 or 2',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Builder(builder: (context) {
-                    final reasonItems = SafeDropdown.uniqueItems(
-                      const <DropdownMenuItem<String>>[
-                        DropdownMenuItem(
-                            value: 'correction', child: Text('Correction')),
-                        DropdownMenuItem(
-                            value: 'transfer', child: Text('Transfer')),
-                        DropdownMenuItem(
-                            value: 'personal_use', child: Text('Personal Use')),
-                        DropdownMenuItem(
-                            value: 'spoilage', child: Text('Spoilage')),
-                        DropdownMenuItem(value: 'other', child: Text('Other')),
-                      ],
-                    );
-                    return DropdownButtonFormField<String>(
-                      value: SafeDropdown.value(
-                        reason,
-                        reasonItems,
-                        fallback: 'correction',
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      ingredient.name,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF8AB4F8),
                       ),
-                      items: reasonItems,
-                      onChanged: (v) =>
-                          setStateSheet(() => reason = v ?? reason),
-                      decoration: const InputDecoration(labelText: 'Reason'),
-                    );
-                  }),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: noteController,
-                    decoration: const InputDecoration(
-                      labelText: 'Note (optional)',
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final delta =
-                                  double.tryParse(deltaController.text.trim());
-                              if (delta == null || delta == 0) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content:
-                                        Text('Enter a non-zero adjustment'),
-                                    backgroundColor: Colors.orange,
-                                  ),
-                                );
-                                return;
-                              }
-                              setStateSheet(() => saving = true);
-                              try {
-                                await _service.manualAdjustStock(
-                                  ingredientId: ingredient.id,
-                                  branchIds: actionBranchIds,
-                                  delta: delta,
-                                  reason: reason,
-                                  recordedBy:
-                                      userScope.userIdentifier.isNotEmpty
-                                          ? userScope.userIdentifier
-                                          : (userScope.userEmail.isNotEmpty
-                                              ? userScope.userEmail
-                                              : 'system'),
-                                  recordedByName:
-                                      userScope.displayName.isNotEmpty
-                                          ? userScope.displayName
-                                          : (userScope.userEmail.isNotEmpty
-                                              ? userScope.userEmail
-                                              : userScope.userIdentifier),
-                                  recordedByEmail: userScope.userEmail,
-                                  recordedByUid: userScope.userIdentifier,
-                                  note: noteController.text.trim(),
-                                );
-                                if (context.mounted) {
-                                  Navigator.pop(ctx);
+                    const SizedBox(height: 6),
+                    Text(
+                      'Current stock: ${ingredient.getStockForBranches(actionBranchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${ingredient.unit}',
+                      style: TextStyle(color: Colors.grey[700]),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: deltaController,
+                      keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true, signed: true),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(RegExp(r'[0-9.-]')),
+                      ],
+                      decoration: const InputDecoration(
+                        labelText: 'Adjustment delta (+/-)',
+                        hintText: 'e.g. -1.5 or 2',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Builder(builder: (context) {
+                      final reasonItems = SafeDropdown.uniqueItems(
+                        const <DropdownMenuItem<String>>[
+                          DropdownMenuItem(
+                              value: 'correction', child: Text('Correction')),
+                          DropdownMenuItem(
+                              value: 'transfer', child: Text('Transfer')),
+                          DropdownMenuItem(
+                              value: 'personal_use',
+                              child: Text('Personal Use')),
+                          DropdownMenuItem(
+                              value: 'spoilage', child: Text('Spoilage')),
+                          DropdownMenuItem(
+                              value: 'other', child: Text('Other')),
+                        ],
+                      );
+                      return DropdownButtonFormField<String>(
+                        value: SafeDropdown.value(
+                          reason,
+                          reasonItems,
+                          fallback: 'correction',
+                        ),
+                        items: reasonItems,
+                        onChanged: (v) =>
+                            setStateSheet(() => reason = v ?? reason),
+                        decoration: const InputDecoration(labelText: 'Reason'),
+                      );
+                    }),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: noteController,
+                      decoration: const InputDecoration(
+                        labelText: 'Note (optional)',
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: saving
+                            ? null
+                            : () async {
+                                final delta = double.tryParse(
+                                    deltaController.text.trim());
+                                if (delta == null || delta == 0) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(
                                       content:
-                                          Text('Stock adjusted successfully'),
-                                      backgroundColor: Colors.green,
+                                          Text('Enter a non-zero adjustment'),
+                                      backgroundColor: Colors.orange,
                                     ),
                                   );
+                                  return;
                                 }
-                              } catch (e) {
-                                if (context.mounted) {
-                                  await showAppErrorDialog(
-                                    context,
-                                    Exception(InventoryService.displayError(e)),
-                                    title: 'Notice',
+                                setStateSheet(() => saving = true);
+                                try {
+                                  await _service.manualAdjustStock(
+                                    ingredientId: ingredient.id,
+                                    branchIds: actionBranchIds,
+                                    delta: delta,
+                                    reason: reason,
+                                    recordedBy:
+                                        userScope.userIdentifier.isNotEmpty
+                                            ? userScope.userIdentifier
+                                            : (userScope.userEmail.isNotEmpty
+                                                ? userScope.userEmail
+                                                : 'system'),
+                                    recordedByName:
+                                        userScope.displayName.isNotEmpty
+                                            ? userScope.displayName
+                                            : (userScope.userEmail.isNotEmpty
+                                                ? userScope.userEmail
+                                                : userScope.userIdentifier),
+                                    recordedByEmail: userScope.userEmail,
+                                    recordedByUid: userScope.userIdentifier,
+                                    note: noteController.text.trim(),
                                   );
+                                  if (context.mounted) {
+                                    Navigator.pop(ctx);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content:
+                                            Text('Stock adjusted successfully'),
+                                        backgroundColor: Colors.green,
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (context.mounted) {
+                                    await showAppErrorDialog(
+                                      context,
+                                      Exception(
+                                          InventoryService.displayError(e)),
+                                      title: 'Notice',
+                                    );
+                                  }
+                                } finally {
+                                  if (ctx.mounted) {
+                                    setStateSheet(() => saving = false);
+                                  }
                                 }
-                              } finally {
-                                if (ctx.mounted) {
-                                  setStateSheet(() => saving = false);
-                                }
-                              }
-                            },
-                      child: saving
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                color: Theme.of(context).brightness ==
-                                        Brightness.dark
-                                    ? Colors.white.withOpacity(0.02)
-                                    : Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? const Color(0xFF303134)
-                                        : Colors.white,
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : const Text('Confirm Adjustment'),
+                              },
+                        child: saving
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  color: Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? Colors.white.withOpacity(0.02)
+                                      : Theme.of(context).brightness ==
+                                              Brightness.dark
+                                          ? const Color(0xFF303134)
+                                          : Colors.white,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Text('Confirm Adjustment'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  } finally {
-    deltaController.dispose();
-    noteController.dispose();
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      deltaController.dispose();
+      noteController.dispose();
+    }
   }
-}
 
   void _showMovementHistory(
     BuildContext context,
@@ -2669,7 +2670,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       final m = rows[i];
                       final qty = (m['quantity'] as num?)?.toDouble() ?? 0;
                       final createdAt =
-                          (m['createdAt'] as Timestamp?)?.toDate();
+                          SafeFirestoreValue.timestamp(m['createdAt']);
                       return Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(

@@ -4,8 +4,10 @@ import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../../utils/safe_firestore_value.dart';
 import 'offline_inventory_queue.dart';
 import 'inventory_branch_query_helper.dart';
+import 'inventory_feature_guard.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -127,8 +129,8 @@ class WasteService {
               })
           .toList();
       rows.sort((a, b) {
-        final da = (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return rows.take(limit).toList();
@@ -152,8 +154,8 @@ class WasteService {
     );
     final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
     rows.sort((a, b) {
-      final da = (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final db = (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime(0);
+      final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime(0);
       return db.compareTo(da);
     });
     return rows;
@@ -309,6 +311,10 @@ class WasteService {
     String? notes,
     List<String> photoUrls = const [],
   }) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'waste',
+      action: 'recording waste',
+    );
     final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
       branchIds,
       action: 'logging waste',
@@ -540,13 +546,23 @@ class WasteService {
         .replaceAll(RegExp(r'_+'), '_');
   }
 
-  Future<void> deleteWasteEntry(String wasteEntryId) async {
+  Future<void> deleteWasteEntry(
+    String wasteEntryId, {
+    String? deletedBy,
+  }) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'waste',
+      action: 'deleting waste',
+    );
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'waste.delete',
         description: 'Delete waste entry $wasteEntryId',
         idempotencyKey: 'waste_delete_$wasteEntryId',
-        payload: {'wasteEntryId': wasteEntryId},
+        payload: {
+          'wasteEntryId': wasteEntryId,
+          'deletedBy': deletedBy,
+        },
       );
       return;
     }
@@ -564,6 +580,21 @@ class WasteService {
           : '';
       final qty = _safeDouble(data['actualDeducted'] ?? data['quantity']);
 
+      tx.set(_db.collection('inventory_audit_events').doc(), {
+        'eventType': 'waste_entry_deleted',
+        'sourceType': 'waste_entry',
+        'sourceId': wasteEntryId,
+        'branchIds': branchId.isNotEmpty ? [branchId] : [],
+        'itemType': itemType,
+        'itemId': itemId,
+        'itemName': (data['itemName'] ?? '').toString(),
+        'quantity': qty,
+        'inventoryRollback': itemType == 'ingredient' && deducted && qty > 0,
+        'deletedBy':
+            deletedBy?.trim().isNotEmpty == true ? deletedBy!.trim() : 'system',
+        'createdAt': FieldValue.serverTimestamp(),
+        'snapshot': data,
+      });
       tx.delete(ref);
 
       if (itemType == 'ingredient' &&

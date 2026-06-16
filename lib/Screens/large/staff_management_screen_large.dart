@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart'; // ✅ Added for error handling
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/Authorization.dart'; // ✅ Added for auth operations
 import '../../Widgets/AppErrorDialog.dart';
@@ -2666,6 +2667,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
   bool _isActive = true;
   List<String> _selectedBranches = [];
   bool _saving = false;
+  DateTime _joiningDate = DateTime.now();
 
   // Working Hours Fields
   TimeOfDay _shiftStart = const TimeOfDay(hour: 9, minute: 0);
@@ -2722,6 +2724,11 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     super.initState();
     if (isEditing) {
       final d = widget.existingData!;
+      _joiningDate = d['joiningDate'] is Timestamp
+          ? (d['joiningDate'] as Timestamp).toDate()
+          : (d['createdAt'] is Timestamp
+              ? (d['createdAt'] as Timestamp).toDate()
+              : DateTime.now());
       _nameC.text = _safeString(d['name']);
       _emailC.text = _safeString(d['email'], fallback: widget.staffId ?? '');
       _phoneC.text = _safeString(d['phone']);
@@ -2772,6 +2779,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         _shiftsLoaded = true;
       }
     } else {
+      _joiningDate = DateTime.now();
       _initDaySchedule();
       _shiftsLoaded = true;
     }
@@ -2960,14 +2968,48 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
                                   decoration:
                                       _dec('Passport Number', Icons.book))),
                         ]),
-                        if (effectivePayrollSalaryEnabled) ...[
-                          const SizedBox(height: 16),
-                          TextFormField(
-                              controller: _salaryC,
-                              decoration: _dec('Salary (QAR)', Icons.payments),
-                              keyboardType: TextInputType.numberWithOptions(
-                                  decimal: true)),
-                        ],
+                        const SizedBox(height: 16),
+                        Row(children: [
+                          if (effectivePayrollSalaryEnabled) ...[
+                            Expanded(
+                              child: TextFormField(
+                                controller: _salaryC,
+                                decoration: _dec('Salary (QAR)', Icons.payments),
+                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                          ],
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: _joiningDate,
+                                  firstDate: DateTime(2020),
+                                  lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+                                );
+                                if (picked != null) {
+                                  setState(() {
+                                    _joiningDate = picked;
+                                  });
+                                }
+                              },
+                              child: InputDecorator(
+                                decoration: _dec('Joining Date', Icons.calendar_month),
+                                child: Text(
+                                  DateFormat('yyyy-MM-dd').format(_joiningDate),
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: Theme.of(context).brightness == Brightness.dark
+                                        ? Colors.white
+                                        : Colors.black,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ]),
                         const SizedBox(height: 16),
                         // --- Role ---
                         DropdownButtonFormField<String>(
@@ -3286,6 +3328,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         'isActive': _isActive,
         'branchIds': _selectedBranches,
         'permissions': permissions,
+        'joiningDate': Timestamp.fromDate(_joiningDate),
         if (effectiveAttendanceEnabled) ...{
           'employmentType': _employmentType,
           'workingDays': _daySchedule.entries

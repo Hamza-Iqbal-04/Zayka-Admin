@@ -5,6 +5,7 @@ import '../../Models/inventory/supplier_item_price.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import 'offline_inventory_queue.dart';
 import 'inventory_branch_query_helper.dart';
@@ -175,8 +176,10 @@ class PurchaseOrderService {
       isSuperAdmin: branchIds.isEmpty,
     );
     latestDocs.sort((a, b) {
-      final da = (a.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final db = (b.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final da =
+          SafeFirestoreValue.timestamp(a.data()['createdAt']) ?? DateTime(0);
+      final db =
+          SafeFirestoreValue.timestamp(b.data()['createdAt']) ?? DateTime(0);
       return db.compareTo(da);
     });
 
@@ -205,8 +208,10 @@ class PurchaseOrderService {
       isSuperAdmin: branchIds.isEmpty,
     );
     latestDocs.sort((a, b) {
-      final da = (a.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final db = (b.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final da =
+          SafeFirestoreValue.timestamp(a.data()['createdAt']) ?? DateTime(0);
+      final db =
+          SafeFirestoreValue.timestamp(b.data()['createdAt']) ?? DateTime(0);
       return db.compareTo(da);
     });
 
@@ -1402,32 +1407,38 @@ class PurchaseOrderService {
         return sum + _safeDouble(raw['amount']);
       });
       if (paidTotal > 0.01) {
-        transaction.set(expenseRef, {
-          'payableStatus': 'manager_review_required',
-          'sourceCancellationStatus': 'manager_review_required',
-          'sourceCancellationReason':
-              'Purchase order was cancelled or deleted after payments were recorded.',
-          'sourceCancelledAt': FieldValue.serverTimestamp(),
-          'sourceCancelledBy': userId ?? '',
-          'sourceCancelledByName': userName ?? '',
-          'paidAmount': paidTotal,
-          'balanceDue': (_safeDouble(data['amount']) - paidTotal)
-              .clamp(0.0, double.infinity)
-              .toDouble(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        }, SetOptions(merge: true));
+        transaction.set(
+            expenseRef,
+            {
+              'payableStatus': 'manager_review_required',
+              'sourceCancellationStatus': 'manager_review_required',
+              'sourceCancellationReason':
+                  'Purchase order was cancelled or deleted after payments were recorded.',
+              'sourceCancelledAt': FieldValue.serverTimestamp(),
+              'sourceCancelledBy': userId ?? '',
+              'sourceCancelledByName': userName ?? '',
+              'paidAmount': paidTotal,
+              'balanceDue': (_safeDouble(data['amount']) - paidTotal)
+                  .clamp(0.0, double.infinity)
+                  .toDouble(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true));
         return;
       }
-      transaction.set(expenseRef, {
-        'status': 'cancelled',
-        'payableStatus': 'cancelled',
-        'balanceDue': 0.0,
-        'cancelledAt': FieldValue.serverTimestamp(),
-        'cancelledBy': userId ?? '',
-        'cancelledByName': userName ?? '',
-        'voidReason': 'Purchase order was cancelled or deleted.',
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      transaction.set(
+          expenseRef,
+          {
+            'status': 'cancelled',
+            'payableStatus': 'cancelled',
+            'balanceDue': 0.0,
+            'cancelledAt': FieldValue.serverTimestamp(),
+            'cancelledBy': userId ?? '',
+            'cancelledByName': userName ?? '',
+            'voidReason': 'Purchase order was cancelled or deleted.',
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true));
     });
   }
 
@@ -1516,15 +1527,17 @@ class PurchaseOrderService {
 
     final parsed = _parsePaymentTerms(paymentTerms);
     final existingTerm = _cleanPaymentTerms(existingExpense?['paymentTerms']);
-    
+
     final poStatus = (po['status'] ?? '').toString().toLowerCase();
     final isReceived = poStatus == 'received' || poStatus == 'partial';
     final receivedDate = _timestampToDate(po['receivedDate']);
-    
+
     final existingDueDate = _timestampToDate(
       existingExpense?['paymentDueDate'] ?? existingExpense?['nextDueDate'],
     );
-    if (existingDueDate != null && existingTerm == parsed.label && (!isReceived || receivedDate == null)) {
+    if (existingDueDate != null &&
+        existingTerm == parsed.label &&
+        (!isReceived || receivedDate == null)) {
       return {
         'paymentTerms': parsed.label,
         'paymentTermType': parsed.type,

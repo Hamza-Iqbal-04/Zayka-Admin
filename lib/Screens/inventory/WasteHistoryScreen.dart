@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
@@ -9,6 +8,7 @@ import '../../services/inventory/waste_service.dart';
 import '../../services/export/csv_export_service.dart';
 import '../../main.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 
 class WasteHistoryScreen extends StatefulWidget {
@@ -293,7 +293,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
       final name = (r['itemName'] ?? '').toString().toLowerCase();
       final reason = (r['reason'] ?? '').toString();
       final loss = (r['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
-      final dt = (r['wasteDate'] as Timestamp?)?.toDate();
+      final dt = SafeFirestoreValue.timestamp(r['wasteDate']);
 
       if (q.isNotEmpty && !name.contains(q)) return false;
       if (_reason != 'all' && reason != _reason) return false;
@@ -309,7 +309,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   Widget _entryCard(Map<String, dynamic> e) {
     final colors = context.appColors;
     final photos = List<String>.from(e['photoUrls'] as List? ?? []);
-    final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+    final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
     final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
     final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
     return Container(
@@ -408,7 +408,13 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         false;
     if (!ok) return;
     try {
-      await _service.deleteWasteEntry(id);
+      final userScope = context.read<UserScopeService>();
+      await _service.deleteWasteEntry(
+        id,
+        deletedBy: userScope.userIdentifier.isNotEmpty
+            ? userScope.userIdentifier
+            : userScope.userEmail,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(

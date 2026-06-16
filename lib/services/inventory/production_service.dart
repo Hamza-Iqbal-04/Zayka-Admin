@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../utils/safe_firestore_value.dart';
 import 'offline_inventory_queue.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -359,8 +360,8 @@ class ProductionService {
     return q.snapshots().map((snap) {
       final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
-        final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return list;
@@ -378,8 +379,8 @@ class ProductionService {
     return q.snapshots().map((snap) {
       final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
-        final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return list;

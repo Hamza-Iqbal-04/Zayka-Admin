@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'inventory_barcode_scanner.dart';
 
 class BarcodeScannerListener extends StatefulWidget {
   final Widget child;
@@ -14,7 +15,7 @@ class BarcodeScannerListener extends StatefulWidget {
     required this.child,
     required this.onBarcodeScanned,
     this.minBarcodeLength = 4,
-    this.maxKeystrokeGap = const Duration(milliseconds: 50),
+    this.maxKeystrokeGap = const Duration(milliseconds: 90),
     this.suffixKey = LogicalKeyboardKey.enter,
   });
 
@@ -51,29 +52,33 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
 
   void _triggerScan() {
     if (_buffer.length >= widget.minBarcodeLength) {
-      final barcode = _buffer.toString().trim();
+      final barcode = InventoryBarcodeInput.normalizeAndValidate(
+        _buffer.toString(),
+        minLength: widget.minBarcodeLength,
+      );
       _buffer.clear();
 
+      if (barcode == null) {
+        debugPrint('Barcode scanner ignored invalid barcode input.');
+        return;
+      }
+
       final now = DateTime.now();
-      if (_lastScannedBarcode == barcode && _lastScannedTime != null) {
-        if (now.difference(_lastScannedTime!) < const Duration(seconds: 2)) {
-          print('[Barcode Debug] Dropping duplicate scan');
-          return;
-        }
+      if (InventoryBarcodeInput.isDuplicateScan(
+        barcode: barcode,
+        lastBarcode: _lastScannedBarcode,
+        lastScannedAt: _lastScannedTime,
+        now: now,
+      )) {
+        debugPrint('Barcode scanner ignored duplicate barcode input.');
+        return;
       }
 
       _lastScannedBarcode = barcode;
       _lastScannedTime = now;
 
-      // Ensure regex matches
-      // Allowing alphanumerics, hyphens, underscores, dots, spaces (for standard barcode/QR)
-      if (RegExp(r'^[a-zA-Z0-9\-_ .]+$').hasMatch(barcode)) {
-        print('[Barcode Debug] Triggering onBarcodeScanned for: "$barcode"');
-        _triggerSuccessFeedback(barcode);
-        widget.onBarcodeScanned(barcode);
-      } else {
-         print('[Barcode Debug] Failed regex validation: "$barcode"');
-      }
+      _triggerSuccessFeedback(barcode);
+      widget.onBarcodeScanned(barcode);
     } else {
       _buffer.clear();
     }
@@ -85,9 +90,10 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
 
     final now = DateTime.now();
     bool isScannerKeystroke = false;
-    
-    final gapMs = _lastKeystrokeTime != null ? now.difference(_lastKeystrokeTime!).inMilliseconds : -1;
-    print('[Barcode Debug] Key: ${event.logicalKey.keyLabel} | Char: ${event.character} | Gap: ${gapMs}ms | Buffer length: ${_buffer.length}');
+
+    final gapMs = _lastKeystrokeTime != null
+        ? now.difference(_lastKeystrokeTime!).inMilliseconds
+        : -1;
 
     // Cancel existing timer since we have a new keystroke
     _flushTimer?.cancel();
@@ -97,7 +103,6 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
       if (gapMs <= widget.maxKeystrokeGap.inMilliseconds) {
         isScannerKeystroke = true;
       } else {
-        print('[Barcode Debug] Gap > ${widget.maxKeystrokeGap.inMilliseconds}ms. Checking if buffer constitutes a scan.');
         _triggerScan(); // Try to trigger before clearing, just in case
         _buffer.clear();
       }
@@ -105,8 +110,8 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
     _lastKeystrokeTime = now;
 
     // Handle Enter/Suffix Key
-    if (event.logicalKey == widget.suffixKey || event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-      print('[Barcode Debug] Enter pressed! Current buffer: "${_buffer.toString()}"');
+    if (event.logicalKey == widget.suffixKey ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
       _triggerScan();
       return true; // Consume the enter key
     }
@@ -116,13 +121,12 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
       // Ignore control characters
       if (event.character!.codeUnitAt(0) > 31) {
         _buffer.write(event.character!);
-        
+
         // Start the flush timer
         _flushTimer = Timer(widget.maxKeystrokeGap, () {
-          print('[Barcode Debug] Timer flushed! No keystroke for ${widget.maxKeystrokeGap.inMilliseconds}ms.');
           _triggerScan();
         });
-        
+
         // If it's rapid typing, consume it so it doesn't bleed into active TextFields
         if (isScannerKeystroke) {
           return true;
@@ -141,7 +145,8 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
             content: Text(message),
             backgroundColor: color,
             duration: Duration(milliseconds: durationMs),
-            behavior: SnackBarBehavior.floating, // To not overlap with bottom nav
+            behavior:
+                SnackBarBehavior.floating, // To not overlap with bottom nav
           ),
         );
       }
@@ -151,7 +156,7 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
   void _triggerSuccessFeedback(String barcode) {
     _showSnackBar('Barcode Scanned: $barcode', Colors.green, durationMs: 1500);
     setState(() => _isFlashing = true);
-    
+
     // Attempt small beep if needed natively, but Flutter requires audio package.
     // Wait for user or implement visual flash
     Future.delayed(const Duration(milliseconds: 200), () {
@@ -164,7 +169,7 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
     return Stack(
       children: [
         widget.child,
-        
+
         // Scan Active Indicator Overlay
         Positioned(
           top: kToolbarHeight + 16,
@@ -174,7 +179,7 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.5),
+                  color: Colors.black.withValues(alpha: 0.5),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
@@ -212,7 +217,8 @@ class _BarcodeScannerListenerState extends State<BarcodeScannerListener> {
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 decoration: BoxDecoration(
-                  border: Border.all(color: Colors.green.withOpacity(0.8), width: 6.0),
+                  border: Border.all(
+                      color: Colors.green.withValues(alpha: 0.8), width: 6.0),
                 ),
               ),
             ),

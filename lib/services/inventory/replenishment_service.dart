@@ -4,6 +4,7 @@ import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../pos/bulk_order_service.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import 'offline_inventory_queue.dart';
@@ -512,8 +513,8 @@ class ReplenishmentService {
     return q.snapshots().map((snap) {
       final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
-        final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return list;
@@ -535,8 +536,8 @@ class ReplenishmentService {
     return q.snapshots().map((snap) {
       final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
-        final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return list;

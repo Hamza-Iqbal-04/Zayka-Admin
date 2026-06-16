@@ -76,7 +76,7 @@ class _GenerateQrDialogState extends State<GenerateQrDialog> {
           final rotKey = token['rotationKey'];
           if (payload != null && sig != null && rotKey != null) {
             _qrUrl =
-                'https://qr-mddprod-2954f.web.app/?token=$sig&t=${widget.tableId}&b=${widget.branchId}&r=$rotKey';
+                'https://qr-mddprod-2954f.web.app/scan/${Uri.encodeComponent(widget.branchId)}/${Uri.encodeComponent(widget.tableId)}?token=$sig&r=$rotKey';
             _tokenId = token['id'] as String?;
           } else {
             // Token exists but is corrupted — flag it so staff knows to rotate

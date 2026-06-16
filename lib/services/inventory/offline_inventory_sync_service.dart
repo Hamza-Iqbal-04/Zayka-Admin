@@ -16,6 +16,8 @@ import 'replenishment_service.dart';
 import 'waste_service.dart';
 import '../ingredients/ingredient_service.dart';
 import '../ingredients/recipe_service.dart';
+import '../../utils/safe_firestore_value.dart';
+import 'inventory_feature_guard.dart';
 
 class OfflineInventorySyncService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -64,10 +66,10 @@ class OfflineInventorySyncService extends ChangeNotifier {
           .get();
       final docs = snap.docs.toList()
         ..sort((a, b) {
-          final da =
-              (a.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-          final db =
-              (b.data()['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+          final da = SafeFirestoreValue.timestamp(a.data()['createdAt']) ??
+              DateTime(0);
+          final db = SafeFirestoreValue.timestamp(b.data()['createdAt']) ??
+              DateTime(0);
           return da.compareTo(db);
         });
 
@@ -110,8 +112,22 @@ class OfflineInventorySyncService extends ChangeNotifier {
     final attempts = (data['attempts'] as num?)?.toInt() ?? 0;
     final nextAttempt = attempts + 1;
     final now = Timestamp.fromDate(DateTime.now());
+    final type = data['type']?.toString() ?? '';
 
     try {
+      final skip = await InventoryFeatureGuard.offlineSkipForType(type);
+      if (skip != null) {
+        await ref.update({
+          'status': OfflineInventoryQueue.skippedFeatureDisabled,
+          'skipReason': skip.reason,
+          'skipMessage': skip.message,
+          'skippedAt': now,
+          'updatedAt': now,
+          'lastError': null,
+        });
+        return true;
+      }
+
       await ref.update({
         'status': OfflineInventoryQueue.processing,
         'attempts': nextAttempt,
@@ -121,8 +137,7 @@ class OfflineInventorySyncService extends ChangeNotifier {
         'lastError': null,
       });
 
-      await _applyOperation(
-          data['type']?.toString() ?? '', _map(data['payload']));
+      await _applyOperation(type, _map(data['payload']));
 
       await ref.update({
         'status': OfflineInventoryQueue.completed,
@@ -376,7 +391,10 @@ class OfflineInventorySyncService extends ChangeNotifier {
         );
         return;
       case 'waste.delete':
-        await WasteService().deleteWasteEntry(_str(payload['wasteEntryId']));
+        await WasteService().deleteWasteEntry(
+          _str(payload['wasteEntryId']),
+          deletedBy: _optionalStr(payload['deletedBy']),
+        );
         return;
       case 'production.create_batch':
         await ProductionService().createBatch(

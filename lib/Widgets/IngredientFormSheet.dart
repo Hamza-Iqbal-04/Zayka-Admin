@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import '../Models/inventory/supplier.dart';
 import '../services/inventory/purchase_order_service.dart';
 import 'BarcodeScannerListener.dart';
+import 'inventory_barcode_scanner.dart';
 import 'SafeDropdown.dart';
 import '../theme/app_theme_tokens.dart';
 import '../utils/perishable_batch_utils.dart';
@@ -278,7 +279,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         baseIngredient = await widget.service.getIngredient(_selectedMasterId!);
       }
 
-      final barcode = _barcodeCtr.text.trim();
+      final barcode = _barcodeCtr.text.trim().isEmpty
+          ? ''
+          : (InventoryBarcodeInput.normalizeAndValidate(_barcodeCtr.text) ??
+              (throw Exception('Enter a valid barcode.')));
       if (barcode.isNotEmpty) {
         final existingBarcodeOwner =
             await widget.service.findByBarcode(barcode, widget.branchIds);
@@ -517,29 +521,57 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     });
   }
 
+  Future<void> _applyScannedBarcode(String rawBarcode) async {
+    final barcode = InventoryBarcodeInput.normalizeAndValidate(rawBarcode);
+    if (barcode == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'That barcode is not valid. Try scanning again or enter it manually.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    final existingIngredient =
+        await widget.service.findByBarcode(barcode, widget.branchIds);
+    if (!mounted) return;
+
+    if (existingIngredient != null &&
+        existingIngredient.id != widget.existing?.id &&
+        existingIngredient.id != _selectedMasterId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content:
+              Text('Barcode already assigned to: ${existingIngredient.name}'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _barcodeCtr.text = barcode;
+    });
+  }
+
+  Future<void> _openBarcodeCameraScanner() async {
+    final barcode = await InventoryCameraBarcodeScanner.open(
+      context,
+      title: 'Ingredient Barcode Scanner',
+      helperText: 'Scan the product barcode to attach it to this ingredient.',
+    );
+    if (!mounted || barcode == null) return;
+    await _applyScannedBarcode(barcode);
+  }
+
   @override
   Widget build(BuildContext context) {
     return BarcodeScannerListener(
-      onBarcodeScanned: (barcode) async {
-        if (!mounted) return;
-        final existingIngredient =
-            await widget.service.findByBarcode(barcode, widget.branchIds);
-        if (existingIngredient != null &&
-            existingIngredient.id != widget.existing?.id) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                    'Barcode already assigned to: ${existingIngredient.name}'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
-        } else {
-          setState(() {
-            _barcodeCtr.text = barcode;
-          });
-        }
+      onBarcodeScanned: (barcode) {
+        _applyScannedBarcode(barcode);
       },
       child: Container(
         padding: EdgeInsets.only(
@@ -591,7 +623,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             .colorScheme
                             .primary
                             .withValues(alpha: 0.06)
-                        : Colors.grey.withOpacity(0.04),
+                        : Colors.grey.withValues(alpha: 0.04),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: _isGlobal
@@ -599,7 +631,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                               .colorScheme
                               .primary
                               .withValues(alpha: 0.25)
-                          : Colors.grey.withOpacity(0.15),
+                          : Colors.grey.withValues(alpha: 0.15),
                     ),
                   ),
                   child: SwitchListTile(
@@ -736,6 +768,14 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         decoration: InputDecoration(
                           labelText: 'Barcode (Optional)',
                           prefixIcon: const Icon(Icons.qr_code_2),
+                          suffixIcon: widget.prefilledBarcode != null
+                              ? null
+                              : IconButton(
+                                  tooltip: 'Scan with camera',
+                                  onPressed: _openBarcodeCameraScanner,
+                                  icon:
+                                      const Icon(Icons.qr_code_scanner_rounded),
+                                ),
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
@@ -903,13 +943,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       color: Theme.of(context)
                           .colorScheme
                           .primary
-                          .withOpacity(0.08),
+                          .withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: Theme.of(context)
                             .colorScheme
                             .primary
-                            .withOpacity(0.18),
+                            .withValues(alpha: 0.18),
                       ),
                     ),
                     child: Row(

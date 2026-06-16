@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/widgets.dart';
 import '../../constants.dart';
+import '../../utils/safe_firestore_value.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// CK ALERT SERVICE
@@ -205,7 +206,7 @@ class CKAlertService extends ChangeNotifier {
         itemSummary: '$summary$extraCount',
         itemCount: items.length,
         createdAt:
-            (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+            SafeFirestoreValue.timestamp(data['createdAt']) ?? DateTime.now(),
       );
 
       final isNewActive = !_activeAlertsById.containsKey(id);

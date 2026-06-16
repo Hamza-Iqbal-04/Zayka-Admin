@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../../Models/inventory/stock_status.dart';
+import '../../utils/safe_firestore_value.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// VARIANCE ANALYSIS SERVICE
@@ -56,9 +57,11 @@ class VarianceAnalysisService {
         .map((doc) => doc.data())
         .where((data) => data['createdAt'] is Timestamp)
         .toList()
-      ..sort((a, b) => (a['createdAt'] as Timestamp)
-          .toDate()
-          .compareTo((b['createdAt'] as Timestamp).toDate()));
+      ..sort((a, b) {
+        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
+        return da.compareTo(db);
+      });
     final openingCounts =
         _latestStocktakeCounts(stocktakes, beforeOrAt: startDate);
     final closingCounts = _latestStocktakeCounts(
@@ -210,11 +213,12 @@ class VarianceAnalysisService {
     final acceptable =
         report.where((v) => v.varianceCategory == 'acceptable').length;
 
-    final totalVarianceValue =
-        report.fold<double>(0, (runningSum, v) => runningSum + v.variance.abs());
+    final totalVarianceValue = report.fold<double>(
+        0, (runningSum, v) => runningSum + v.variance.abs());
     final avgVariancePercent = report.isEmpty
         ? 0.0
-        : report.fold<double>(0, (runningSum, v) => runningSum + v.variancePercent.abs()) /
+        : report.fold<double>(
+                0, (runningSum, v) => runningSum + v.variancePercent.abs()) /
             report.length;
 
     return {
@@ -236,7 +240,8 @@ class VarianceAnalysisService {
   }) {
     Map<String, dynamic>? latest;
     for (final stocktake in stocktakes) {
-      final createdAt = (stocktake['createdAt'] as Timestamp).toDate();
+      final createdAt = SafeFirestoreValue.timestamp(stocktake['createdAt']);
+      if (createdAt == null) continue;
       if (createdAt.isAfter(beforeOrAt)) continue;
       if (afterOrAt != null && createdAt.isBefore(afterOrAt)) continue;
       latest = stocktake;

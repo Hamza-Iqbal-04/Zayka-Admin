@@ -1,6 +1,8 @@
 // lib/Screens/pos/TableReservationPanel.dart
 // Table reservation management for POS.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
@@ -49,9 +51,14 @@ class _TableReservationPanelState extends State<TableReservationPanel>
   String? _selectedTableName;
   String? _activeBranchId;
   Stream<List<TableReservation>>? _currentStream;
+  StreamSubscription<List<TableReservation>>? _availabilitySub;
+  List<TableReservation> _availabilityReservations = const [];
+  Object? _availabilityError;
   Map<String, dynamic> _availableTables = <String, dynamic>{};
   bool _isCreating = false;
   bool _isLoadingTables = true;
+  bool _isLoadingAvailability = false;
+  int _tableLoadGeneration = 0;
 
   @override
   void initState() {
@@ -72,11 +79,16 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
     if (branchId == null || branchId.isEmpty) {
       if (_activeBranchId != null) {
+        _availabilitySub?.cancel();
+        _availabilitySub = null;
         setState(() {
           _activeBranchId = null;
           _currentStream = null;
+          _availabilityReservations = const [];
+          _availabilityError = null;
           _availableTables = <String, dynamic>{};
           _isLoadingTables = false;
+          _isLoadingAvailability = false;
           _selectedTableId = null;
           _selectedTableName = null;
         });
@@ -88,6 +100,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       _activeBranchId = branchId;
       _updateStream();
       _loadTables(branchId);
+      _watchAvailability();
     }
   }
 
@@ -96,6 +109,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     _tabController
       ..removeListener(_handleTabChange)
       ..dispose();
+    _availabilitySub?.cancel();
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
     _notesCtrl.dispose();
@@ -133,9 +147,10 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
   Future<void> _loadTables(String branchId) async {
     if (!mounted) return;
+    final generation = ++_tableLoadGeneration;
     setState(() => _isLoadingTables = true);
     final tables = await _service.getAvailableTables(branchId);
-    if (!mounted) return;
+    if (!mounted || generation != _tableLoadGeneration) return;
     setState(() {
       _availableTables = tables;
       _isLoadingTables = false;
@@ -144,9 +159,44 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         _selectedTableName = null;
       }
     });
+    _repairSelectedAvailability(notify: false);
+  }
+
+  void _watchAvailability() {
+    final branchId = _activeBranchId;
+    _availabilitySub?.cancel();
+    _availabilitySub = null;
+    _availabilityReservations = const [];
+    _availabilityError = null;
+
+    if (branchId == null || branchId.isEmpty) {
+      if (mounted) setState(() => _isLoadingAvailability = false);
+      return;
+    }
+
+    if (mounted) setState(() => _isLoadingAvailability = true);
+    _availabilitySub = _service
+        .streamActiveReservationsForDate(branchId, _selectedDate)
+        .listen((reservations) {
+      if (!mounted) return;
+      setState(() {
+        _availabilityReservations = reservations;
+        _availabilityError = null;
+        _isLoadingAvailability = false;
+      });
+      _repairSelectedAvailability(notify: true);
+    }, onError: (Object error) {
+      debugPrint('TableReservationPanel: availability stream failed: $error');
+      if (!mounted) return;
+      setState(() {
+        _availabilityError = error;
+        _isLoadingAvailability = false;
+      });
+    });
   }
 
   Future<void> _createReservation() async {
+    if (_isCreating) return;
     final form = _formKey.currentState;
     if (form == null || !form.validate()) return;
     final branchId = _activeBranchId;
@@ -172,6 +222,15 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       timeSlot.hour,
       timeSlot.minute,
     );
+    final availability = _tableAvailabilityFor(tableId, reservationDateTime);
+    if (!availability.available) {
+      _showNotice(
+        availability.reason ??
+            'That table was just booked. Please choose another slot.',
+      );
+      _repairSelectedAvailability(notify: false);
+      return;
+    }
     final userScope = context.read<UserScopeService>();
     final actor = userScope.userIdentifier.isNotEmpty
         ? userScope.userIdentifier
@@ -196,7 +255,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       );
       if (!mounted) return;
       _resetForm();
-      await _loadTables(branchId);
+      unawaited(_loadTables(branchId));
       if (!mounted) return;
       final successColor = context.appColors.success;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -207,7 +266,14 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         ),
       );
     } catch (e) {
-      if (mounted) showAppErrorDialog(context, e, title: 'Notice');
+      debugPrint('TableReservationPanel: create reservation failed: $e');
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(ReservationService.displayReservationError(e)),
+          title: 'Notice',
+        );
+      }
     } finally {
       if (mounted) setState(() => _isCreating = false);
     }
@@ -225,6 +291,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       _selectedTableId = null;
       _selectedTableName = null;
     });
+    _watchAvailability();
   }
 
   void _showNotice(String message) {
@@ -697,8 +764,12 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               onSelected: (_) {
                 setState(() {
                   _selectedDate = date;
-                  _selectedTimeSlot = _firstUsableSlot(date);
+                  _selectedTimeSlot = _firstUsableSlot(
+                    date,
+                    tableId: _selectedTableId,
+                  );
                 });
+                _watchAvailability();
               },
             ),
           );
@@ -709,54 +780,67 @@ class _TableReservationPanelState extends State<TableReservationPanel>
 
   Widget _buildTimeSlotPicker(AppThemeColors colors) {
     final slots = ReservationTimeSlots.getSlotsForDate(_selectedDate);
-    final now = TimeUtils.nowQatar();
-    return SizedBox(
-      height: 44,
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        itemCount: slots.length,
-        itemBuilder: (context, index) {
-          final slot = slots[index];
-          final concreteSlot = TimeUtils.restaurantDateTime(
-            _selectedDate.year,
-            _selectedDate.month,
-            _selectedDate.day,
-            slot.hour,
-            slot.minute,
-          );
-          final disabled =
-              concreteSlot.isBefore(now.subtract(const Duration(minutes: 5)));
-          final selected = _selectedTimeSlot != null &&
-              _selectedTimeSlot!.hour == slot.hour &&
-              _selectedTimeSlot!.minute == slot.minute;
-          return Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              showCheckmark: false,
-              selected: selected,
-              label: Text(ReservationTimeSlots.formatSlot(slot)),
-              selectedColor: colors.primary,
-              backgroundColor: colors.surfaceSubtle,
-              disabledColor: colors.surfaceSubtle.withValues(alpha: 0.55),
-              labelStyle: GoogleFonts.inter(
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                color: disabled
-                    ? colors.textMuted.withValues(alpha: 0.55)
-                    : selected
-                        ? AppThemeColors.readableOn(colors.primary)
-                        : colors.textSecondary,
-              ),
-              side: BorderSide(
-                color: selected ? colors.primary : colors.border,
-              ),
-              onSelected: disabled
-                  ? null
-                  : (_) => setState(() => _selectedTimeSlot = slot),
-            ),
-          );
-        },
-      ),
+    final notice = _timeSlotNotice();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: 44,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            itemCount: slots.length,
+            itemBuilder: (context, index) {
+              final slot = slots[index];
+              final availability = _slotAvailability(slot);
+              final disabled = !availability.available;
+              final selected = _selectedTimeSlot != null &&
+                  _selectedTimeSlot!.hour == slot.hour &&
+                  _selectedTimeSlot!.minute == slot.minute;
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Tooltip(
+                  message: availability.reason ?? 'Available',
+                  child: ChoiceChip(
+                    showCheckmark: false,
+                    selected: selected && !disabled,
+                    label: Text(ReservationTimeSlots.formatSlot(slot)),
+                    selectedColor: colors.primary,
+                    backgroundColor: colors.surfaceSubtle,
+                    disabledColor: colors.surfaceSubtle.withValues(alpha: 0.55),
+                    labelStyle: GoogleFonts.inter(
+                      fontSize: 12,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                      color: disabled
+                          ? colors.textMuted.withValues(alpha: 0.55)
+                          : selected
+                              ? AppThemeColors.readableOn(colors.primary)
+                              : colors.textSecondary,
+                    ),
+                    side: BorderSide(
+                      color: selected && !disabled
+                          ? colors.primary
+                          : disabled
+                              ? colors.border.withValues(alpha: 0.45)
+                              : colors.border,
+                    ),
+                    onSelected: disabled
+                        ? null
+                        : (_) => setState(() => _selectedTimeSlot = slot),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        if (notice != null) ...[
+          const SizedBox(height: 8),
+          _InlineNotice(
+            colors: colors,
+            icon: Icons.info_outline_rounded,
+            text: notice,
+          ),
+        ],
+      ],
     );
   }
 
@@ -785,7 +869,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         final capacityBlocked =
             seats != null && seats > 0 && _partySize > seats;
         final unavailable = status == 'occupied' || status == 'dirty';
-        final enabled = !capacityBlocked && !unavailable;
+        final selectedDateTime = _selectedReservationDateTime();
+        final conflict = selectedDateTime == null
+            ? null
+            : _reservationConflictFor(entry.key, selectedDateTime);
+        final enabled = !capacityBlocked && !unavailable && conflict == null;
         return DropdownMenuItem<String>(
           value: entry.key,
           enabled: enabled,
@@ -830,6 +918,13 @@ class _TableReservationPanelState extends State<TableReservationPanel>
                     color: _statusColor(colors, status),
                   ),
                 ],
+                if (conflict != null) ...[
+                  const SizedBox(width: 8),
+                  _TinyPill(
+                    label: 'Booked ${conflict.timeDisplay}',
+                    color: colors.warning,
+                  ),
+                ],
               ],
             ),
           ),
@@ -847,6 +942,11 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     final hasCapacityWarning = selectedSeats != null &&
         selectedSeats > 0 &&
         _partySize > selectedSeats;
+    final selectedDateTime = _selectedReservationDateTime();
+    final selectedConflict =
+        _selectedTableId == null || selectedDateTime == null
+            ? null
+            : _reservationConflictFor(_selectedTableId!, selectedDateTime);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -867,20 +967,37 @@ class _TableReservationPanelState extends State<TableReservationPanel>
               _selectedTableId = id;
               _selectedTableName =
                   id == null ? null : _tableName(id, _availableTables[id]);
+              if (id != null &&
+                  _selectedTimeSlot != null &&
+                  _selectedReservationDateTime() != null &&
+                  _reservationConflictFor(
+                        id,
+                        _selectedReservationDateTime()!,
+                      ) !=
+                      null) {
+                _selectedTimeSlot =
+                    _firstUsableSlot(_selectedDate, tableId: id);
+              }
             });
           },
         ),
         if (selectedTable != null &&
-            (hasCapacityWarning || selectedStatus == 'reserved')) ...[
+            (hasCapacityWarning ||
+                selectedStatus == 'reserved' ||
+                selectedConflict != null)) ...[
           const SizedBox(height: 8),
           _InlineNotice(
             colors: colors,
             icon: hasCapacityWarning
                 ? Icons.group_off_rounded
-                : Icons.event_busy_rounded,
+                : selectedConflict != null
+                    ? Icons.event_busy_rounded
+                    : Icons.event_busy_rounded,
             text: hasCapacityWarning
                 ? 'Party size exceeds selected table capacity.'
-                : 'This table is currently held for a reservation.',
+                : selectedConflict != null
+                    ? 'This table is already booked at ${selectedConflict.timeDisplay}. Choose another slot.'
+                    : 'This table is currently held for a reservation.',
           ),
         ],
       ],
@@ -932,7 +1049,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
     );
   }
 
-  DateTime? _firstUsableSlot(DateTime date) {
+  DateTime? _firstUsableSlot(DateTime date, {String? tableId}) {
     final now = TimeUtils.nowQatar();
     for (final slot in ReservationTimeSlots.getSlotsForDate(date)) {
       final concreteSlot = TimeUtils.restaurantDateTime(
@@ -942,11 +1059,183 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         slot.hour,
         slot.minute,
       );
+      if (!concreteSlot.isAfter(now)) continue;
+      if (tableId != null &&
+          _reservationConflictFor(tableId, concreteSlot) != null) {
+        continue;
+      }
       if (!concreteSlot.isBefore(now.add(const Duration(minutes: 20)))) {
         return slot;
       }
     }
-    return ReservationTimeSlots.getSlotsForDate(date).firstOrNull;
+    for (final slot in ReservationTimeSlots.getSlotsForDate(date)) {
+      final concreteSlot = TimeUtils.restaurantDateTime(
+        date.year,
+        date.month,
+        date.day,
+        slot.hour,
+        slot.minute,
+      );
+      if (!concreteSlot.isAfter(now)) continue;
+      if (tableId != null &&
+          _reservationConflictFor(tableId, concreteSlot) != null) {
+        continue;
+      }
+      return slot;
+    }
+    return null;
+  }
+
+  DateTime? _selectedReservationDateTime() {
+    final slot = _selectedTimeSlot;
+    if (slot == null) return null;
+    return TimeUtils.restaurantDateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+      slot.hour,
+      slot.minute,
+    );
+  }
+
+  ReservationSlotAvailability _slotAvailability(DateTime slot) {
+    final concreteSlot = TimeUtils.restaurantDateTime(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+      slot.hour,
+      slot.minute,
+    );
+    if (!concreteSlot.isAfter(TimeUtils.nowQatar())) {
+      return ReservationSlotAvailability(
+        slot: concreteSlot,
+        available: false,
+        reason: 'This time has already passed.',
+      );
+    }
+    final tableId = _selectedTableId;
+    if (tableId == null || tableId.isEmpty) {
+      return ReservationSlotAvailability(slot: concreteSlot, available: true);
+    }
+    final conflict = _reservationConflictFor(tableId, concreteSlot);
+    if (conflict != null) {
+      return ReservationSlotAvailability(
+        slot: concreteSlot,
+        available: false,
+        conflict: conflict,
+        reason:
+            '${conflict.tableName} is already booked from ${conflict.timeDisplay} to ${ReservationTimeSlots.formatSlot(conflict.endTime)}.',
+      );
+    }
+    return ReservationSlotAvailability(slot: concreteSlot, available: true);
+  }
+
+  ReservationTableAvailability _tableAvailabilityFor(
+    String tableId,
+    DateTime dateTime,
+  ) {
+    final table = _tableMap(_availableTables[tableId]);
+    final tableName = _tableName(tableId, table);
+    if (table.isEmpty) {
+      return ReservationTableAvailability(
+        tableId: tableId,
+        tableName: tableName,
+        available: false,
+        reason: 'Selected table no longer exists.',
+      );
+    }
+
+    final seats = int.tryParse(table['seats']?.toString() ?? '');
+    if (seats != null && seats > 0 && _partySize > seats) {
+      return ReservationTableAvailability(
+        tableId: tableId,
+        tableName: tableName,
+        available: false,
+        reason: 'Party size exceeds selected table capacity.',
+      );
+    }
+
+    final status = (table['status'] ?? 'available').toString().toLowerCase();
+    if (status == 'occupied') {
+      return ReservationTableAvailability(
+        tableId: tableId,
+        tableName: tableName,
+        available: false,
+        reason: 'This table is currently occupied.',
+      );
+    }
+    if (status == 'dirty') {
+      return ReservationTableAvailability(
+        tableId: tableId,
+        tableName: tableName,
+        available: false,
+        reason: 'This table needs cleaning before it can be reserved.',
+      );
+    }
+
+    final conflict = _reservationConflictFor(tableId, dateTime);
+    if (conflict != null) {
+      return ReservationTableAvailability(
+        tableId: tableId,
+        tableName: tableName,
+        available: false,
+        conflict: conflict,
+        reason:
+            'That table was just booked for ${conflict.timeDisplay}. Please choose another slot.',
+      );
+    }
+    return ReservationTableAvailability(
+      tableId: tableId,
+      tableName: tableName,
+      available: true,
+    );
+  }
+
+  TableReservation? _reservationConflictFor(
+    String tableId,
+    DateTime dateTime,
+  ) {
+    return ReservationService.firstConflictForWindow(
+      reservations: _availabilityReservations,
+      tableId: tableId,
+      dateTime: dateTime,
+      durationMinutes: ReservationService.defaultDurationMinutes,
+    );
+  }
+
+  String? _timeSlotNotice() {
+    if (_isLoadingAvailability) return 'Checking reservation availability...';
+    if (_availabilityError != null) {
+      return 'Could not refresh live availability. Create will still verify before saving.';
+    }
+    if (_selectedTableId == null) {
+      return 'Select a table to see booked time slots.';
+    }
+    return null;
+  }
+
+  void _repairSelectedAvailability({required bool notify}) {
+    if (!mounted) return;
+    final tableId = _selectedTableId;
+    final dateTime = _selectedReservationDateTime();
+    if (tableId == null || dateTime == null) return;
+    final availability = _tableAvailabilityFor(tableId, dateTime);
+    if (availability.available) return;
+    setState(() {
+      _selectedTableId = null;
+      _selectedTableName = null;
+    });
+    if (notify) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            availability.reason ??
+                'That table was just booked. Please choose another slot.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   String _todayDateString() {
@@ -1031,6 +1320,7 @@ class _ReservationCardState extends State<_ReservationCard> {
     final reservation = widget.reservation;
     final state = _arrivalState(reservation);
     final stateColor = _arrivalColor(colors, state);
+    final canNoShow = widget.service.canMarkNoShow(reservation);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -1123,7 +1413,10 @@ class _ReservationCardState extends State<_ReservationCard> {
                   icon: Icons.person_off_rounded,
                   color: colors.warning,
                   busy: _busyAction == 'no_show',
-                  disabled: _busyAction != null,
+                  disabled: _busyAction != null || !canNoShow,
+                  disabledReason: canNoShow
+                      ? null
+                      : 'No Show is available 15 minutes after the reservation time.',
                   onTap: () => _runAction('no_show'),
                 ),
                 _ActionButton(
@@ -1144,6 +1437,15 @@ class _ReservationCardState extends State<_ReservationCard> {
 
   Future<void> _runAction(String action) async {
     final reservation = widget.reservation;
+    if (action == 'no_show' && !widget.service.canMarkNoShow(reservation)) {
+      showAppErrorDialog(
+        context,
+        Exception(
+            'No Show is available 15 minutes after the reservation time.'),
+        title: 'Notice',
+      );
+      return;
+    }
     final userScope = context.read<UserScopeService>();
     final actor = userScope.userIdentifier.isNotEmpty
         ? userScope.userIdentifier
@@ -1153,8 +1455,9 @@ class _ReservationCardState extends State<_ReservationCard> {
 
     setState(() => _busyAction = action);
     try {
+      ReservationActionResult result;
       if (action == 'seat') {
-        await widget.service.seatReservation(
+        result = await widget.service.seatReservation(
           branchId: widget.branchId,
           reservationId: reservation.id,
           tableId: reservation.tableId,
@@ -1162,14 +1465,14 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
         if (mounted) widget.onSeatReservation(reservation);
       } else if (action == 'no_show') {
-        await widget.service.markNoShow(
+        result = await widget.service.markNoShow(
           branchId: widget.branchId,
           reservationId: reservation.id,
           tableId: reservation.tableId,
           handledBy: actor,
         );
       } else {
-        await widget.service.cancelReservation(
+        result = await widget.service.cancelReservation(
           branchId: widget.branchId,
           reservationId: reservation.id,
           tableId: reservation.tableId,
@@ -1177,8 +1480,24 @@ class _ReservationCardState extends State<_ReservationCard> {
         );
       }
       widget.onRefreshTables();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: context.appColors.success,
+          ),
+        );
+      }
     } catch (e) {
-      if (mounted) showAppErrorDialog(context, e, title: 'Notice');
+      debugPrint('TableReservationPanel: reservation action failed: $e');
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(ReservationService.displayReservationError(e)),
+          title: 'Notice',
+        );
+      }
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
@@ -1568,6 +1887,7 @@ class _ActionButton extends StatelessWidget {
   final Color color;
   final bool busy;
   final bool disabled;
+  final String? disabledReason;
   final VoidCallback onTap;
 
   const _ActionButton({
@@ -1576,12 +1896,13 @@ class _ActionButton extends StatelessWidget {
     required this.color,
     required this.busy,
     required this.disabled,
+    this.disabledReason,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
+    final button = InkWell(
       onTap: disabled ? null : onTap,
       borderRadius: BorderRadius.circular(10),
       child: Opacity(
@@ -1623,5 +1944,9 @@ class _ActionButton extends StatelessWidget {
         ),
       ),
     );
+    if (disabled && disabledReason != null && disabledReason!.isNotEmpty) {
+      return Tooltip(message: disabledReason!, child: button);
+    }
+    return button;
   }
 }

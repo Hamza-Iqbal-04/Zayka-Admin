@@ -75,55 +75,57 @@ class InventoryBranchQueryHelper {
     bool isSuperAdmin = false,
     String field = 'branchIds',
   }) {
-    final normalized = normalizeBranchIds(branchIds);
-    if (normalized.isEmpty && !isSuperAdmin) {
-      return Stream.value(<QueryDocumentSnapshot<Map<String, dynamic>>>[]);
-    }
-    if (normalized.isEmpty) {
-      return baseQuery.snapshots().map((snap) => snap.docs).onErrorReturnWith(
-        (error, stackTrace) {
+    return Rx.defer<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(() {
+      final normalized = normalizeBranchIds(branchIds);
+      if (normalized.isEmpty && !isSuperAdmin) {
+        return Stream.value(<QueryDocumentSnapshot<Map<String, dynamic>>>[]);
+      }
+      if (normalized.isEmpty) {
+        return baseQuery.snapshots().map((snap) => snap.docs).onErrorReturnWith(
+          (error, stackTrace) {
+            debugPrint('Inventory branch query failed: $error');
+            return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+          },
+        );
+      }
+      if (normalized.length <= 10) {
+        return applyBranchFilter(baseQuery, normalized, field: field)
+            .snapshots()
+            .map((snap) => snap.docs)
+            .onErrorReturnWith((error, stackTrace) {
           debugPrint('Inventory branch query failed: $error');
           return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-        },
-      );
-    }
-    if (normalized.length <= 10) {
-      return applyBranchFilter(baseQuery, normalized, field: field)
-          .snapshots()
-          .map((snap) => snap.docs)
-          .onErrorReturnWith((error, stackTrace) {
-        debugPrint('Inventory branch query failed: $error');
-        return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-      });
-    }
+        });
+      }
 
-    final streams = chunks(normalized)
-        .map(
-          (chunk) => applyBranchFilter(baseQuery, chunk, field: field)
-              .snapshots()
-              .map((snap) => snap.docs)
-              .onErrorReturnWith((error, stackTrace) {
-            debugPrint('Inventory branch query chunk failed: $error');
-            return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-          }),
-        )
-        .toList();
+      final streams = chunks(normalized)
+          .map(
+            (chunk) => applyBranchFilter(baseQuery, chunk, field: field)
+                .snapshots()
+                .map((snap) => snap.docs)
+                .onErrorReturnWith((error, stackTrace) {
+              debugPrint('Inventory branch query chunk failed: $error');
+              return <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+            }),
+          )
+          .toList();
 
-    return Rx.combineLatestList(streams).map((docLists) {
-      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
-      for (final docs in docLists) {
-        for (final doc in docs) {
-          final data = doc.data();
-          if (branchMatches(
-            data[field] is Iterable ? data[field] as Iterable : const [],
-            normalized,
-          )) {
-            byId[doc.id] = doc;
+      return Rx.combineLatestList(streams).map((docLists) {
+        final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+        for (final docs in docLists) {
+          for (final doc in docs) {
+            final data = doc.data();
+            if (branchMatches(
+              data[field] is Iterable ? data[field] as Iterable : const [],
+              normalized,
+            )) {
+              byId[doc.id] = doc;
+            }
           }
         }
-      }
-      return byId.values.toList();
-    });
+        return byId.values.toList();
+      });
+    }).asBroadcastStream();
   }
 
   static Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>>

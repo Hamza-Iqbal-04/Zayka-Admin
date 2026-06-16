@@ -7,6 +7,7 @@ import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
 import '../inventory/offline_inventory_queue.dart';
 import '../inventory/inventory_branch_query_helper.dart';
+import '../inventory/inventory_feature_guard.dart';
 
 class IngredientService {
   final _db = FirebaseFirestore.instance;
@@ -140,6 +141,10 @@ class IngredientService {
     String? recordedByEmail,
     String? recordedByUid,
   }) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'add_ingredient',
+      action: 'adding an ingredient',
+    );
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.add',
@@ -245,6 +250,10 @@ class IngredientService {
     String? recordedByEmail,
     String? recordedByUid,
   }) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'add_ingredient',
+      action: 'updating an ingredient',
+    );
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.update',
@@ -374,6 +383,10 @@ class IngredientService {
 
   /// Soft-delete — sets isActive = false.
   Future<void> deleteIngredient(String id, List<String> supplierIds) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'add_ingredient',
+      action: 'deleting an ingredient',
+    );
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'ingredient.delete',
@@ -447,6 +460,10 @@ class IngredientService {
     String? reason,
     DateTime? expiryDate,
   }) async {
+    await InventoryFeatureGuard.requireRouteKey(
+      'stock_management',
+      action: 'adjusting ingredient stock',
+    );
     final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
       branchIds,
       action: 'adjusting ingredient stock',

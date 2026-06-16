@@ -51,12 +51,17 @@ class FeatureAccessRequirement {
   final List<FeatureKey> anyOf;
   final bool Function(AppFeatureService features)? customAllows;
   final bool Function(Map<String, dynamic> rawFeatures)? customAllowsRaw;
+  final bool Function(AppFeatureService features)? customAllowsOperational;
+  final bool Function(Map<String, dynamic> rawFeatures)?
+      customAllowsRawOperational;
 
   const FeatureAccessRequirement({
     required this.label,
     this.anyOf = const [],
     this.customAllows,
     this.customAllowsRaw,
+    this.customAllowsOperational,
+    this.customAllowsRawOperational,
   });
 
   bool allows(AppFeatureService features, {bool isDevAdmin = false}) {
@@ -67,8 +72,11 @@ class FeatureAccessRequirement {
     return anyOf.any((key) => key.allows(features));
   }
 
-  bool allowsOperational(AppFeatureService features) =>
-      allowsRawOperational(features.operationalModules);
+  bool allowsOperational(AppFeatureService features) {
+    final custom = customAllowsOperational;
+    if (custom != null) return custom(features);
+    return allowsRawOperational(features.operationalModules);
+  }
 
   bool allowsRecovery(
     AppFeatureService features, {
@@ -88,8 +96,12 @@ class FeatureAccessRequirement {
     return anyOf.any((key) => key.allowsRaw(normalized));
   }
 
-  bool allowsRawOperational(Map<String, dynamic> rawFeatures) =>
-      _allowsRawStrict(rawFeatures, isDevAdmin: false);
+  bool allowsRawOperational(Map<String, dynamic> rawFeatures) {
+    final normalized = AppFeatureService.normalizeFeatureMapStrict(rawFeatures);
+    final custom = customAllowsRawOperational;
+    if (custom != null) return custom(normalized);
+    return _allowsRawStrict(normalized, isDevAdmin: false);
+  }
 
   bool allowsRawRecovery(
     Map<String, dynamic> rawFeatures, {
@@ -121,6 +133,14 @@ class FeatureAccessMatrix {
       const FeatureKey('finance', 'payroll').allowsRaw(features) &&
       const FeatureKey('human_resources', 'attendance').allowsRaw(features);
 
+  static bool _payrollOperationalStrict(AppFeatureService features) =>
+      features.isSubFeatureEnabledStrict('finance', 'payroll') &&
+      features.isSubFeatureEnabledStrict('human_resources', 'attendance');
+
+  static bool _payrollOperationalRawStrict(Map<String, dynamic> features) =>
+      const FeatureKey('finance', 'payroll').allowsRawStrict(features) &&
+      const FeatureKey('human_resources', 'attendance').allowsRawStrict(features);
+
   static bool _isIngredientsAllowed(AppFeatureService features) =>
       features.isSubFeatureEnabled('supply_chain', 'ingredients');
 
@@ -151,10 +171,7 @@ class FeatureAccessMatrix {
         features.isSubFeatureEnabled('inventory', 'waste_tracking') ||
         features.isSubFeatureEnabled('inventory', 'stocktake') ||
         features.isSubFeatureEnabled('inventory', 'actual_vs_theoretical') ||
-        features.isSubFeatureEnabled('inventory', 'global_stock_visibility') ||
-        features.isSubFeatureEnabled('settings', 'menu_management') ||
-        features.isSubFeatureEnabled('supply_chain', 'recipes') ||
-        features.isSubFeatureEnabled('ai', 'ai_trending');
+        features.isSubFeatureEnabled('inventory', 'global_stock_visibility');
   }
 
   static bool _inventoryWorkspaceRaw(Map<String, dynamic> features) =>
@@ -165,10 +182,7 @@ class FeatureAccessMatrix {
           const FeatureKey('inventory', 'actual_vs_theoretical')
               .allowsRaw(features) ||
           const FeatureKey('inventory', 'global_stock_visibility')
-              .allowsRaw(features) ||
-          const FeatureKey('settings', 'menu_management').allowsRaw(features) ||
-          const FeatureKey('supply_chain', 'recipes').allowsRaw(features) ||
-          const FeatureKey('ai', 'ai_trending').allowsRaw(features));
+              .allowsRaw(features));
 
   static const FeatureAccessRequirement always = FeatureAccessRequirement(
     label: 'Available',
@@ -258,6 +272,8 @@ class FeatureAccessMatrix {
       label: 'Payroll',
       customAllows: _payrollOperational,
       customAllowsRaw: _payrollOperationalRaw,
+      customAllowsOperational: _payrollOperationalStrict,
+      customAllowsRawOperational: _payrollOperationalRawStrict,
     ),
     AppTab.promotions: FeatureAccessRequirement(
       label: 'Promotions',
@@ -337,10 +353,9 @@ class FeatureAccessMatrix {
       'assignments' =>
         AppTab.manualAssignment,
       'inventory' ||
-      'inventory_menu_items' ||
-      'menu_items' ||
-      'menu_management' =>
+      'inventory_menu_items' =>
         AppTab.inventory,
+      'menu_items' || 'menu_management' || 'menu_categories' => AppTab.settings,
       'stock' ||
       'stock_management' ||
       'stock_overview' ||

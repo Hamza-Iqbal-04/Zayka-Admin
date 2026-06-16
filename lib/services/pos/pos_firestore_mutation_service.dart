@@ -3471,17 +3471,25 @@ class PosFirestoreMutationService {
   }
 
   static bool _isOfflineLike(Object error) {
-    // On Flutter Web, TimeoutException from dart:async may fail the
-    // `error is TimeoutException` check due to JS interop type boxing.
-    // Use string-based detection as a reliable fallback.
+    if (error is AssertionError) return false;
     final text = error.toString().toLowerCase();
-    return text.contains('offline') ||
-        text.contains('unavailable') ||
-        text.contains('deadline-exceeded') ||
-        text.contains('network') ||
-        text.contains('timeoutexception') ||
-        text.contains('timed out') ||
-        error is TimeoutException;
+
+    // Do not fall back for local validation/state errors
+    if (error is StateError) {
+      if (text.contains('select a branch') ||
+          text.contains('operation id') ||
+          text.contains('validation') ||
+          text.contains('add at least one item') ||
+          text.contains('payable order ids')) {
+        return false;
+      }
+    }
+    if (error is ArgumentError) return false;
+
+    // All other exceptions (FirebaseException, TimeoutException, network errors,
+    // auth refreshes, database contention, etc.) should fall back to the offline
+    // batch write ledger to preserve the sale.
+    return true;
   }
 
   static List<String> _orderBranchIds(Map<String, dynamic> data) {

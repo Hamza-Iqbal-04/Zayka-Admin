@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
+import '../../Widgets/inventory_barcode_scanner.dart';
 
 class WasteLoggingScannerScreen extends StatefulWidget {
   const WasteLoggingScannerScreen({super.key});
@@ -19,6 +20,7 @@ class WasteLoggingScannerScreen extends StatefulWidget {
 class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
   // Map of Ingredient ID -> { 'ingredient': IngredientModel, 'scannedQty': double }
   final Map<String, Map<String, dynamic>> _sessionItems = {};
+  final Set<String> _lookupInFlightBarcodes = {};
   bool _isSaving = false;
   String _selectedReason = 'spoilage';
 
@@ -31,45 +33,75 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
     'other',
   ];
 
-  void _handleBarcodeScanned(String barcode) async {
-    final ingService = Provider.of<IngredientService>(context, listen: false);
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    String targetBranch;
-    try {
-      targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
-        branchIds,
-        action: 'scanning waste',
-      );
-    } catch (e) {
-      if (mounted) showAppErrorDialog(context, e);
-      return;
-    }
+  Future<void> _openCameraScanner() async {
+    final barcode = await InventoryCameraBarcodeScanner.open(
+      context,
+      title: 'Waste Barcode Scanner',
+      helperText: 'Scan an ingredient barcode to add it to the waste session.',
+    );
+    if (!mounted || barcode == null) return;
+    await _handleBarcodeScanned(barcode);
+  }
 
-    final ingredient = await ingService.findByBarcode(barcode, [targetBranch]);
-    if (!mounted) return;
-
-    if (ingredient == null) {
-      showAppErrorDialog(
-        context,
-        Exception('Scanned barcode not found in inventory'),
-      );
-      return;
-    }
-
-    setState(() {
-      if (_sessionItems.containsKey(ingredient.id)) {
-        _sessionItems[ingredient.id]!['scannedQty'] =
-            (_sessionItems[ingredient.id]!['scannedQty'] as double) + 1.0;
-      } else {
-        _sessionItems[ingredient.id] = {
-          'ingredient': ingredient,
-          'scannedQty': 1.0,
-        };
+  Future<void> _handleBarcodeScanned(String rawBarcode) async {
+    final barcode = InventoryBarcodeInput.normalizeAndValidate(rawBarcode);
+    if (barcode == null) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('That barcode is not valid. Try scanning again.'),
+        );
       }
-    });
+      return;
+    }
+    if (_lookupInFlightBarcodes.contains(barcode)) {
+      return;
+    }
+    _lookupInFlightBarcodes.add(barcode);
+
+    try {
+      final ingService = Provider.of<IngredientService>(context, listen: false);
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
+      final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+      String targetBranch;
+      try {
+        targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+          branchIds,
+          action: 'scanning waste',
+        );
+      } catch (e) {
+        if (mounted) showAppErrorDialog(context, e);
+        return;
+      }
+
+      final ingredient =
+          await ingService.findByBarcode(barcode, [targetBranch]);
+      if (!mounted) return;
+
+      if (ingredient == null) {
+        showAppErrorDialog(
+          context,
+          Exception('Scanned barcode not found in inventory'),
+        );
+        return;
+      }
+
+      setState(() {
+        if (_sessionItems.containsKey(ingredient.id)) {
+          _sessionItems[ingredient.id]!['scannedQty'] =
+              (_sessionItems[ingredient.id]!['scannedQty'] as double) + 1.0;
+        } else {
+          _sessionItems[ingredient.id] = {
+            'ingredient': ingredient,
+            'scannedQty': 1.0,
+          };
+        }
+      });
+    } finally {
+      _lookupInFlightBarcodes.remove(barcode);
+    }
   }
 
   void _adjustQty(String id, double delta) {
@@ -149,10 +181,17 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
       child: Scaffold(
         backgroundColor: Colors.grey[100],
         appBar: AppBar(
-          title: const Text('Scan Waste 🔫'),
+          title: const Text('Scan Waste'),
           backgroundColor: Colors.white,
           elevation: 1,
           centerTitle: true,
+          actions: [
+            IconButton(
+              tooltip: 'Scan with camera',
+              onPressed: _openCameraScanner,
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+            ),
+          ],
         ),
         body: Center(
           child: ConstrainedBox(
@@ -164,7 +203,7 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
+                    color: Colors.black.withValues(alpha: 0.05),
                     blurRadius: 24,
                     offset: const Offset(0, 8),
                   )
@@ -180,10 +219,18 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                     child: Column(
                       children: [
                         const Text(
-                          'Scan barcodes to add items to the waste log. Items will be DEDUCTED from stock.',
+                          'Scan barcodes to add items to the waste log. Use the camera on iPad/mobile or an external scanner on desktop. Items are deducted only when you confirm.',
                           style: TextStyle(
                               color: Colors.red, fontWeight: FontWeight.w500),
                           textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        InventoryScanActionButton(
+                          title: 'Waste Barcode Scanner',
+                          helperText:
+                              'Scan an ingredient barcode to add it to the waste session.',
+                          label: 'Scan Waste Item',
+                          onBarcodeScanned: _handleBarcodeScanned,
                         ),
                         const SizedBox(height: 12),
                         Row(
@@ -202,8 +249,9 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                               }).toList(),
                               onChanged: (String? newValue) {
                                 setState(() {
-                                  if (newValue != null)
+                                  if (newValue != null) {
                                     _selectedReason = newValue;
+                                  }
                                 });
                               },
                             ),
@@ -214,10 +262,37 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                   ),
                   Expanded(
                     child: _sessionItems.isEmpty
-                        ? const Center(
-                            child: Text('Scan an item to begin',
-                                style: TextStyle(
-                                    color: Colors.grey, fontSize: 16)),
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.qr_code_scanner_rounded,
+                                    size: 46,
+                                    color: Colors.red.withValues(alpha: 0.7),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'Scan an item to begin',
+                                    style: TextStyle(
+                                      color: Colors.grey,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  InventoryScanActionButton(
+                                    title: 'Waste Barcode Scanner',
+                                    helperText:
+                                        'Scan an ingredient barcode to add it to the waste session.',
+                                    label: 'Scan with Camera',
+                                    onBarcodeScanned: _handleBarcodeScanned,
+                                  ),
+                                ],
+                              ),
+                            ),
                           )
                         : ListView.builder(
                             padding: const EdgeInsets.all(16),

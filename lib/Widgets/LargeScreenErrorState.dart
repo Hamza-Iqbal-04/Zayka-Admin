@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme_tokens.dart';
@@ -87,14 +86,14 @@ class _LargeScreenErrorStateState extends State<LargeScreenErrorState> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final theme = Theme.of(context);
-    final iconSize = widget.compact ? 34.0 : 46.0;
-    final padding = widget.compact ? 18.0 : 28.0;
+    final iconSize = widget.compact ? 24.0 : 42.0;
+    final padding = widget.compact ? 14.0 : 24.0;
 
     return Center(
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: widget.compact ? 420 : 560),
+        constraints: BoxConstraints(maxWidth: widget.compact ? 360 : 540),
         child: Container(
-          margin: EdgeInsets.all(widget.compact ? 12 : 24),
+          margin: EdgeInsets.all(widget.compact ? 8 : 20),
           padding: EdgeInsets.all(padding),
           decoration: BoxDecoration(
             color: colors.surface,
@@ -106,8 +105,8 @@ class _LargeScreenErrorStateState extends State<LargeScreenErrorState> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: iconSize + 22,
-                height: iconSize + 22,
+                width: iconSize + (widget.compact ? 18 : 22),
+                height: iconSize + (widget.compact ? 18 : 22),
                 decoration: BoxDecoration(
                   color: colors.danger.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
@@ -118,23 +117,24 @@ class _LargeScreenErrorStateState extends State<LargeScreenErrorState> {
                   size: iconSize,
                 ),
               ),
-              SizedBox(height: widget.compact ? 14 : 18),
+              SizedBox(height: widget.compact ? 10 : 18),
               Text(
                 widget.title,
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleLarge?.copyWith(
                   color: colors.textPrimary,
                   fontWeight: FontWeight.w800,
-                  fontSize: widget.compact ? 17 : null,
+                  fontSize: widget.compact ? 15 : null,
                 ),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: widget.compact ? 6 : 8),
               Text(
                 widget.message,
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: colors.textSecondary,
-                  height: 1.45,
+                  fontSize: widget.compact ? 12 : null,
+                  height: 1.35,
                 ),
               ),
               if (widget.onRetry != null) ...[

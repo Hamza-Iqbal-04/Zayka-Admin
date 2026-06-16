@@ -6,6 +6,8 @@ import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import '../../utils/safe_firestore_value.dart';
+
 class SinglePurchaseOrderPdfService {
   static const _primaryColor = PdfColor.fromInt(0xFF4527A0); // Deep Purple
   static const _accentColor = PdfColor.fromInt(0xFF7E57C2);
@@ -27,8 +29,9 @@ class SinglePurchaseOrderPdfService {
     final poNumber = (po['poNumber'] ?? 'DRAFT').toString();
     final supplierName = (po['supplierName'] ?? 'Unknown').toString();
     final orderDate =
-        (po['orderDate'] as Timestamp?)?.toDate() ?? DateTime.now();
-    final expectedDate = (po['expectedDeliveryDate'] as Timestamp?)?.toDate();
+        SafeFirestoreValue.timestamp(po['orderDate']) ?? DateTime.now();
+    final expectedDate =
+        SafeFirestoreValue.timestamp(po['expectedDeliveryDate']);
     final totalAmount = (po['totalAmount'] ?? 0.0).toDouble();
     final notes = (po['notes'] ?? '').toString();
 

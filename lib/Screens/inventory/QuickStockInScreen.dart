@@ -9,6 +9,10 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../utils/perishable_batch_utils.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
+import '../../Widgets/inventory_barcode_scanner.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
+import '../../services/core/screen_action_service.dart';
 
 class QuickStockInScreen extends StatefulWidget {
   const QuickStockInScreen({super.key});
@@ -20,47 +24,90 @@ class QuickStockInScreen extends StatefulWidget {
 class _QuickStockInScreenState extends State<QuickStockInScreen> {
   // Map of Ingredient ID -> { 'ingredient': IngredientModel, 'scannedQty': double }
   final Map<String, Map<String, dynamic>> _sessionItems = {};
+  final Set<String> _lookupInFlightBarcodes = {};
   bool _isSaving = false;
 
-  void _handleBarcodeScanned(String barcode) async {
-    final ingService = Provider.of<IngredientService>(context, listen: false);
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter =
-        Provider.of<BranchFilterService>(context, listen: false);
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    String targetBranch;
-    try {
-      targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
-        branchIds,
-        action: 'scanning stock into inventory',
-      );
-    } catch (e) {
-      if (mounted) showAppErrorDialog(context, e);
-      return;
-    }
+  Future<void> _openCameraScanner() async {
+    final barcode = await InventoryCameraBarcodeScanner.open(
+      context,
+      title: 'Quick Stock-In Scanner',
+      helperText:
+          'Scan an ingredient barcode to add it to this stock-in session.',
+    );
+    if (!mounted || barcode == null) return;
+    await _handleBarcodeScanned(barcode);
+  }
 
-    final ingredient = await ingService.findByBarcode(barcode, [targetBranch]);
-    if (!mounted) return;
-
-    if (ingredient == null) {
-      showAppErrorDialog(
-        context,
-        Exception('Scanned barcode not found in inventory'),
-      );
-      return;
-    }
-
-    setState(() {
-      if (_sessionItems.containsKey(ingredient.id)) {
-        _sessionItems[ingredient.id]!['scannedQty'] =
-            (_sessionItems[ingredient.id]!['scannedQty'] as double) + 1.0;
-      } else {
-        _sessionItems[ingredient.id] = {
-          'ingredient': ingredient,
-          'scannedQty': 1.0,
-        };
+  Future<void> _handleBarcodeScanned(String rawBarcode) async {
+    final barcode = InventoryBarcodeInput.normalizeAndValidate(rawBarcode);
+    if (barcode == null) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('That barcode is not valid. Try scanning again.'),
+        );
       }
-    });
+      return;
+    }
+    if (_lookupInFlightBarcodes.contains(barcode)) {
+      return;
+    }
+    _lookupInFlightBarcodes.add(barcode);
+    final requirement = FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.quickStockIn,
+    );
+    try {
+      if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
+        if (mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(FeatureAccessMatrix.unavailableMessage(requirement)),
+          );
+        }
+        return;
+      }
+      final ingService = Provider.of<IngredientService>(context, listen: false);
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
+      final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+      String targetBranch;
+      try {
+        targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
+          branchIds,
+          action: 'scanning stock into inventory',
+        );
+      } catch (e) {
+        if (mounted) showAppErrorDialog(context, e);
+        return;
+      }
+
+      final ingredient =
+          await ingService.findByBarcode(barcode, [targetBranch]);
+      if (!mounted) return;
+
+      if (ingredient == null) {
+        showAppErrorDialog(
+          context,
+          Exception('Scanned barcode not found in inventory'),
+        );
+        return;
+      }
+
+      setState(() {
+        if (_sessionItems.containsKey(ingredient.id)) {
+          _sessionItems[ingredient.id]!['scannedQty'] =
+              (_sessionItems[ingredient.id]!['scannedQty'] as double) + 1.0;
+        } else {
+          _sessionItems[ingredient.id] = {
+            'ingredient': ingredient,
+            'scannedQty': 1.0,
+          };
+        }
+      });
+    } finally {
+      _lookupInFlightBarcodes.remove(barcode);
+    }
   }
 
   void _adjustQty(String id, double delta) {
@@ -78,23 +125,20 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
 
   // FIX M11: allow setting a precise decimal quantity
   void _showQtyEditor(String id, double currentQty) {
-    final ctrl =
-        TextEditingController(text: currentQty.toStringAsFixed(2));
+    final ctrl = TextEditingController(text: currentQty.toStringAsFixed(2));
     showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Set Quantity'),
         content: TextField(
           controller: ctrl,
-          keyboardType:
-              const TextInputType.numberWithOptions(decimal: true),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
           autofocus: true,
           decoration: const InputDecoration(labelText: 'Quantity'),
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel')),
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           ElevatedButton(
             onPressed: () {
               final v = double.tryParse(ctrl.text.trim());
@@ -116,6 +160,20 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
 
   Future<void> _commitSession() async {
     if (_sessionItems.isEmpty) return;
+    final requirement = FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.quickStockIn,
+    );
+    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
+      showAppErrorDialog(
+        context,
+        Exception(FeatureAccessMatrix.unavailableMessage(requirement)),
+      );
+      return;
+    }
+    final ingService = Provider.of<IngredientService>(context, listen: false);
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter =
+        Provider.of<BranchFilterService>(context, listen: false);
 
     // FIX H19: confirm before committing — protects against accidental taps.
     final confirmed = await showDialog<bool>(
@@ -144,10 +202,6 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
     setState(() => _isSaving = true);
 
     try {
-      final ingService = Provider.of<IngredientService>(context, listen: false);
-      final userScope = Provider.of<UserScopeService>(context, listen: false);
-      final branchFilter =
-          Provider.of<BranchFilterService>(context, listen: false);
       final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
       final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
@@ -189,9 +243,9 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
       if (mounted) {
         if (errors.isNotEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(
-                '${_sessionItems.length - errors.length} items saved. '
-                '${errors.length} failed:\n${errors.join('\n')}'),
+            content:
+                Text('${_sessionItems.length - errors.length} items saved. '
+                    '${errors.length} failed:\n${errors.join('\n')}'),
             backgroundColor: Colors.orange,
             duration: const Duration(seconds: 6),
           ));
@@ -217,6 +271,26 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
+    final requirement = FeatureAccessMatrix.requirementForScreenAction(
+      ScreenAction.quickStockIn,
+    );
+    final featureAllowed = context.select<AppFeatureService, bool>(
+      (features) => requirement.allowsOperational(features),
+    );
+    if (!featureAllowed) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Quick Stock-In')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              FeatureAccessMatrix.unavailableMessage(requirement),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final bool singleBranchSelected = branchIds.length == 1;
 
@@ -225,191 +299,256 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
       child: Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
-          title: const Text('Quick Stock-In 🔫'),
+          title: const Text('Quick Stock-In'),
           backgroundColor: Theme.of(context).brightness == Brightness.dark
               ? Colors.white.withValues(alpha: 0.02)
               : const Color(0xFFF1F5F9),
           elevation: 1,
           centerTitle: true,
+          actions: [
+            IconButton(
+              tooltip: singleBranchSelected
+                  ? 'Scan with camera'
+                  : 'Select one branch before scanning',
+              onPressed: singleBranchSelected ? _openCameraScanner : null,
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+            ),
+          ],
         ),
         body: !singleBranchSelected
             ? _buildSelectBranchPrompt(context, branchIds)
             : Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 650),
-            child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 24),
-              decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withValues(alpha: 0.02)
-                    : Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0xFF303134)
-                        : Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.05),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  )
-                ],
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    color:
-                        Theme.of(context).colorScheme.primary.withValues(alpha: 0.08),
-                    width: double.infinity,
-                    child: Text(
-                      'Start scanning barcodes to increase stock. Adjust quantities if needed, then hit Save.',
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.primary,
-                          fontWeight: FontWeight.w600),
-                      textAlign: TextAlign.center,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 650),
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(vertical: 24),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.02)
+                          : Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.05),
+                          blurRadius: 24,
+                          offset: const Offset(0, 8),
+                        )
+                      ],
                     ),
-                  ),
-                  Expanded(
-                    child: _sessionItems.isEmpty
-                        ? const Center(
-                            child: Text('Scan an item to begin',
+                    clipBehavior: Clip.antiAlias,
+                    child: Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withValues(alpha: 0.08),
+                          width: double.infinity,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Scan barcodes to increase stock. Use the camera on iPad/mobile, or keep using an external USB/Bluetooth scanner on desktop.',
                                 style: TextStyle(
-                                    color: Colors.grey, fontSize: 16)),
-                          )
-                        : ListView.builder(
-                            padding: const EdgeInsets.all(16),
-                            itemCount: _sessionItems.values.length,
-                            itemBuilder: (context, index) {
-                              final item =
-                                  _sessionItems.values.elementAt(index);
-                              final ingredient =
-                                  item['ingredient'] as IngredientModel;
-                              final scannedQty = item['scannedQty'] as double;
-                              final expiryDate = ingredient.isPerishable
-                                  ? PerishableBatchUtils.expiryFromShelfLife(
-                                      receivedAt: TimeUtils.nowQatar(),
-                                      shelfLifeDays:
-                                          ingredient.shelfLifeDays ?? 0,
-                                    )
-                                  : null;
-
-                              return Card(
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                                elevation: 1,
-                                margin: const EdgeInsets.only(bottom: 12),
-                                child: ListTile(
-                                  contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 16, vertical: 8),
-                                  title: Text(ingredient.name,
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold)),
-                                  subtitle: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text('SKU: ${ingredient.sku ?? 'N/A'}'),
-                                      if (ingredient.isPerishable)
-                                        Text(
-                                          expiryDate == null
-                                              ? 'Expiry: needs review after save'
-                                              : 'New batch expiry: ${_formatDate(expiryDate)}',
-                                          style: TextStyle(
-                                            color: expiryDate == null
-                                                ? Colors.amber.shade800
-                                                : Colors.green.shade700,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        icon: const Icon(
-                                            Icons.remove_circle_outline,
-                                            color: Colors.orange),
-                                        onPressed: () =>
-                                            _adjustQty(ingredient.id, -1.0),
-                                      ),
-                                      // FIX M11: allow decimal quantity entry
-                                      // via a tap-to-edit text field.
-                                      GestureDetector(
-                                        onTap: () => _showQtyEditor(
-                                            ingredient.id, scannedQty),
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 12, vertical: 6),
-                                          decoration: BoxDecoration(
-                                            color:
-                                                Theme.of(context).dividerColor,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                          ),
-                                          child: Text(
-                                            scannedQty ==
-                                                    scannedQty
-                                                        .truncateToDouble()
-                                                ? scannedQty
-                                                    .toStringAsFixed(0)
-                                                : scannedQty
-                                                    .toStringAsFixed(2),
-                                            style: const TextStyle(
-                                                fontWeight: FontWeight.bold,
-                                                fontSize: 16),
-                                          ),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(
-                                            Icons.add_circle_outline,
-                                            color: Colors.green),
-                                        onPressed: () =>
-                                            _adjustQty(ingredient.id, 1.0),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                  ),
-                  if (_sessionItems.isNotEmpty)
-                    SafeArea(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: SizedBox(
-                          child: ElevatedButton(
-                            onPressed: _isSaving ? null : _commitSession,
-                            style: ElevatedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 16),
-                              backgroundColor:
-                                  Theme.of(context).colorScheme.primary,
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: _isSaving
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                        color: Colors.white, strokeWidth: 2))
-                                : Text(
-                                    'Save ${_sessionItems.length} Items to Stock',
-                                    style: const TextStyle(
-                                        fontSize: 16, color: Colors.white)),
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                    fontWeight: FontWeight.w600),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              InventoryScanActionButton(
+                                title: 'Quick Stock-In Scanner',
+                                helperText:
+                                    'Scan an ingredient barcode to add it to this stock-in session.',
+                                onBarcodeScanned: _handleBarcodeScanned,
+                              ),
+                            ],
                           ),
                         ),
-                      ),
+                        Expanded(
+                          child: _sessionItems.isEmpty
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.qr_code_scanner_rounded,
+                                          size: 46,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary
+                                              .withValues(alpha: 0.7),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        const Text(
+                                          'Scan an item to begin',
+                                          style: TextStyle(
+                                              color: Colors.grey,
+                                              fontSize: 16,
+                                              fontWeight: FontWeight.w600),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        InventoryScanActionButton(
+                                          title: 'Quick Stock-In Scanner',
+                                          helperText:
+                                              'Scan an ingredient barcode to add it to this stock-in session.',
+                                          onBarcodeScanned:
+                                              _handleBarcodeScanned,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                )
+                              : ListView.builder(
+                                  padding: const EdgeInsets.all(16),
+                                  itemCount: _sessionItems.values.length,
+                                  itemBuilder: (context, index) {
+                                    final item =
+                                        _sessionItems.values.elementAt(index);
+                                    final ingredient =
+                                        item['ingredient'] as IngredientModel;
+                                    final scannedQty =
+                                        item['scannedQty'] as double;
+                                    final expiryDate = ingredient.isPerishable
+                                        ? PerishableBatchUtils
+                                            .expiryFromShelfLife(
+                                            receivedAt: TimeUtils.nowQatar(),
+                                            shelfLifeDays:
+                                                ingredient.shelfLifeDays ?? 0,
+                                          )
+                                        : null;
+
+                                    return Card(
+                                      shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(12)),
+                                      elevation: 1,
+                                      margin: const EdgeInsets.only(bottom: 12),
+                                      child: ListTile(
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                                horizontal: 16, vertical: 8),
+                                        title: Text(ingredient.name,
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.bold)),
+                                        subtitle: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                                'SKU: ${ingredient.sku ?? 'N/A'}'),
+                                            if (ingredient.isPerishable)
+                                              Text(
+                                                expiryDate == null
+                                                    ? 'Expiry: needs review after save'
+                                                    : 'New batch expiry: ${_formatDate(expiryDate)}',
+                                                style: TextStyle(
+                                                  color: expiryDate == null
+                                                      ? Colors.amber.shade800
+                                                      : Colors.green.shade700,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        trailing: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              icon: const Icon(
+                                                  Icons.remove_circle_outline,
+                                                  color: Colors.orange),
+                                              onPressed: () => _adjustQty(
+                                                  ingredient.id, -1.0),
+                                            ),
+                                            // FIX M11: allow decimal quantity entry
+                                            // via a tap-to-edit text field.
+                                            GestureDetector(
+                                              onTap: () => _showQtyEditor(
+                                                  ingredient.id, scannedQty),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 12,
+                                                        vertical: 6),
+                                                decoration: BoxDecoration(
+                                                  color: Theme.of(context)
+                                                      .dividerColor,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                ),
+                                                child: Text(
+                                                  scannedQty ==
+                                                          scannedQty
+                                                              .truncateToDouble()
+                                                      ? scannedQty
+                                                          .toStringAsFixed(0)
+                                                      : scannedQty
+                                                          .toStringAsFixed(2),
+                                                  style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.bold,
+                                                      fontSize: 16),
+                                                ),
+                                              ),
+                                            ),
+                                            IconButton(
+                                              icon: const Icon(
+                                                  Icons.add_circle_outline,
+                                                  color: Colors.green),
+                                              onPressed: () => _adjustQty(
+                                                  ingredient.id, 1.0),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                        if (_sessionItems.isNotEmpty)
+                          SafeArea(
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: SizedBox(
+                                child: ElevatedButton(
+                                  onPressed: _isSaving ? null : _commitSession,
+                                  style: ElevatedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 16),
+                                    backgroundColor:
+                                        Theme.of(context).colorScheme.primary,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12)),
+                                  ),
+                                  child: _isSaving
+                                      ? const SizedBox(
+                                          width: 20,
+                                          height: 20,
+                                          child: CircularProgressIndicator(
+                                              color: Colors.white,
+                                              strokeWidth: 2))
+                                      : Text(
+                                          'Save ${_sessionItems.length} Items to Stock',
+                                          style: const TextStyle(
+                                              fontSize: 16,
+                                              color: Colors.white)),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
-                ],
+                  ),
+                ),
               ),
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -418,7 +557,8 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
     return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
   }
 
-  Widget _buildSelectBranchPrompt(BuildContext context, List<String> branchIds) {
+  Widget _buildSelectBranchPrompt(
+      BuildContext context, List<String> branchIds) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
@@ -435,12 +575,16 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
               height: 88,
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [primary.withValues(alpha: 0.12), primary.withValues(alpha: 0.04)],
+                  colors: [
+                    primary.withValues(alpha: 0.12),
+                    primary.withValues(alpha: 0.04)
+                  ],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
                 shape: BoxShape.circle,
-                border: Border.all(color: primary.withValues(alpha: 0.2), width: 1.5),
+                border: Border.all(
+                    color: primary.withValues(alpha: 0.2), width: 1.5),
               ),
               child: Icon(
                 isNoBranch ? Icons.store_outlined : Icons.call_split_rounded,
@@ -466,7 +610,8 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                   : 'Quick Stock-In scans stock into one branch at a time. Please narrow your selection to a single branch from the header filter.',
               style: TextStyle(
                 fontSize: 14,
-                color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
+                color:
+                    theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
                 height: 1.55,
               ),
               textAlign: TextAlign.center,
@@ -475,21 +620,24 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
               decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF303134) : const Color(0xFFF1F5F9),
+                color:
+                    isDark ? const Color(0xFF303134) : const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: theme.dividerColor),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.info_outline, size: 16, color: primary.withValues(alpha: 0.7)),
+                  Icon(Icons.info_outline,
+                      size: 16, color: primary.withValues(alpha: 0.7)),
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
                       'Use the branch selector in the top navigation bar',
                       style: TextStyle(
                         fontSize: 13,
-                        color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
+                        color: theme.textTheme.bodyMedium?.color
+                            ?.withValues(alpha: 0.8),
                         fontWeight: FontWeight.w500,
                       ),
                     ),

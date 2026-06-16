@@ -6,6 +6,8 @@ import '../Widgets/AttendanceErrorDialog.dart';
 import '../Widgets/BranchFilterService.dart';
 import '../Widgets/TimeUtils.dart';
 import '../services/firestore_index_logger.dart';
+import '../services/core/app_feature_service.dart';
+import '../services/staff/hr_safety.dart';
 import '../services/staff/staff_service.dart';
 import '../main.dart'; // For UserScopeService
 
@@ -264,10 +266,10 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     BuildContext context,
     Map<String, dynamic> data,
   ) {
-    final clockOut = data['clockOut'] as Timestamp?;
+    final clockOut = HrSafety.date(data['clockOut']);
     final label = clockOut == null
         ? 'CLOCKED OUT TODAY'
-        : 'CLOCKED OUT ${_formatClockTime(clockOut.toDate())}';
+        : 'CLOCKED OUT ${_formatClockTime(clockOut)}';
     return Material(
       color: Colors.transparent,
       child: Tooltip(
@@ -322,10 +324,12 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    final features = context.watch<AppFeatureService>();
     final staffService = context.watch<StaffService>();
     final branchFilter = context.watch<BranchFilterService>();
 
     if (!userScope.isLoaded) return const SizedBox.shrink();
+    if (!HrSafety.attendanceOperational(features)) return const SizedBox.shrink();
 
     return StreamBuilder<QuerySnapshot>(
       stream: staffService.getTodayAttendanceStream(
@@ -337,6 +341,18 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             snapshot.error,
             operation: 'MyTimeClockWidget.todayAttendanceStream',
             stackTrace: snapshot.stackTrace,
+          );
+          _stopTimer();
+          return Tooltip(
+            message: 'Attendance could not refresh. Please retry in a moment.',
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Icon(
+                Icons.warning_amber_rounded,
+                color: Theme.of(context).colorScheme.error,
+                size: 20,
+              ),
+            ),
           );
         }
 
@@ -363,9 +379,8 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
         if (activeRecord != null) {
           final data = activeRecord.data() as Map<String, dynamic>;
-          final clockInTimestamp = data['clockIn'] as Timestamp?;
-          if (clockInTimestamp != null) {
-            final clockIn = clockInTimestamp.toDate();
+          final clockIn = HrSafety.date(data['clockIn']);
+          if (clockIn != null) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) {
                 _startTimer(clockIn);

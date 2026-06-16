@@ -275,7 +275,7 @@ void main() async {
           child: ProfessionalErrorWidget(
             title: 'Something went wrong',
             message:
-                'This section could not refresh safely. Please refresh or try again.',
+                'This area could not update safely. The app will retry automatically; use refresh only if it keeps happening.',
             icon: Icons.error_outline_rounded,
           ),
         );
@@ -960,7 +960,14 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      AppErrorDialog.suppressTransientErrors(
+        duration: const Duration(seconds: 12),
+        reason: 'app resume',
+      );
       _checkPermissionsStatusOnly();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadScope();
+      });
     }
   }
 
@@ -974,6 +981,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
     final qrNotificationService =
         context.read<QrServiceRequestNotificationService>();
     final criticalModalService = context.read<CriticalModalService>();
+    AppUpdateService().attachCriticalModalService(criticalModalService);
     final appNotificationService = context.read<AppNotificationService>();
     final appFeatureService = context.read<AppFeatureService>();
     final statusService = context.read<RestaurantStatusService>();

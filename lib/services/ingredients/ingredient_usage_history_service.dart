@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../inventory/inventory_branch_query_helper.dart';
 
 /// Service for tracking ingredient usage history per menu item.
@@ -90,8 +91,8 @@ class IngredientUsageHistoryService {
     ).map((docs) {
       final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
       rows.sort((a, b) {
-        final da = (a['usedAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-        final db = (b['usedAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+        final da = SafeFirestoreValue.timestamp(a['usedAt']) ?? DateTime(0);
+        final db = SafeFirestoreValue.timestamp(b['usedAt']) ?? DateTime(0);
         return db.compareTo(da);
       });
       return rows.take(limit).toList();

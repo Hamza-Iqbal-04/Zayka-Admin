@@ -7,6 +7,7 @@ import '../../../Widgets/BranchFilterService.dart';
 import '../../../Widgets/LargeScreenErrorState.dart';
 import '../../../main.dart';
 import '../../../services/staff/payroll_service.dart';
+import '../../../services/staff/payroll_action_guard.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../services/staff/payroll_pdf_service.dart';
 import '../../../theme/app_theme_tokens.dart';
@@ -45,119 +46,40 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     }
   }
 
-  void _showAddAdjustmentDialog(
-      PayrollRun run, PayrollSummary staff, String cur) {
-    String type = 'bonus';
-    String label = '';
-    double amount = 0;
-    final formKey = GlobalKey<FormState>();
-    bool isSaving = false;
-
-    showDialog(
+  Future<void> _showAddAdjustmentDialog(
+      PayrollRun run, PayrollSummary staff, String cur, double net) async {
+    final result = await showDialog<PayrollAdjustmentResult>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Add Adjustment: ${staff.staffName}'),
-          content: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  value: type,
-                  decoration: const InputDecoration(
-                      labelText: 'Type', border: OutlineInputBorder()),
-                  items: const [
-                    DropdownMenuItem(
-                        value: 'bonus', child: Text('Bonus / Addition')),
-                    DropdownMenuItem(
-                        value: 'deduction', child: Text('Deduction')),
-                  ],
-                  onChanged: (v) => type = v!,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  decoration: const InputDecoration(
-                      labelText: 'Label (e.g., Eid Bonus)',
-                      border: OutlineInputBorder()),
-                  validator: (v) => v!.isEmpty ? 'Required' : null,
-                  onSaved: (v) => label = v!,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  decoration: InputDecoration(
-                      labelText: 'Amount ($cur)',
-                      border: const OutlineInputBorder()),
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  validator: (v) => double.tryParse(v ?? '') == null
-                      ? 'Invalid amount'
-                      : null,
-                  onSaved: (v) => amount = double.parse(v!),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: isSaving ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            // EC-3: loading state + try/catch + 10s timeout
-            isSaving
-                ? const SizedBox(
-                    width: 48,
-                    height: 36,
-                    child: Center(
-                        child: CircularProgressIndicator(strokeWidth: 2)))
-                : ElevatedButton(
-                    onPressed: () async {
-                      if (formKey.currentState!.validate()) {
-                        formKey.currentState!.save();
-                        setDialogState(() => isSaving = true);
-                        try {
-                          final user =
-                              context.read<UserScopeService>().userEmail;
-                          await _payrollService!
-                              .addAdjustment(
-                            runId: run.id,
-                            staffId: staff.staffId,
-                            type: type,
-                            label: label,
-                            amount: amount,
-                            addedBy: user,
-                          )
-                              .timeout(const Duration(seconds: 10),
-                                  onTimeout: () {
-                            throw Exception(
-                                'Save timed out. Check your connection.');
-                          });
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        } catch (e) {
-                          setDialogState(() => isSaving = false);
-                          if (ctx.mounted) {
-                            showAppErrorDialog(
-                              ctx,
-                              Exception(
-                                'Failed: ${e.toString().replaceAll("Exception: ", "")}',
-                              ),
-                            );
-                          }
-                        }
-                      }
-                    },
-                    child: const Text('Save'),
-                  ),
-          ],
-        ),
+      barrierDismissible: false,
+      builder: (ctx) => _PayrollAdjustmentDialog(
+        run: run,
+        staff: staff,
+        currency: cur,
+        currentNetPay: net,
+        payrollService: _payrollService ?? PayrollService(),
       ),
     );
+    if (!mounted || result == null) return;
+    final colors = context.appColors;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor: result.mode == PayrollAdjustmentMode.paidRecoveryReview
+            ? colors.warning
+            : colors.success,
+      ),
+    );
+  }
+
+  String _friendlyPayrollError(Object error) {
+    return PayrollActionGuard.friendlyError(error);
   }
 
   Widget _buildHistoryStaffTile({
     required PayrollRun run,
     required PayrollSummary staff,
     required List<Map<String, dynamic>> adjustments,
+    required List<Map<String, dynamic>> corrections,
     required double net,
     required String cur,
     required PayrollConfigService config,
@@ -165,11 +87,21 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     required String? branchId,
     required AppThemeColors colors,
   }) {
-    final avatar = CircleAvatar(
-      backgroundColor: colors.primary.withValues(alpha: 0.10),
-      child: Text(
-        staff.staffName.isNotEmpty ? staff.staffName[0].toUpperCase() : '?',
-        style: TextStyle(color: colors.primary),
+    final avatar = Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Center(
+        child: Text(
+          staff.staffName.isNotEmpty ? staff.staffName[0].toUpperCase() : '?',
+          style: TextStyle(
+            color: colors.primary,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
       ),
     );
 
@@ -256,11 +188,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                               adjustment: a,
                             );
                           } catch (e) {
+                            debugPrint('Payroll adjustment removal failed: $e');
                             if (mounted) {
                               messenger.showSnackBar(
                                 SnackBar(
-                                  content:
-                                      Text('Failed to remove adjustment: $e'),
+                                  content: Text(_friendlyPayrollError(e)),
                                   backgroundColor: colors.danger,
                                 ),
                               );
@@ -275,6 +207,64 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
               }).toList(),
             ),
           ),
+        if (corrections.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: corrections.map((correction) {
+                final mode = correction['mode']?.toString() ?? '';
+                final isPayable = mode == 'paid_correction_payable';
+                final isBonus = correction['type'] == 'bonus';
+                final amount = (correction['amount'] as num?)?.toDouble() ?? 0;
+                final label = correction['label']?.toString() ?? 'Correction';
+                final accent = isPayable ? colors.warning : colors.danger;
+                final status =
+                    isPayable ? 'Correction payable' : 'Recovery review';
+                return Tooltip(
+                  message: isPayable
+                      ? 'A separate payroll correction payable was created. The original paid payroll was not changed.'
+                      : 'A manager review record was created. No negative expense was posted.',
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 280),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: accent.withValues(alpha: 0.22)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isPayable
+                              ? Icons.receipt_long_rounded
+                              : Icons.manage_search_rounded,
+                          size: 13,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            '$status: ${isBonus ? '+' : '-'}$cur ${_numberFormat.format(amount)} - $label',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: accent,
+                              fontWeight: FontWeight.w800,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
       ],
     );
 
@@ -284,10 +274,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: colors.primary.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(10),
+            color: colors.primary.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.primary.withValues(alpha: 0.20)),
           ),
           child: Text(
             '$cur ${_numberFormat.format(net)}',
@@ -298,8 +289,8 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
             ),
           ),
         ),
-        IconButton(
-          icon: const Icon(Icons.picture_as_pdf, color: Colors.red),
+        IconButton.filledTonal(
+          icon: const Icon(Icons.picture_as_pdf_rounded),
           tooltip: 'Download Individual Payslip',
           onPressed: () => PayrollPdfService.printPayslip(
             summary: staff,
@@ -313,9 +304,10 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         ),
         PopupMenuButton<String>(
           tooltip: 'More Options',
+          icon: const Icon(Icons.more_horiz_rounded),
           onSelected: (val) {
             if (val == 'adj') {
-              _showAddAdjustmentDialog(run, staff, cur);
+              _showAddAdjustmentDialog(run, staff, cur, net);
             }
           },
           itemBuilder: (context) => const [
@@ -336,11 +328,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: colors.surface,
         border: Border.all(color: colors.border),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(16),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -428,15 +420,56 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
           );
         }
 
-        final runs = snapshot.data!.docs
-            .map((d) => PayrollRun.fromFirestore(d))
+        final parsedRuns = snapshot.data!.docs
+            .map((d) => PayrollRun.tryFromFirestore(d))
             .toList();
+        final malformedCount = parsedRuns.where((run) => run == null).length;
+        final runs = parsedRuns.whereType<PayrollRun>().toList();
+
+        if (runs.isEmpty) {
+          return LargeScreenErrorState(
+            title: 'Payroll history is unavailable',
+            message:
+                'Payroll history contains records that could not be read safely. Please contact an admin.',
+            source: 'PayrollHistoryTab.parseRuns',
+            compact: true,
+          );
+        }
 
         return ListView.builder(
-          padding: const EdgeInsets.all(16),
-          itemCount: runs.length,
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 32),
+          itemCount: runs.length + (malformedCount > 0 ? 1 : 0),
           itemBuilder: (context, index) {
-            final run = runs[index];
+            if (malformedCount > 0 && index == 0) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.warning.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: colors.warning.withValues(alpha: 0.24),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: colors.warning),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '$malformedCount payroll record${malformedCount == 1 ? '' : 's'} could not be shown safely.',
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+            final runIndex = index - (malformedCount > 0 ? 1 : 0);
+            final run = runs[runIndex];
             final periodStr =
                 DateFormat('MMMM yyyy').format(DateTime(run.year, run.month));
 
@@ -448,6 +481,8 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
             if (visibleStaff.isEmpty) return const SizedBox.shrink();
 
             double visibleNetPay = 0;
+            double visibleGrossPay = 0;
+            double visibleDeductions = 0;
             for (final s in visibleStaff) {
               final adjs = run.adjustmentsForStaff(s.staffId);
               double adjTotal = 0;
@@ -455,116 +490,711 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                 final amt = (a['amount'] as num?)?.toDouble() ?? 0;
                 adjTotal += (a['type'] == 'bonus') ? amt : -amt;
               }
+              visibleGrossPay += s.totalGrossEarnings;
+              visibleDeductions += s.totalDeductions;
               visibleNetPay +=
                   (s.netPay + adjTotal).clamp(0.0, double.infinity).toDouble();
             }
             final isCompact = MediaQuery.sizeOf(context).width < 760;
             final netLabel = branchId == null ? 'Total Net' : 'Branch Net';
 
-            return Card(
-              color: colors.surface,
+            return Container(
               margin: const EdgeInsets.only(bottom: 16),
-              elevation: 2,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-              child: ExpansionTile(
-                key: PageStorageKey<String>('payroll_run_${run.id}'),
-                title: Text('Payroll Run — $periodStr',
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: colors.border),
+                boxShadow: colors.panelShadow(blur: 18, y: 8),
+              ),
+              child: Theme(
+                data: Theme.of(context).copyWith(
+                  dividerColor: Colors.transparent,
+                  splashColor: colors.primary.withValues(alpha: 0.06),
+                  highlightColor: colors.primary.withValues(alpha: 0.04),
+                ),
+                child: ExpansionTile(
+                  key: PageStorageKey<String>('payroll_run_${run.id}'),
+                  tilePadding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+                  childrenPadding: EdgeInsets.zero,
+                  leading: Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    child:
+                        Icon(Icons.receipt_long_rounded, color: colors.primary),
+                  ),
+                  title: Text(
+                    periodStr,
                     style: TextStyle(
-                        color: colors.textPrimary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16),
+                      color: colors.textPrimary,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 17,
+                    ),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis),
-                subtitle: Text(
-                    'Saved: ${DateFormat('MMM dd, yyyy HH:mm').format(run.runAt)} by ${run.runBy}'
-                    '${isCompact ? '\n$netLabel: $cur ${_numberFormat.format(visibleNetPay)}' : ''}',
-                    style: TextStyle(color: colors.textMuted)),
-                trailing: isCompact
-                    ? (run.summaries.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.picture_as_pdf,
-                                color: Colors.red),
-                            tooltip: 'Download Run Report',
-                            onPressed: () => PayrollPdfService.printPayrollRun(
-                              run: run,
-                              config: config,
-                              branchLabel: branchLabel,
-                              branchId: branchId,
-                            ),
-                          ))
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(netLabel,
-                                  style: TextStyle(
-                                      fontSize: 10, color: colors.textMuted)),
-                              Text(
-                                  '$cur ${_numberFormat.format(visibleNetPay)}',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: colors.primary,
-                                      fontSize: 14)),
-                            ],
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 7),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _HistoryPill(
+                          icon: Icons.lock_rounded,
+                          label: 'Approved',
+                          color: colors.success,
+                        ),
+                        _HistoryPill(
+                          icon: Icons.groups_rounded,
+                          label: '${visibleStaff.length} staff',
+                          color: colors.info,
+                        ),
+                        _HistoryPill(
+                          icon: Icons.account_balance_wallet_rounded,
+                          label:
+                              'Gross $cur ${_numberFormat.format(visibleGrossPay)}',
+                          color: colors.info,
+                        ),
+                        _HistoryPill(
+                          icon: Icons.remove_circle_outline_rounded,
+                          label:
+                              'Deductions $cur ${_numberFormat.format(visibleDeductions)}',
+                          color: visibleDeductions > 0
+                              ? colors.warning
+                              : colors.success,
+                        ),
+                        _HistoryPill(
+                          icon: Icons.person_rounded,
+                          label: 'By ${run.runBy}',
+                          color: colors.primary,
+                        ),
+                        _HistoryPill(
+                          icon: Icons.schedule_rounded,
+                          label: DateFormat('MMM dd, yyyy HH:mm')
+                              .format(run.runAt),
+                          color: colors.textMuted,
+                        ),
+                        if (isCompact)
+                          _HistoryPill(
+                            icon: Icons.payments_rounded,
+                            label:
+                                '$netLabel $cur ${_numberFormat.format(visibleNetPay)}',
+                            color: colors.primary,
                           ),
-                          const SizedBox(width: 16),
-                          if (run.summaries.isNotEmpty)
-                            IconButton(
-                              icon: const Icon(Icons.picture_as_pdf,
-                                  color: Colors.red),
-                              tooltip: 'Download Run Report',
-                              onPressed: () =>
-                                  PayrollPdfService.printPayrollRun(
-                                run: run,
-                                config: config,
-                                branchLabel: branchLabel,
-                                branchId: branchId,
-                              ),
-                            ),
-                        ],
-                      ),
-                children: [
-                  const Divider(height: 1),
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    color: colors.surfaceSubtle,
-                    child: Column(
-                      children: visibleStaff.map((staff) {
-                        final adjs = run.adjustmentsForStaff(staff.staffId);
-                        double adjTotal = 0;
-                        for (final a in adjs) {
-                          final amt = (a['amount'] as num?)?.toDouble() ?? 0;
-                          adjTotal += (a['type'] == 'bonus') ? amt : -amt;
-                        }
-                        final net = (staff.netPay + adjTotal)
-                            .clamp(0.0, double.infinity)
-                            .toDouble();
-
-                        return _buildHistoryStaffTile(
-                          run: run,
-                          staff: staff,
-                          adjustments: adjs,
-                          net: net,
-                          cur: cur,
-                          config: config,
-                          branchLabel: branchLabel,
-                          branchId: branchId,
-                          colors: colors,
-                        );
-                      }).toList(),
+                      ],
                     ),
                   ),
-                ],
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!isCompact)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                netLabel.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  color: colors.textMuted,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              Text(
+                                '$cur ${_numberFormat.format(visibleNetPay)}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: colors.primary,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (!isCompact) const SizedBox(width: 10),
+                      if (run.summaries.isNotEmpty)
+                        IconButton.filledTonal(
+                          icon: const Icon(Icons.picture_as_pdf_rounded),
+                          tooltip: 'Download Run Report',
+                          onPressed: () => PayrollPdfService.printPayrollRun(
+                            run: run,
+                            config: config,
+                            branchLabel: branchLabel,
+                            branchId: branchId,
+                          ),
+                        ),
+                    ],
+                  ),
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceSubtle,
+                        border: Border(top: BorderSide(color: colors.border)),
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(22),
+                        ),
+                      ),
+                      child: Column(
+                        children: visibleStaff.map((staff) {
+                          final adjs = run.adjustmentsForStaff(staff.staffId);
+                          final corrections =
+                              run.correctionsForStaff(staff.staffId);
+                          double adjTotal = 0;
+                          for (final a in adjs) {
+                            final amt = (a['amount'] as num?)?.toDouble() ?? 0;
+                            adjTotal += (a['type'] == 'bonus') ? amt : -amt;
+                          }
+                          final net = (staff.netPay + adjTotal)
+                              .clamp(0.0, double.infinity)
+                              .toDouble();
+
+                          return _buildHistoryStaffTile(
+                            run: run,
+                            staff: staff,
+                            adjustments: adjs,
+                            corrections: corrections,
+                            net: net,
+                            cur: cur,
+                            config: config,
+                            branchLabel: branchLabel,
+                            branchId: branchId,
+                            colors: colors,
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             );
           },
         );
       },
+    );
+  }
+}
+
+class _PayrollAdjustmentDialog extends StatefulWidget {
+  const _PayrollAdjustmentDialog({
+    required this.run,
+    required this.staff,
+    required this.currency,
+    required this.currentNetPay,
+    required this.payrollService,
+  });
+
+  final PayrollRun run;
+  final PayrollSummary staff;
+  final String currency;
+  final double currentNetPay;
+  final PayrollService payrollService;
+
+  @override
+  State<_PayrollAdjustmentDialog> createState() =>
+      _PayrollAdjustmentDialogState();
+}
+
+class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _numberFormat = NumberFormat('#,##0.00');
+  late final String _operationId;
+  late Future<PayrollAdjustmentPolicy> _policyFuture;
+
+  String _type = 'bonus';
+  String _label = '';
+  double _amount = 0;
+  bool _isSaving = false;
+  bool _confirmedCorrection = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _operationId =
+        'adj_${widget.run.id}_${widget.staff.staffId}_${DateTime.now().microsecondsSinceEpoch}';
+    _policyFuture = widget.payrollService.getAdjustmentPolicy(
+      runId: widget.run.id,
+      staffId: widget.staff.staffId,
+    );
+  }
+
+  double? _parseAmount(String? value) {
+    final cleaned = (value ?? '').replaceAll(',', '').trim();
+    if (cleaned.isEmpty) return null;
+    final parsed = double.tryParse(cleaned);
+    if (parsed == null || !parsed.isFinite) return null;
+    return parsed;
+  }
+
+  String _modeTitle(PayrollAdjustmentMode mode) {
+    switch (mode) {
+      case PayrollAdjustmentMode.directUnpaid:
+        return 'Editable payroll';
+      case PayrollAdjustmentMode.paidCorrectionPayable:
+        return 'Paid payroll correction';
+      case PayrollAdjustmentMode.paidRecoveryReview:
+        return 'Manager recovery review';
+    }
+  }
+
+  String _modeMessage(PayrollAdjustmentMode mode) {
+    switch (mode) {
+      case PayrollAdjustmentMode.directUnpaid:
+        return 'This will update the payroll run and unpaid payroll expense directly.';
+      case PayrollAdjustmentMode.paidCorrectionPayable:
+        return 'This will create a separate payroll correction payable. The original paid payroll remains locked.';
+      case PayrollAdjustmentMode.paidRecoveryReview:
+        return 'This records a recovery review for a manager. No negative expense will be created.';
+    }
+  }
+
+  Color _modeColor(AppThemeColors colors, PayrollAdjustmentMode mode) {
+    switch (mode) {
+      case PayrollAdjustmentMode.directUnpaid:
+        return colors.success;
+      case PayrollAdjustmentMode.paidCorrectionPayable:
+        return colors.warning;
+      case PayrollAdjustmentMode.paidRecoveryReview:
+        return colors.danger;
+    }
+  }
+
+  Future<void> _save(PayrollAdjustmentPolicy policy) async {
+    if (_isSaving || !policy.isAllowed) return;
+    final mode = policy.modeFor(_type);
+    final needsConfirmation = mode != PayrollAdjustmentMode.directUnpaid;
+    if (!_formKey.currentState!.validate()) return;
+    if (needsConfirmation && !_confirmedCorrection) {
+      setState(() => _confirmedCorrection = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Confirm the paid-payroll correction before saving.'),
+        ),
+      );
+      return;
+    }
+    _formKey.currentState!.save();
+    setState(() => _isSaving = true);
+    try {
+      final user = context.read<UserScopeService>().userEmail;
+      final result = await widget.payrollService
+          .addAdjustment(
+        runId: widget.run.id,
+        staffId: widget.staff.staffId,
+        type: _type,
+        label: _label,
+        amount: _amount,
+        addedBy: user,
+        operationId: _operationId,
+      )
+          .timeout(const Duration(seconds: 15), onTimeout: () {
+        throw Exception('Save timed out. Check your connection.');
+      });
+      if (mounted) Navigator.pop(context, result);
+    } catch (e, stack) {
+      debugPrint('Payroll adjustment save failed: $e\n$stack');
+      if (mounted) {
+        setState(() => _isSaving = false);
+        showAppErrorDialog(
+          context,
+          Exception(PayrollActionGuard.friendlyError(e)),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return AlertDialog(
+      titlePadding: const EdgeInsets.fromLTRB(24, 22, 20, 8),
+      contentPadding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+      actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+      title: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(Icons.tune_rounded, color: colors.primary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Payroll Adjustment',
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                Text(
+                  widget.staff.staffName,
+                  style: TextStyle(
+                    color: colors.textMuted,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: FutureBuilder<PayrollAdjustmentPolicy>(
+          future: _policyFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                !snapshot.hasData) {
+              return const SizedBox(
+                height: 180,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+            final policy = snapshot.data ??
+                const PayrollAdjustmentPolicy(
+                  isAllowed: false,
+                  isPaymentLocked: false,
+                  message: 'Could not check payroll state. Please retry.',
+                  runStatus: 'unknown',
+                  expenseStatus: 'unknown',
+                  payableStatus: 'unknown',
+                  paidAmount: 0,
+                  balanceDue: 0,
+                );
+            final mode = policy.modeFor(_type);
+            final modeColor = _modeColor(colors, mode);
+            final projected = _type == 'bonus'
+                ? widget.currentNetPay + _amount
+                : (widget.currentNetPay - _amount)
+                    .clamp(0.0, double.infinity)
+                    .toDouble();
+
+            return SingleChildScrollView(
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _AdjustmentInfoPill(
+                          label: 'Current net',
+                          value:
+                              '${widget.currency} ${_numberFormat.format(widget.currentNetPay)}',
+                          color: colors.primary,
+                        ),
+                        _AdjustmentInfoPill(
+                          label: 'Expense',
+                          value: policy.payableStatus,
+                          color: policy.isPaymentLocked
+                              ? colors.warning
+                              : colors.success,
+                        ),
+                        if (policy.paidAmount > 0)
+                          _AdjustmentInfoPill(
+                            label: 'Paid',
+                            value:
+                                '${widget.currency} ${_numberFormat.format(policy.paidAmount)}',
+                            color: colors.warning,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: modeColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                            color: modeColor.withValues(alpha: 0.24)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            mode == PayrollAdjustmentMode.directUnpaid
+                                ? Icons.edit_note_rounded
+                                : mode ==
+                                        PayrollAdjustmentMode
+                                            .paidCorrectionPayable
+                                    ? Icons.receipt_long_rounded
+                                    : Icons.manage_search_rounded,
+                            color: modeColor,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _modeTitle(mode),
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  policy.isAllowed
+                                      ? _modeMessage(mode)
+                                      : policy.message,
+                                  style: TextStyle(
+                                    color: colors.textMuted,
+                                    fontSize: 12,
+                                    height: 1.35,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      value: _type,
+                      decoration: const InputDecoration(
+                        labelText: 'Adjustment type',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'bonus',
+                          child: Text('Bonus / Addition'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'deduction',
+                          child: Text('Deduction'),
+                        ),
+                      ],
+                      onChanged: _isSaving
+                          ? null
+                          : (v) {
+                              setState(() {
+                                _type = v ?? 'bonus';
+                                _confirmedCorrection = false;
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      enabled: !_isSaving && policy.isAllowed,
+                      decoration: const InputDecoration(
+                        labelText: 'Reason',
+                        hintText: 'Example: Eid bonus, attendance correction',
+                        border: OutlineInputBorder(),
+                      ),
+                      maxLength: 80,
+                      validator: (v) => (v ?? '').trim().isEmpty
+                          ? 'Reason is required'
+                          : null,
+                      onSaved: (v) => _label = (v ?? '').trim(),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      enabled: !_isSaving && policy.isAllowed,
+                      decoration: InputDecoration(
+                        labelText: 'Amount (${widget.currency})',
+                        border: const OutlineInputBorder(),
+                        helperText:
+                            'Projected net: ${widget.currency} ${_numberFormat.format(projected)}',
+                      ),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (value) {
+                        final parsed = _parseAmount(value);
+                        setState(() => _amount = parsed ?? 0);
+                      },
+                      validator: (v) {
+                        final parsed = _parseAmount(v);
+                        if (parsed == null) return 'Enter a valid amount';
+                        if (parsed <= 0) {
+                          return 'Amount must be greater than zero';
+                        }
+                        if (parsed > 1000000) return 'Amount is too large';
+                        return null;
+                      },
+                      onSaved: (v) => _amount = _parseAmount(v) ?? 0,
+                    ),
+                    if (mode != PayrollAdjustmentMode.directUnpaid) ...[
+                      const SizedBox(height: 10),
+                      CheckboxListTile(
+                        value: _confirmedCorrection,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        onChanged: _isSaving || !policy.isAllowed
+                            ? null
+                            : (v) => setState(
+                                  () => _confirmedCorrection = v ?? false,
+                                ),
+                        title: Text(
+                          'I understand this will not edit the original paid payroll.',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13,
+                          ),
+                        ),
+                        subtitle: Text(
+                          mode == PayrollAdjustmentMode.paidCorrectionPayable
+                              ? 'A separate payable will appear for finance.'
+                              : 'A recovery review item will be recorded for manager action.',
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FutureBuilder<PayrollAdjustmentPolicy>(
+          future: _policyFuture,
+          builder: (context, snapshot) {
+            final policy = snapshot.data;
+            final enabled = policy?.isAllowed == true && !_isSaving;
+            return ElevatedButton.icon(
+              onPressed: enabled ? () => _save(policy!) : null,
+              icon: _isSaving
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.check_rounded),
+              label: Text(_isSaving ? 'Saving...' : 'Save'),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _AdjustmentInfoPill extends StatelessWidget {
+  const _AdjustmentInfoPill({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label: ',
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoryPill extends StatelessWidget {
+  const _HistoryPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

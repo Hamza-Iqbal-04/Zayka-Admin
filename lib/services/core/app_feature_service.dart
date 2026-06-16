@@ -123,6 +123,12 @@ class AppFeatureService extends ChangeNotifier {
   String _customTierName = '';
   String _customTierDescription = '';
   String _customTierBase = '';
+  Map<String, Map<String, dynamic>> _tierTemplates =
+      <String, Map<String, dynamic>>{};
+  DateTime? _tierTemplatesUpdatedAt;
+  String _tierTemplatesUpdatedBy = '';
+  String _tierTemplatesUpdatedByUid = '';
+  int _tierTemplateRevision = 0;
   int _revision = 0;
   int? _cacheWrittenAtMs;
   String _lastNotifySignature = '';
@@ -166,6 +172,12 @@ class AppFeatureService extends ChangeNotifier {
   String get lastUpdatedBy => _lastUpdatedBy;
   String get lastUpdatedByUid => _lastUpdatedByUid;
   String get activeTier {
+    final metadataTier = _tierValue(
+      _activeTier,
+      fallback: '',
+      allowCustom: true,
+    );
+    if (metadataTier.isNotEmpty) return metadataTier;
     _cachedPresetName ??= matchedPresetName(_features);
     if (_cachedPresetName != 'custom') return _cachedPresetName!;
     return _activeTier == 'custom' ? 'custom' : _cachedPresetName!;
@@ -175,6 +187,12 @@ class AppFeatureService extends ChangeNotifier {
   String get customTierName => _customTierName;
   String get customTierDescription => _customTierDescription;
   String get customTierBase => _customTierBase;
+  Map<String, Map<String, dynamic>> get tierTemplates =>
+      _deepCopyTierTemplates(_tierTemplates);
+  DateTime? get tierTemplatesUpdatedAt => _tierTemplatesUpdatedAt;
+  String get tierTemplatesUpdatedBy => _tierTemplatesUpdatedBy;
+  String get tierTemplatesUpdatedByUid => _tierTemplatesUpdatedByUid;
+  int get tierTemplateRevision => _tierTemplateRevision;
   String get displayTierName {
     if (activeTier != 'custom') return activeTier;
     return _customTierName.trim().isEmpty ? 'Custom' : _customTierName.trim();
@@ -360,6 +378,11 @@ class AppFeatureService extends ChangeNotifier {
       _customTierName = '';
       _customTierDescription = '';
       _customTierBase = '';
+      _tierTemplates = <String, Map<String, dynamic>>{};
+      _tierTemplatesUpdatedAt = null;
+      _tierTemplatesUpdatedBy = '';
+      _tierTemplatesUpdatedByUid = '';
+      _tierTemplateRevision = 0;
       _revision = 0;
       _bootstrapState = AppFeatureBootstrapState.missingConfig;
       _hasResolvedFeatureState = _auth.currentUser?.uid == devAdminUid;
@@ -396,6 +419,12 @@ class AppFeatureService extends ChangeNotifier {
       fallback: '',
       allowCustom: false,
     );
+    _tierTemplates = _parseTierTemplates(data['tierTemplates']);
+    _tierTemplatesUpdatedAt = _dateValue(data['tierTemplatesUpdatedAt']);
+    _tierTemplatesUpdatedBy = (data['tierTemplatesUpdatedBy'] ?? '').toString();
+    _tierTemplatesUpdatedByUid =
+        (data['tierTemplatesUpdatedByUid'] ?? '').toString();
+    _tierTemplateRevision = _intValue(data['tierTemplateRevision']);
     _revision = _intValue(data['revision']);
     _subscriptionEndDate = _dateValue(data['subscriptionEndDate']);
     _bootstrapState = snapshot.metadata.isFromCache
@@ -532,10 +561,10 @@ class AppFeatureService extends ChangeNotifier {
 
   Future<void> applyPreset(String presetName) async {
     final normalized = presetName.trim().toLowerCase();
-    final preset = presets[normalized];
-    if (preset == null) {
+    if (!presets.containsKey(normalized)) {
       throw Exception('Unknown feature preset "$presetName".');
     }
+    final preset = effectivePreset(normalized);
     final presetErrors = validatePresetMap(preset);
     if (presetErrors.isNotEmpty) {
       throw Exception(
@@ -633,8 +662,9 @@ class AppFeatureService extends ChangeNotifier {
   }
 
   List<AppFeatureChange> previewPreset(String presetName) {
-    final preset = presets[presetName.trim().toLowerCase()];
-    if (preset == null) return const [];
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) return const [];
+    final preset = effectivePreset(normalized);
     final current = _deepCopy(_lastRaw.isEmpty ? _features : _lastRaw);
     final before = _normalizeFeatureMap(current);
     _mergeKnownFeatures(current, preset);
@@ -643,6 +673,151 @@ class AppFeatureService extends ChangeNotifier {
   }
 
   Future<void> initializeDefaults() => applyPreset('elite');
+
+  Map<String, dynamic> effectivePreset(String presetName) {
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) {
+      throw Exception('Unknown feature preset "$presetName".');
+    }
+    final custom = _tierTemplates[normalized];
+    if (custom != null && validatePresetMap(custom).isEmpty) {
+      return _deepCopy(custom);
+    }
+    if (custom != null) {
+      _logDiagnostic(
+        'Saved tier template is invalid; using factory preset',
+        level: 'warning',
+        details: normalized,
+      );
+    }
+    return factoryPreset(normalized);
+  }
+
+  bool isTierTemplateCustomized(String presetName) {
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) return false;
+    final custom = _tierTemplates[normalized];
+    if (custom == null) return false;
+    return diffFeatureMaps(custom, factoryPreset(normalized)).isNotEmpty;
+  }
+
+  Future<void> saveTierTemplate({
+    required String presetName,
+    required Map<String, dynamic> template,
+  }) async {
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) {
+      throw Exception('Unknown feature preset "$presetName".');
+    }
+    final cleanTemplate = _featureOnlyMap(_normalizeRawForWrite(template));
+    final errors = validatePresetMap(cleanTemplate);
+    if (errors.isNotEmpty) {
+      throw Exception('Tier template is invalid: ${errors.join(', ')}');
+    }
+    await _assertDevAdminWrite();
+    if (_isOffline) {
+      _logDiagnostic(
+        'Blocked tier template save while offline',
+        level: 'warning',
+        details: normalized,
+      );
+      throw Exception('Feature changes require internet connection.');
+    }
+    await _runFeatureTransaction(
+      action: 'tier_template_save',
+      presetName: normalized,
+      expectedRevision: _revision,
+      mutate: (current) {
+        final before = _normalizeFeatureMap(current);
+        final existingTemplate = _effectivePresetFromRaw(current, normalized);
+        final templateChanged =
+            diffFeatureMaps(existingTemplate, cleanTemplate).isNotEmpty ||
+                !_hasSavedTierTemplate(current, normalized);
+        final isActive = _tierValue(
+              current['activeTier'],
+              fallback: matchedPresetName(current),
+              allowCustom: true,
+            ) ==
+            normalized;
+
+        if (!templateChanged && !isActive) {
+          return const <AppFeatureChange>[];
+        }
+
+        if (templateChanged) {
+          final templates = _tierTemplatesForWrite(current);
+          templates[normalized] = _deepCopy(cleanTemplate);
+          current['tierTemplates'] = templates;
+          current['tierTemplateRevision'] =
+              _intValue(current['tierTemplateRevision']) + 1;
+        }
+
+        if (isActive) {
+          _mergeKnownFeatures(current, cleanTemplate);
+          current['activeTier'] = normalized;
+          current['lastAppliedPreset'] = normalized;
+          current['customTierBase'] = normalized;
+        }
+
+        final after = _normalizeFeatureMap(current);
+        return diffFeatureMaps(before, after);
+      },
+    );
+  }
+
+  Future<void> resetTierTemplate(String presetName) async {
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) {
+      throw Exception('Unknown feature preset "$presetName".');
+    }
+    final factory = factoryPreset(normalized);
+    await _assertDevAdminWrite();
+    if (_isOffline) {
+      _logDiagnostic(
+        'Blocked tier template reset while offline',
+        level: 'warning',
+        details: normalized,
+      );
+      throw Exception('Feature changes require internet connection.');
+    }
+    await _runFeatureTransaction(
+      action: 'tier_template_reset',
+      presetName: normalized,
+      expectedRevision: _revision,
+      mutate: (current) {
+        final before = _normalizeFeatureMap(current);
+        final hasSavedTemplate = _hasSavedTierTemplate(current, normalized);
+        final isActive = _tierValue(
+              current['activeTier'],
+              fallback: matchedPresetName(current),
+              allowCustom: true,
+            ) ==
+            normalized;
+
+        if (!hasSavedTemplate && !isActive) {
+          return const <AppFeatureChange>[];
+        }
+
+        if (hasSavedTemplate) {
+          final templates = _tierTemplatesForWrite(current);
+          templates.remove(normalized);
+          current['tierTemplates'] = templates;
+          current['tierTemplateRevision'] =
+              _intValue(current['tierTemplateRevision']) + 1;
+        }
+
+        if (isActive) {
+          _mergeKnownFeatures(current, factory);
+          current['activeTier'] = normalized;
+          current['lastAppliedPreset'] = normalized;
+          current['customTierBase'] = normalized;
+        }
+
+        final after = _normalizeFeatureMap(current);
+        return diffFeatureMaps(before, after);
+      },
+    );
+  }
 
   Future<void> _restoreCacheIfNeeded() {
     _cacheRestoreFuture ??= _restoreCache();
@@ -686,6 +861,13 @@ class AppFeatureService extends ChangeNotifier {
         fallback: '',
         allowCustom: false,
       );
+      _tierTemplates = _parseTierTemplates(payload['tierTemplates']);
+      _tierTemplatesUpdatedAt = _dateValue(payload['tierTemplatesUpdatedAtMs']);
+      _tierTemplatesUpdatedBy =
+          (payload['tierTemplatesUpdatedBy'] ?? '').toString();
+      _tierTemplatesUpdatedByUid =
+          (payload['tierTemplatesUpdatedByUid'] ?? '').toString();
+      _tierTemplateRevision = _intValue(payload['tierTemplateRevision']);
 
       final cachedAt = _intValue(payload['cachedAtMs']);
       final subscriptionEnd = _dateValue(payload['subscriptionEndDateMs']);
@@ -742,6 +924,12 @@ class AppFeatureService extends ChangeNotifier {
           'customTierName': _customTierName,
           'customTierDescription': _customTierDescription,
           'customTierBase': _customTierBase,
+          'tierTemplates': _tierTemplates,
+          'tierTemplatesUpdatedAtMs':
+              _tierTemplatesUpdatedAt?.millisecondsSinceEpoch,
+          'tierTemplatesUpdatedBy': _tierTemplatesUpdatedBy,
+          'tierTemplatesUpdatedByUid': _tierTemplatesUpdatedByUid,
+          'tierTemplateRevision': _tierTemplateRevision,
           'cachedAtMs': cachedAtMs,
           'features': _features,
           'subscriptionEndDateMs': _subscriptionEndDate?.millisecondsSinceEpoch,
@@ -837,6 +1025,11 @@ class AppFeatureService extends ChangeNotifier {
         current['updatedAt'] = FieldValue.serverTimestamp();
         current['updatedBy'] = userEmail;
         current['updatedByUid'] = userUid;
+        if (action.startsWith('tier_template_')) {
+          current['tierTemplatesUpdatedAt'] = FieldValue.serverTimestamp();
+          current['tierTemplatesUpdatedBy'] = userEmail;
+          current['tierTemplatesUpdatedByUid'] = userUid;
+        }
 
         transaction.set(_configRef, current, SetOptions(merge: true));
         final auditRef = _db.collection(auditCollection).doc();
@@ -969,6 +1162,21 @@ class AppFeatureService extends ChangeNotifier {
     return 'custom';
   }
 
+  static Map<String, dynamic> factoryPreset(String presetName) {
+    final normalized = presetName.trim().toLowerCase();
+    final preset = presets[normalized];
+    if (preset == null) {
+      throw Exception('Unknown feature preset "$presetName".');
+    }
+    return _deepCopy(preset);
+  }
+
+  static Map<String, dynamic> effectivePresetForTesting(
+    Map<String, dynamic> raw,
+    String presetName,
+  ) =>
+      _effectivePresetFromRaw(raw, presetName.trim().toLowerCase());
+
   static Map<String, dynamic> simulateToggleForTesting(
     Map<String, dynamic> raw, {
     required String module,
@@ -999,7 +1207,7 @@ class AppFeatureService extends ChangeNotifier {
   ) {
     final current = _normalizeRawForWrite(raw);
     final normalized = presetName.trim().toLowerCase();
-    final preset = presets[normalized]!;
+    final preset = _effectivePresetFromRaw(current, normalized);
     _mergeKnownFeatures(current, preset);
     current['activeTier'] = normalized;
     current['lastAppliedPreset'] = normalized;
@@ -1181,6 +1389,7 @@ class AppFeatureService extends ChangeNotifier {
         fallback: '',
         allowCustom: false,
       ),
+      'tierTemplateRevision': _intValue(raw['tierTemplateRevision']),
       'subscriptionEndDate': raw['subscriptionEndDate'],
     };
   }
@@ -1321,6 +1530,69 @@ class AppFeatureService extends ChangeNotifier {
     return raw;
   }
 
+  static Map<String, dynamic> _featureOnlyMap(Map<String, dynamic> raw) {
+    final normalized = _normalizeRawForWrite(raw);
+    return {
+      for (final module in featureModules)
+        module.key: _deepCopy(
+          Map<String, dynamic>.from(normalized[module.key] as Map),
+        ),
+    };
+  }
+
+  static Map<String, Map<String, dynamic>> _deepCopyTierTemplates(
+    Map<String, Map<String, dynamic>> source,
+  ) {
+    return source.map(
+      (key, value) => MapEntry(key, _deepCopy(value)),
+    );
+  }
+
+  static Map<String, Map<String, dynamic>> _parseTierTemplates(dynamic raw) {
+    if (raw is! Map) return <String, Map<String, dynamic>>{};
+    final templates = <String, Map<String, dynamic>>{};
+    raw.forEach((key, value) {
+      final normalized = key.toString().trim().toLowerCase();
+      if (!presets.containsKey(normalized) || value is! Map) return;
+      final template = _featureOnlyMap(Map<String, dynamic>.from(value));
+      if (validatePresetMap(template).isNotEmpty) return;
+      templates[normalized] = template;
+    });
+    return templates;
+  }
+
+  static bool _hasSavedTierTemplate(
+    Map<String, dynamic> raw,
+    String presetName,
+  ) {
+    final templates = raw['tierTemplates'];
+    if (templates is! Map) return false;
+    final template = templates[presetName];
+    if (template is! Map) return false;
+    final normalized = _featureOnlyMap(Map<String, dynamic>.from(template));
+    return validatePresetMap(normalized).isEmpty;
+  }
+
+  static Map<String, Map<String, dynamic>> _tierTemplatesForWrite(
+    Map<String, dynamic> raw,
+  ) {
+    return _deepCopyTierTemplates(_parseTierTemplates(raw['tierTemplates']));
+  }
+
+  static Map<String, dynamic> _effectivePresetFromRaw(
+    Map<String, dynamic> raw,
+    String presetName,
+  ) {
+    final normalized = presetName.trim().toLowerCase();
+    if (!presets.containsKey(normalized)) {
+      throw Exception('Unknown feature preset "$presetName".');
+    }
+    final templates = _parseTierTemplates(raw['tierTemplates']);
+    final custom = templates[normalized];
+    if (custom != null) return _deepCopy(custom);
+    return factoryPreset(normalized);
+  }
+
   static Map<String, dynamic> _normalizeFeatureMap(Map<String, dynamic> raw) {
     final root = _featureRootMap(raw);
     final normalized = <String, dynamic>{};
@@ -1361,8 +1633,14 @@ class AppFeatureService extends ChangeNotifier {
     String module,
     String subFeature,
   ) {
+    final featuresRoot = raw['features'] is Map
+        ? Map<String, dynamic>.from(raw['features'] as Map)
+        : raw;
+    final moduleMap = _moduleMap(featuresRoot, module);
+    final masterEnabled = _boolValue(moduleMap['enabled'], fallback: true);
+    if (!masterEnabled) return false;
+
     if (module == 'finance' && subFeature == 'wallet') {
-      final moduleMap = _moduleMap(raw, module);
       if (!moduleMap.containsKey(subFeature)) {
         final tier = _tierValue(
           raw['activeTier'],
@@ -1382,7 +1660,6 @@ class AppFeatureService extends ChangeNotifier {
     }
     if (module == 'ai' &&
         (subFeature == 'ai_reorder' || subFeature == 'ai_trending')) {
-      final moduleMap = _moduleMap(raw, module);
       if (!moduleMap.containsKey(subFeature)) {
         final tier = _tierValue(
           raw['activeTier'],
@@ -1538,11 +1815,14 @@ class AppFeatureService extends ChangeNotifier {
       'offline=${_isOffline ? 1 : 0}',
       'cache=${_hasCachedFeatureConfig ? 1 : 0}',
       'rev=$_revision',
+      'templateRev=$_tierTemplateRevision',
       'tier=$activeTier',
       'last=$_lastAppliedPreset',
       'custom=$_customTierName|$_customTierDescription|$_customTierBase',
+      'templates=${_buildTierTemplateSignature(_tierTemplates)}',
       'updated=${_lastUpdatedAt?.millisecondsSinceEpoch ?? 0}',
       'by=$_lastUpdatedByUid',
+      'templateBy=$_tierTemplatesUpdatedByUid',
       'sub=${_subscriptionEndDate?.millisecondsSinceEpoch ?? 0}',
       'features=${_buildAccessSignature(_features)}',
     ].join('||');
@@ -1563,6 +1843,21 @@ class AppFeatureService extends ChangeNotifier {
       }
     }
     return parts.join('|');
+  }
+
+  static String _buildTierTemplateSignature(
+    Map<String, Map<String, dynamic>> templates,
+  ) {
+    final parts = <String>[];
+    for (final preset in presets.keys) {
+      final template = templates[preset];
+      if (template == null) {
+        parts.add('$preset:factory');
+      } else {
+        parts.add('$preset:${_buildAccessSignature(template)}');
+      }
+    }
+    return parts.join('||');
   }
 
   void _notifyControlListeners() {
@@ -1955,24 +2250,27 @@ class AppFeatureService extends ChangeNotifier {
       map[module] = moduleMap;
     }
 
+    // Mass-market Basic: operational POS, order history, delivery/Sendit,
+    // expenses, sales reports, staff directory, and core restaurant settings.
+    setModule('inventory', false);
     setModule('supply_chain', false);
     setModule('promotions', false);
     setModule('ai', false);
     _set(map, 'pos', {
-      'qr_ordering': false,
-      'floor_management': false,
+      'qr_ordering': true,
+      'floor_management': true,
       'table_reservations': false,
       'bulk_orders': false,
       'split_billing': false,
+      'kitchen_display': true,
+      'delivery_orders': true,
+      'cash_register': true,
     });
     _set(map, 'orders', {'manual_assignment': false});
-    _set(map, 'delivery', {'manual_assignment': false});
-    _set(map, 'inventory', {
-      'waste_tracking': false,
-      'stocktake': false,
-      'central_kitchen': false,
-      'actual_vs_theoretical': false,
-      'global_stock_visibility': false,
+    _set(map, 'delivery', {
+      'riders': true,
+      'manual_assignment': false,
+      'sendit_integration': true,
     });
     _set(map, 'finance', {'payroll': false, 'wallet': false});
     _set(map, 'reports', {
@@ -1984,7 +2282,7 @@ class AppFeatureService extends ChangeNotifier {
       'leave_management': false,
     });
     _set(map, 'settings', {
-      'aggregator_settings': false,
+      'aggregator_settings': true,
       'theme_settings': false,
       'ingredients_recipes': false,
     });

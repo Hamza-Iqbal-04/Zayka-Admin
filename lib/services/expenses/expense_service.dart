@@ -139,7 +139,7 @@ class ExpenseService extends ChangeNotifier {
           final int oldBranchCount = oldBranchIds.length;
           for (final payment in oldExpense.paymentHistory) {
             final double oldProrated = oldBranchCount > 0 
-                ? payment.amount / oldBranchCount 
+                ? _sanitizeMoney(payment.amount / oldBranchCount)
                 : payment.amount;
             for (final branchId in oldBranchIds) {
               final ref = _expenseSummaryRef(branchId, payment.paidAt);
@@ -159,7 +159,7 @@ class ExpenseService extends ChangeNotifier {
           final int newBranchCount = newBranchIds.length;
           for (final payment in oldExpense.paymentHistory) {
             final double newProrated = newBranchCount > 0
-                ? payment.amount / newBranchCount
+                ? _sanitizeMoney(payment.amount / newBranchCount)
                 : payment.amount;
             for (final branchId in newBranchIds) {
               final ref = _expenseSummaryRef(branchId, payment.paidAt);
@@ -407,6 +407,7 @@ class ExpenseService extends ChangeNotifier {
           ..add(safePayment);
 
         final isPayable = _isPayableExpense(expense);
+        final isBalanceTracked = isPayable || expense.frequency == ExpenseFrequency.oneTime;
         final paidBefore = expense.paymentHistory
             .fold<double>(0.0, (runningSum, existing) => runningSum + existing.amount);
         final paidAfter = _sanitizeMoney(paidBefore + safePayment.amount);
@@ -414,27 +415,23 @@ class ExpenseService extends ChangeNotifier {
             .clamp(0.0, double.infinity)
             .toDouble());
 
-        if (isPayable && safePayment.amount > remainingBefore + 0.01) {
+        if (isBalanceTracked && safePayment.amount > remainingBefore + 0.01) {
           throw Exception(
               'Payment exceeds the remaining payable balance of QAR ${remainingBefore.toStringAsFixed(2)}.');
         }
-        if (isPayable && remainingBefore <= 0.01) {
-          throw Exception('This payable has already been fully paid.');
+        if (isBalanceTracked && remainingBefore <= 0.01) {
+          throw Exception('This expense has already been fully paid.');
         }
 
         DateTime? nextDue = expense.nextDueDate;
         ExpenseStatus newStatus = expense.status;
 
-        if (isPayable) {
-          newStatus = paidAfter + 0.01 >= expense.amount
-              ? ExpenseStatus.completed
-              : ExpenseStatus.active;
-          nextDue = newStatus == ExpenseStatus.completed
+        if (isPayable || expense.frequency == ExpenseFrequency.oneTime) {
+          final isCompleted = paidAfter + 0.01 >= expense.amount;
+          newStatus = isCompleted ? ExpenseStatus.completed : ExpenseStatus.active;
+          nextDue = isCompleted
               ? null
               : (expense.nextDueDate ?? expense.startDate);
-        } else if (expense.frequency == ExpenseFrequency.oneTime) {
-          newStatus = ExpenseStatus.completed;
-          nextDue = null;
         } else {
           // Calculate next due date anchored to the original schedule
           nextDue = expense.nextDueDate ?? expense.startDate;
@@ -452,7 +449,7 @@ class ExpenseService extends ChangeNotifier {
         );
 
         final updatePayload = updatedExpense.toFirestore();
-        if (isPayable) {
+        if (isBalanceTracked) {
           final balanceDue = _sanitizeMoney((expense.amount - paidAfter)
               .clamp(0.0, double.infinity)
               .toDouble());
@@ -471,7 +468,7 @@ class ExpenseService extends ChangeNotifier {
         transaction.update(docRef, updatePayload);
         final int branchCount = normalizedExpenseBranchIds.length;
         final double proratedAmount = branchCount > 0
-            ? safePayment.amount / branchCount
+            ? _sanitizeMoney(safePayment.amount / branchCount)
             : safePayment.amount;
 
         for (final entry in summaryRefs.entries) {
@@ -961,7 +958,7 @@ class ExpenseService extends ChangeNotifier {
     if (branchCount == 0 || expense.paymentHistory.isEmpty) return;
 
     for (final payment in expense.paymentHistory) {
-      final double proratedAmount = payment.amount / branchCount;
+      final double proratedAmount = _sanitizeMoney(payment.amount / branchCount);
       for (final branchId in normalizedBranchIds) {
         final summaryRef = _expenseSummaryRef(branchId, payment.paidAt);
         final summaryDoc = await transaction.get(summaryRef);

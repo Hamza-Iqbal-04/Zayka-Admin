@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -18,6 +19,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../Widgets/AppErrorDialog.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/LargeScreenSafeSection.dart';
 import '../../services/analytics/profit_loss_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
@@ -282,7 +284,8 @@ class DashboardScreenLarge extends StatefulWidget {
   State<DashboardScreenLarge> createState() => _DashboardScreenLargeState();
 }
 
-class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
+class _DashboardScreenLargeState extends State<DashboardScreenLarge>
+    with WidgetsBindingObserver {
   // Cached streams & futures
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _ordersStream;
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>? _expensesStream;
@@ -294,6 +297,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
   Future<ProfitLossSnapshot>? _pnlFuture;
   _DashboardLargeTab _selectedTab = _DashboardLargeTab.overview;
   _DashboardDateRange _selectedDateRange = _DashboardDateRange.today;
+  bool _resumeRefreshing = false;
+  Timer? _resumeRefreshTimer;
+  // Auto-recovery timer: resets streams when a Firestore error occurs
+  Timer? _streamErrorRecoveryTimer;
 
   // Track key parameters to know when to invalidate cache
   List<String> _lastBranchIds = [];
@@ -301,6 +308,80 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
   bool _lastIsSuperAdmin = false;
   DateTime? _lastPnlDate;
   _DashboardDateRange? _lastDateRange;
+  _DashboardAccess? _lastAccess;
+  // Track account identity so a login change forces full stream recreation
+  String _lastUserIdentifier = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    _resumeRefreshTimer?.cancel();
+    _streamErrorRecoveryTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _recoverDashboardAfterResume();
+    }
+  }
+
+  void _recoverDashboardAfterResume() {
+    AppErrorDialog.suppressTransientErrors(
+      duration: const Duration(seconds: 12),
+      reason: 'dashboard resume',
+    );
+    _resumeRefreshTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _resumeRefreshing = true;
+      _pnlFuture = null; // Reset only Future-based caches since streams auto-recover
+    });
+    _resumeRefreshTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _resumeRefreshing = false);
+    });
+  }
+
+  /// Schedules a stream reset after a short delay when a Firestore stream
+  /// error is detected. This auto-recovers from transient permission errors
+  /// that can occur during auth token refresh or account switching.
+  void _scheduleStreamErrorRecovery() {
+    if (_streamErrorRecoveryTimer?.isActive ?? false) return;
+    _streamErrorRecoveryTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      debugPrint('[Dashboard] Auto-recovering from stream error...');
+      setState(() {
+        _ordersStream = null;
+        _expensesStream = null;
+        _lastDateRange = null;
+      });
+    });
+  }
+
+  void _resetDashboardRuntimeCaches() {
+    _ordersStream = null;
+    _expensesStream = null;
+    _ingredientsStream = null;
+    _clockedInStaffStream = null;
+    _pendingTransfersStream = null;
+    _aggregatorConfigsStream = null;
+    _pnlFuture = null;
+    _lastBranchIds = [];
+    _lastFilterBranchIds = [];
+    _lastIsSuperAdmin = false;
+    _lastPnlDate = null;
+    _lastDateRange = null;
+    _lastAccess = null;
+    _lastUserIdentifier = '';
+  }
 
   bool _areListsEqual(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
@@ -321,47 +402,71 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
     final currentFilterBranchIds =
         branchFilter.getFilterBranchIds(currentBranchIds);
     final currentIsSuperAdmin = userScope.isSuperAdmin;
+    final currentUserIdentifier = userScope.userIdentifier;
 
     final now = TimeUtils.nowQatar();
     final currentPnlDate = TimeUtils.restaurantDateTime(now.year, now.month, 1);
 
-    // Check if branch selection or admin scope changed
+    // ✅ CRITICAL FIX: Detect account change and force full reset.
+    // Without this, stale Firestore streams from the previous account's auth
+    // context can emit permission-denied errors into the new session.
+    final accountChanged = _lastUserIdentifier != currentUserIdentifier &&
+        currentUserIdentifier.isNotEmpty;
+    if (accountChanged) {
+      debugPrint(
+          '[Dashboard] Account changed ($currentUserIdentifier), resetting all streams.');
+      _resetDashboardRuntimeCaches();
+      _lastUserIdentifier = currentUserIdentifier;
+    }
+
+    // Check if branch selection, admin scope, date range, or feature access changed.
     final branchesChanged = !_areListsEqual(_lastBranchIds, currentBranchIds) ||
         !_areListsEqual(_lastFilterBranchIds, currentFilterBranchIds) ||
         _lastIsSuperAdmin != currentIsSuperAdmin;
 
     final rangeChanged = _lastDateRange != _selectedDateRange;
+    final accessChanged = _lastAccess != access;
 
-    if (_ordersStream == null || branchesChanged || rangeChanged) {
+    if (_ordersStream == null ||
+        branchesChanged ||
+        rangeChanged ||
+        accessChanged) {
       _ordersStream = _getOrdersStream(context, _selectedDateRange);
       _expensesStream = _getExpensesStream(context, _selectedDateRange);
       _lastBranchIds = List.from(currentBranchIds);
       _lastFilterBranchIds = List.from(currentFilterBranchIds);
       _lastIsSuperAdmin = currentIsSuperAdmin;
+      _lastUserIdentifier = currentUserIdentifier;
       _lastDateRange = _selectedDateRange;
     }
 
     if (access.stockManagement &&
-        (_ingredientsStream == null || branchesChanged)) {
+        (_ingredientsStream == null || branchesChanged || accessChanged)) {
       _ingredientsStream = _getIngredientsStream(context);
+    } else if (!access.stockManagement) {
+      _ingredientsStream = null;
     }
 
     if (access.attendance &&
-        (_clockedInStaffStream == null || branchesChanged)) {
+        (_clockedInStaffStream == null || branchesChanged || accessChanged)) {
       _clockedInStaffStream = _getClockedInStaffStream(context);
+    } else if (!access.attendance) {
+      _clockedInStaffStream = null;
     }
 
     if (access.centralKitchen &&
-        (_pendingTransfersStream == null || branchesChanged)) {
+        (_pendingTransfersStream == null || branchesChanged || accessChanged)) {
       _pendingTransfersStream = _getPendingTransferDocsStream(
         currentFilterBranchIds.isEmpty
             ? currentBranchIds
             : currentFilterBranchIds,
         currentIsSuperAdmin,
       );
+    } else if (!access.centralKitchen) {
+      _pendingTransfersStream = null;
     }
 
-    if (_aggregatorConfigsStream == null) {
+    if (_aggregatorConfigsStream == null || accessChanged) {
       _aggregatorConfigsStream = AggregatorService().streamConfigs();
     }
 
@@ -371,7 +476,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
         _lastPnlDate!.month != currentPnlDate.month;
 
     if (access.financeReport &&
-        (_pnlFuture == null || branchesChanged || pnlMonthChanged)) {
+        (_pnlFuture == null ||
+            branchesChanged ||
+            pnlMonthChanged ||
+            accessChanged)) {
       _pnlFuture = ProfitLossService().getPnLSnapshot(
         currentFilterBranchIds.isEmpty
             ? currentBranchIds
@@ -380,7 +488,11 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
         now,
       );
       _lastPnlDate = currentPnlDate;
+    } else if (!access.financeReport) {
+      _pnlFuture = null;
     }
+
+    _lastAccess = access;
   }
 
   void _openDashboardTarget(BuildContext context, AppTab tab) {
@@ -583,10 +695,18 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
                             context,
                             visibleTabs,
                             activeTab,
+                            access,
                             primary,
                             glassBorder,
                             compactLarge,
                           ),
+                          if (_resumeRefreshing) ...[
+                            const SizedBox(height: 12),
+                            _DashboardInlineNotice(
+                              text: 'Refreshing dashboard after resume...',
+                              color: primary,
+                            ),
+                          ],
                           SizedBox(height: sectionGap),
                           _buildDashboardTabBody(
                             context: context,
@@ -622,12 +742,33 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
       );
     }
 
-    _updateStreamsAndFutures(context);
+    try {
+      _updateStreamsAndFutures(context);
+    } catch (e, st) {
+      LargeScreenErrorState.logTechnical(
+        'DashboardScreenLarge._updateStreamsAndFutures',
+        e,
+        st,
+      );
+      // If stream setup fails (e.g., provider in transitional state during
+      // account switch), render with whatever streams we already have.
+      // The next rebuild triggered by provider change will recover.
+    }
 
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
       stream: _ordersStream,
       builder: (context, orderSnapshot) {
         final orderState = _DashboardOrderState.fromSnapshot(orderSnapshot);
+        // ✅ Auto-recovery: when the stream errors, schedule a reset so the
+        // next build creates a fresh stream (recovers from transient
+        // permission-denied or auth token refresh errors).
+        if (orderSnapshot.hasError) {
+          LargeScreenErrorState.logTechnical(
+            'DashboardScreenLarge.ordersStream',
+            orderSnapshot.error,
+          );
+          _scheduleStreamErrorRecovery();
+        }
         return StreamBuilder<List<AggregatorConfig>>(
           stream: _aggregatorConfigsStream,
           builder: (context, aggregatorSnapshot) {
@@ -646,6 +787,30 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
       if (!mounted || _selectedTab == recoveredTab) return;
       setState(() => _selectedTab = recoveredTab);
     });
+  }
+
+  void _selectVisibleDashboardTab(
+    _DashboardLargeTab tab,
+    List<_DashboardLargeTab> visibleTabs,
+  ) {
+    if (!mounted || _selectedTab == tab || !visibleTabs.contains(tab)) {
+      return;
+    }
+    setState(() => _selectedTab = tab);
+  }
+
+  void _selectDashboardTabSafely(
+    _DashboardLargeTab tab,
+    _DashboardAccess access,
+  ) {
+    final visibleTabs = _visibleDashboardTabs(access);
+    if (!visibleTabs.contains(tab)) {
+      debugPrint(
+        'Dashboard tab selection ignored because ${tab.name} is not visible.',
+      );
+      return;
+    }
+    _selectVisibleDashboardTab(tab, visibleTabs);
   }
 
   List<_DashboardLargeTab> _visibleDashboardTabs(_DashboardAccess access) {
@@ -683,6 +848,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
     BuildContext context,
     List<_DashboardLargeTab> visibleTabs,
     _DashboardLargeTab activeTab,
+    _DashboardAccess access,
     Color primary,
     Color glassBorder,
     bool compactLarge,
@@ -715,7 +881,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
                     color: Colors.transparent,
                     borderRadius: BorderRadius.circular(10),
                     child: InkWell(
-                      onTap: () => setState(() => _selectedTab = tab),
+                      onTap: () => _selectDashboardTabSafely(tab, access),
                       borderRadius: BorderRadius.circular(10),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
@@ -796,34 +962,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
                   ),
                 ),
               if (access.hasKpis)
-                _buildSafeDashboardSection(
+                _buildPerformanceIndicatorsSection(
                   context: context,
-                  source: 'DashboardScreenLarge.overview.kpis',
-                  title: 'Performance indicators could not refresh',
-                  builder: () => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _buildSectionHeaderWithDateFilter(
-                        context,
-                        title: 'Performance Indicators',
-                        primary: primary,
-                        compact: ResponsiveHelper.isCompactWithinLarge(context),
-                      ),
-                      const SizedBox(height: 14),
-                      _buildKpiCardsRow(
-                        context,
-                        primary,
-                        isDark,
-                        cardBg,
-                        glassBorder,
-                        premiumShadow,
-                        orderState,
-                        access,
-                        aggregatorConfigs: aggregatorConfigs,
-                        mergeGroups: true,
-                      ),
-                    ],
-                  ),
+                  primary: primary,
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                  orderState: orderState,
+                  access: access,
+                  aggregatorConfigs: aggregatorConfigs,
                 ),
             ],
           );
@@ -931,16 +1079,90 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
           );
       }
     } catch (error, stack) {
-      return LargeScreenSafeSection(
+      LargeScreenErrorState.logTechnical(
+        'DashboardScreenLarge.${tab.name}.tab',
+        error,
+        stack,
+      );
+      // ✅ FIX: Show a recoverable error state instead of permanently
+      // rethrowing. The onRetry clears the orders stream cache so a fresh
+      // Firestore stream is created on the next build.
+      return LargeScreenErrorState(
         source: 'DashboardScreenLarge.${tab.name}',
         title: '${_dashboardTabLabel(tab)} could not refresh',
         message:
-            'This dashboard tab could not update safely. Switch tabs or refresh the page to try again.',
-        childBuilder: () {
-          Error.throwWithStackTrace(error, stack);
+            'This dashboard tab could not update safely. Tap Retry or switch tabs to try again.',
+        error: error,
+        compact: false,
+        onRetry: () {
+          if (!mounted) return;
+          setState(() {
+            _ordersStream = null;
+            _expensesStream = null;
+            _lastDateRange = null;
+          });
         },
       );
     }
+  }
+
+  Widget _buildPerformanceIndicatorsSection({
+    required BuildContext context,
+    required Color primary,
+    required bool isDark,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+    required _DashboardOrderState orderState,
+    required _DashboardAccess access,
+    required List<AggregatorConfig> aggregatorConfigs,
+  }) {
+    Widget buildHeader() => _buildSectionHeaderWithDateFilter(
+          context,
+          title: 'Performance Indicators',
+          primary: primary,
+          compact: ResponsiveHelper.isCompactWithinLarge(context),
+        );
+
+    // ✅ FIX: Wrap in LargeScreenSafeSection so that if this section throws,
+    // a retry button is shown instead of propagating the error upward to
+    // Flutter's ErrorWidget.builder.
+    return LargeScreenSafeSection(
+      source: 'DashboardScreenLarge.overview.kpis',
+      title: 'Performance Indicators could not refresh',
+      message:
+          'The KPI cards could not update. Tap Retry to reload.',
+      compact: false,
+      onRetry: () {
+        if (!mounted) return;
+        setState(() {
+          _ordersStream = null;
+          _expensesStream = null;
+          _lastDateRange = null;
+        });
+      },
+      childBuilder: () {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            buildHeader(),
+            const SizedBox(height: 14),
+            _buildKpiCardsRow(
+              context,
+              primary,
+              isDark,
+              cardBg,
+              glassBorder,
+              premiumShadow,
+              orderState,
+              access,
+              aggregatorConfigs: aggregatorConfigs,
+              mergeGroups: true,
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _buildSafeDashboardSection({
@@ -1193,418 +1415,570 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
     final dateWindow = _dateWindow(_selectedDateRange);
     final windowLabel = dateWindow.shortLabel;
     final totalOrders = docs.length;
-    final revenue = hasOrderError ? 0.0 : _safeRevenue(docs);
-    final aggregatorSummary = _buildAggregatorSummary(docs, aggregatorConfigs);
-    final bestSeller = _bestSellerLabel(docs);
-    final delayedOrders = _delayedOrderCount(docs);
-    final walkInOrders = _walkInOrderCount(docs, aggregatorConfigs);
-    final onlineOrders = _onlineOrderCount(docs, aggregatorConfigs);
-    final takeawayOrders = _takeawayOrderCount(docs);
-    final pendingCount = hasOrderError
-        ? 0
-        : docs.where((d) {
-            final st = (d.data()['status'] ?? '').toString();
-            return st == AppConstants.statusPending || st == 'pending_payment';
-          }).length;
+    final revenue = _safeDashboardValue<double>(
+      'overview.revenue',
+      0,
+      () => hasOrderError ? 0.0 : _safeRevenue(docs),
+    );
+    final aggregatorSummary = _safeDashboardValue<_AggregatorDashboardSummary>(
+      'overview.aggregatorSummary',
+      const _AggregatorDashboardSummary(
+        totalOrders: 0,
+        activeOrders: 0,
+        deliveredOrders: 0,
+        grossSales: 0,
+        deductions: 0,
+        netReceivable: 0,
+        companies: <_AggregatorCompanySummary>[],
+      ),
+      () => _buildAggregatorSummary(docs, aggregatorConfigs),
+    );
+    final bestSeller = _safeDashboardValue<String>(
+      'overview.bestSeller',
+      'Unavailable',
+      () => _bestSellerLabel(docs),
+    );
+    final delayedOrders = _safeDashboardValue<int>(
+      'overview.delayedOrders',
+      0,
+      () => _delayedOrderCount(docs),
+    );
+    final walkInOrders = _safeDashboardValue<int>(
+      'overview.walkInOrders',
+      0,
+      () => _walkInOrderCount(docs, aggregatorConfigs),
+    );
+    final onlineOrders = _safeDashboardValue<int>(
+      'overview.onlineOrders',
+      0,
+      () => _onlineOrderCount(docs, aggregatorConfigs),
+    );
+    final takeawayOrders = _safeDashboardValue<int>(
+      'overview.takeawayOrders',
+      0,
+      () => _takeawayOrderCount(docs),
+    );
+    final pendingCount = _safeDashboardValue<int>(
+      'overview.pendingOrders',
+      0,
+      () => hasOrderError
+          ? 0
+          : docs.where((d) {
+              final st = SafeFirestoreValue.text(d.data()['status']);
+              return st == AppConstants.statusPending ||
+                  st == 'pending_payment';
+            }).length,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final gap = 16.0;
-        final salesCards = <Widget>[
-          if (includeSalesRevenue && access.salesReport) ...[
-            _PremiumKpiCard(
-              title: 'Revenue',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : CurrencyFormatter.format(revenue)),
-              icon: Icons.attach_money_rounded,
-              color: Colors.green,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : totalOrders.toString()),
-              icon: Icons.shopping_bag_outlined,
-              color: Colors.blueAccent,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : isLoading
-                      ? null
-                      : (pendingCount > 0
-                          ? '$pendingCount pending'
-                          : 'All handled'),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Pending Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : pendingCount.toString()),
-              icon: Icons.pending_actions_outlined,
-              color: Colors.orange,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : isLoading
-                      ? null
-                      : (pendingCount > 0 ? 'Action needed' : 'Up to date'),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Aggregator Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading
-                      ? '...'
-                      : aggregatorSummary.totalOrders.toString()),
-              icon: Icons.storefront_rounded,
-              color: const Color(0xFF7C3AED),
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              onTap: access.orderHistory
-                  ? () => setState(
-                      () => _selectedTab = _DashboardLargeTab.aggregators)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Walk-in Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : walkInOrders.toString()),
-              icon: Icons.restaurant_rounded,
-              color: Colors.teal,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Online Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : onlineOrders.toString()),
-              icon: Icons.language_rounded,
-              color: Colors.indigo,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Takeaway Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : takeawayOrders.toString()),
-              icon: Icons.takeout_dining_rounded,
-              color: Colors.deepOrange,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Best Seller Item',
-              value: hasOrderError ? '--' : (isLoading ? '...' : bestSeller),
-              icon: Icons.workspace_premium_rounded,
-              color: Colors.amber.shade700,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : (isLoading ? null : windowLabel),
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-            _PremiumKpiCard(
-              title: 'Delayed Orders',
-              value: hasOrderError
-                  ? '--'
-                  : (isLoading ? '...' : delayedOrders.toString()),
-              icon: Icons.timer_off_rounded,
-              color: delayedOrders > 0 ? Colors.redAccent : Colors.grey,
-              badge: hasOrderError
-                  ? 'Unavailable'
-                  : isLoading
-                      ? null
-                      : (delayedOrders > 0 ? '30+ min' : 'On time'),
-              onTap: access.orderHistory
-                  ? () => _openDashboardTarget(context, AppTab.orders)
-                  : null,
-              isDark: isDark,
-              cardBg: cardBg,
-              glassBorder: glassBorder,
-              premiumShadow: premiumShadow,
-            ),
-          ],
-          if (includeSalesRevenue && access.expenses && _expensesStream != null)
-            StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-              stream: _expensesStream,
-              builder: (context, snap) {
-                final hasError = snap.hasError;
-                final loading = !snap.hasData && !hasError;
-                final total = _expenseTotalForWindow(
-                  snap.data ?? const [],
-                  dateWindow,
-                );
-                return _PremiumKpiCard(
-                  title: 'Total Expenses',
-                  value: hasError
-                      ? '--'
-                      : (loading ? '...' : CurrencyFormatter.format(total)),
-                  icon: Icons.payments_outlined,
-                  color: Colors.pink,
-                  badge:
-                      hasError ? 'Unavailable' : (loading ? null : windowLabel),
-                  onTap: () => _openDashboardTarget(context, AppTab.expenses),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-          if (pnlFuture != null) ...[
-            FutureBuilder<ProfitLossSnapshot>(
-              future: pnlFuture,
-              builder: (context, snap) {
-                final isPnlLoading =
-                    snap.connectionState == ConnectionState.waiting;
-                final data = snap.data;
-                final unavailable =
-                    snap.hasError || (!isPnlLoading && data == null);
-                final profit = data?.netProfit ?? 0.0;
-                return _PremiumKpiCard(
-                  title: 'Net Profit (MTD)',
-                  value: unavailable
-                      ? '--'
-                      : (isPnlLoading
-                          ? '...'
-                          : CurrencyFormatter.format(profit)),
-                  icon: Icons.account_balance_wallet_outlined,
-                  color: unavailable
-                      ? Colors.grey
-                      : (profit >= 0 ? Colors.teal : Colors.red),
-                  badge: unavailable
-                      ? 'Unavailable'
-                      : (isPnlLoading ? null : 'This Month'),
-                  subtitle: isPnlLoading || data == null
-                      ? null
-                      : 'After COGS + QAR ${(data.totalOperatingExpenses + data.totalLabourCost).toStringAsFixed(0)} expenses',
-                  onTap: () =>
-                      _openDashboardTarget(context, AppTab.reportFinance),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-            FutureBuilder<ProfitLossSnapshot>(
-              future: pnlFuture,
-              builder: (context, snap) {
-                final isPnlLoading =
-                    snap.connectionState == ConnectionState.waiting;
-                final data = snap.data;
-                final unavailable =
-                    snap.hasError || (!isPnlLoading && data == null);
-                final fcPct = data?.foodCostPct ?? 0.0;
-                final isHealthy = fcPct > 0 && fcPct <= 35;
-                return _PremiumKpiCard(
-                  title: 'Food Cost (MTD)',
-                  value: unavailable
-                      ? '--'
-                      : (isPnlLoading ? '...' : '${fcPct.toStringAsFixed(1)}%'),
-                  icon: Icons.restaurant_menu_outlined,
-                  color: isPnlLoading
-                      ? Colors.grey
-                      : unavailable
-                          ? Colors.grey
-                          : (isHealthy ? Colors.teal : Colors.orange),
-                  badge: unavailable
-                      ? 'Unavailable'
-                      : (isPnlLoading ? null : 'Cost of Goods'),
-                  onTap: () =>
-                      _openDashboardTarget(context, AppTab.reportFinance),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-          ],
-        ];
-
-        final operationsCards = <Widget>[
-          if (clockedInStream != null)
-            StreamBuilder<int>(
-              stream: clockedInStream,
-              builder: (context, snap) {
-                final hasError = snap.hasError;
-                final count = snap.hasData ? (snap.data ?? 0) : 0;
-                return _PremiumKpiCard(
-                  title: 'Clocked-In Staff',
-                  value: hasError
-                      ? '--'
-                      : (!snap.hasData ? '...' : count.toString()),
-                  icon: Icons.badge_outlined,
-                  color: Colors.indigo,
-                  badge: hasError
-                      ? 'Unavailable'
-                      : (!snap.hasData ? null : 'On shift'),
-                  onTap: () => _openClockedInStaff(context, userScope),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-          if (ingredientsStream != null)
-            StreamBuilder<List<IngredientModel>>(
-              stream: ingredientsStream,
-              builder: (context, snap) {
-                final hasError = snap.hasError;
-                int count = 0;
-                if (snap.hasData && snap.data != null) {
-                  count = snap.data!
-                      .where((ing) =>
-                          ing.isLowStockInAnyBranch(effectiveBranchIds) ||
-                          ing.isOutOfStockInAnyBranch(effectiveBranchIds))
-                      .length;
-                }
-                return _PremiumKpiCard(
-                  title: 'Low Stock Alerts',
-                  value: hasError
-                      ? '--'
-                      : (!snap.hasData ? '...' : count.toString()),
-                  icon: Icons.warning_amber_rounded,
-                  color: count > 0 ? Colors.redAccent : Colors.grey,
-                  badge: hasError
-                      ? 'Unavailable'
-                      : (!snap.hasData ? null : 'Needs refill'),
-                  onTap: () => _openDashboardTarget(context, AppTab.inventory),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-          if (ckTransfersStream != null)
-            StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-              stream: ckTransfersStream,
-              builder: (context, snap) {
-                final hasError = snap.hasError;
-                final count = snap.hasData && snap.data != null
-                    ? snap.data!
-                        .where((doc) =>
-                            doc.data()['status'] ==
-                            AppConstants.transferStatusPending)
-                        .length
-                    : 0;
-                return _PremiumKpiCard(
-                  title: 'Pending Transfers',
-                  value: hasError
-                      ? '--'
-                      : (!snap.hasData ? '...' : count.toString()),
-                  icon: Icons.factory_outlined,
-                  color: Colors.brown,
-                  badge: hasError
-                      ? 'Unavailable'
-                      : (!snap.hasData ? null : 'Action needed'),
-                  onTap: () =>
-                      _openDashboardTarget(context, AppTab.centralKitchen),
-                  isDark: isDark,
-                  cardBg: cardBg,
-                  glassBorder: glassBorder,
-                  premiumShadow: premiumShadow,
-                );
-              },
-            ),
-        ];
-
-        final shouldMergeGroups =
-            mergeGroups && salesCards.isNotEmpty && operationsCards.isNotEmpty;
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (shouldMergeGroups) ...[
-              _buildKpiGroupLabel(
-                  '${windowLabel.toUpperCase()} SNAPSHOT', primary),
-              _buildBalancedKpiGrid(
-                maxWidth: constraints.maxWidth,
-                cards: [...salesCards, ...operationsCards],
-                gap: gap,
+        const gap = 16.0;
+        try {
+          final salesCards = <Widget>[
+            if (includeSalesRevenue && access.salesReport) ...[
+              _PremiumKpiCard(
+                title: 'Revenue',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : CurrencyFormatter.format(revenue)),
+                icon: Icons.attach_money_rounded,
+                color: Colors.green,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
               ),
-              const SizedBox(height: 24),
-            ] else ...[
-              if (salesCards.isNotEmpty) ...[
-                _buildKpiGroupLabel('SALES & REVENUE', primary),
+              _PremiumKpiCard(
+                title: 'Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : totalOrders.toString()),
+                icon: Icons.shopping_bag_outlined,
+                color: Colors.blueAccent,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : isLoading
+                        ? null
+                        : (pendingCount > 0
+                            ? '$pendingCount pending'
+                            : 'All handled'),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Pending Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : pendingCount.toString()),
+                icon: Icons.pending_actions_outlined,
+                color: Colors.orange,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : isLoading
+                        ? null
+                        : (pendingCount > 0 ? 'Action needed' : 'Up to date'),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Aggregator Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading
+                        ? '...'
+                        : aggregatorSummary.totalOrders.toString()),
+                icon: Icons.storefront_rounded,
+                color: const Color(0xFF7C3AED),
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                onTap: access.orderHistory
+                    ? () => _selectDashboardTabSafely(
+                          _DashboardLargeTab.aggregators,
+                          access,
+                        )
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Walk-in Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : walkInOrders.toString()),
+                icon: Icons.restaurant_rounded,
+                color: Colors.teal,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Online Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : onlineOrders.toString()),
+                icon: Icons.language_rounded,
+                color: Colors.indigo,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Takeaway Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : takeawayOrders.toString()),
+                icon: Icons.takeout_dining_rounded,
+                color: Colors.deepOrange,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Best Seller Item',
+                value: hasOrderError ? '--' : (isLoading ? '...' : bestSeller),
+                icon: Icons.workspace_premium_rounded,
+                color: Colors.amber.shade700,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : (isLoading ? null : windowLabel),
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+              _PremiumKpiCard(
+                title: 'Delayed Orders',
+                value: hasOrderError
+                    ? '--'
+                    : (isLoading ? '...' : delayedOrders.toString()),
+                icon: Icons.timer_off_rounded,
+                color: delayedOrders > 0 ? Colors.redAccent : Colors.grey,
+                badge: hasOrderError
+                    ? 'Unavailable'
+                    : isLoading
+                        ? null
+                        : (delayedOrders > 0 ? '30+ min' : 'On time'),
+                onTap: access.orderHistory
+                    ? () => _openDashboardTarget(context, AppTab.orders)
+                    : null,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+            ],
+            if (includeSalesRevenue &&
+                access.expenses &&
+                _expensesStream != null)
+              StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+                stream: _expensesStream,
+                builder: (context, snap) {
+                  final hasError = snap.hasError;
+                  final loading = !snap.hasData && !hasError;
+                  final total = _safeDashboardValue<double>(
+                    'overview.totalExpenses',
+                    0,
+                    () => _expenseTotalForWindow(
+                      snap.data ?? const [],
+                      dateWindow,
+                    ),
+                  );
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.totalExpenses',
+                    title: 'Total Expenses',
+                    icon: Icons.payments_outlined,
+                    color: Colors.pink,
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Total Expenses',
+                      value: hasError
+                          ? '--'
+                          : (loading ? '...' : CurrencyFormatter.format(total)),
+                      icon: Icons.payments_outlined,
+                      color: Colors.pink,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (loading ? null : windowLabel),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.expenses),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+            if (pnlFuture != null) ...[
+              FutureBuilder<ProfitLossSnapshot>(
+                future: pnlFuture,
+                builder: (context, snap) {
+                  final isPnlLoading =
+                      snap.connectionState == ConnectionState.waiting;
+                  final data = snap.data;
+                  final unavailable =
+                      snap.hasError || (!isPnlLoading && data == null);
+                  final profit = data?.netProfit ?? 0.0;
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.netProfit',
+                    title: 'Net Profit (MTD)',
+                    icon: Icons.account_balance_wallet_outlined,
+                    color: unavailable
+                        ? Colors.grey
+                        : (profit >= 0 ? Colors.teal : Colors.red),
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Net Profit (MTD)',
+                      value: unavailable
+                          ? '--'
+                          : (isPnlLoading
+                              ? '...'
+                              : CurrencyFormatter.format(profit)),
+                      icon: Icons.account_balance_wallet_outlined,
+                      color: unavailable
+                          ? Colors.grey
+                          : (profit >= 0 ? Colors.teal : Colors.red),
+                      badge: unavailable
+                          ? 'Unavailable'
+                          : (isPnlLoading ? null : 'This Month'),
+                      subtitle: isPnlLoading || data == null
+                          ? null
+                          : 'After COGS + QAR ${(data.totalOperatingExpenses + data.totalLabourCost).toStringAsFixed(0)} expenses',
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.reportFinance),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+              FutureBuilder<ProfitLossSnapshot>(
+                future: pnlFuture,
+                builder: (context, snap) {
+                  final isPnlLoading =
+                      snap.connectionState == ConnectionState.waiting;
+                  final data = snap.data;
+                  final unavailable =
+                      snap.hasError || (!isPnlLoading && data == null);
+                  final fcPct = data?.foodCostPct ?? 0.0;
+                  final isHealthy = fcPct > 0 && fcPct <= 35;
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.foodCost',
+                    title: 'Food Cost (MTD)',
+                    icon: Icons.restaurant_menu_outlined,
+                    color: isPnlLoading
+                        ? Colors.grey
+                        : unavailable
+                            ? Colors.grey
+                            : (isHealthy ? Colors.teal : Colors.orange),
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Food Cost (MTD)',
+                      value: unavailable
+                          ? '--'
+                          : (isPnlLoading
+                              ? '...'
+                              : '${fcPct.toStringAsFixed(1)}%'),
+                      icon: Icons.restaurant_menu_outlined,
+                      color: isPnlLoading
+                          ? Colors.grey
+                          : unavailable
+                              ? Colors.grey
+                              : (isHealthy ? Colors.teal : Colors.orange),
+                      badge: unavailable
+                          ? 'Unavailable'
+                          : (isPnlLoading ? null : 'Cost of Goods'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.reportFinance),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+            ],
+          ];
+
+          final operationsCards = <Widget>[
+            if (clockedInStream != null)
+              StreamBuilder<int>(
+                stream: clockedInStream,
+                builder: (context, snap) {
+                  final hasError = snap.hasError;
+                  final count = snap.hasData ? (snap.data ?? 0) : 0;
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.clockedInStaff',
+                    title: 'Clocked-In Staff',
+                    icon: Icons.badge_outlined,
+                    color: Colors.indigo,
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Clocked-In Staff',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.badge_outlined,
+                      color: Colors.indigo,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'On shift'),
+                      onTap: () => _openClockedInStaff(context, userScope),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+            if (ingredientsStream != null)
+              StreamBuilder<List<IngredientModel>>(
+                stream: ingredientsStream,
+                builder: (context, snap) {
+                  final hasError = snap.hasError;
+                  final count = _safeDashboardValue<int>(
+                    'overview.lowStockAlerts',
+                    0,
+                    () {
+                      if (!snap.hasData || snap.data == null) return 0;
+                      return snap.data!
+                          .where((ing) =>
+                              ing.isLowStockInAnyBranch(effectiveBranchIds) ||
+                              ing.isOutOfStockInAnyBranch(effectiveBranchIds))
+                          .length;
+                    },
+                  );
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.lowStockAlerts',
+                    title: 'Low Stock Alerts',
+                    icon: Icons.warning_amber_rounded,
+                    color: count > 0 ? Colors.redAccent : Colors.grey,
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Low Stock Alerts',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.warning_amber_rounded,
+                      color: count > 0 ? Colors.redAccent : Colors.grey,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'Needs refill'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.inventory),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+            if (ckTransfersStream != null)
+              StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+                stream: ckTransfersStream,
+                builder: (context, snap) {
+                  final hasError = snap.hasError;
+                  final count = _safeDashboardValue<int>(
+                    'overview.pendingTransfers',
+                    0,
+                    () => snap.hasData && snap.data != null
+                        ? snap.data!
+                            .where((doc) =>
+                                SafeFirestoreValue.text(doc.data()['status']) ==
+                                AppConstants.transferStatusPending)
+                            .length
+                        : 0,
+                  );
+                  return _safeKpiCard(
+                    source: 'DashboardScreenLarge.kpi.pendingTransfers',
+                    title: 'Pending Transfers',
+                    icon: Icons.factory_outlined,
+                    color: Colors.brown,
+                    isDark: isDark,
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    builder: () => _PremiumKpiCard(
+                      title: 'Pending Transfers',
+                      value: hasError
+                          ? '--'
+                          : (!snap.hasData ? '...' : count.toString()),
+                      icon: Icons.factory_outlined,
+                      color: Colors.brown,
+                      badge: hasError
+                          ? 'Unavailable'
+                          : (!snap.hasData ? null : 'Action needed'),
+                      onTap: () =>
+                          _openDashboardTarget(context, AppTab.centralKitchen),
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      glassBorder: glassBorder,
+                      premiumShadow: premiumShadow,
+                    ),
+                  );
+                },
+              ),
+          ];
+
+          final shouldMergeGroups = mergeGroups &&
+              salesCards.isNotEmpty &&
+              operationsCards.isNotEmpty;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (shouldMergeGroups) ...[
+                _buildKpiGroupLabel(
+                    '${windowLabel.toUpperCase()} SNAPSHOT', primary),
                 _buildBalancedKpiGrid(
                   maxWidth: constraints.maxWidth,
-                  cards: salesCards,
+                  cards: [...salesCards, ...operationsCards],
                   gap: gap,
                 ),
                 const SizedBox(height: 24),
-              ],
-              if (operationsCards.isNotEmpty) ...[
-                _buildKpiGroupLabel('OPERATIONS & LOGISTICS', primary),
-                _buildBalancedKpiGrid(
-                  maxWidth: constraints.maxWidth,
-                  cards: operationsCards,
-                  gap: gap,
-                ),
+              ] else ...[
+                if (salesCards.isNotEmpty) ...[
+                  _buildKpiGroupLabel('SALES & REVENUE', primary),
+                  _buildBalancedKpiGrid(
+                    maxWidth: constraints.maxWidth,
+                    cards: salesCards,
+                    gap: gap,
+                  ),
+                  const SizedBox(height: 24),
+                ],
+                if (operationsCards.isNotEmpty) ...[
+                  _buildKpiGroupLabel('OPERATIONS & LOGISTICS', primary),
+                  _buildBalancedKpiGrid(
+                    maxWidth: constraints.maxWidth,
+                    cards: operationsCards,
+                    gap: gap,
+                  ),
+                ],
               ],
             ],
-          ],
-        );
+          );
+        } catch (error, stack) {
+          LargeScreenErrorState.logTechnical(
+            'DashboardScreenLarge.kpi.layout',
+            error,
+            stack,
+          );
+          return _buildBalancedKpiGrid(
+            maxWidth: constraints.maxWidth,
+            gap: gap,
+            cards: [
+              _unavailableKpiCard(
+                title: 'Dashboard Metrics',
+                icon: Icons.dashboard_customize_outlined,
+                color: Colors.orange,
+                isDark: isDark,
+                cardBg: cardBg,
+                glassBorder: glassBorder,
+                premiumShadow: premiumShadow,
+              ),
+            ],
+          );
+        }
       },
     );
   }
@@ -1621,6 +1995,73 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
           letterSpacing: 1.2,
         ),
       ),
+    );
+  }
+
+  T _safeDashboardValue<T>(
+    String source,
+    T fallback,
+    T Function() compute,
+  ) {
+    try {
+      return compute();
+    } catch (error, stack) {
+      debugPrint('[DashboardSafeValue][$source] $error');
+      debugPrint('[DashboardSafeValue][$source] $stack');
+      return fallback;
+    }
+  }
+
+  Widget _unavailableKpiCard({
+    required String title,
+    required IconData icon,
+    required Color color,
+    required bool isDark,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+  }) {
+    return _PremiumKpiCard(
+      title: title,
+      value: '--',
+      icon: icon,
+      color: color,
+      badge: 'Unavailable',
+      subtitle: 'This metric could not refresh',
+      isDark: isDark,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+    );
+  }
+
+  Widget _safeKpiCard({
+    required String source,
+    required String title,
+    required IconData icon,
+    required Color color,
+    required bool isDark,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+    required Widget Function() builder,
+  }) {
+    return LargeScreenSafeSection(
+      source: source,
+      title: '$title unavailable',
+      message:
+          'This metric could not refresh. The rest of the dashboard is still available.',
+      compact: true,
+      fallbackBuilder: (_, __) => _unavailableKpiCard(
+        title: title,
+        icon: icon,
+        color: color,
+        isDark: isDark,
+        cardBg: cardBg,
+        glassBorder: glassBorder,
+        premiumShadow: premiumShadow,
+      ),
+      childBuilder: builder,
     );
   }
 
@@ -2161,29 +2602,37 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge> {
     final namesByKey = <String, String>{};
 
     for (final doc in docs) {
-      final data = doc.data();
-      final charge = AggregatorService.calculateOrderCharge(
-        data,
-        configs: configs,
-      );
-      if (!charge.isAggregator) continue;
-      final key = AggregatorService.normalizeSource(
-        charge.sourceKey.isNotEmpty ? charge.sourceKey : charge.displayName,
-      );
-      if (key.isEmpty) continue;
-      namesByKey[key] = charge.displayName;
-      countByKey[key] = (countByKey[key] ?? 0) + 1;
-      if (_isActiveOrderStatus(data)) {
-        activeByKey[key] = (activeByKey[key] ?? 0) + 1;
+      try {
+        final data = doc.data();
+        final charge = AggregatorService.calculateOrderCharge(
+          data,
+          configs: configs,
+        );
+        if (!charge.isAggregator) continue;
+        final key = AggregatorService.normalizeSource(
+          charge.sourceKey.isNotEmpty ? charge.sourceKey : charge.displayName,
+        );
+        if (key.isEmpty) continue;
+        namesByKey[key] = charge.displayName;
+        countByKey[key] = (countByKey[key] ?? 0) + 1;
+        if (_isActiveOrderStatus(data)) {
+          activeByKey[key] = (activeByKey[key] ?? 0) + 1;
+        }
+        if (_isDeliveredAggregatorStatus(data)) {
+          deliveredByKey[key] = (deliveredByKey[key] ?? 0) + 1;
+        }
+        grossByKey[key] = (grossByKey[key] ?? 0) + charge.grossOrderAmount;
+        deductionByKey[key] =
+            (deductionByKey[key] ?? 0) + charge.totalAggregatorDeduction;
+        ownRiderByKey[key] = (ownRiderByKey[key] ?? 0) + charge.ownRiderCost;
+        netByKey[key] =
+            (netByKey[key] ?? 0) + charge.netReceivableFromAggregator;
+      } catch (error, stack) {
+        debugPrint(
+          '[DashboardAggregatorSummary] skipped malformed order ${doc.id}: $error',
+        );
+        debugPrint('[DashboardAggregatorSummary] $stack');
       }
-      if (_isDeliveredAggregatorStatus(data)) {
-        deliveredByKey[key] = (deliveredByKey[key] ?? 0) + 1;
-      }
-      grossByKey[key] = (grossByKey[key] ?? 0) + charge.grossOrderAmount;
-      deductionByKey[key] =
-          (deductionByKey[key] ?? 0) + charge.totalAggregatorDeduction;
-      ownRiderByKey[key] = (ownRiderByKey[key] ?? 0) + charge.ownRiderCost;
-      netByKey[key] = (netByKey[key] ?? 0) + charge.netReceivableFromAggregator;
     }
 
     final keys = _orderedAggregatorKeys(countByKey.keys.toSet(), configs);
@@ -3285,25 +3734,50 @@ class _PremiumKpiCard extends StatefulWidget {
 class _PremiumKpiCardState extends State<_PremiumKpiCard> {
   @override
   Widget build(BuildContext context) {
+    try {
+      return _buildCard(
+        value: widget.value,
+        trend: widget.badge ?? widget.subtitle ?? 'Live',
+        tooltip: widget.subtitle,
+        onTap: widget.onTap,
+      );
+    } catch (error, stack) {
+      debugPrint('[DashboardKpiCard][${widget.title}] $error');
+      debugPrint('[DashboardKpiCard][${widget.title}] $stack');
+      return _buildCard(
+        value: '--',
+        trend: 'Unavailable',
+        tooltip: 'This metric could not refresh',
+      );
+    }
+  }
+
+  Widget _buildCard({
+    required String value,
+    required String trend,
+    String? tooltip,
+    VoidCallback? onTap,
+  }) {
     final metric = LargeKpiMetric(
       label: widget.title,
-      value: widget.value,
-      trend: widget.badge ?? widget.subtitle ?? 'Live',
+      value: value,
+      trend: trend,
       icon: widget.icon,
       color: widget.color,
-      progress: widget.value == '--' || widget.value == '...' ? 0 : 1,
-      onTap: widget.onTap,
-      tooltip: widget.subtitle,
+      progress: value == '--' || value == '...' ? 0 : 1,
+      onTap: onTap,
+      tooltip: tooltip,
     );
 
+    final theme = Theme.of(context);
     return LargeKpiCard(
       metric: metric,
       compact: MediaQuery.sizeOf(context).width < 1120,
       cardBg: widget.cardBg,
       glassBorder: widget.glassBorder,
       premiumShadow: widget.premiumShadow,
-      appTextVariant: Theme.of(context).hintColor,
-      appText: Theme.of(context).textTheme.bodyLarge?.color ??
+      appTextVariant: theme.hintColor,
+      appText: theme.textTheme.bodyLarge?.color ??
           (widget.isDark ? Colors.white : Colors.black87),
     );
   }

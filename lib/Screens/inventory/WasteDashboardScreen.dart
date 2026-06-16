@@ -1,4 +1,3 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
@@ -11,6 +10,7 @@ import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -130,10 +130,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       startCurrent = _range!.start;
       endCurrent = _range!.end;
     }
-    final rangeDurationDays =
-        endCurrent.difference(startCurrent).inDays > 0
-            ? endCurrent.difference(startCurrent).inDays
-            : 1;
+    final rangeDurationDays = endCurrent.difference(startCurrent).inDays > 0
+        ? endCurrent.difference(startCurrent).inDays
+        : 1;
     final endPrev = startCurrent.subtract(const Duration(seconds: 1));
     final startPrev = _datePreset == 'all'
         ? null // all-time: no lower bound for prev period
@@ -198,7 +197,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         final effectiveEnd = _range != null ? _range!.end : endCurrent;
 
         final currentWindow = entries.where((e) {
-          final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+          final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
           if (dt == null) return false;
           if (_datePreset == 'all') return true; // all entries
           return !dt.isBefore(effectiveStart) && !dt.isAfter(effectiveEnd);
@@ -209,19 +208,18 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         List<Map<String, dynamic>> prevWindow;
         if (_datePreset == 'all') {
           // Sort to find earliest date, then split in two equal halves
-          final sorted = [...entries]
-            ..sort((a, b) {
-              final da =
-                  (a['wasteDate'] as Timestamp?)?.toDate() ?? DateTime.now();
-              final db =
-                  (b['wasteDate'] as Timestamp?)?.toDate() ?? DateTime.now();
+          final sorted = [...entries]..sort((a, b) {
+              final da = SafeFirestoreValue.timestamp(a['wasteDate']) ??
+                  DateTime.now();
+              final db = SafeFirestoreValue.timestamp(b['wasteDate']) ??
+                  DateTime.now();
               return da.compareTo(db);
             });
           final half = (sorted.length / 2).floor();
           prevWindow = half == 0 ? [] : sorted.take(half).toList();
         } else {
           prevWindow = entries.where((e) {
-            final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+            final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
             if (dt == null) return false;
             return !dt.isBefore(startPrev!) && !dt.isAfter(endPrev);
           }).toList();
@@ -361,7 +359,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                         final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
                         final loss =
                             (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
-                        final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+                        final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
                         final reason = (e['reason'] ?? '').toString();
                         return Container(
                           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -1284,7 +1282,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   }) {
     final map = <String, double>{};
     for (final e in entries) {
-      final dt = (e['wasteDate'] as Timestamp?)?.toDate();
+      final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
       if (dt == null) continue;
       final key = switch (mode) {
         'weekly' => '${dt.year}-W${((dt.day - 1) / 7).floor() + 1}',

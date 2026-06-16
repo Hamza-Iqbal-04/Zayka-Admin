@@ -4,50 +4,100 @@
 let app, db, auth, functions;
 
 async function initFirebase() {
+    // ── 1. Load Firebase config from hosting reserved endpoint ──────────────
+    // The /__/firebase/init.json endpoint is served by Firebase Hosting and
+    // never hits the ** rewrite rule. If it fails (local dev, network issue)
+    // we fall back to the hardcoded project config — no secrets involved.
+    let firebaseConfig = null;
     try {
-        const response = await fetch('/__/firebase/init.json');
-        if (!response.ok) throw new Error('No hosting config');
-        const config = await response.json();
-        app = firebase.initializeApp(config);
+        const ac = new AbortController();
+        const timeout = setTimeout(() => ac.abort(), 3000);
+        const response = await fetch('/__/firebase/init.json', { signal: ac.signal });
+        clearTimeout(timeout);
+        if (!response.ok) throw new Error('Hosting config not OK: ' + response.status);
+        firebaseConfig = await response.json();
     } catch (e) {
-        // Fallback for local dev — safe to commit, no secret keys here
-        app = firebase.initializeApp({
-            apiKey: "AIzaSyAuto-loaded-from-hosting",
-            projectId: "mddprod-2954f",
-            appId: "1:auto"
-        });
+        console.warn('[QR] firebase/init.json unavailable:', e.message, '— using fallback config');
     }
 
-    // Initialise services BEFORE auth so they exist when auth resolves
+    // Guard: don't re-initialize if Firebase SDK already has an app
+    if (!firebase.apps.length) {
+        app = firebase.initializeApp(firebaseConfig || {
+            apiKey: 'AIzaSyBfallback-not-used-on-hosting',
+            projectId: 'mddprod-2954f',
+            appId: '1:1049348530764:web:fallback',
+            authDomain: 'mddprod-2954f.firebaseapp.com',
+            storageBucket: 'mddprod-2954f.appspot.com',
+        });
+    } else {
+        app = firebase.app();
+    }
+
+    // ── 2. Initialise services ───────────────────────────────────────────────
     db        = firebase.firestore();
     auth      = firebase.auth();
     functions = firebase.app().functions('us-central1');
 
-    // Enable Firestore offline persistence (best-effort — some browsers block it)
+    // ── 3. Firestore offline persistence (best-effort) ───────────────────────
     try {
         await db.enablePersistence({ synchronizeTabs: true });
     } catch (err) {
-        // failed-precondition: multiple tabs open, or unimplemented: browser unsupported
+        // failed-precondition: multiple tabs open; unimplemented: Safari private mode
         if (err.code !== 'failed-precondition' && err.code !== 'unimplemented') {
-            console.warn('Firestore persistence error:', err.code);
+            console.warn('[QR] Firestore persistence error:', err.code);
         }
     }
 
-    // CRITICAL: wait for anonymous auth to complete before ANY Firestore/Functions calls
-    // Added a 5s timeout to prevent infinite hang on local dev (M5)
-    await Promise.race([
-        new Promise((resolve, reject) => {
-            const unsub = auth.onAuthStateChanged(user => {
-                unsub();
-                if (user) { resolve(user); return; }
-                auth.signInAnonymously()
-                    .then(cred => resolve(cred.user))
-                    .catch(reject);
+    // ── 4. Anonymous auth — MUST complete before any Firestore/Functions call ─
+    // We wait up to 15s. On timeout we still continue but log it; the Cloud
+    // Function accepts unauthenticated calls for the customer-facing QR flow.
+    await _waitForAnonymousAuth(15000);
+}
+
+/**
+ * Waits for the Firebase anonymous user to be ready.
+ * Resolves with the user or null on timeout.
+ */
+async function _waitForAnonymousAuth(timeoutMs = 15000) {
+    return new Promise((resolve) => {
+        let settled = false;
+        let unsub = null;
+
+        const finish = (user) => {
+            if (settled) return;
+            settled = true;
+            if (unsub) { try { unsub(); } catch (_) {} }
+            resolve(user);
+        };
+
+        const timer = setTimeout(() => {
+            console.warn('[QR] Anonymous auth timed out after', timeoutMs, 'ms — continuing without auth');
+            finish(null);
+        }, timeoutMs);
+
+        try {
+            unsub = auth.onAuthStateChanged(async (user) => {
+                if (settled) return;
+                if (user) {
+                    clearTimeout(timer);
+                    finish(user);
+                    return;
+                }
+                // No current user — sign in anonymously
+                try {
+                    const cred = await auth.signInAnonymously();
+                    clearTimeout(timer);
+                    finish(cred.user);
+                } catch (err) {
+                    console.warn('[QR] Anonymous sign-in failed:', err.code || err.message);
+                    clearTimeout(timer);
+                    finish(null);
+                }
             });
-        }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Firebase Auth Timeout')), 5000))
-    ]).catch(err => {
-        console.warn('Firebase Auth notice:', err.message);
-        // Continue anyway — dev mode will use mock data
+        } catch (err) {
+            console.warn('[QR] onAuthStateChanged setup failed:', err);
+            clearTimeout(timer);
+            resolve(null);
+        }
     });
 }

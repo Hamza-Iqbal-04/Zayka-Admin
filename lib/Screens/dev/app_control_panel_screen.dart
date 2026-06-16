@@ -154,6 +154,381 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     }
   }
 
+  Future<void> _editTierTemplate(
+    AppFeatureService service,
+    String presetName,
+  ) async {
+    final startingRevision = service.revision;
+    final draft = await _showTierTemplateDialog(service, presetName);
+    if (draft == null) return;
+    if (service.revision != startingRevision) {
+      await _showConfigChangedNotice();
+      return;
+    }
+    final changes = AppFeatureService.diffFeatureMaps(
+      service.effectivePreset(presetName),
+      draft,
+    );
+    final isActive = service.activeTier == presetName;
+    final confirmed = await _showTemplatePreview(
+      title: 'Save ${_tierLabel(presetName)} template?',
+      body: isActive
+          ? 'This tier is currently active. Saving this template will update live app access immediately.'
+          : 'This updates the reusable template. It will affect the app the next time this tier is applied.',
+      changes: changes,
+      confirmLabel: 'Save Template',
+      emptyMessage: 'This template already matches your draft.',
+    );
+    if (confirmed != true) return;
+
+    final busyKey = 'template-save:$presetName';
+    setState(() => _busyKeys.add(busyKey));
+    try {
+      await service.saveTierTemplate(
+        presetName: presetName,
+        template: draft,
+      );
+    } catch (e) {
+      if (mounted) {
+        await showAppErrorDialog(context, e, title: 'Notice');
+      }
+    } finally {
+      if (mounted) setState(() => _busyKeys.remove(busyKey));
+    }
+  }
+
+  Future<void> _resetTierTemplate(
+    AppFeatureService service,
+    String presetName,
+  ) async {
+    final startingRevision = service.revision;
+    final changes = AppFeatureService.diffFeatureMaps(
+      service.effectivePreset(presetName),
+      AppFeatureService.factoryPreset(presetName),
+    );
+    final isActive = service.activeTier == presetName;
+    final confirmed = await _showTemplatePreview(
+      title: 'Reset ${_tierLabel(presetName)} template?',
+      body: isActive
+          ? 'This tier is currently active. Resetting it will restore factory defaults and update live app access immediately.'
+          : 'This removes the saved template override and restores the factory default for future use.',
+      changes: changes,
+      confirmLabel: 'Reset to Factory',
+      emptyMessage: service.isTierTemplateCustomized(presetName)
+          ? 'Only template metadata will be reset.'
+          : 'This template is already using the factory default.',
+      danger: true,
+    );
+    if (confirmed != true) return;
+    if (service.revision != startingRevision) {
+      await _showConfigChangedNotice();
+      return;
+    }
+
+    final busyKey = 'template-reset:$presetName';
+    setState(() => _busyKeys.add(busyKey));
+    try {
+      await service.resetTierTemplate(presetName);
+    } catch (e) {
+      if (mounted) {
+        await showAppErrorDialog(context, e, title: 'Notice');
+      }
+    } finally {
+      if (mounted) setState(() => _busyKeys.remove(busyKey));
+    }
+  }
+
+  Future<bool?> _showTemplatePreview({
+    required String title,
+    required String body,
+    required List<AppFeatureChange> changes,
+    required String confirmLabel,
+    required String emptyMessage,
+    bool danger = false,
+  }) {
+    final colors = context.appColors;
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: colors.surfaceRaised,
+        title: Text(
+          title,
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        content: SizedBox(
+          width: 560,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(body, style: TextStyle(color: colors.textSecondary)),
+              const SizedBox(height: 14),
+              if (changes.isEmpty)
+                Text(emptyMessage, style: TextStyle(color: colors.textMuted))
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: changes.length,
+                    separatorBuilder: (_, __) => Divider(color: colors.border),
+                    itemBuilder: (_, index) {
+                      final change = changes[index];
+                      final label = change.subFeature == null
+                          ? '${change.module}.enabled'
+                          : '${change.module}.${change.subFeature}';
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                color: colors.textPrimary,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${change.oldValue ? 'ON' : 'OFF'} -> ${change.newValue ? 'ON' : 'OFF'}',
+                            style: TextStyle(
+                              color: change.newValue
+                                  ? colors.success
+                                  : colors.danger,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: danger
+                ? ElevatedButton.styleFrom(
+                    backgroundColor: colors.danger,
+                    foregroundColor: Colors.white,
+                  )
+                : null,
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<Map<String, dynamic>?> _showTierTemplateDialog(
+    AppFeatureService service,
+    String presetName,
+  ) async {
+    final colors = context.appColors;
+    var draft = AppFeatureService.normalizeFeatureMap(
+      service.effectivePreset(presetName),
+    );
+
+    return showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          void setFeature(
+            AppFeatureModule module,
+            bool value, {
+            String? subFeature,
+          }) {
+            final moduleMap =
+                Map<String, dynamic>.from(draft[module.key] as Map);
+            if (subFeature == null) {
+              moduleMap['enabled'] = value;
+              for (final sub in module.subFeatures) {
+                moduleMap[sub.key] = value;
+              }
+            } else {
+              moduleMap[subFeature] = value;
+            }
+            draft = Map<String, dynamic>.from(draft)..[module.key] = moduleMap;
+            setDialogState(() {});
+          }
+
+          return AlertDialog(
+            backgroundColor: colors.surfaceRaised,
+            title: Text(
+              'Edit ${_tierLabel(presetName)} Template',
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            content: SizedBox(
+              width: 760,
+              height: 620,
+              child: Column(
+                children: [
+                  _buildNoticeBanner(
+                    icon: Icons.layers_rounded,
+                    title: 'Template editor',
+                    body:
+                        'These switches define what this tier enables when applied. Existing business data is not deleted by template changes.',
+                    color: colors.info,
+                  ),
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: ListView.separated(
+                      itemCount: service.modules.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (_, index) {
+                        final module = service.modules[index];
+                        final moduleMap =
+                            Map<String, dynamic>.from(draft[module.key] as Map);
+                        final moduleEnabled = moduleMap['enabled'] == true;
+                        return Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: colors.border),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          module.label,
+                                          style: TextStyle(
+                                            color: colors.textPrimary,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          module.description,
+                                          style: TextStyle(
+                                            color: colors.textSecondary,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: moduleEnabled,
+                                    onChanged: (value) =>
+                                        setFeature(module, value),
+                                  ),
+                                ],
+                              ),
+                              if (moduleEnabled) ...[
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 10,
+                                  children: [
+                                    for (final sub in module.subFeatures)
+                                      Container(
+                                        width: 330,
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: colors.surfaceSubtle,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          border:
+                                              Border.all(color: colors.border),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    sub.label,
+                                                    style: TextStyle(
+                                                      color: colors.textPrimary,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    sub.description,
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      color: colors.textMuted,
+                                                      fontSize: 11,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            Switch(
+                                              value: moduleMap[sub.key] == true,
+                                              onChanged: (value) => setFeature(
+                                                module,
+                                                value,
+                                                subFeature: sub.key,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                icon: const Icon(Icons.save_rounded),
+                label: const Text('Review & Save'),
+                onPressed: () {
+                  final errors = AppFeatureService.validatePresetMap(draft);
+                  if (errors.isNotEmpty) {
+                    showAppErrorDialog(
+                      dialogContext,
+                      Exception('Template is invalid: ${errors.join(', ')}'),
+                      title: 'Notice',
+                    );
+                    return;
+                  }
+                  Navigator.of(dialogContext).pop(draft);
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _showConfigChangedNotice() {
     return showAppErrorDialog(
       context,
@@ -257,7 +632,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
             children: AppFeatureService.presets.keys.map((preset) {
               final changes = service.previewPreset(preset);
               final enabledCount = _enabledFeatureCount(
-                AppFeatureService.presets[preset]!,
+                service.effectivePreset(preset),
               );
               return Container(
                 margin: const EdgeInsets.only(bottom: 10),
@@ -445,6 +820,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
             SliverToBoxAdapter(child: _buildPanelSelector(service)),
             if (_selectedPanel == 'logs')
               SliverToBoxAdapter(child: _buildLogsPanel(service))
+            else if (_selectedPanel == 'templates')
+              SliverToBoxAdapter(child: _buildTierTemplatesPanel(service))
             else ...[
               SliverToBoxAdapter(
                 child: Padding(
@@ -655,6 +1032,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         child: Row(
           children: [
             _panelButton('features', 'Features', Icons.tune_rounded),
+            _panelButton('templates', 'Tier Templates', Icons.layers_rounded),
             _panelButton('logs', 'Logs', Icons.receipt_long_rounded),
             const Spacer(),
             Text(
@@ -956,6 +1334,196 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                       ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildTierTemplatesPanel(AppFeatureService service) {
+    final colors = context.appColors;
+    final updated = service.tierTemplatesUpdatedAt == null
+        ? 'Not edited yet'
+        : DateFormat('d MMM yyyy, h:mm a')
+            .format(service.tierTemplatesUpdatedAt!);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildNoticeBanner(
+            icon: Icons.layers_rounded,
+            title: 'Editable tier templates',
+            body:
+                'Basic, Intermediate, and Elite can be customized here. Applying a tier uses its saved template. Custom remains a one-off live override.',
+            color: colors.info,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'Template revision ${service.tierTemplateRevision} • $updated'
+            '${service.tierTemplatesUpdatedBy.isEmpty ? '' : ' • ${service.tierTemplatesUpdatedBy}'}',
+            style: TextStyle(
+              color: colors.textMuted,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 16),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final twoColumns = constraints.maxWidth > 900;
+              final cardWidth = twoColumns
+                  ? (constraints.maxWidth - 16) / 2
+                  : constraints.maxWidth;
+              return Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  for (final preset in AppFeatureService.presets.keys)
+                    SizedBox(
+                      width: cardWidth,
+                      child: _buildTierTemplateCard(service, preset),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTierTemplateCard(
+    AppFeatureService service,
+    String preset,
+  ) {
+    final colors = context.appColors;
+    final template = service.effectivePreset(preset);
+    final customized = service.isTierTemplateCustomized(preset);
+    final active = service.activeTier == preset;
+    final saving = _isBusy('template-save:$preset');
+    final resetting = _isBusy('template-reset:$preset');
+    final applying = _isBusy('preset:$preset');
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color:
+              active ? colors.primary.withValues(alpha: 0.45) : colors.border,
+        ),
+        boxShadow: colors.panelShadow(blur: 18, y: 8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(_presetIcon(preset), color: colors.primary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _tierLabel(preset),
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_enabledFeatureCount(template)} enabled switches',
+                      style: TextStyle(color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              _statusPill(
+                customized ? 'Customized' : 'Factory',
+                customized ? colors.warning : colors.success,
+              ),
+            ],
+          ),
+          if (active) ...[
+            const SizedBox(height: 12),
+            _statusPill('Currently active', colors.primary),
+          ],
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              ElevatedButton.icon(
+                onPressed: service.isOffline || service.isSaving || saving
+                    ? null
+                    : () => _editTierTemplate(service, preset),
+                icon: saving
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.edit_rounded),
+                label: const Text('Edit Template'),
+              ),
+              OutlinedButton.icon(
+                onPressed: service.isOffline || service.isSaving || applying
+                    ? null
+                    : () => _applyPreset(service, preset),
+                icon: applying
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.playlist_add_check_rounded),
+                label: const Text('Apply Tier'),
+              ),
+              OutlinedButton.icon(
+                onPressed: service.isOffline || service.isSaving || resetting
+                    ? null
+                    : () => _resetTierTemplate(service, preset),
+                icon: resetting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.restore_rounded),
+                label: const Text('Reset to Factory'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusPill(String label, Color color) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.32)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: colors.textPrimary,
+          fontSize: 12,
+          fontWeight: FontWeight.w900,
+        ),
       ),
     );
   }
@@ -1542,6 +2110,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
   IconData _auditIcon(String action) {
     return switch (action) {
       'preset_apply' => Icons.layers_rounded,
+      'tier_template_save' || 'tier_template_reset' => Icons.layers_rounded,
       'custom_tier_save' || 'custom_tier_rename' => Icons.edit_note_rounded,
       'toggle' => Icons.toggle_on_rounded,
       _ => Icons.receipt_long_rounded,
@@ -1840,14 +2409,18 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                           onPressed: () async {
                             final picked = await showDatePicker(
                               context: context,
-                              initialDate: selectedDate ?? DateTime.now().add(const Duration(days: 30)),
-                              firstDate: DateTime.now().subtract(const Duration(days: 365)),
-                              lastDate: DateTime.now().add(const Duration(days: 3650)),
+                              initialDate: selectedDate ??
+                                  DateTime.now().add(const Duration(days: 30)),
+                              firstDate: DateTime.now()
+                                  .subtract(const Duration(days: 365)),
+                              lastDate: DateTime.now()
+                                  .add(const Duration(days: 3650)),
                             );
                             if (picked != null) {
                               setDialogState(() {
                                 // Set to 23:59:59 of the selected date so it doesn't expire prematurely at midnight
-                                selectedDate = DateTime(picked.year, picked.month, picked.day, 23, 59, 59);
+                                selectedDate = DateTime(picked.year,
+                                    picked.month, picked.day, 23, 59, 59);
                               });
                             }
                           },
@@ -1869,7 +2442,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                             selectedDate = null;
                           });
                         },
-                        icon: const Icon(Icons.remove_circle_outline_rounded, size: 16),
+                        icon: const Icon(Icons.remove_circle_outline_rounded,
+                            size: 16),
                         label: const Text('Remove Expiration (Lifetime)'),
                       ),
                     ),
@@ -1891,22 +2465,21 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                     setState(() => _busyKeys.add(busyKey));
                     try {
                       await service.updateSubscriptionEndDate(selectedDate);
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Subscription settings saved successfully!'),
-                            backgroundColor: Colors.green,
-                          ),
-                        );
-                      }
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content:
+                              Text('Subscription settings saved successfully!'),
+                          backgroundColor: Colors.green,
+                        ),
+                      );
                     } catch (e) {
-                      if (mounted) {
-                        showAppErrorDialog(
-                          context,
-                          e,
-                          title: 'Subscription Error',
-                        );
-                      }
+                      if (!context.mounted) return;
+                      showAppErrorDialog(
+                        context,
+                        e,
+                        title: 'Subscription Error',
+                      );
                     } finally {
                       if (mounted) {
                         setState(() => _busyKeys.remove(busyKey));

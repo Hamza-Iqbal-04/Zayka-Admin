@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -893,6 +894,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
   bool _isActive = true;
   List<String> _selectedBranches = [];
   late Stream<QuerySnapshot> _branchStream;
+  DateTime _joiningDate = DateTime.now();
 
   // Email validation regex
   static final _emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
@@ -955,10 +957,16 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
           _permissions[key] = existingPerms[key];
         }
       });
+      _joiningDate = widget.currentData!['joiningDate'] is Timestamp
+          ? (widget.currentData!['joiningDate'] as Timestamp).toDate()
+          : (widget.currentData!['createdAt'] is Timestamp
+              ? (widget.currentData!['createdAt'] as Timestamp).toDate()
+              : DateTime.now());
     }
 
     // Set default permissions based on role if creating new user
     if (!widget.isEditing) {
+      _joiningDate = DateTime.now();
       _updatePermissionsForRole(_selectedRole);
     }
   }
@@ -1089,16 +1097,44 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     ),
                   ],
                 ),
-                if (payrollEnabled) ...[
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _salaryController,
-                    decoration:
-                        _buildInputDecoration('Salary (QAR)', Icons.payments),
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
+                const SizedBox(height: 16),
+                _responsiveFields([
+                  if (payrollEnabled)
+                    TextFormField(
+                      controller: _salaryController,
+                      decoration:
+                          _buildInputDecoration('Salary (QAR)', Icons.payments),
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                    ),
+                  InkWell(
+                    onTap: () async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _joiningDate,
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+                      );
+                      if (picked != null) {
+                        setState(() {
+                          _joiningDate = picked;
+                        });
+                      }
+                    },
+                    child: InputDecorator(
+                      decoration: _buildInputDecoration('Joining Date', Icons.calendar_month),
+                      child: Text(
+                        DateFormat('yyyy-MM-dd').format(_joiningDate),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : Colors.black,
+                        ),
+                      ),
+                    ),
                   ),
-                ],
+                ]),
 
                 const SizedBox(height: 24),
                 _buildSectionHeader('Role & Access', Icons.security),
@@ -1347,6 +1383,7 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                 'isActive': _isActive,
                 'branchIds': _selectedBranches,
                 'permissions': sanitizedPermissions,
+                'joiningDate': Timestamp.fromDate(_joiningDate),
               });
               Navigator.pop(context);
             }

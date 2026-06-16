@@ -40,3 +40,9 @@
 -keep class com.google.android.play.core.splitcompat.** { *; }
 -keep class com.google.android.play.core.splitinstall.** { *; }
 -keep class com.google.android.play.core.tasks.** { *; }
+
+# OkHttp/gRPC/Guava/Reflection warning suppressions
+-dontwarn com.squareup.okhttp.**
+-dontwarn io.grpc.okhttp.**
+-dontwarn com.google.common.reflect.**
+-dontwarn java.lang.reflect.AnnotatedType

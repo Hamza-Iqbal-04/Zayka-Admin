@@ -6,6 +6,7 @@ import '../../Widgets/TimeUtils.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import '../core/safe_change_notifier.dart';
 import 'attendance_config_service.dart';
+import 'hr_safety.dart';
 import 'staff_service.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -130,6 +131,19 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
     }
     _isCycleRunning = true;
     try {
+      try {
+        await HrSafety.requireAttendanceEnabled(
+          _db,
+          action: 'run automatic attendance checks',
+        );
+      } on HrFeatureDisabledException catch (e) {
+        if (e.reason == 'attendance_feature_disabled') {
+          debugPrint('⏸️ [AutoAbsent] Attendance disabled; stopping monitor.');
+          stop();
+          return;
+        }
+        rethrow;
+      }
       // Run both checks concurrently.
       await Future.wait([
         _checkAndMarkAbsent(branchIds: branchIds, config: config),

@@ -44,7 +44,6 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
-import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -211,7 +210,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   List<_InventoryTabSpec> _allowedTabs(AppFeatureService features) {
     return _allTabs
         .where((tab) => FeatureAccessMatrix.requirementForRouteKey(tab.routeKey)
-            .allows(features, isDevAdmin: false))
+            .allowsOperational(features))
         .toList(growable: false);
   }
 
@@ -290,10 +289,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final requirement = FeatureAccessMatrix.requirementForRouteKey(
       'ingredient_import',
     );
-    if (!requirement.allows(
-      context.read<AppFeatureService>(),
-      isDevAdmin: false,
-    )) {
+    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
       _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
       return;
     }
@@ -311,62 +307,20 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       return;
     }
 
-    final shouldContinue = await showIngredientImportFormatDialog(context);
-    if (!shouldContinue || !mounted) {
+    final importBranchId = _firstInventoryBranch(branchIds);
+    if (importBranchId == null) {
+      _showSnackBar('Select one branch before importing inventory.');
       return;
     }
 
-    final progress = ValueNotifier<String>('Preparing ingredient import');
-    var dialogShown = false;
     setState(() => _isImportingIngredients = true);
-
     try {
-      dialogShown = true;
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => PopScope(
-          canPop: false,
-          child: AlertDialog(
-            content: ValueListenableBuilder<String>(
-              valueListenable: progress,
-              builder: (_, value, __) => Row(
-                children: [
-                  const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.4,
-                      color: Color(0xFF4A148C),
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(child: Text(value)),
-                ],
-              ),
-            ),
-          ),
-        ),
+      final result = await showIngredientImportDialog(
+        context,
+        service: ExcelImportService(),
+        branchId: importBranchId,
       );
-
-      final importBranchId = _firstInventoryBranch(branchIds);
-      if (importBranchId == null) {
-        throw Exception('Select a branch before importing inventory.');
-      }
-
-      final result = await ExcelImportService().pickAndImportFile(
-        importBranchId,
-        onProgress: (message) => progress.value = message,
-      );
-
-      if (dialogShown && mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        dialogShown = false;
-      }
-
-      if (result == null) {
-        return;
-      }
+      if (result == null || !mounted) return;
 
       final summary = StringBuffer('Ingredient import complete: ')
         ..write('${result.createdCount} added')
@@ -374,44 +328,16 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       if (result.skippedCount > 0) {
         summary.write(', ${result.skippedCount} skipped');
       }
+      if (result.failedCount > 0) {
+        summary.write(', ${result.failedCount} failed');
+      }
       _showSnackBar(summary.toString(), backgroundColor: Colors.green);
-
-      if (result.warnings.isNotEmpty && mounted) {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Import Warnings'),
-            content: SizedBox(
-              width: 460,
-              child: ListView(
-                shrinkWrap: true,
-                children: result.warnings
-                    .take(12)
-                    .map(
-                      (warning) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(warning),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('Close'),
-              ),
-            ],
-          ),
-        );
-      }
-    } catch (e) {
-      if (dialogShown && mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
-      _showSnackBar('Ingredient import failed: $e');
+    } catch (error, stackTrace) {
+      debugPrint('Ingredient import failed: $error\n$stackTrace');
+      _showSnackBar(
+        'Ingredient import could not start. Check the file and try again.',
+      );
     } finally {
-      progress.dispose();
       if (mounted) {
         setState(() => _isImportingIngredients = false);
       }
@@ -422,10 +348,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     try {
       final requirement =
           FeatureAccessMatrix.requirementForReportSection('inventory_stock');
-      if (!requirement.allows(
-        context.read<AppFeatureService>(),
-        isDevAdmin: false,
-      )) {
+      if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
         _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
         return;
       }
@@ -539,10 +462,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final requirement = FeatureAccessMatrix.requirementForRouteKey(
       'add_ingredient',
     );
-    if (!requirement.allows(
-      context.read<AppFeatureService>(),
-      isDevAdmin: false,
-    )) {
+    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
       _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
       return;
     }
@@ -586,10 +506,10 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final featureService = featureSnapshot.service;
     final aiReorderEnabled = FeatureAccessMatrix.requirementForRouteKey(
       'ai_reorder',
-    ).allows(featureService, isDevAdmin: false);
+    ).allowsOperational(featureService);
     final canWriteOffExpired = FeatureAccessMatrix.requirementForRouteKey(
       'expired_stock_writeoff',
-    ).allows(featureService, isDevAdmin: false);
+    ).allowsOperational(featureService);
     final visibleTabs = _allowedTabs(featureService);
     _visibleTabs = visibleTabs;
     _syncTabController(visibleTabs);
@@ -604,7 +524,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         final requirement = FeatureAccessMatrix.requirementForScreenAction(
           ScreenAction.quickStockIn,
         );
-        if (!requirement.allows(featureService, isDevAdmin: false)) {
+        if (!requirement.allowsOperational(featureService)) {
           _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
           return;
         }
@@ -854,10 +774,10 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final featureService = context.watch<AppFeatureService>();
     final canQuickStockIn = FeatureAccessMatrix.requirementForScreenAction(
       ScreenAction.quickStockIn,
-    ).allows(featureService, isDevAdmin: false);
+    ).allowsOperational(featureService);
     final canManageIngredients = FeatureAccessMatrix.requirementForRouteKey(
       'add_ingredient',
-    ).allows(featureService, isDevAdmin: false);
+    ).allowsOperational(featureService);
 
     return AppScreenHeader(
       title: 'Inventory Management',
@@ -1107,14 +1027,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
     final features = featureSnapshot.service;
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final canLogWaste = FeatureAccessMatrix.requirementForRouteKey('waste')
-        .allows(features, isDevAdmin: false);
+        .allowsOperational(features);
     final canCreatePurchaseOrder =
         FeatureAccessMatrix.requirementForScreenAction(
       ScreenAction.newPurchaseOrder,
-    ).allows(features, isDevAdmin: false);
+    ).allowsOperational(features);
     final canRunStocktake =
         FeatureAccessMatrix.requirementForRouteKey('stocktake')
-            .allows(features, isDevAdmin: false);
+            .allowsOperational(features);
 
     return StreamBuilder<List<IngredientModel>>(
       stream: _service.streamIngredients(branchIds,
@@ -1993,7 +1913,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                             final user =
                                 (m['userEmail'] ?? m['userName'] ?? 'System')
                                     .toString();
-                            final dt = (m['createdAt'] as Timestamp?)?.toDate();
+                            final dt =
+                                SafeFirestoreValue.timestamp(m['createdAt']);
                             final notes =
                                 (m['notes'] ?? m['reason'] ?? '').toString();
                             final poNumber = m['poNumber']?.toString();
@@ -2481,6 +2402,9 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
               final docs = snapshot.data?.docs ?? [];
               final filtered = docs.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
+                if (data['isActive'] == false) {
+                  return false;
+                }
                 if (filterBranchIds.length > 10 &&
                     !InventoryBranchQueryHelper.branchMatches(
                       data['branchIds'] is Iterable
@@ -2948,6 +2872,9 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
               final docs = snapshot.data?.docs ?? [];
               final filtered = docs.where((doc) {
                 final data = doc.data() as Map<String, dynamic>;
+                if (data['isActive'] == false) {
+                  return false;
+                }
                 if (filterBranchIds.length > 10 &&
                     !InventoryBranchQueryHelper.branchMatches(
                       data['branchIds'] is Iterable

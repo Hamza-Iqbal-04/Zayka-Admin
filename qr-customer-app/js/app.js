@@ -80,6 +80,32 @@ window.addEventListener('unhandledrejection', (event) => {
     showRuntimeRecoveryNotice('That action did not finish. Please try once more.');
 });
 
+// ─── Loading Step Indicator ───────────────────────────────────────────────────
+// Drives the premium step-based loading UI.
+// Steps: 'auth' | 'menu' | 'session'
+// State: 'active' | 'done'
+function setLoadingStep(stepId, state) {
+    const el = document.getElementById(`lstep-${stepId}`);
+    if (!el) return;
+    el.classList.remove('loading-step-active', 'loading-step-done');
+    if (state === 'active') el.classList.add('loading-step-active');
+    if (state === 'done')   el.classList.add('loading-step-done');
+}
+function setLoadingStatusText(text) {
+    const el = document.getElementById('loading-status-text');
+    if (el) {
+        el.style.opacity = '0';
+        setTimeout(() => { el.textContent = text; el.style.opacity = '1'; }, 180);
+    }
+}
+function showLoadingRetry() {
+    const retryBtn = document.getElementById('loading-retry-btn');
+    const note     = document.getElementById('loading-timeout-note');
+    if (retryBtn) retryBtn.style.display = 'flex';
+    if (note)     note.style.display     = 'block';
+    setLoadingStatusText('Connection is taking too long…');
+}
+
 // ─── Screen Management ────────────────────────────────────────────────────────
 const SCREEN_IDS = ['loading','error','landing','menu','cart','checkout','tracker','closed'];
 const screens = {};
@@ -115,12 +141,25 @@ function showError(message) {
 // ─── URL Params ───────────────────────────────────────────────────────────────
 function getUrlParams() {
     const params = new URLSearchParams(window.location.search);
-    const selectedBranchId = params.get('b');
+    let token = params.get('token');
+    let tableId = params.get('t');
+    let branchId = params.get('b');
+    let rotationKey = params.get('r');
+
+    // Parse path parameters for clean RESTful URLs: /scan/<branchId>/<tableId>
+    const path = window.location.pathname;
+    const pathSegments = path.split('/').filter(s => s.trim().length > 0);
+    // Expecting path structure to start with 'scan', followed by branchId and tableId
+    if (pathSegments.length >= 3 && pathSegments[0] === 'scan') {
+        branchId = decodeURIComponent(pathSegments[1]);
+        tableId = decodeURIComponent(pathSegments[2]);
+    }
+
     return {
-        token:       params.get('token'),
-        tableId:     params.get('t'),
-        branchIds:   selectedBranchId ? [selectedBranchId] : [],
-        rotationKey: params.get('r'),
+        token: token,
+        tableId: tableId,
+        branchIds: branchId ? [branchId] : [],
+        rotationKey: rotationKey,
     };
 }
 
@@ -198,9 +237,32 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
+// ─── Retry reveal timer ───────────────────────────────────────────────────────
+// Show the retry button after 30s if we're still on the loading screen
+const _RETRY_REVEAL_MS = 30000;
+let   _retryRevealTimer = null;
+
+function _startRetryTimer() {
+    if (_retryRevealTimer) return;
+    _retryRevealTimer = setTimeout(() => {
+        // Only reveal if we're still on the loading screen
+        const ls = document.getElementById('loading-screen');
+        if (ls && ls.style.display !== 'none') showLoadingRetry();
+    }, _RETRY_REVEAL_MS);
+}
+function _cancelRetryTimer() {
+    if (_retryRevealTimer) { clearTimeout(_retryRevealTimer); _retryRevealTimer = null; }
+}
+
 async function _init() {
+    // Start the retry-reveal safety timer immediately
+    _startRetryTimer();
+
     // 1. Init Firebase (includes waiting for auth — C4 fix)
+    setLoadingStep('auth', 'active');
+    setLoadingStatusText('Authenticating…');
     await initFirebase();
+    setLoadingStep('auth', 'done');
 
     // ── Subscription check: only hard-lock on expired licenses.
     // The customer-facing QR portal never shows renewal warnings —
@@ -257,6 +319,9 @@ async function _init() {
     // This completely hides any Cloud Function "cold start" delay (which can take 15s).
     let isOptimisticLoadComplete = false;
     let realTableName = tableId;
+
+    setLoadingStep('menu', 'active');
+    setLoadingStatusText('Loading your menu…');
 
     if (!isLocal && branchId) {
         try {
@@ -342,30 +407,54 @@ async function _init() {
                     showScreen('landing');
                 }
                 isOptimisticLoadComplete = true;
+                setLoadingStep('menu', 'done');
             }
         } catch (err) {
             console.warn("[QR] Optimistic UI load failed. Falling back to server.", err);
         }
     }
+    if (!isOptimisticLoadComplete) {
+        setLoadingStep('menu', 'done'); // still mark done even on skip
+    }
 
     // 3. Validate QR + create/join session
+    setLoadingStep('session', 'active');
+    setLoadingStatusText('Opening your table session…');
+
+    // ─── Timeout wrapper for the Cloud Function ─────────────────────────────
+    // 35 s covers cold-start + typical execution time. Without this the loading
+    // screen can hang indefinitely if the function never responds.
+    const QR_VALIDATE_TIMEOUT_MS = 35000;
+    function _callWithTimeout(promise, ms) {
+        return Promise.race([
+            promise,
+            new Promise((_, reject) =>
+                setTimeout(() => reject(Object.assign(new Error('Request timed out'), { code: 'functions/deadline-exceeded', _isTimeout: true })), ms)
+            )
+        ]);
+    }
+
     let data;
     try {
         if (isLocal && token === 'dev-token') {
             // Use mock data for dev mode
             data = getMockDevData(tableId, branchId);
         } else {
-            const validateFn = functions.httpsCallable('validateQrScan');
-            const result = await validateFn({
-                token,
-                tableId,
-                branchIds: [branchId],
-                rotationKey: window.AppState.params.rotationKey,
-                deviceId: getDeviceId(),
-            });
+            const validateFn = functions.httpsCallable('validateQrScan', { timeout: QR_VALIDATE_TIMEOUT_MS });
+            const result = await _callWithTimeout(
+                validateFn({
+                    token,
+                    tableId,
+                    branchIds: [branchId],
+                    rotationKey: window.AppState.params.rotationKey,
+                    deviceId: getDeviceId(),
+                }),
+                QR_VALIDATE_TIMEOUT_MS
+            );
             data = result.data;
         }
     } catch (err) {
+        _cancelRetryTimer();
         const code = err.code || '';
         if (code === 'functions/permission-denied') {
             showError(window.t('expiredQr'));
@@ -373,11 +462,19 @@ async function _init() {
             showError(window.t('deactivatedQr'));
         } else if (code === 'functions/failed-precondition') {
             showError(err.message || window.t('restaurantClosed'));
+        } else if (code === 'functions/deadline-exceeded' || err._isTimeout ||
+                   code === 'functions/unavailable' || code.includes('network')) {
+            showError('Connection timed out. Please check your network and tap Try Again.');
         } else {
             showError(window.t('couldNotConnect'));
         }
         return; // stop — error screen is already shown
+    } finally {
+        // Cancel the retry timer — we got a response (good or bad)
+        _cancelRetryTimer();
     }
+    setLoadingStep('session', 'done');
+    setLoadingStatusText('Almost ready…');
 
     // 4. Populate state
     window.AppState.session    = { ...data.session, id: data.sessionId };

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
+import '../core/critical_modal_service.dart';
 
 // Conditional imports for web-only APIs
 import 'app_update_web_stub.dart'
@@ -28,6 +29,10 @@ class AppUpdateService {
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   StreamSubscription<DocumentSnapshot>? _subscription;
+  CriticalModalService? _criticalModalService;
+  VoidCallback? _cancelDeferredReload;
+  int? _pendingReloadVersion;
+  String? _pendingReloadReason;
   int _lastKnownVersion = 0;
   bool _isInitialized = false;
   bool _baselineInitialized = false;
@@ -38,6 +43,11 @@ class AppUpdateService {
   static final AppUpdateService _instance = AppUpdateService._internal();
   factory AppUpdateService() => _instance;
   AppUpdateService._internal();
+
+  void attachCriticalModalService(CriticalModalService service) {
+    _criticalModalService = service;
+    _flushDeferredReloadIfSafe();
+  }
 
   /// Starts listening for force-update signals.
   /// Call once during app initialization, AFTER Firebase is ready.
@@ -131,7 +141,7 @@ class AppUpdateService {
 
       // If remote is newer, trigger cache clear + reload
       if (remoteBuildVersion > _lastKnownVersion) {
-        await _reloadForVersion(remoteBuildVersion, reason);
+        _scheduleReloadForVersion(remoteBuildVersion, reason);
       }
     } catch (e) {
       if (AppErrorDialog.shouldSuppress(e)) return;
@@ -141,6 +151,10 @@ class AppUpdateService {
 
   Future<void> _reloadForVersion(int remoteBuildVersion, String? reason) async {
     if (_isReloading || remoteBuildVersion <= 0) return;
+    _cancelDeferredReload?.call();
+    _cancelDeferredReload = null;
+    _pendingReloadVersion = null;
+    _pendingReloadReason = null;
     _isReloading = true;
     AppErrorDialog.suppressTransientErrors(
       duration: _shutdownSuppressionWindow,
@@ -165,6 +179,41 @@ class AppUpdateService {
       debugPrint('⚠️ [AppUpdateService] Reload failed: $e');
       rethrow;
     }
+  }
+
+  void _scheduleReloadForVersion(int remoteBuildVersion, String? reason) {
+    if (_isReloading || remoteBuildVersion <= 0) return;
+
+    final critical = _criticalModalService;
+    if (critical == null || !critical.blocksOperationalPopups) {
+      unawaited(_reloadForVersion(remoteBuildVersion, reason));
+      return;
+    }
+
+    if ((_pendingReloadVersion ?? 0) >= remoteBuildVersion) {
+      return;
+    }
+
+    _cancelDeferredReload?.call();
+    _pendingReloadVersion = remoteBuildVersion;
+    _pendingReloadReason = reason;
+    debugPrint(
+      '⏳ [AppUpdateService] Update ready, waiting for critical flow to finish before reload.',
+    );
+    _cancelDeferredReload = critical.runAfterUnblocked(() {
+      _cancelDeferredReload = null;
+      _flushDeferredReloadIfSafe();
+    });
+  }
+
+  void _flushDeferredReloadIfSafe() {
+    if (_isReloading) return;
+    final version = _pendingReloadVersion;
+    if (version == null || version <= 0) return;
+    final critical = _criticalModalService;
+    if (critical != null && critical.blocksOperationalPopups) return;
+    final reason = _pendingReloadReason;
+    unawaited(_reloadForVersion(version, reason));
   }
 
   Future<void> reloadForWorkspaceRecovery() async {
@@ -240,8 +289,13 @@ class AppUpdateService {
   /// Only call this from admin/super_admin context.
   Future<void> triggerForceUpdate({
     required String triggeredBy,
+    required bool isDevAdmin,
     String reason = 'App updated',
   }) async {
+    if (!isDevAdmin) {
+      throw StateError('Only the developer administrator can force updates.');
+    }
+
     final buildVersion = DateTime.now().millisecondsSinceEpoch;
     final shouldReloadCurrentClient = kIsWeb;
 
@@ -258,13 +312,18 @@ class AppUpdateService {
     try {
       await _db.collection(_configDoc).doc(_forceUpdateField).set({
         'buildVersion': buildVersion,
+        'buildId': buildVersion.toString(),
         'triggerId': buildVersion.toString(),
         'triggeredBy': triggeredBy,
         'triggeredAt': FieldValue.serverTimestamp(),
+        'publishedAt': FieldValue.serverTimestamp(),
         'reason': reason,
+        'message': reason,
         'action': 'clear_cache_and_reload',
         'clearCache': true,
         'reloadActiveClients': true,
+        'updateMode': 'defer_until_safe_checkpoint',
+        'graceSeconds': 0,
         'schemaVersion': 2,
       }).timeout(const Duration(seconds: 20));
     } catch (e) {
@@ -282,7 +341,7 @@ class AppUpdateService {
         '✅ [AppUpdateService] Force update triggered: $buildVersion by $triggeredBy');
 
     if (shouldReloadCurrentClient) {
-      await _reloadForVersion(buildVersion, reason);
+      _scheduleReloadForVersion(buildVersion, reason);
     }
   }
 
@@ -292,6 +351,11 @@ class AppUpdateService {
     _isInitialized = false;
     _baselineInitialized = false;
     _isReloading = false;
+    _cancelDeferredReload?.call();
+    _cancelDeferredReload = null;
+    _pendingReloadVersion = null;
+    _pendingReloadReason = null;
+    _criticalModalService = null;
     _sessionStartedAt = null;
   }
 }

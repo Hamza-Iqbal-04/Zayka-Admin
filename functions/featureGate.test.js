@@ -1,7 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const {
+    SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS,
     SERVER_FEATURE_GATES,
     SERVER_FUNCTION_FEATURE_REQUIREMENTS,
     normalizeServerFeatureMap,
@@ -32,6 +35,20 @@ test("server feature normalization fails closed for missing and malformed config
     });
     assert.equal(serverFeatureAllowsKey(malformed, "pos"), false);
     assert.equal(serverFeatureAllowsKey(malformed, "inventory", "stock_management"), false);
+});
+
+test("legacy elite app feature docs default wallet on while basic stays off", () => {
+    const elite = normalizeServerFeatureMap({
+        activeTier: "elite",
+        finance: { enabled: true, expenses: true, payroll: true },
+    });
+    const basic = normalizeServerFeatureMap({
+        activeTier: "basic",
+        finance: { enabled: true, expenses: true, payroll: false },
+    });
+
+    assert.equal(serverFunctionAllows(elite, "walletGetBalance"), true);
+    assert.equal(serverFunctionAllows(basic, "walletGetBalance"), false);
 });
 
 test("basic POS can submit orders while floor-plan and KDS actions remain gated", () => {
@@ -75,6 +92,31 @@ test("server function requirements reference known feature gates", () => {
         assert.ok(["any", "all"].includes(requirement.mode), `${name} has invalid mode`);
         const full = enabledConfig();
         assert.equal(serverFunctionAllows(full, name), true, `${name} should be allowed when all features are on`);
+    }
+});
+
+test("server function requirements are enforced or explicitly exempted", () => {
+    const indexSource = [
+        fs.readFileSync(path.join(__dirname, "index.js"), "utf8"),
+        fs.readFileSync(path.join(__dirname, "recoveredFunctions.js"), "utf8"),
+        fs.readFileSync(path.join(__dirname, "walletFunctions.js"), "utf8"),
+    ].join("\n");
+    for (const name of Object.keys(SERVER_FUNCTION_FEATURE_REQUIREMENTS)) {
+        const requirePattern = new RegExp(`requireServerFunctionFeature\\(['"]${name}['"]\\)`);
+        const walletRequirePattern = new RegExp(`requireWalletFeature\\(['"]${name}['"]\\)`);
+        const walletSkipPattern = new RegExp(`safeFeatureEnabled\\(['"]${name}['"]\\)`);
+        const skipPattern = new RegExp(`serverFunctionFeatureEnabled\\(['"]${name}['"]\\)`);
+        const recoveredCallablePattern = new RegExp(`callable\\(ctx, exports, ['"]${name}['"]`);
+        const enforced = requirePattern.test(indexSource) ||
+            walletRequirePattern.test(indexSource) ||
+            walletSkipPattern.test(indexSource) ||
+            skipPattern.test(indexSource) ||
+            recoveredCallablePattern.test(indexSource);
+        const exemption = SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS[name];
+        assert.ok(
+            enforced || exemption,
+            `${name} must call a server feature gate or be explicitly exempted`,
+        );
     }
 });
 

@@ -4,7 +4,7 @@ const SERVER_FEATURE_MODULES = Object.freeze({
     delivery: ['riders', 'manual_assignment'],
     inventory: ['stock_management', 'waste_tracking', 'stocktake', 'central_kitchen', 'actual_vs_theoretical', 'global_stock_visibility'],
     supply_chain: ['purchase_orders', 'suppliers', 'ingredients', 'recipes'],
-    finance: ['expenses', 'payroll'],
+    finance: ['expenses', 'payroll', 'wallet'],
     promotions: ['coupons', 'combo_meals', 'promo_sales', 'customer_outreach'],
     reports: ['sales_report', 'finance_report', 'operations_report'],
     human_resources: ['staff_management', 'attendance', 'leave_management'],
@@ -26,6 +26,10 @@ const SERVER_FEATURE_GATES = Object.freeze({
     orderNotifications: [{ module: 'pos' }, { module: 'orders', subFeature: 'order_history' }],
     manualAssignment: [{ module: 'orders', subFeature: 'manual_assignment' }, { module: 'delivery', subFeature: 'manual_assignment' }],
     stockManagement: [{ module: 'inventory', subFeature: 'stock_management' }],
+    ingredientStockTrackingAll: [
+        { module: 'inventory', subFeature: 'stock_management' },
+        { module: 'supply_chain', subFeature: 'ingredients' },
+    ],
     expiredStockWriteOff: [{ module: 'inventory', subFeature: 'stock_management' }, { module: 'inventory', subFeature: 'waste_tracking' }],
     centralKitchen: [{ module: 'inventory', subFeature: 'central_kitchen' }],
     suppliers: [{ module: 'supply_chain', subFeature: 'suppliers' }],
@@ -38,6 +42,7 @@ const SERVER_FEATURE_GATES = Object.freeze({
         { module: 'reports', subFeature: 'operations_report' },
     ],
     payrollOperationalAll: [{ module: 'finance', subFeature: 'payroll' }, { module: 'human_resources', subFeature: 'attendance' }],
+    wallet: [{ module: 'finance', subFeature: 'wallet' }],
     marketingCampaigns: [{ module: 'promotions', subFeature: 'customer_outreach' }],
     recipeStockControlAll: [
         { module: 'settings', subFeature: 'menu_management' },
@@ -48,6 +53,12 @@ const SERVER_FEATURE_GATES = Object.freeze({
 });
 
 const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
+    syncMenuItemComputedAvailability: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    syncRecipeComputedAvailability: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    syncIngredientComputedAvailability: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    syncBranchReservationMenuAvailability: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    rebuildMenuAvailability: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    refreshMenuAvailabilityMaterializedView: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
     posSubmitOrder: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS', reason: 'pos_disabled' },
     posFinalizePayment: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS payment', reason: 'pos_disabled' },
     myFatoorahInitiatePayment: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS payment', reason: 'pos_disabled' },
@@ -58,7 +69,7 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     scheduleKitchenResponseTimeout: { mode: 'any', keys: SERVER_FEATURE_GATES.posKitchenDisplay, label: 'Kitchen response timeout', reason: 'kds_disabled' },
     rescheduleKitchenResponseTimeout: { mode: 'any', keys: SERVER_FEATURE_GATES.posKitchenDisplay, label: 'Kitchen response timeout', reason: 'kds_disabled' },
     posRemoveOrderItem: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS order editing', reason: 'pos_disabled' },
-    posReconcileOrderInventory: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS inventory reconciliation', reason: 'pos_disabled' },
+    posReconcileOrderInventory: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
     posInventoryDiagnostics: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS inventory diagnostics', reason: 'pos_disabled' },
     posReconcileTableState: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS table cleanup', reason: 'pos_disabled' },
     posMarkTableClean: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS table cleanup', reason: 'pos_disabled' },
@@ -93,6 +104,16 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     processBranchStatusTransitionTask: { mode: 'any', keys: SERVER_FEATURE_GATES.timingManagement, label: 'Timing Management', reason: 'timing_management_disabled' },
     reportStartExportJob: { mode: 'any', keys: SERVER_FEATURE_GATES.reportExport, label: 'Report Export', reason: 'reports_disabled' },
     processReportExportJob: { mode: 'any', keys: SERVER_FEATURE_GATES.reportExport, label: 'Report Export', reason: 'reports_disabled' },
+    onOrderInventoryOperationQueued: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    onOrderInventoryReadyForProcessing: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    processOrderInventoryDeductionTask: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    orderInventoryDeductionRepairSweep: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    orderInventoryReservationCleanupSweep: { mode: 'all', keys: SERVER_FEATURE_GATES.recipeStockControlAll, label: 'Recipe-Based Stock Control', reason: 'recipe_stock_control_disabled' },
+    processTableCleanSecondaryCleanupTask: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS table cleanup', reason: 'pos_disabled' },
+    handleStalePosOrderResolution: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS stale order reminders', reason: 'pos_disabled' },
+    stalePosOrderReminderSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.pos, label: 'POS stale order reminders', reason: 'pos_disabled' },
+    manualAssignmentReminderSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.manualAssignment, label: 'Manual Assignment', reason: 'manual_assignment_disabled' },
+    ingredientLowStockNotificationSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.stockManagement, label: 'Low stock notifications', reason: 'stock_management_disabled' },
     rafeqIntegrationHealthCheck: { mode: 'any', keys: SERVER_FEATURE_GATES.deliveryOps, label: 'Delivery integrations', reason: 'delivery_disabled' },
     rafeeqIntegrationHealthCheck: { mode: 'any', keys: SERVER_FEATURE_GATES.deliveryOps, label: 'Delivery integrations', reason: 'delivery_disabled' },
     rafeeqCreateDelivery: { mode: 'any', keys: SERVER_FEATURE_GATES.deliveryOps, label: 'Delivery integrations', reason: 'delivery_disabled' },
@@ -104,21 +125,82 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     sendManualAssignmentNotification: { mode: 'any', keys: SERVER_FEATURE_GATES.manualAssignment, label: 'Manual Assignment', reason: 'manual_assignment_disabled' },
     sendRiderNotification: { mode: 'any', keys: SERVER_FEATURE_GATES.deliveryRiders, label: 'Rider notifications', reason: 'riders_disabled' },
     notifyAttendanceChange: { mode: 'any', keys: SERVER_FEATURE_GATES.attendance, label: 'Attendance notifications', reason: 'attendance_disabled' },
+    autoManageAttendance: { mode: 'any', keys: SERVER_FEATURE_GATES.attendance, label: 'Attendance management', reason: 'attendance_disabled' },
     notifyStockTransferChange: { mode: 'any', keys: SERVER_FEATURE_GATES.centralKitchen, label: 'Central Kitchen notifications', reason: 'central_kitchen_disabled' },
     notifyQrServiceRequestChange: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering notifications', reason: 'qr_ordering_disabled' },
     notifyPurchaseRequestChange: { mode: 'any', keys: SERVER_FEATURE_GATES.purchaseOrders, label: 'Purchase Request notifications', reason: 'purchase_orders_disabled' },
     processMarketingCampaign: { mode: 'any', keys: SERVER_FEATURE_GATES.marketingCampaigns, label: 'Customer Outreach', reason: 'marketing_campaigns_disabled' },
+    walletUpdateSettings: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletGetSettings: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletGetBalance: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletAdminAdjustPoints: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletListTransactions: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletReverseAdjustment: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletCreateRedemptionHold: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletCaptureRedemption: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletReleaseRedemptionHold: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletRefundTransaction: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletExpirePointsSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletHoldCleanupSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletPendingCaptureSweep: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    onWalletPaidOrderWritten: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
+    walletDiagnostics: { mode: 'any', keys: SERVER_FEATURE_GATES.wallet, label: 'Wallet', reason: 'wallet_feature_disabled' },
     generateQrToken: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     validateQrScan: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
+    qrUpdateSession: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     submitQrOrder: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     createServiceRequest: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     qrServiceRequestAction: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     closeQrSession: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     rotateQrToken: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
+    qrSessionTimeoutCheck: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
+});
+
+const SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS = Object.freeze({
+    // POS is intentionally direct Firestore/client-led in this release. These
+    // entries stay documented so future audits do not silently reintroduce a
+    // half-migrated server POS flow.
+    posSubmitOrder: 'pos_direct_client_flow',
+    posFinalizePayment: 'pos_direct_client_flow',
+    posKdsTransitionOrder: 'pos_direct_client_flow',
+    posUpdateKdsItemStatus: 'pos_direct_client_flow',
+    posRemoveOrderItem: 'pos_direct_client_flow',
+    posReconcileTableState: 'pos_direct_client_flow',
+    posMarkTableClean: 'pos_direct_client_flow',
+    posSeatTable: 'pos_direct_client_flow',
+    posForceClearTable: 'pos_direct_client_flow',
+    posSetForceClearPin: 'pos_direct_client_flow',
+    posOpenRegisterSession: 'pos_direct_client_flow',
+    posCloseRegisterSession: 'pos_direct_client_flow',
+    posRepairRegisterSession: 'pos_direct_client_flow',
+    posOperationalDiagnostics: 'pos_direct_client_flow',
+    posRepairOperationalState: 'pos_direct_client_flow',
+    myFatoorahInitiatePayment: 'legacy_payment_function_not_exported',
+    myFatoorahExecutePayment: 'legacy_payment_function_not_exported',
+    myFatoorahGetPaymentStatus: 'legacy_payment_function_not_exported',
+    posFulfillBulkOrder: 'legacy_function_not_exported',
+    posReconcileOrderInventory: 'legacy_function_not_exported',
+    posInventoryDiagnostics: 'legacy_function_not_exported',
+    rafeqIntegrationHealthCheck: 'delivery_integration_out_of_scope',
+    rafeeqIntegrationHealthCheck: 'delivery_integration_out_of_scope',
+    rafeeqCreateDelivery: 'delivery_integration_out_of_scope',
+    rafeeqSyncDeliveryStatus: 'delivery_integration_out_of_scope',
+    rafeeqCancelDelivery: 'delivery_integration_out_of_scope',
+    rafeeqAutoDispatchOnPrepared: 'delivery_integration_out_of_scope',
+    startAssignmentWorkflowV2: 'delivery_driver_flow_out_of_scope',
+    sendManualAssignmentNotification: 'delivery_driver_flow_out_of_scope',
+    sendRiderNotification: 'delivery_driver_flow_out_of_scope',
+    syncSenditDispatchStatus: 'sendit_compatibility_stub_only',
 });
 
 function serverFeatureBool(value, fallback = true) {
     return typeof value === 'boolean' ? value : fallback;
+}
+
+function serverFeatureRootMap(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const nested = source.features;
+    return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : source;
 }
 
 function serverFeatureModuleMap(raw, module) {
@@ -129,16 +211,40 @@ function serverFeatureModuleMap(raw, module) {
 function normalizeServerFeatureMap(raw) {
     const normalized = {};
     const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const root = serverFeatureRootMap(source);
     for (const [module, subFeatures] of Object.entries(SERVER_FEATURE_MODULES)) {
-        const moduleMap = serverFeatureModuleMap(source, module);
+        const moduleMap = serverFeatureModuleMap(root, module);
         normalized[module] = {
             enabled: moduleMap ? serverFeatureBool(moduleMap.enabled, false) : false,
         };
         for (const subFeature of subFeatures) {
-            normalized[module][subFeature] = moduleMap ? serverFeatureBool(moduleMap[subFeature], false) : false;
+            normalized[module][subFeature] =
+                moduleMap && Object.prototype.hasOwnProperty.call(moduleMap, subFeature)
+                    ? serverFeatureBool(moduleMap[subFeature], false)
+                    : defaultServerSubFeatureValue(source, root, module, subFeature);
         }
     }
     return normalized;
+}
+
+function defaultServerSubFeatureValue(source, root, module, subFeature) {
+    if (module === 'finance' && subFeature === 'wallet') {
+        const moduleMap = serverFeatureModuleMap(root, module);
+        if (moduleMap && !Object.prototype.hasOwnProperty.call(moduleMap, subFeature)) {
+            const tier = tierValue(
+                source.activeTier,
+                tierValue(source.lastAppliedPreset, tierValue(source.customTierBase, '')),
+            );
+            if (tier && tier !== 'basic') return true;
+        }
+    }
+    return false;
+}
+
+function tierValue(value, fallback = '') {
+    const normalized = String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    if (normalized === 'elite' || normalized === 'intermediate' || normalized === 'basic') return normalized;
+    return fallback;
 }
 
 function serverFeatureLabel(keys) {
@@ -179,6 +285,7 @@ module.exports = {
     SERVER_FEATURE_MODULES,
     SERVER_FEATURE_GATES,
     SERVER_FUNCTION_FEATURE_REQUIREMENTS,
+    SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS,
     normalizeServerFeatureMap,
     serverFeatureAllowsAny,
     serverFeatureAllowsAll,

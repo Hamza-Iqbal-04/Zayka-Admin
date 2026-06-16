@@ -141,10 +141,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           anyOf: [FeatureKey('settings', subFeature)],
         ).allowsOperational(featureService);
     bool sectionEnabled(String section) =>
-        FeatureAccessMatrix.requirementForSettingsSection(section).allows(
-          featureService,
-          isDevAdmin: false,
-        );
+        FeatureAccessMatrix.requirementForSettingsSection(section)
+            .allowsOperational(featureService);
 
     // Cache permission state when first loaded
     if (_hadPermissionOnInit == null && userScope.isLoaded) {
@@ -328,8 +326,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ),
-                    // ✅ Force Update All Clients — SuperAdmin only
-                    if (isAdmin)
+                    // Developer-only release control.
+                    if (userScope.isDevAdmin)
                       _SettingsItem(
                         icon: Icons.system_update_alt_rounded,
                         title: 'Force Update All Clients',
@@ -991,6 +989,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               try {
                 await AppUpdateService().triggerForceUpdate(
                   triggeredBy: triggeredBy,
+                  isDevAdmin: hostContext.read<UserScopeService>().isDevAdmin,
                   reason: reason,
                 );
                 if (hostContext.mounted) {

@@ -3549,6 +3549,10 @@ async function main() {
     args["all-root-collections"] === true || args["include-existing-root-collections"] === true;
   const expectedConfirmation = `WIPE_AND_SEED_${projectId}`;
   const confirmation = String(args["confirm-delete"] || "");
+  const productionProjectIds = new Set(["mddprod-2954f"]);
+  const allowProductionSeed =
+    args["confirm-production"] === `I_UNDERSTAND_THIS_WIPES_${projectId}` ||
+    process.env.ALLOW_PRODUCTION_SEED === `I_UNDERSTAND_THIS_WIPES_${projectId}`;
   const seed = buildSeedData(password);
   validateSeedData(seed);
   const counts = countByCollection(seed.docs);
@@ -3563,7 +3567,7 @@ async function main() {
   console.log(`Auth users to upsert: ${skipAuth ? 0 : seed.authUsers.length}`);
   console.table(counts);
   console.log(`Login user: john@email.com`);
-  console.log(`Login password: ${password}`);
+  console.log(`Login password: ${password ? "(set, hidden)" : "(not set)"}`);
 
   if (dryRun) {
     console.log("Dry run only. No data was deleted or written.");
@@ -3571,6 +3575,11 @@ async function main() {
   }
   if (!projectId) {
     throw new Error("Project id is required. Pass --project=<firebase-project-id>.");
+  }
+  if (productionProjectIds.has(projectId) && !allowProductionSeed) {
+    throw new Error(
+      `Refusing to seed production project ${projectId}. Use --dry-run, or pass --confirm-production=I_UNDERSTAND_THIS_WIPES_${projectId} only for an intentional dummy-data reset.`
+    );
   }
   if (!seedOnly && confirmation !== expectedConfirmation) {
     throw new Error(

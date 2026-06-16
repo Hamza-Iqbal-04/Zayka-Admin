@@ -4,6 +4,7 @@ import 'tabs/payroll_history_tab.dart';
 import 'tabs/payroll_settings_tab.dart';
 import '../../utils/responsive_helper.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/large_segmented_tabs.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 
 class PayrollScreen extends StatefulWidget {
@@ -82,13 +83,20 @@ class _PayrollScreenState extends State<PayrollScreen>
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isCompact = screenWidth < 720;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
+    final largeWorkspace = ResponsiveHelper.isLargeWorkspace(context);
 
     return Container(
       color: colors.pageBackground,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!ResponsiveHelper.isLargeWorkspace(context))
+          if (largeWorkspace)
+            _PayrollLargeTabStrip(
+              controller: _tabController,
+              onHelp: () => _showPayrollHelp(context),
+              horizontalPadding: horizontalPadding,
+            )
+          else
             QoreMobileActionBar(
               actions: [
                 OutlinedButton.icon(
@@ -99,21 +107,22 @@ class _PayrollScreenState extends State<PayrollScreen>
               ],
             ),
 
-          QoreMobileTabBar(
-            controller: _tabController,
-            isScrollable: true,
-            margin: EdgeInsets.fromLTRB(
-              horizontalPadding,
-              isCompact ? 8 : 24,
-              horizontalPadding,
-              16,
+          if (!largeWorkspace)
+            QoreMobileTabBar(
+              controller: _tabController,
+              isScrollable: true,
+              margin: EdgeInsets.fromLTRB(
+                horizontalPadding,
+                isCompact ? 8 : 24,
+                horizontalPadding,
+                16,
+              ),
+              tabs: const [
+                Tab(text: 'Run'),
+                Tab(text: 'History'),
+                Tab(text: 'Rules'),
+              ],
             ),
-            tabs: const [
-              Tab(text: 'Run'),
-              Tab(text: 'History'),
-              Tab(text: 'Rules'),
-            ],
-          ),
 
           // ── Tab Views ────────────────────────────────────────────────────
           Expanded(
@@ -130,41 +139,56 @@ class _PayrollScreenState extends State<PayrollScreen>
       ),
     );
   }
+}
 
-  Widget _buildHeader(BuildContext context, Color primaryColor) {
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final isCompact = screenWidth < 720;
+class _PayrollLargeTabStrip extends StatelessWidget {
+  const _PayrollLargeTabStrip({
+    required this.controller,
+    required this.onHelp,
+    required this.horizontalPadding,
+  });
+
+  final TabController controller;
+  final VoidCallback onHelp;
+  final double horizontalPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final compact = MediaQuery.sizeOf(context).width < 720;
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        isCompact ? 16 : 32,
-        isCompact ? 20 : 32,
-        isCompact ? 16 : 32,
-        isCompact ? 16 : 24,
-      ),
+      padding:
+          EdgeInsets.fromLTRB(horizontalPadding, 16, horizontalPadding, 12),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'PAYROLL',
-                  style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0,
-                        fontSize: isCompact ? 28 : 36,
-                        color: context.appColors.primary,
-                      ),
-                ),
-                Text(
-                  'Automated salary computation & history.',
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: context.appColors.textMuted,
-                      fontWeight: FontWeight.w500),
-                ),
+            child: QoreLargeTabControllerBar(
+              controller: controller,
+              labels: const ['Run', 'History', 'Rules'],
+              icons: const [
+                Icons.play_circle_outline_rounded,
+                Icons.history_rounded,
+                Icons.tune_rounded,
               ],
+              compact: compact,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Tooltip(
+            message: 'Payroll guide',
+            child: IconButton.filledTonal(
+              onPressed: onHelp,
+              icon: const Icon(Icons.help_outline_rounded),
+              style: IconButton.styleFrom(
+                backgroundColor: colors.primary.withValues(alpha: 0.10),
+                foregroundColor: colors.primary,
+                fixedSize: const Size(48, 48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: colors.border),
+                ),
+              ),
             ),
           ),
         ],

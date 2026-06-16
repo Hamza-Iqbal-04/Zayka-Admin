@@ -285,6 +285,13 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                     final val = double.tryParse(v.trim());
                     if (val == null) return 'Invalid number';
                     if (val <= 0) return 'Must be > 0';
+                    final policy = ExpenseMutationPolicy.fromExpense(widget.expense);
+                    final isBalanceTracked = policy.isSourceLinked || widget.expense.frequency == ExpenseFrequency.oneTime;
+                    if (isBalanceTracked) {
+                      if (val > policy.balanceDue + 0.01) {
+                        return 'Exceeds remaining balance of QAR ${policy.balanceDue.toStringAsFixed(2)}';
+                      }
+                    }
                     return null;
                   },
                 ),

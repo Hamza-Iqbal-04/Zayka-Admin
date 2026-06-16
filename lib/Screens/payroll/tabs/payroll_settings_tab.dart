@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../services/staff/payroll_config_service.dart';
+import '../../../services/staff/hr_safety.dart';
 import '../../../Widgets/BranchFilterService.dart';
 import '../../../Widgets/SafeDropdown.dart';
 import '../../../theme/app_theme_tokens.dart';
@@ -101,33 +103,38 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     _formKey.currentState!.save();
+    final branchId = context.read<BranchFilterService>().selectedBranchId;
+    final configService = context.read<PayrollConfigService>();
     setState(() => _isSaving = true);
     try {
-      final branchId = context.read<BranchFilterService>().selectedBranchId;
-      await context.read<PayrollConfigService>().updateConfig(
-            branchId: branchId,
-            workingDaysPerMonth: _workingDays,
-            overtimeMultiplier: _otMultiplier,
-            absentDeductionEnabled: _absentDeduction,
-            partialShiftDeductionType: _partialShiftType,
-            lateDeductionEnabled: _lateDeduction,
-            lateDeductionPerMinute: _latePerMinute,
-            lateDeductionFractionBased: _lateFractionBased,
-            lateDeductionMaxFraction: _lateMaxFraction,
-            maxHoursPerDay: _maxHours,
-            earlyLeaveDeductionEnabled: _earlyLeaveDeduction,
-            currency: _currency,
-            minimumWageFloor: _minWage,
-            enableMinimumWage: _enableMinWage,
-            payrollGracePeriodMinutes: _gracePeriod,
-            payrollApprovalMode: _approvalMode,
-            enableOvertime: _enableOvertime,
-            housingAllowance: _housingAllowance,
-            transportAllowance: _transportAllowance,
-            annualLeaveQuota: _annualLeaveQuota,
-            sickLeaveQuota: _sickLeaveQuota,
-            weekendDays: _weekendDays,
-          );
+      await HrSafety.requirePayrollEnabled(
+        FirebaseFirestore.instance,
+        action: 'save payroll settings',
+      );
+      await configService.updateConfig(
+        branchId: branchId,
+        workingDaysPerMonth: _workingDays,
+        overtimeMultiplier: _otMultiplier,
+        absentDeductionEnabled: _absentDeduction,
+        partialShiftDeductionType: _partialShiftType,
+        lateDeductionEnabled: _lateDeduction,
+        lateDeductionPerMinute: _latePerMinute,
+        lateDeductionFractionBased: _lateFractionBased,
+        lateDeductionMaxFraction: _lateMaxFraction,
+        maxHoursPerDay: _maxHours,
+        earlyLeaveDeductionEnabled: _earlyLeaveDeduction,
+        currency: _currency,
+        minimumWageFloor: _minWage,
+        enableMinimumWage: _enableMinWage,
+        payrollGracePeriodMinutes: _gracePeriod,
+        payrollApprovalMode: _approvalMode,
+        enableOvertime: _enableOvertime,
+        housingAllowance: _housingAllowance,
+        transportAllowance: _transportAllowance,
+        annualLeaveQuota: _annualLeaveQuota,
+        sickLeaveQuota: _sickLeaveQuota,
+        weekendDays: _weekendDays,
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('✅ Payroll settings saved',
@@ -135,8 +142,12 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             backgroundColor: Color(0xFF22C55E)));
       }
     } catch (e) {
+      debugPrint('Payroll settings save failed: $e');
       if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to save: $e'));
+        showAppErrorDialog(
+          context,
+          Exception(_friendlyPayrollSettingsError(e)),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -146,21 +157,52 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   Future<void> _removeOverride() async {
     final branchId = context.read<BranchFilterService>().selectedBranchId;
     if (branchId == null) return;
+    final configService = context.read<PayrollConfigService>();
     setState(() => _isDeleting = true);
     try {
-      await context.read<PayrollConfigService>().removeBranchOverride(branchId);
+      await HrSafety.requirePayrollEnabled(
+        FirebaseFirestore.instance,
+        action: 'remove payroll settings overrides',
+      );
+      await configService.removeBranchOverride(branchId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Branch override removed. Reverted to default.'),
             backgroundColor: Colors.blue));
       }
     } catch (e) {
+      debugPrint('Payroll settings override removal failed: $e');
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(_friendlyPayrollSettingsError(e)),
+        );
       }
     } finally {
       if (mounted) setState(() => _isDeleting = false);
     }
+  }
+
+  String _friendlyPayrollSettingsError(Object error) {
+    final raw = error.toString().replaceAll('Exception: ', '').trim();
+    final normalized = raw.toLowerCase();
+    if (normalized.contains('payroll') &&
+        normalized.contains('attendance') &&
+        normalized.contains('enabled')) {
+      return 'Payroll settings require Payroll and Attendance to be enabled for this tier.';
+    }
+    if (normalized.contains('feature configuration')) {
+      return 'Feature configuration could not be verified. Please refresh and try again.';
+    }
+    if (normalized.contains('permission-denied')) {
+      return 'Permission denied. Please contact an administrator.';
+    }
+    if (normalized.contains('network') ||
+        normalized.contains('timeout') ||
+        normalized.contains('unavailable')) {
+      return 'Network issue while saving payroll settings. Please retry.';
+    }
+    return 'Payroll settings could not be saved. Please check the values and try again.';
   }
 
   @override
@@ -188,531 +230,677 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
         configService.getConfigForBranch(branchFilter.selectedBranchId);
     final updatedAt = currentData.updatedAt;
 
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPadding, 0, horizontalPadding, 48),
-      child: Form(
-        key: _formKey,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Info card & Branch Context
-            Container(
-              padding: const EdgeInsets.all(20),
-              margin: const EdgeInsets.only(bottom: 28, top: 16),
-              decoration: BoxDecoration(
-                color: primaryColor.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: primaryColor.withValues(alpha: 0.2)),
-              ),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compactCard = constraints.maxWidth < 620;
-                  final branchInfo = Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(isGlobal ? Icons.public : Icons.store_mall_directory,
-                          color: primaryColor, size: 28),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
+    return Form(
+      key: _formKey,
+      child: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                  horizontalPadding, 0, horizontalPadding, 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Info card & Branch Context
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    margin: const EdgeInsets.only(bottom: 28, top: 16),
+                    decoration: BoxDecoration(
+                      color: primaryColor.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                          color: primaryColor.withValues(alpha: 0.2)),
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final compactCard = constraints.maxWidth < 620;
+                        final branchInfo = Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Editing rules for: $branchLabel',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 16,
-                                    color: theme.textTheme.bodyLarge?.color)),
-                            const SizedBox(height: 4),
-                            Text(
+                            Icon(
                                 isGlobal
-                                    ? 'These settings will be applied to all branches that do not have their own specific overrides.'
-                                    : hasOverride
-                                        ? 'This branch currently has a custom configuration. These rules override the global defaults.'
-                                        : 'This branch is currently using the global default rules. Saving will create a specific override.',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: theme.hintColor,
-                                    fontWeight: hasOverride
-                                        ? FontWeight.bold
-                                        : FontWeight.normal)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                  final savedAt = updatedAt == null
-                      ? const SizedBox.shrink()
-                      : Column(
-                          crossAxisAlignment: compactCard
-                              ? CrossAxisAlignment.start
-                              : CrossAxisAlignment.end,
-                          children: [
-                            Text('LAST SAVED',
-                                style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: theme.hintColor)),
-                            Text(DateFormat('MMM dd, HH:mm').format(updatedAt),
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: theme.textTheme.bodyMedium?.color)),
+                                    ? Icons.public
+                                    : Icons.store_mall_directory,
+                                color: primaryColor,
+                                size: 28),
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('Editing rules for: $branchLabel',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 16,
+                                          color: theme
+                                              .textTheme.bodyLarge?.color)),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                      isGlobal
+                                          ? 'These settings will be applied to all branches that do not have their own specific overrides.'
+                                          : hasOverride
+                                              ? 'This branch currently has a custom configuration. These rules override the global defaults.'
+                                              : 'This branch is currently using the global default rules. Saving will create a specific override.',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: theme.hintColor,
+                                          fontWeight: hasOverride
+                                              ? FontWeight.bold
+                                              : FontWeight.normal)),
+                                ],
+                              ),
+                            ),
                           ],
                         );
+                        final savedAt = updatedAt == null
+                            ? const SizedBox.shrink()
+                            : Column(
+                                crossAxisAlignment: compactCard
+                                    ? CrossAxisAlignment.start
+                                    : CrossAxisAlignment.end,
+                                children: [
+                                  Text('LAST SAVED',
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: theme.hintColor)),
+                                  Text(
+                                      DateFormat('MMM dd, HH:mm')
+                                          .format(updatedAt),
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: theme
+                                              .textTheme.bodyMedium?.color)),
+                                ],
+                              );
 
-                  if (compactCard) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        branchInfo,
-                        if (updatedAt != null) ...[
-                          const SizedBox(height: 14),
-                          savedAt,
-                        ],
-                      ],
-                    );
-                  }
+                        if (compactCard) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              branchInfo,
+                              if (updatedAt != null) ...[
+                                const SizedBox(height: 14),
+                                savedAt,
+                              ],
+                            ],
+                          );
+                        }
 
-                  return Row(
-                    children: [
-                      Expanded(child: branchInfo),
-                      if (updatedAt != null) ...[
-                        const SizedBox(width: 16),
-                        savedAt,
-                      ],
-                    ],
-                  );
-                },
+                        return Row(
+                          children: [
+                            Expanded(child: branchInfo),
+                            if (updatedAt != null) ...[
+                              const SizedBox(width: 16),
+                              savedAt,
+                            ],
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+
+                  _buildRulesHealthCard(
+                    currentData: currentData,
+                    isGlobal: isGlobal,
+                    hasOverride: hasOverride,
+                    primaryColor: primaryColor,
+                  ),
+                  const SizedBox(height: 18),
+                  _buildSettingsGrid(
+                    theme: theme,
+                    primaryColor: primaryColor,
+                  ),
+                  const SizedBox(height: 20),
+                ],
               ),
             ),
+          ),
+          _PayrollSettingsActionBar(
+            isGlobal: isGlobal,
+            hasOverride: hasOverride,
+            isSaving: _isSaving,
+            isDeleting: _isDeleting,
+            primaryColor: primaryColor,
+            onSave: _save,
+            onRemoveOverride: _removeOverride,
+          ),
+        ],
+      ),
+    );
+  }
 
-            // Section 1: General & Currency
-            _SettingsCard(
-              title: 'General Settings',
-              icon: Icons.settings,
-              primaryColor: primaryColor,
-              children: [
-                TextFormField(
-                  initialValue: _currency,
-                  decoration: const InputDecoration(
-                      labelText: 'Currency Symbol (e.g., QAR, USD)',
-                      border: OutlineInputBorder()),
-                  validator: (v) => v!.isEmpty ? 'Required' : null,
-                  onChanged: (v) => _currency = v,
+  Widget _buildRulesHealthCard({
+    required PayrollConfigData currentData,
+    required bool isGlobal,
+    required bool hasOverride,
+    required Color primaryColor,
+  }) {
+    final colors = context.appColors;
+    final validation = PayrollConfigValidationResult.validate(currentData);
+    final statusColor = validation.isValid ? colors.success : colors.danger;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 14, y: 6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  value: SafeDropdown.value(
-                    _approvalMode,
-                    SafeDropdown.uniqueItems(
-                      const <DropdownMenuItem<String>>[
-                        DropdownMenuItem(
-                            value: 'auto',
-                            child: Text('Auto (Save immediately)')),
-                        DropdownMenuItem(
-                            value: 'manual',
-                            child: Text('Manual (Requires Review)')),
-                      ],
-                    ),
-                    fallback: 'auto',
-                  ),
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                      labelText: 'Approval Mode', border: OutlineInputBorder()),
-                  items: SafeDropdown.uniqueItems(
-                    const <DropdownMenuItem<String>>[
-                      DropdownMenuItem(
-                          value: 'auto',
-                          child: Text('Auto (Save immediately)')),
-                      DropdownMenuItem(
-                          value: 'manual',
-                          child: Text('Manual (Requires Review)')),
-                    ],
-                  ),
-                  onChanged: (v) => setState(() => _approvalMode = v!),
+                child: Icon(
+                  validation.isValid
+                      ? Icons.verified_rounded
+                      : Icons.warning_amber_rounded,
+                  color: statusColor,
                 ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Section 2: Computation Rules
-            _SettingsCard(
-              title: 'Computation Rules',
-              icon: Icons.calculate,
-              primaryColor: primaryColor,
-              children: [
-                _SliderRow(
-                  label: 'Working Days / Month',
-                  value: _workingDays,
-                  min: 1,
-                  max: 31,
-                  unit: 'days',
-                  icon: Icons.calendar_month,
-                  color: const Color(0xFF3B82F6),
-                  hint:
-                      'Standard working days per month to calculate daily rate.',
-                  onChanged: (v) => setState(() => _workingDays = v),
-                ),
-                const SizedBox(height: 24),
-                _ToggleRow(
-                  title: 'Enable Overtime Multiplier',
-                  subtitle:
-                      'Apply a multiplier for hours worked beyond the standard shift.',
-                  icon: Icons.more_time,
-                  color: const Color(0xFF8B5CF6),
-                  value: _enableOvertime,
-                  onChanged: (v) => setState(() => _enableOvertime = v),
-                ),
-                if (_enableOvertime)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: TextFormField(
-                      initialValue: _otMultiplier.toString(),
-                      decoration: const InputDecoration(
-                          labelText: 'Overtime Multiplier (e.g., 1.5)',
-                          border: OutlineInputBorder()),
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      validator: (v) {
-                        final val = double.tryParse(v ?? '');
-                        if (val == null || val < 1) return 'Must be >= 1.0';
-                        return null;
-                      },
-                      onChanged: (v) =>
-                          _otMultiplier = double.tryParse(v) ?? 1.5,
-                    ),
-                  ),
-                const SizedBox(height: 24),
-                _SliderRow(
-                  label: 'Max Hours Per Day',
-                  value: _maxHours,
-                  min: 1,
-                  max: 24,
-                  unit: 'hrs',
-                  icon: Icons.timer,
-                  color: const Color(0xFFEF4444),
-                  hint:
-                      'Flags shift as suspicious if exceeded. Prevents extreme overtime generation.',
-                  onChanged: (v) => setState(() => _maxHours = v),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Section 2.5: Allowances & Taxes
-            _SettingsCard(
-              title: 'Allowances & Taxes',
-              icon: Icons.account_balance_wallet,
-              primaryColor: primaryColor,
-              children: [
-                TextFormField(
-                  initialValue: _housingAllowance.toString(),
-                  decoration: InputDecoration(
-                      labelText: 'Fixed Housing Allowance ($_currency)',
-                      border: const OutlineInputBorder()),
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  onChanged: (v) => _housingAllowance = double.tryParse(v) ?? 0,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  initialValue: _transportAllowance.toString(),
-                  decoration: InputDecoration(
-                      labelText: 'Fixed Transport Allowance ($_currency)',
-                      border: const OutlineInputBorder()),
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  onChanged: (v) =>
-                      _transportAllowance = double.tryParse(v) ?? 0,
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Section 3: Deductions
-            _SettingsCard(
-              title: 'Deductions & Penalties',
-              icon: Icons.money_off,
-              primaryColor: primaryColor,
-              children: [
-                _ToggleRow(
-                  title: 'Absent Deduction',
-                  subtitle: 'Deduct one daily rate for each full absent day.',
-                  icon: Icons.person_off_rounded,
-                  color: const Color(0xFFEF4444),
-                  value: _absentDeduction,
-                  onChanged: (v) => setState(() => _absentDeduction = v),
-                ),
-                const SizedBox(height: 24),
-                _ToggleRow(
-                  title: 'Late Deduction',
-                  subtitle: 'Apply penalties for clocking in late.',
-                  icon: Icons.timer_off,
-                  color: const Color(0xFFF97316),
-                  value: _lateDeduction,
-                  onChanged: (v) => setState(() => _lateDeduction = v),
-                ),
-                if (_lateDeduction) ...[
-                  const SizedBox(height: 16),
-                  _SliderRow(
-                    label: 'Payroll Grace Period',
-                    value: _gracePeriod,
-                    min: 0,
-                    max: 60,
-                    unit: 'min',
-                    icon: Icons.shield,
-                    color: const Color(0xFF22C55E),
-                    hint:
-                        'Late minutes below this threshold are completely forgiven.',
-                    onChanged: (v) => setState(() => _gracePeriod = v),
-                  ),
-                  const SizedBox(height: 24),
-                  _ToggleRow(
-                    title: 'Fraction-Based Late Deduction',
-                    subtitle:
-                        'Deduct proportion of daily rate instead of a fixed rate per minute.',
-                    icon: Icons.pie_chart,
-                    color: const Color(0xFF3B82F6),
-                    value: _lateFractionBased,
-                    onChanged: (v) => setState(() => _lateFractionBased = v),
-                  ),
-                  if (!_lateFractionBased)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 16),
-                      child: TextFormField(
-                        initialValue: _latePerMinute.toString(),
-                        decoration: InputDecoration(
-                            labelText: 'Deduction per minute ($_currency)',
-                            border: const OutlineInputBorder()),
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        onChanged: (v) =>
-                            _latePerMinute = double.tryParse(v) ?? 0,
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 24),
-                _ToggleRow(
-                  title: 'Early Leave Deduction',
-                  subtitle: 'Apply penalties for clocking out early.',
-                  icon: Icons.logout_rounded,
-                  color: const Color(0xFFF59E0B),
-                  value: _earlyLeaveDeduction,
-                  onChanged: (v) => setState(() => _earlyLeaveDeduction = v),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 16),
-                  child: DropdownButtonFormField<String>(
-                    value: SafeDropdown.value(
-                      _partialShiftType,
-                      SafeDropdown.uniqueItems(
-                        const <DropdownMenuItem<String>>[
-                          DropdownMenuItem(
-                              value: 'half_day',
-                              child: Text('Half Day (Deduct 0.5 daily rate)')),
-                          DropdownMenuItem(
-                              value: 'fractional',
-                              child: Text(
-                                  'Fractional (Proportional to missed minutes)')),
-                        ],
-                      ),
-                      fallback: 'half_day',
-                    ),
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                        labelText: 'Partial Shift Deduction Mode',
-                        border: OutlineInputBorder()),
-                    items: SafeDropdown.uniqueItems(
-                      const <DropdownMenuItem<String>>[
-                        DropdownMenuItem(
-                            value: 'half_day',
-                            child: Text('Half Day (Deduct 0.5 daily rate)')),
-                        DropdownMenuItem(
-                            value: 'fractional',
-                            child: Text(
-                                'Fractional (Proportional to missed minutes)')),
-                      ],
-                    ),
-                    onChanged: (v) => setState(() => _partialShiftType = v!),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Section 4: Pay Protection
-            _SettingsCard(
-              title: 'Pay Protection',
-              icon: Icons.security,
-              primaryColor: primaryColor,
-              children: [
-                _ToggleRow(
-                  title: 'Minimum Wage Floor',
-                  subtitle:
-                      'Prevent net pay from dropping below a specific amount regardless of deductions.',
-                  icon: Icons.health_and_safety,
-                  color: const Color(0xFF10B981),
-                  value: _enableMinWage,
-                  onChanged: (v) => setState(() => _enableMinWage = v),
-                ),
-                if (_enableMinWage)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: TextFormField(
-                      initialValue: _minWage.toString(),
-                      decoration: InputDecoration(
-                          labelText: 'Minimum Net Pay ($_currency)',
-                          border: const OutlineInputBorder()),
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      validator: (v) => double.tryParse(v ?? '') == null
-                          ? 'Invalid amount'
-                          : null,
-                      onChanged: (v) => _minWage = double.tryParse(v) ?? 0,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 20),
-
-            // Section 5: Leave Management Rules
-            _SettingsCard(
-              title: 'Leave Management Rules',
-              icon: Icons.beach_access,
-              primaryColor: primaryColor,
-              children: [
-                _SliderRow(
-                  label: 'Annual Leave Quota',
-                  value: _annualLeaveQuota,
-                  min: 0,
-                  max: 60,
-                  unit: 'days',
-                  icon: Icons.flight_takeoff,
-                  color: const Color(0xFF3B82F6),
-                  hint: 'Maximum paid annual leave days allowed per year.',
-                  onChanged: (v) => setState(() => _annualLeaveQuota = v),
-                ),
-                const SizedBox(height: 24),
-                _SliderRow(
-                  label: 'Sick Leave Quota',
-                  value: _sickLeaveQuota,
-                  min: 0,
-                  max: 30,
-                  unit: 'days',
-                  icon: Icons.medical_services,
-                  color: const Color(0xFFEF4444),
-                  hint: 'Maximum paid sick leave days allowed per year.',
-                  onChanged: (v) => setState(() => _sickLeaveQuota = v),
-                ),
-                const SizedBox(height: 24),
-                Column(
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.weekend,
-                            size: 16, color: Color(0xFF8B5CF6)),
-                        const SizedBox(width: 8),
-                        Text('Weekend Configuration',
-                            style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 14,
-                                color: theme.textTheme.bodyLarge?.color)),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _buildWeekendChip('Friday', DateTime.friday, theme),
-                        _buildWeekendChip('Saturday', DateTime.saturday, theme),
-                        _buildWeekendChip('Sunday', DateTime.sunday, theme),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
                     Text(
-                        'Selected days will not be deducted from leave balances.',
-                        style: TextStyle(
-                            fontSize: 11, color: theme.hintColor, height: 1.3)),
+                      validation.isValid
+                          ? 'Rules health looks ready'
+                          : 'Rules need attention',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      validation.isValid
+                          ? 'These settings can be used for payroll computation.'
+                          : validation.message,
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _RulesHealthPill(
+                icon: Icons.payments_rounded,
+                label: 'Currency',
+                value: currentData.currency,
+                color: primaryColor,
+              ),
+              _RulesHealthPill(
+                icon: Icons.calendar_month_rounded,
+                label: 'Working days',
+                value: '${currentData.workingDaysPerMonth}',
+                color: colors.info,
+              ),
+              _RulesHealthPill(
+                icon: Icons.more_time_rounded,
+                label: 'Overtime',
+                value: currentData.enableOvertime
+                    ? '${currentData.overtimeMultiplier}x'
+                    : 'Off',
+                color: currentData.enableOvertime
+                    ? colors.success
+                    : colors.textMuted,
+              ),
+              _RulesHealthPill(
+                icon: Icons.timer_off_rounded,
+                label: 'Late deductions',
+                value: currentData.lateDeductionEnabled ? 'On' : 'Off',
+                color: currentData.lateDeductionEnabled
+                    ? colors.warning
+                    : colors.textMuted,
+              ),
+              _RulesHealthPill(
+                icon: Icons.beach_access_rounded,
+                label: 'Leave quota',
+                value:
+                    '${currentData.annualLeaveQuota}/${currentData.sickLeaveQuota}',
+                color: colors.info,
+              ),
+              _RulesHealthPill(
+                icon: isGlobal
+                    ? Icons.public_rounded
+                    : Icons.store_mall_directory_rounded,
+                label: 'Scope',
+                value: isGlobal
+                    ? 'Default'
+                    : (hasOverride ? 'Branch override' : 'Uses default'),
+                color: isGlobal || hasOverride ? primaryColor : colors.warning,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSettingsGrid({
+    required ThemeData theme,
+    required Color primaryColor,
+  }) {
+    final cards = <Widget>[
+      _buildGeneralSettingsCard(primaryColor),
+      _buildComputationRulesCard(primaryColor),
+      _buildAllowancesTaxesCard(primaryColor),
+      _buildDeductionsCard(primaryColor),
+      _buildPayProtectionCard(primaryColor),
+      _buildLeaveRulesCard(theme, primaryColor),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth =
+            constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                ? constraints.maxWidth
+                : MediaQuery.sizeOf(context).width;
+        final twoColumns = maxWidth >= 980;
+        final spacing = twoColumns ? 18.0 : 16.0;
+        final cardWidth = twoColumns ? (maxWidth - spacing) / 2 : maxWidth;
+
+        return Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final card in cards)
+              SizedBox(
+                width: cardWidth,
+                child: card,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildGeneralSettingsCard(Color primaryColor) {
+    return _SettingsCard(
+      title: 'General Settings',
+      icon: Icons.settings,
+      primaryColor: primaryColor,
+      children: [
+        TextFormField(
+          initialValue: _currency,
+          decoration: const InputDecoration(
+            labelText: 'Currency Symbol (e.g., QAR, USD)',
+            border: OutlineInputBorder(),
+          ),
+          validator: (v) => v!.isEmpty ? 'Required' : null,
+          onChanged: (v) => _currency = v,
+        ),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
+          value: SafeDropdown.value(
+            _approvalMode,
+            SafeDropdown.uniqueItems(
+              const <DropdownMenuItem<String>>[
+                DropdownMenuItem(
+                  value: 'auto',
+                  child: Text('Auto (Save immediately)'),
+                ),
+                DropdownMenuItem(
+                  value: 'manual',
+                  child: Text('Manual (Requires Review)'),
                 ),
               ],
             ),
-            const SizedBox(height: 32),
+            fallback: 'auto',
+          ),
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Approval Mode',
+            border: OutlineInputBorder(),
+          ),
+          items: SafeDropdown.uniqueItems(
+            const <DropdownMenuItem<String>>[
+              DropdownMenuItem(
+                value: 'auto',
+                child: Text('Auto (Save immediately)'),
+              ),
+              DropdownMenuItem(
+                value: 'manual',
+                child: Text('Manual (Requires Review)'),
+              ),
+            ],
+          ),
+          onChanged: (v) => setState(() => _approvalMode = v!),
+        ),
+      ],
+    );
+  }
 
-            // Save Buttons
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final compactButtons = constraints.maxWidth < 620;
-                final saveButton = ElevatedButton(
-                  onPressed: _isSaving || _isDeleting ? null : _save,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: primaryColor,
-                    foregroundColor: colors.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 18),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    elevation: 0,
-                    textStyle: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w900),
-                  ),
-                  child: _isSaving
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white))
-                      : Text(
-                          'SAVE FOR ${isGlobal ? 'ALL BRANCHES' : 'THIS BRANCH'}',
-                          textAlign: TextAlign.center,
-                        ),
-                );
-                final revertButton = OutlinedButton.icon(
-                  onPressed: _isSaving || _isDeleting ? null : _removeOverride,
-                  icon: _isDeleting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(Icons.delete_outline, color: colors.danger),
-                  label: Text('Revert to Default',
-                      style: TextStyle(color: colors.danger)),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                        vertical: 18, horizontal: 24),
-                    side: BorderSide(color: colors.danger),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                );
-
-                if (compactButtons) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      saveButton,
-                      if (!isGlobal && hasOverride) ...[
-                        const SizedBox(height: 12),
-                        revertButton,
-                      ],
-                    ],
-                  );
+  Widget _buildComputationRulesCard(Color primaryColor) {
+    return _SettingsCard(
+      title: 'Computation Rules',
+      icon: Icons.calculate,
+      primaryColor: primaryColor,
+      children: [
+        _SliderRow(
+          label: 'Working Days / Month',
+          value: _workingDays,
+          min: 1,
+          max: 31,
+          unit: 'days',
+          icon: Icons.calendar_month,
+          color: const Color(0xFF3B82F6),
+          hint: 'Standard working days per month to calculate daily rate.',
+          onChanged: (v) => setState(() => _workingDays = v),
+        ),
+        const SizedBox(height: 24),
+        _ToggleRow(
+          title: 'Enable Overtime Multiplier',
+          subtitle:
+              'Apply a multiplier for hours worked beyond the standard shift.',
+          icon: Icons.more_time,
+          color: const Color(0xFF8B5CF6),
+          value: _enableOvertime,
+          onChanged: (v) => setState(() => _enableOvertime = v),
+        ),
+        if (_enableOvertime)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: TextFormField(
+              initialValue: _otMultiplier.toString(),
+              decoration: const InputDecoration(
+                labelText: 'Overtime Multiplier (e.g., 1.5)',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              validator: (v) {
+                final val = double.tryParse(v ?? '');
+                if (val == null || val < 1) {
+                  return 'Must be >= 1.0';
                 }
-
-                return Row(
-                  children: [
-                    Expanded(child: saveButton),
-                    if (!isGlobal && hasOverride) ...[
-                      const SizedBox(width: 16),
-                      revertButton,
-                    ],
-                  ],
-                );
+                return null;
               },
+              onChanged: (v) => _otMultiplier = double.tryParse(v) ?? 1.5,
+            ),
+          ),
+        const SizedBox(height: 24),
+        _SliderRow(
+          label: 'Max Hours Per Day',
+          value: _maxHours,
+          min: 1,
+          max: 24,
+          unit: 'hrs',
+          icon: Icons.timer,
+          color: const Color(0xFFEF4444),
+          hint:
+              'Flags shift as suspicious if exceeded. Prevents extreme overtime generation.',
+          onChanged: (v) => setState(() => _maxHours = v),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAllowancesTaxesCard(Color primaryColor) {
+    return _SettingsCard(
+      title: 'Allowances & Taxes',
+      icon: Icons.account_balance_wallet,
+      primaryColor: primaryColor,
+      children: [
+        TextFormField(
+          initialValue: _housingAllowance.toString(),
+          decoration: InputDecoration(
+            labelText: 'Fixed Housing Allowance ($_currency)',
+            border: const OutlineInputBorder(),
+          ),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (v) => _housingAllowance = double.tryParse(v) ?? 0,
+        ),
+        const SizedBox(height: 16),
+        TextFormField(
+          initialValue: _transportAllowance.toString(),
+          decoration: InputDecoration(
+            labelText: 'Fixed Transport Allowance ($_currency)',
+            border: const OutlineInputBorder(),
+          ),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          onChanged: (v) => _transportAllowance = double.tryParse(v) ?? 0,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDeductionsCard(Color primaryColor) {
+    return _SettingsCard(
+      title: 'Deductions & Penalties',
+      icon: Icons.money_off,
+      primaryColor: primaryColor,
+      children: [
+        _ToggleRow(
+          title: 'Absent Deduction',
+          subtitle: 'Deduct one daily rate for each full absent day.',
+          icon: Icons.person_off_rounded,
+          color: const Color(0xFFEF4444),
+          value: _absentDeduction,
+          onChanged: (v) => setState(() => _absentDeduction = v),
+        ),
+        const SizedBox(height: 24),
+        _ToggleRow(
+          title: 'Late Deduction',
+          subtitle: 'Apply penalties for clocking in late.',
+          icon: Icons.timer_off,
+          color: const Color(0xFFF97316),
+          value: _lateDeduction,
+          onChanged: (v) => setState(() => _lateDeduction = v),
+        ),
+        if (_lateDeduction) ...[
+          const SizedBox(height: 16),
+          _SliderRow(
+            label: 'Payroll Grace Period',
+            value: _gracePeriod,
+            min: 0,
+            max: 60,
+            unit: 'min',
+            icon: Icons.shield,
+            color: const Color(0xFF22C55E),
+            hint: 'Late minutes below this threshold are completely forgiven.',
+            onChanged: (v) => setState(() => _gracePeriod = v),
+          ),
+          const SizedBox(height: 24),
+          _ToggleRow(
+            title: 'Fraction-Based Late Deduction',
+            subtitle:
+                'Deduct proportion of daily rate instead of a fixed rate per minute.',
+            icon: Icons.pie_chart,
+            color: const Color(0xFF3B82F6),
+            value: _lateFractionBased,
+            onChanged: (v) => setState(() => _lateFractionBased = v),
+          ),
+          if (!_lateFractionBased)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: TextFormField(
+                initialValue: _latePerMinute.toString(),
+                decoration: InputDecoration(
+                  labelText: 'Deduction per minute ($_currency)',
+                  border: const OutlineInputBorder(),
+                ),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                onChanged: (v) => _latePerMinute = double.tryParse(v) ?? 0,
+              ),
+            ),
+        ],
+        const SizedBox(height: 24),
+        _ToggleRow(
+          title: 'Early Leave Deduction',
+          subtitle: 'Apply penalties for clocking out early.',
+          icon: Icons.logout_rounded,
+          color: const Color(0xFFF59E0B),
+          value: _earlyLeaveDeduction,
+          onChanged: (v) => setState(() => _earlyLeaveDeduction = v),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: DropdownButtonFormField<String>(
+            value: SafeDropdown.value(
+              _partialShiftType,
+              SafeDropdown.uniqueItems(
+                const <DropdownMenuItem<String>>[
+                  DropdownMenuItem(
+                    value: 'half_day',
+                    child: Text('Half Day (Deduct 0.5 daily rate)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'fractional',
+                    child: Text('Fractional (Proportional to missed minutes)'),
+                  ),
+                ],
+              ),
+              fallback: 'half_day',
+            ),
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Partial Shift Deduction Mode',
+              border: OutlineInputBorder(),
+            ),
+            items: SafeDropdown.uniqueItems(
+              const <DropdownMenuItem<String>>[
+                DropdownMenuItem(
+                  value: 'half_day',
+                  child: Text('Half Day (Deduct 0.5 daily rate)'),
+                ),
+                DropdownMenuItem(
+                  value: 'fractional',
+                  child: Text('Fractional (Proportional to missed minutes)'),
+                ),
+              ],
+            ),
+            onChanged: (v) => setState(() => _partialShiftType = v!),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPayProtectionCard(Color primaryColor) {
+    return _SettingsCard(
+      title: 'Pay Protection',
+      icon: Icons.security,
+      primaryColor: primaryColor,
+      children: [
+        _ToggleRow(
+          title: 'Minimum Wage Floor',
+          subtitle:
+              'Prevent net pay from dropping below a specific amount regardless of deductions.',
+          icon: Icons.health_and_safety,
+          color: const Color(0xFF10B981),
+          value: _enableMinWage,
+          onChanged: (v) => setState(() => _enableMinWage = v),
+        ),
+        if (_enableMinWage)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: TextFormField(
+              initialValue: _minWage.toString(),
+              decoration: InputDecoration(
+                labelText: 'Minimum Net Pay ($_currency)',
+                border: const OutlineInputBorder(),
+              ),
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              validator: (v) =>
+                  double.tryParse(v ?? '') == null ? 'Invalid amount' : null,
+              onChanged: (v) => _minWage = double.tryParse(v) ?? 0,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLeaveRulesCard(ThemeData theme, Color primaryColor) {
+    return _SettingsCard(
+      title: 'Leave Management Rules',
+      icon: Icons.beach_access,
+      primaryColor: primaryColor,
+      children: [
+        _SliderRow(
+          label: 'Annual Leave Quota',
+          value: _annualLeaveQuota,
+          min: 0,
+          max: 60,
+          unit: 'days',
+          icon: Icons.flight_takeoff,
+          color: const Color(0xFF3B82F6),
+          hint: 'Maximum paid annual leave days allowed per year.',
+          onChanged: (v) => setState(() => _annualLeaveQuota = v),
+        ),
+        const SizedBox(height: 24),
+        _SliderRow(
+          label: 'Sick Leave Quota',
+          value: _sickLeaveQuota,
+          min: 0,
+          max: 30,
+          unit: 'days',
+          icon: Icons.medical_services,
+          color: const Color(0xFFEF4444),
+          hint: 'Maximum paid sick leave days allowed per year.',
+          onChanged: (v) => setState(() => _sickLeaveQuota = v),
+        ),
+        const SizedBox(height: 24),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.weekend, size: 16, color: Color(0xFF8B5CF6)),
+                const SizedBox(width: 8),
+                Text(
+                  'Weekend Configuration',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: theme.textTheme.bodyLarge?.color,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _buildWeekendChip('Friday', DateTime.friday, theme),
+                _buildWeekendChip('Saturday', DateTime.saturday, theme),
+                _buildWeekendChip('Sunday', DateTime.sunday, theme),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Selected days will not be deducted from leave balances.',
+              style: TextStyle(
+                fontSize: 11,
+                color: theme.hintColor,
+                height: 1.3,
+              ),
             ),
           ],
         ),
-      ),
+      ],
     );
   }
 
@@ -743,6 +931,195 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   }
 }
 
+class _RulesHealthPill extends StatelessWidget {
+  const _RulesHealthPill({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.18)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 6),
+          Text(
+            '$label: ',
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              color: colors.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PayrollSettingsActionBar extends StatelessWidget {
+  const _PayrollSettingsActionBar({
+    required this.isGlobal,
+    required this.hasOverride,
+    required this.isSaving,
+    required this.isDeleting,
+    required this.primaryColor,
+    required this.onSave,
+    required this.onRemoveOverride,
+  });
+
+  final bool isGlobal;
+  final bool hasOverride;
+  final bool isSaving;
+  final bool isDeleting;
+  final Color primaryColor;
+  final VoidCallback onSave;
+  final VoidCallback onRemoveOverride;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.border)),
+        boxShadow: colors.panelShadow(blur: 14, y: -4),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 680;
+          final copy = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isGlobal ? 'Global payroll rules' : 'Branch payroll override',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                isGlobal
+                    ? 'Changes apply to every branch without a custom override.'
+                    : 'Changes apply only to the selected branch.',
+                style: TextStyle(
+                  color: colors.textMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          );
+          final saveButton = ElevatedButton.icon(
+            onPressed: isSaving || isDeleting ? null : onSave,
+            icon: isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.save_rounded),
+            label: Text(
+              isGlobal ? 'Save Global Rules' : 'Save Branch Rules',
+              textAlign: TextAlign.center,
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryColor,
+              foregroundColor: colors.onPrimary,
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 17),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              elevation: 0,
+              textStyle: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          );
+          final revertButton = OutlinedButton.icon(
+            onPressed: isSaving || isDeleting ? null : onRemoveOverride,
+            icon: isDeleting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(Icons.restore_rounded, color: colors.danger),
+            label: Text(
+              'Revert to Default',
+              style: TextStyle(color: colors.danger),
+            ),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+              side: BorderSide(color: colors.danger.withValues(alpha: 0.6)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          );
+
+          if (compact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                copy,
+                const SizedBox(height: 12),
+                saveButton,
+                if (!isGlobal && hasOverride) ...[
+                  const SizedBox(height: 10),
+                  revertButton,
+                ],
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: copy),
+              if (!isGlobal && hasOverride) ...[
+                revertButton,
+                const SizedBox(width: 12),
+              ],
+              saveButton,
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _SettingsCard extends StatelessWidget {
   final String title;
   final IconData icon;
@@ -764,15 +1141,24 @@ class _SettingsCard extends StatelessWidget {
       padding: EdgeInsets.all(isCompact ? 16 : 24),
       decoration: BoxDecoration(
         color: colors.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: colors.border),
+        boxShadow: colors.panelShadow(blur: 18, y: 8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 18, color: primaryColor),
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: primaryColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, size: 18, color: primaryColor),
+              ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(title.toUpperCase(),

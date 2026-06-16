@@ -4,18 +4,21 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AttendanceErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
-import '../../Widgets/BranchFilterSelector.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../main.dart';
+import '../../services/core/app_feature_service.dart';
 import '../../services/staff/staff_service.dart';
 import '../../services/staff/attendance_config_service.dart';
+import '../../services/staff/attendance_action_guard.dart';
+import '../../services/staff/attendance_read_model.dart';
 import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
 import 'dart:typed_data';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../services/staff/payroll_config_service.dart';
 import '../../services/staff/leave_management_service.dart';
+import '../../services/staff/hr_safety.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 
@@ -289,6 +292,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    final features = context.watch<AppFeatureService>();
     final branchFilter = context.watch<BranchFilterService>();
     final staffService = context.read<StaffService>();
     final theme = Theme.of(context);
@@ -299,6 +303,15 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final hasValidBranchScope = _hasValidBranchScope(
         filterBranchIds, userScope.branchIds, userScope.isSuperAdmin);
+
+    if (!HrSafety.attendanceOperational(features)) {
+      return const _AttendanceStateView(
+        icon: Icons.lock_clock_outlined,
+        title: 'Attendance is unavailable',
+        message:
+            'Attendance is disabled for the current tier or configuration. Enable it in App Control to use this workspace.',
+      );
+    }
 
     if (!hasValidBranchScope) {
       return const _AttendanceStateView(
@@ -402,44 +415,6 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               ],
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeader(BuildContext context, Color primaryColor,
-      UserScopeService userScope, bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'ATTENDANCE',
-                style: Theme.of(context).textTheme.headlineLarge?.copyWith(
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: -1,
-                      fontSize: 36,
-                    ),
-              ),
-              Text(
-                'Shift-based attendance tracking across all branches.',
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context)
-                        .textTheme
-                        .bodyMedium
-                        ?.color
-                        ?.withOpacity(0.65),
-                    fontWeight: FontWeight.w500),
-              ),
-            ],
-          ),
-          const BranchFilterSelector(
-              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12)),
         ],
       ),
     );
@@ -553,7 +528,8 @@ class _TodayTab extends StatelessWidget {
           return _AttendanceStateView(
             icon: Icons.error_outline,
             title: 'Unable to load today\'s attendance',
-            message: 'The attendance stream returned an error.\n${snap.error}',
+            message:
+                'This attendance section could not refresh safely. Please retry or refresh the page.',
           );
         }
         if (!snap.hasData) {
@@ -597,6 +573,9 @@ class _TodayTab extends StatelessWidget {
               StreamBuilder<QuerySnapshot>(
                 stream: pendingStream,
                 builder: (context, ps) {
+                  if (ps.hasError) {
+                    return const SizedBox.shrink();
+                  }
                   final pendingRecords = ps.data == null
                       ? <Map<String, dynamic>>[]
                       : _recordsFromSnapshot(ps.data!, filterBranchIds);
@@ -611,6 +590,7 @@ class _TodayTab extends StatelessWidget {
                         return _PendingApprovalCard(
                           docId: data['_docId'] as String? ?? '',
                           data: data,
+                          allowedBranchIds: filterBranchIds,
                           staffService: staffService,
                           managerEmail: userEmail,
                           primaryColor: primaryColor,
@@ -662,6 +642,7 @@ class _TodayTab extends StatelessWidget {
                   primaryColor: primaryColor,
                   staffService: staffService,
                   managerEmail: userEmail,
+                  allowedBranchIds: filterBranchIds,
                 ),
             ],
           ),
@@ -803,6 +784,7 @@ class _TodayKpiRow extends StatelessWidget {
 class _PendingApprovalCard extends StatefulWidget {
   final String docId;
   final Map<String, dynamic> data;
+  final List<String> allowedBranchIds;
   final StaffService staffService;
   final String managerEmail;
   final Color primaryColor;
@@ -810,6 +792,7 @@ class _PendingApprovalCard extends StatefulWidget {
   const _PendingApprovalCard({
     required this.docId,
     required this.data,
+    required this.allowedBranchIds,
     required this.staffService,
     required this.managerEmail,
     required this.primaryColor,
@@ -826,6 +809,14 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
     if (_processing || widget.docId.isEmpty) return;
     setState(() => _processing = true);
     try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: widget.docId,
+        actionLabel: 'approve unscheduled attendance',
+        branchIds: widget.allowedBranchIds,
+        allowedStatuses: const {'unscheduled_present'},
+      );
+      guard.throwIfBlocked();
       await widget.staffService
           .approveUnscheduledArrival(widget.docId, widget.managerEmail);
       if (mounted) {
@@ -846,6 +837,14 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
     if (_processing || widget.docId.isEmpty) return;
     setState(() => _processing = true);
     try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: widget.docId,
+        actionLabel: 'reject unscheduled attendance',
+        branchIds: widget.allowedBranchIds,
+        allowedStatuses: const {'unscheduled_present'},
+      );
+      guard.throwIfBlocked();
       await widget.staffService
           .rejectUnscheduledArrival(widget.docId, widget.managerEmail);
       if (mounted) {
@@ -867,9 +866,8 @@ class _PendingApprovalCardState extends State<_PendingApprovalCard> {
     final theme = Theme.of(context);
     final name = widget.data['staffName'] ?? 'Unknown';
     final email = widget.data['staffEmail'] ?? '';
-    final clockIn = widget.data['clockIn'] as Timestamp?;
-    final timeStr =
-        clockIn != null ? _fmtTime(clockIn.toDate()) : 'Unknown time';
+    final clockIn = HrSafety.date(widget.data['clockIn']);
+    final timeStr = clockIn != null ? _fmtTime(clockIn) : 'Unknown time';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -1037,6 +1035,7 @@ class _StaleSessionsBanner extends StatelessWidget {
                   record: r,
                   staffService: staffService,
                   managerEmail: managerEmail,
+                  allowedBranchIds: filterBranchIds,
                 )),
             const SizedBox(height: 24),
           ],
@@ -1050,11 +1049,13 @@ class _StaleSessionCard extends StatefulWidget {
   final Map<String, dynamic> record;
   final StaffService staffService;
   final String managerEmail;
+  final List<String> allowedBranchIds;
 
   const _StaleSessionCard({
     required this.record,
     required this.staffService,
     required this.managerEmail,
+    required this.allowedBranchIds,
   });
 
   @override
@@ -1069,6 +1070,14 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
     setState(() => _closing = true);
     try {
       final docId = widget.record['_docId'] as String;
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: docId,
+        actionLabel: 'force close stale attendance',
+        branchIds: widget.allowedBranchIds,
+        requireOpenSession: true,
+      );
+      guard.throwIfBlocked();
       await widget.staffService.clockOut(docId,
           notes: 'Force-closed by manager ${widget.managerEmail}'
               ' — session from ${widget.record['date'] ?? 'unknown date'}');
@@ -1094,8 +1103,8 @@ class _StaleSessionCardState extends State<_StaleSessionCard> {
     final name = widget.record['staffName'] as String? ?? 'Unknown';
     final email = widget.record['staffEmail'] as String? ?? '';
     final date = widget.record['date'] as String? ?? '—';
-    final clockIn = widget.record['clockIn'] as Timestamp?;
-    final clockInStr = clockIn != null ? _fmtTime(clockIn.toDate()) : '?';
+    final clockIn = HrSafety.date(widget.record['clockIn']);
+    final clockInStr = clockIn != null ? _fmtTime(clockIn) : '?';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -1167,6 +1176,7 @@ class _AttendanceTable extends StatelessWidget {
   final Color primaryColor;
   final StaffService staffService;
   final String managerEmail;
+  final List<String> allowedBranchIds;
   final bool showDate;
 
   const _AttendanceTable({
@@ -1174,6 +1184,7 @@ class _AttendanceTable extends StatelessWidget {
     required this.primaryColor,
     required this.staffService,
     required this.managerEmail,
+    required this.allowedBranchIds,
     this.showDate = false,
   });
 
@@ -1219,6 +1230,7 @@ class _AttendanceTable extends StatelessWidget {
                       primaryColor: primaryColor,
                       staffService: staffService,
                       managerEmail: managerEmail,
+                      allowedBranchIds: allowedBranchIds,
                       showDate: showDate,
                     )),
               ],
@@ -1280,6 +1292,7 @@ class _AttendanceRow extends StatelessWidget {
   final Color primaryColor;
   final StaffService staffService;
   final String managerEmail;
+  final List<String> allowedBranchIds;
   final bool showDate;
 
   const _AttendanceRow({
@@ -1287,6 +1300,7 @@ class _AttendanceRow extends StatelessWidget {
     required this.primaryColor,
     required this.staffService,
     required this.managerEmail,
+    required this.allowedBranchIds,
     this.showDate = false,
   });
 
@@ -1297,8 +1311,8 @@ class _AttendanceRow extends StatelessWidget {
     final name = record['staffName'] as String? ?? 'Unknown';
     final email = record['staffEmail'] as String? ?? '';
     final status = record['status'] as String? ?? 'present';
-    final clockIn = record['clockIn'] as Timestamp?;
-    final clockOut = record['clockOut'] as Timestamp?;
+    final clockIn = HrSafety.date(record['clockIn']);
+    final clockOut = HrSafety.date(record['clockOut']);
     final scheduledStart = record['scheduledStart'] as String? ?? '—';
     final scheduledEnd = record['scheduledEnd'] as String? ?? '—';
     final lateMin = (record['lateMinutes'] as num?)?.toInt() ?? 0;
@@ -1311,8 +1325,8 @@ class _AttendanceRow extends StatelessWidget {
     final label = _statusLabel[status] ?? status.toUpperCase();
     final icon = _statusIcon[status] ?? Icons.circle;
 
-    final clockInStr = clockIn != null ? _fmtTime(clockIn.toDate()) : '—';
-    final clockOutStr = clockOut != null ? _fmtTime(clockOut.toDate()) : '—';
+    final clockInStr = clockIn != null ? _fmtTime(clockIn) : '—';
+    final clockOutStr = clockOut != null ? _fmtTime(clockOut) : '—';
     final totalStr = totalH > 0
         ? '${totalH.floor()}h ${((totalH % 1) * 60).round()}m'
         : clockIn != null
@@ -1522,7 +1536,13 @@ class _AttendanceRow extends StatelessWidget {
                       Colors.grey,
                       'Regularize',
                       () => _RegularizeDialog.show(
-                          context, docId, record, staffService, managerEmail),
+                        context,
+                        docId,
+                        record,
+                        staffService,
+                        managerEmail,
+                        allowedBranchIds,
+                      ),
                     ),
                     if (status == 'suspicious' || status == 'auto_closed') ...[
                       _actionBtn(
@@ -1544,6 +1564,14 @@ class _AttendanceRow extends StatelessWidget {
 
   Future<void> _approveSuspicious(BuildContext context, String docId) async {
     try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: docId,
+        actionLabel: 'approve suspicious attendance',
+        branchIds: allowedBranchIds,
+        allowedStatuses: const {'suspicious', 'auto_closed'},
+      );
+      guard.throwIfBlocked();
       await staffService.approveAttendanceRecord(
         docId,
         approvedBy: managerEmail,
@@ -1565,8 +1593,11 @@ class _AttendanceRow extends StatelessWidget {
     try {
       final parts = dateStr.split('-');
       if (parts.length < 3) return '';
-      final dt = DateTime(
-          int.parse(parts[0]), int.parse(parts[1]), int.parse(parts[2]));
+      final year = int.tryParse(parts[0]);
+      final month = int.tryParse(parts[1]);
+      final day = int.tryParse(parts[2]);
+      if (year == null || month == null || day == null) return '';
+      final dt = DateTime(year, month, day);
       const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       return days[dt.weekday - 1];
     } catch (_) {
@@ -1592,6 +1623,14 @@ class _AttendanceRow extends StatelessWidget {
   Future<void> _manualClockOut(
       BuildContext context, String docId, String name) async {
     try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: docId,
+        actionLabel: 'manual clock out',
+        branchIds: allowedBranchIds,
+        requireOpenSession: true,
+      );
+      guard.throwIfBlocked();
       await staffService.clockOut(docId,
           notes: 'Manually clocked out by manager');
       if (context.mounted) {
@@ -1609,6 +1648,17 @@ class _AttendanceRow extends StatelessWidget {
   Future<void> _manualClockIn(
       BuildContext context, Map<String, dynamic> r) async {
     try {
+      final docId = HrSafety.text(r['_docId']);
+      if (docId.isNotEmpty) {
+        final guard = await AttendanceActionGuard.validateLatestRecord(
+          db: FirebaseFirestore.instance,
+          docId: docId,
+          actionLabel: 'manual clock in',
+          branchIds: allowedBranchIds,
+          requireClockInMissing: true,
+        );
+        guard.throwIfBlocked();
+      }
       await staffService.clockIn(
         staffId: r['staffId'] ?? r['staffEmail'] ?? '',
         staffEmail: r['staffEmail'] ?? '',
@@ -1637,16 +1687,23 @@ class _RegularizeDialog extends StatefulWidget {
   final Map<String, dynamic> record;
   final StaffService staffService;
   final String managerEmail;
+  final List<String> allowedBranchIds;
 
   const _RegularizeDialog({
     required this.docId,
     required this.record,
     required this.staffService,
     required this.managerEmail,
+    required this.allowedBranchIds,
   });
 
-  static void show(BuildContext context, String docId,
-      Map<String, dynamic> record, StaffService svc, String managerEmail) {
+  static void show(
+      BuildContext context,
+      String docId,
+      Map<String, dynamic> record,
+      StaffService svc,
+      String managerEmail,
+      List<String> allowedBranchIds) {
     showDialog(
       context: context,
       builder: (_) => _RegularizeDialog(
@@ -1654,6 +1711,7 @@ class _RegularizeDialog extends StatefulWidget {
         record: record,
         staffService: svc,
         managerEmail: managerEmail,
+        allowedBranchIds: allowedBranchIds,
       ),
     );
   }
@@ -1689,10 +1747,10 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     super.initState();
     _newStatus = widget.record['status'] as String? ?? 'regularized';
     _noteController.text = widget.record['note'] as String? ?? '';
-    final ci = widget.record['clockIn'] as Timestamp?;
-    final co = widget.record['clockOut'] as Timestamp?;
-    if (ci != null) _newClockIn = TimeOfDay.fromDateTime(ci.toDate());
-    if (co != null) _newClockOut = TimeOfDay.fromDateTime(co.toDate());
+    final ci = HrSafety.date(widget.record['clockIn']);
+    final co = HrSafety.date(widget.record['clockOut']);
+    if (ci != null) _newClockIn = TimeOfDay.fromDateTime(ci);
+    if (co != null) _newClockOut = TimeOfDay.fromDateTime(co);
 
     final sStr = widget.record['scheduledStart'] as String?;
     if (sStr != null && sStr.isNotEmpty) {
@@ -1722,9 +1780,9 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
     setState(() => _saving = true);
 
     final now = TimeUtils.nowQatar();
-    final baseCiTs = widget.record['clockIn'] as Timestamp?;
-    final baseCoTs = widget.record['clockOut'] as Timestamp?;
-    final baseDate = baseCiTs?.toDate() ?? now;
+    final baseCi = HrSafety.date(widget.record['clockIn']);
+    final baseCo = HrSafety.date(widget.record['clockOut']);
+    final baseDate = baseCi ?? now;
 
     DateTime? newCi;
     DateTime? newCo;
@@ -1733,12 +1791,19 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
           _newClockIn!.hour, _newClockIn!.minute);
     }
     if (_newClockOut != null) {
-      final coBase = baseCoTs?.toDate() ?? newCi ?? now;
+      final coBase = baseCo ?? newCi ?? now;
       newCo = DateTime(coBase.year, coBase.month, coBase.day,
           _newClockOut!.hour, _newClockOut!.minute);
     }
 
     try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: FirebaseFirestore.instance,
+        docId: widget.docId,
+        actionLabel: 'regularize attendance',
+        branchIds: widget.allowedBranchIds,
+      );
+      guard.throwIfBlocked();
       await widget.staffService.regularizeRecord(
         docId: widget.docId,
         managerId: widget.managerEmail,
@@ -1774,8 +1839,8 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final ci = widget.record['clockIn'] as Timestamp?;
-    final co = widget.record['clockOut'] as Timestamp?;
+    final ci = HrSafety.date(widget.record['clockIn']);
+    final co = HrSafety.date(widget.record['clockOut']);
     final statusItems = SafeDropdown.uniqueItems(
       _validStatuses.map(
         (s) => DropdownMenuItem<String>(
@@ -1830,7 +1895,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                                 context: context,
                                 initialTime: _newClockIn ??
                                     (ci != null
-                                        ? TimeOfDay.fromDateTime(ci.toDate())
+                                        ? TimeOfDay.fromDateTime(ci)
                                         : TimeOfDay.now()));
                             if (t != null) {
                               setState(() => _newClockIn = t);
@@ -1848,9 +1913,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                               const SizedBox(width: 8),
                               Text(
                                   _newClockIn?.format(context) ??
-                                      (ci != null
-                                          ? _fmtTime(ci.toDate())
-                                          : 'Not set'),
+                                      (ci != null ? _fmtTime(ci) : 'Not set'),
                                   style: TextStyle(
                                       color: theme.textTheme.bodyLarge?.color)),
                             ]),
@@ -1871,7 +1934,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                                 context: context,
                                 initialTime: _newClockOut ??
                                     (co != null
-                                        ? TimeOfDay.fromDateTime(co.toDate())
+                                        ? TimeOfDay.fromDateTime(co)
                                         : TimeOfDay.now()));
                             if (t != null) {
                               setState(() => _newClockOut = t);
@@ -1889,9 +1952,7 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
                               const SizedBox(width: 8),
                               Text(
                                   _newClockOut?.format(context) ??
-                                      (co != null
-                                          ? _fmtTime(co.toDate())
-                                          : 'Not set'),
+                                      (co != null ? _fmtTime(co) : 'Not set'),
                                   style: TextStyle(
                                       color: theme.textTheme.bodyLarge?.color)),
                             ]),
@@ -2089,6 +2150,7 @@ class _HistoryTabState extends State<_HistoryTab> {
   String? _selectedBranchId;
   List<Map<String, dynamic>> _branches = [];
   Stream<QuerySnapshot>? _selectedBranchStream;
+  bool _exportingCsv = false;
   StaffService? _selectedBranchStreamService;
   String? _selectedBranchStreamBranchId;
   DateTime? _selectedBranchStreamStart;
@@ -2129,13 +2191,21 @@ class _HistoryTabState extends State<_HistoryTab> {
   }
 
   Future<void> _loadBranches() async {
-    final snap = await FirebaseFirestore.instance.collection('Branch').get();
-    if (mounted) {
-      setState(() {
-        _branches = snap.docs
-            .map((d) => {'id': d.id, 'name': d['name'] ?? d.id})
-            .toList();
-      });
+    try {
+      final snap = await FirebaseFirestore.instance.collection('Branch').get();
+      if (mounted) {
+        setState(() {
+          _branches = snap.docs.map((d) {
+            final data = d.data();
+            return {
+              'id': d.id,
+              'name': HrSafety.text(data['name'], fallback: d.id),
+            };
+          }).toList();
+        });
+      }
+    } catch (e) {
+      debugPrint('Attendance branch filter load failed: $e');
     }
   }
 
@@ -2203,15 +2273,21 @@ class _HistoryTabState extends State<_HistoryTab> {
                   onChanged: (v) => setState(() => _selectedBranchId = v),
                 ),
             ];
-            final exportControls = Row(
-              mainAxisSize: MainAxisSize.min,
+            final exportControls = Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.download, color: Colors.green),
+                  icon: _exportingCsv
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download, color: Colors.green),
                   tooltip: 'Download CSV',
-                  onPressed: () => _downloadCsv(),
+                  onPressed: _exportingCsv ? null : _downloadCsv,
                 ),
-                const SizedBox(width: 8),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.picture_as_pdf, size: 16),
                   label: const Text('Export Report'),
@@ -2234,15 +2310,14 @@ class _HistoryTabState extends State<_HistoryTab> {
             );
 
             if (constraints.maxWidth < 760) {
-              return SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    ...filterControls,
-                    const SizedBox(width: 12),
-                    exportControls,
-                  ],
-                ),
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ...filterControls.where((w) => w is! SizedBox),
+                  exportControls,
+                ],
               );
             }
 
@@ -2260,11 +2335,11 @@ class _HistoryTabState extends State<_HistoryTab> {
             stream: _effectiveStream,
             builder: (context, snap) {
               if (snap.hasError) {
-                return _AttendanceStateView(
+                return const _AttendanceStateView(
                   icon: Icons.error_outline,
                   title: 'Unable to load attendance history',
                   message:
-                      'The selected attendance history could not be loaded.\n${snap.error}',
+                      'The selected attendance history could not be loaded. Please retry or refresh the page.',
                 );
               }
               if (!snap.hasData) {
@@ -2317,6 +2392,7 @@ class _HistoryTabState extends State<_HistoryTab> {
                         primaryColor: widget.primaryColor,
                         staffService: widget.staffService,
                         managerEmail: widget.userEmail,
+                        allowedBranchIds: _effectiveFilterBranchIds,
                         showDate: true,
                       ),
                     ),
@@ -2331,67 +2407,96 @@ class _HistoryTabState extends State<_HistoryTab> {
   }
 
   Future<void> _downloadCsv() async {
-    final selected = _normalizeSelectedBranchId(_selectedBranchId);
-    final snap = await widget.staffService
-        .getAttendanceByDateRange(
-          widget.startDate,
-          widget.endDate,
-          selectedBranchId: selected,
-          branchIds: selected == null ? widget.branchIds : null,
-        )
-        .first;
-    if (snap.docs.isEmpty) return;
+    if (_exportingCsv) return;
+    setState(() => _exportingCsv = true);
+    try {
+      final selected = _normalizeSelectedBranchId(_selectedBranchId);
+      final snap = await widget.staffService
+          .getAttendanceByDateRange(
+            widget.startDate,
+            widget.endDate,
+            selectedBranchId: selected,
+            branchIds: selected == null ? widget.branchIds : null,
+          )
+          .first;
+      if (snap.docs.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No attendance records to export.')),
+          );
+        }
+        return;
+      }
 
-    final records = _recordsFromSnapshot(snap, _effectiveFilterBranchIds);
-    if (widget.statusFilter != null) {
-      records.removeWhere((r) => r['status'] != widget.statusFilter);
+      final records = _recordsFromSnapshot(snap, _effectiveFilterBranchIds);
+      if (widget.statusFilter != null) {
+        records.removeWhere((r) => r['status'] != widget.statusFilter);
+      }
+
+      final rows = <List<dynamic>>[
+        [
+          'Staff Name',
+          'Email',
+          'Date',
+          'Scheduled Start',
+          'Scheduled End',
+          'Clock In',
+          'Clock Out',
+          'Status',
+          'Total Hours',
+          'Late Minutes',
+          'Overtime Minutes'
+        ],
+      ];
+
+      for (final r in records) {
+        final ci = HrSafety.date(r['clockIn']);
+        final co = HrSafety.date(r['clockOut']);
+        rows.add([
+          HrSafety.text(r['staffName']),
+          HrSafety.text(r['staffEmail']),
+          HrSafety.text(r['date']),
+          HrSafety.text(r['scheduledStart']),
+          HrSafety.text(r['scheduledEnd']),
+          ci != null ? TimeUtils.getRestaurantTime(ci).toIso8601String() : '',
+          co != null ? TimeUtils.getRestaurantTime(co).toIso8601String() : '',
+          HrSafety.text(r['status']),
+          HrSafety.number(r['totalHoursWorked']),
+          HrSafety.integer(r['lateMinutes']),
+          HrSafety.integer(r['overtimeMinutes']),
+        ]);
+      }
+
+      final csvData = const ListToCsvConverter().convert(rows);
+      final bytes = Uint8List.fromList(csvData.codeUnits);
+      await FileSaver.instance.saveFile(
+        name:
+            'attendance_history_${TimeUtils.nowQatar().millisecondsSinceEpoch}.csv',
+        bytes: bytes,
+        mimeType: MimeType.csv,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Attendance CSV is ready.'),
+            backgroundColor: Color(0xFF22C55E),
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint('Attendance CSV export failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content:
+                Text('Attendance CSV could not be exported. Please retry.'),
+            backgroundColor: Color(0xFFEF4444),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingCsv = false);
     }
-
-    List<List<dynamic>> rows = [];
-    rows.add([
-      'Staff Name',
-      'Email',
-      'Date',
-      'Scheduled Start',
-      'Scheduled End',
-      'Clock In',
-      'Clock Out',
-      'Status',
-      'Total Hours',
-      'Late Minutes',
-      'Overtime Minutes'
-    ]);
-
-    for (final r in records) {
-      final ci = r['clockIn'] as Timestamp?;
-      final co = r['clockOut'] as Timestamp?;
-      rows.add([
-        r['staffName'] ?? '',
-        r['staffEmail'] ?? '',
-        r['date'] ?? '',
-        r['scheduledStart'] ?? '',
-        r['scheduledEnd'] ?? '',
-        ci != null
-            ? TimeUtils.getRestaurantTime(ci.toDate()).toIso8601String()
-            : '',
-        co != null
-            ? TimeUtils.getRestaurantTime(co.toDate()).toIso8601String()
-            : '',
-        r['status'] ?? '',
-        r['totalHoursWorked'] ?? 0,
-        r['lateMinutes'] ?? 0,
-        r['overtimeMinutes'] ?? 0,
-      ]);
-    }
-
-    final csvData = const ListToCsvConverter().convert(rows);
-    final bytes = Uint8List.fromList(csvData.codeUnits);
-    await FileSaver.instance.saveFile(
-      name:
-          'attendance_history_${TimeUtils.nowQatar().millisecondsSinceEpoch}.csv',
-      bytes: bytes,
-      mimeType: MimeType.csv,
-    );
   }
 
   Widget _summaryChip(
@@ -2665,8 +2770,25 @@ class _ConfigTabState extends State<_ConfigTab> {
   }
 
   Future<void> _save() async {
+    final validation = AttendanceActionGuard.validateConfig(
+      gracePeriodMinutes: _grace,
+      earlyArrivalMinutes: _earlyArrival,
+      overtimeTriggerMinutes: _overtimeTrigger,
+      autoAbsentAfterMinutes: _autoAbsent,
+      veryLateThresholdMinutes: _veryLate,
+      maxHoursPerDay: _configService.maxHoursPerDay,
+    );
+    if (!validation.allowed) {
+      await showAttendanceErrorDialog(context, validation);
+      return;
+    }
+
     setState(() => _saving = true);
     try {
+      await HrSafety.requireAttendanceEnabled(
+        FirebaseFirestore.instance,
+        action: 'save attendance settings',
+      );
       await _configService.updateConfig(
         gracePeriodMinutes: _grace,
         earlyArrivalMinutes: _earlyArrival,
@@ -2681,8 +2803,12 @@ class _ConfigTabState extends State<_ConfigTab> {
             backgroundColor: Color(0xFF22C55E)));
       }
     } catch (e) {
+      debugPrint('Attendance config save failed: $e');
       if (mounted) {
-        await showAttendanceErrorDialog(context, e);
+        await showAttendanceErrorDialog(
+          context,
+          Exception(AttendanceActionGuard.friendlyError(e)),
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -2702,37 +2828,16 @@ class _ConfigTabState extends State<_ConfigTab> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Info card
-          Container(
-            padding: const EdgeInsets.all(20),
-            margin: const EdgeInsets.only(bottom: 28),
-            decoration: BoxDecoration(
-              color: primaryColor.withOpacity(0.06),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: primaryColor.withOpacity(0.2)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.settings_suggest, color: primaryColor, size: 24),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Attendance Thresholds',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 15,
-                              color: theme.textTheme.bodyLarge?.color)),
-                      const SizedBox(height: 4),
-                      Text(
-                          'Changes apply immediately to all future clock-in and clock-out events across all branches.',
-                          style:
-                              TextStyle(fontSize: 12, color: theme.hintColor)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+          _RulesHealthCard(
+            primaryColor: primaryColor,
+            grace: _grace,
+            earlyArrival: _earlyArrival,
+            overtimeTrigger: _overtimeTrigger,
+            autoAbsent: _autoAbsent,
+            veryLate: _veryLate,
+            maxHoursPerDay: _configService.maxHoursPerDay,
+            allowUnscheduled: _allowUnscheduled,
+            isLoaded: _configService.isLoaded,
           ),
 
           // Settings
@@ -2962,6 +3067,162 @@ class _ConfigTabState extends State<_ConfigTab> {
   }
 }
 
+class _RulesHealthCard extends StatelessWidget {
+  final Color primaryColor;
+  final int grace;
+  final int earlyArrival;
+  final int overtimeTrigger;
+  final int autoAbsent;
+  final int veryLate;
+  final int maxHoursPerDay;
+  final bool allowUnscheduled;
+  final bool isLoaded;
+
+  const _RulesHealthCard({
+    required this.primaryColor,
+    required this.grace,
+    required this.earlyArrival,
+    required this.overtimeTrigger,
+    required this.autoAbsent,
+    required this.veryLate,
+    required this.maxHoursPerDay,
+    required this.allowUnscheduled,
+    required this.isLoaded,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final validation = AttendanceActionGuard.validateConfig(
+      gracePeriodMinutes: grace,
+      earlyArrivalMinutes: earlyArrival,
+      overtimeTriggerMinutes: overtimeTrigger,
+      autoAbsentAfterMinutes: autoAbsent,
+      veryLateThresholdMinutes: veryLate,
+      maxHoursPerDay: maxHoursPerDay,
+    );
+    final healthy = isLoaded && validation.allowed;
+    final color = healthy ? const Color(0xFF22C55E) : const Color(0xFFF59E0B);
+
+    Widget metric(String label, String value, IconData icon) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.06),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withOpacity(0.16)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 9,
+                  color: theme.hintColor,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.textTheme.bodyLarge?.color,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+        ]),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      margin: const EdgeInsets.only(bottom: 28),
+      decoration: BoxDecoration(
+        color: primaryColor.withOpacity(0.06),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: primaryColor.withOpacity(0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  healthy ? Icons.verified_rounded : Icons.info_outline,
+                  color: color,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      healthy
+                          ? 'Attendance rules ready'
+                          : 'Attendance rules need attention',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 15,
+                        color: theme.textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      healthy
+                          ? 'Rules are loaded and safe for clock-in, approvals, exports, and payroll review.'
+                          : validation.message.isNotEmpty
+                              ? validation.message
+                              : 'Attendance rules are still loading. Please wait or refresh before saving.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: theme.hintColor,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              metric('Grace', '$grace min', Icons.timer_rounded),
+              metric('Early', '$earlyArrival min', Icons.login_rounded),
+              metric('Very late', '$veryLate min', Icons.warning_rounded),
+              metric(
+                  'Auto absent', '$autoAbsent min', Icons.person_off_rounded),
+              metric('Overtime', '$overtimeTrigger min', Icons.more_time),
+              metric('Max shift', '${maxHoursPerDay}h', Icons.lock_clock),
+              metric(
+                'Unscheduled',
+                allowUnscheduled ? 'Allowed' : 'Blocked',
+                Icons.help_rounded,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SettingsCard extends StatelessWidget {
   final String title;
   final IconData icon;
@@ -3143,25 +3404,14 @@ bool _recordMatchesBranches(
   Map<String, dynamic> record,
   List<String> filterBranchIds,
 ) {
-  final filter = _normalizeBranchIds(filterBranchIds);
-  if (filter.isEmpty) return true;
-  final rawBranchIds = record['branchIds'];
-  if (rawBranchIds is! Iterable) return false;
-  final recordBranchIds = _normalizeBranchIds(rawBranchIds);
-  return recordBranchIds.any(filter.contains);
+  return AttendanceRowModel.matchesBranches(record, filterBranchIds);
 }
 
 List<Map<String, dynamic>> _recordsFromSnapshot(
   QuerySnapshot snapshot,
   List<String> filterBranchIds,
 ) {
-  return snapshot.docs
-      .map((doc) => {
-            ...(doc.data() as Map<String, dynamic>),
-            '_docId': doc.id,
-          })
-      .where((record) => _recordMatchesBranches(record, filterBranchIds))
-      .toList();
+  return AttendanceRowModel.recordsFromSnapshot(snapshot, filterBranchIds);
 }
 
 TimeOfDay? _timeOfDayFromClockString(String value) {
@@ -3344,7 +3594,7 @@ class _SubTabChip extends StatelessWidget {
   }
 }
 
-class _LeaveRequestList extends StatelessWidget {
+class _LeaveRequestList extends StatefulWidget {
   final Stream<List<LeaveRequest>> stream;
   final LeaveManagementService leaveService;
   final String managerEmail;
@@ -3360,6 +3610,13 @@ class _LeaveRequestList extends StatelessWidget {
     required this.showActions,
     required this.emptyMessage,
   });
+
+  @override
+  State<_LeaveRequestList> createState() => _LeaveRequestListState();
+}
+
+class _LeaveRequestListState extends State<_LeaveRequestList> {
+  final Set<String> _busyActions = <String>{};
 
   Color _statusColor(LeaveStatus s) {
     switch (s) {
@@ -3377,10 +3634,19 @@ class _LeaveRequestList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<List<LeaveRequest>>(
-      stream: stream,
+      stream: widget.stream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError) {
+          debugPrint('Leave request stream failed: ${snapshot.error}');
+          return _AttendanceStateView(
+            icon: Icons.event_busy_rounded,
+            title: 'Leave requests unavailable',
+            message:
+                'Leave requests could not refresh safely. Please retry or change filters.',
+          );
         }
         final requests = snapshot.data ?? [];
         if (requests.isEmpty) {
@@ -3388,186 +3654,307 @@ class _LeaveRequestList extends StatelessWidget {
             child:
                 Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               Icon(Icons.event_available,
-                  size: 48, color: primaryColor.withOpacity(0.3)),
+                  size: 48, color: widget.primaryColor.withOpacity(0.3)),
               const SizedBox(height: 12),
-              Text(emptyMessage,
+              Text(widget.emptyMessage,
                   style: TextStyle(color: Theme.of(context).hintColor)),
             ]),
           );
         }
-        return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
-          itemCount: requests.length,
-          itemBuilder: (_, i) {
-            final req = requests[i];
-            final sc = _statusColor(req.status);
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF303134)
-                    : Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: sc.withOpacity(0.3)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: sc.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(req.status.key.toUpperCase(),
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w900,
-                              color: sc)),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: primaryColor.withOpacity(0.08),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(req.leaveType.label,
-                          style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: primaryColor)),
-                    ),
-                    if (!req.isPaid)
-                      Container(
-                        margin: const EdgeInsets.only(left: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.red.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(8),
+        return Column(
+          children: [
+            ValueListenableBuilder<int>(
+              valueListenable: widget.leaveService.malformedRowCount,
+              builder: (context, malformedCount, _) {
+                if (malformedCount <= 0) return const SizedBox.shrink();
+                return Container(
+                  margin: const EdgeInsets.fromLTRB(32, 0, 32, 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.amber.withOpacity(0.25)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.info_outline,
+                          color: Colors.amber, size: 18),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '$malformedCount leave record${malformedCount == 1 ? '' : 's'} could not be shown because the saved data is incomplete.',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        child: const Text('UNPAID',
-                            style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w900,
-                                color: Colors.red)),
                       ),
-                    const Spacer(),
-                    Text('${req.totalDays} day${req.totalDays != 1 ? 's' : ''}',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color:
-                                Theme.of(context).textTheme.bodyLarge?.color)),
-                  ]),
-                  const SizedBox(height: 10),
-                  Row(children: [
-                    Expanded(
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                          Text(req.staffName,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w800, fontSize: 15)),
-                          Text(req.staffEmail,
+                    ],
+                  ),
+                );
+              },
+            ),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.fromLTRB(32, 0, 32, 32),
+                itemCount: requests.length,
+                itemBuilder: (_, i) {
+                  final req = requests[i];
+                  final sc = _statusColor(req.status);
+                  final approveBusy =
+                      _busyActions.contains('${req.id}:approve');
+                  final rejectBusy = _busyActions.contains('${req.id}:reject');
+                  final cancelBusy = _busyActions.contains('${req.id}:cancel');
+                  final busy = approveBusy || rejectBusy || cancelBusy;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF303134)
+                          : Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: sc.withOpacity(0.3)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: sc.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(req.status.key.toUpperCase(),
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900,
+                                    color: sc)),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: widget.primaryColor.withOpacity(0.08),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(req.leaveType.label,
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: widget.primaryColor)),
+                          ),
+                          if (!req.isPaid)
+                            Container(
+                              margin: const EdgeInsets.only(left: 8),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.red.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text('UNPAID',
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w900,
+                                      color: Colors.red)),
+                            ),
+                          const Spacer(),
+                          Text(
+                              '${req.totalDays} day${req.totalDays != 1 ? 's' : ''}',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.color)),
+                        ]),
+                        const SizedBox(height: 10),
+                        Row(children: [
+                          Expanded(
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                Text(req.staffName,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 15)),
+                                Text(req.staffEmail,
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        color: Theme.of(context).hintColor)),
+                              ])),
+                          Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '${_fmtDate(req.startDate)} → ${_fmtDate(req.endDate)}',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 13),
+                                ),
+                                Text(
+                                  'Requested ${_fmtDate(req.requestedAt)}',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: Theme.of(context).hintColor),
+                                ),
+                              ]),
+                        ]),
+                        if (req.reason.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            req.reason,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context).hintColor,
+                                height: 1.4),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        if (widget.showActions &&
+                            req.status == LeaveStatus.pending) ...[
+                          const SizedBox(height: 12),
+                          const Divider(),
+                          const SizedBox(height: 8),
+                          Row(children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                icon: rejectBusy
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.close, size: 14),
+                                label:
+                                    Text(rejectBusy ? 'REJECTING' : 'REJECT'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.red,
+                                  side: const BorderSide(color: Colors.red),
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 10),
+                                ),
+                                onPressed: busy
+                                    ? null
+                                    : () => _showRejectDialog(context, req),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                icon: approveBusy
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white),
+                                      )
+                                    : const Icon(Icons.check, size: 14),
+                                label:
+                                    Text(approveBusy ? 'APPROVING' : 'APPROVE'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF22C55E),
+                                  foregroundColor: Colors.white,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 10),
+                                ),
+                                onPressed: busy
+                                    ? null
+                                    : () => _approveRequest(context, req),
+                              ),
+                            ),
+                          ]),
+                        ],
+                        if (!widget.showActions &&
+                            (req.status == LeaveStatus.pending ||
+                                req.status == LeaveStatus.approved)) ...[
+                          const SizedBox(height: 12),
+                          const Divider(),
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: OutlinedButton.icon(
+                              icon: cancelBusy
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.event_busy_rounded,
+                                      size: 14),
+                              label: Text(
+                                  cancelBusy ? 'CANCELLING' : 'CANCEL LEAVE'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.orange,
+                                side: const BorderSide(color: Colors.orange),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => _showCancelDialog(context, req),
+                            ),
+                          ),
+                        ],
+                        if (req.reviewNote != null &&
+                            req.reviewNote!.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: sc.withOpacity(0.06),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Note: ${req.reviewNote}',
                               style: TextStyle(
                                   fontSize: 11,
-                                  color: Theme.of(context).hintColor)),
-                        ])),
-                    Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            '${_fmtDate(req.startDate)} → ${_fmtDate(req.endDate)}',
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w700, fontSize: 13),
+                                  color: sc,
+                                  fontWeight: FontWeight.w600),
+                            ),
                           ),
-                          Text(
-                            'Requested ${_fmtDate(req.requestedAt)}',
-                            style: TextStyle(
-                                fontSize: 11,
-                                color: Theme.of(context).hintColor),
-                          ),
-                        ]),
-                  ]),
-                  if (req.reason.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      req.reason,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context).hintColor,
-                          height: 1.4),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                        ],
+                      ],
                     ),
-                  ],
-                  if (showActions && req.status == LeaveStatus.pending) ...[
-                    const SizedBox(height: 12),
-                    const Divider(),
-                    const SizedBox(height: 8),
-                    Row(children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.close, size: 14),
-                          label: const Text('REJECT'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.red,
-                            side: const BorderSide(color: Colors.red),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: () => _showRejectDialog(context, req),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          icon: const Icon(Icons.check, size: 14),
-                          label: const Text('APPROVE'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF22C55E),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: () => _approveRequest(context, req),
-                        ),
-                      ),
-                    ]),
-                  ],
-                  if (req.reviewNote != null && req.reviewNote!.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: sc.withOpacity(0.06),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Text(
-                        'Note: ${req.reviewNote}',
-                        style: TextStyle(
-                            fontSize: 11,
-                            color: sc,
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ],
+                  );
+                },
               ),
-            );
-          },
+            ),
+          ],
         );
       },
     );
   }
 
   Future<void> _approveRequest(BuildContext context, LeaveRequest req) async {
+    final key = '${req.id}:approve';
+    if (_busyActions.contains(key)) return;
+    setState(() => _busyActions.add(key));
     try {
-      await leaveService.approveLeave(
-          requestId: req.id, reviewedBy: managerEmail);
+      final guard = await AttendanceActionGuard.validateLatestLeaveRequest(
+        db: FirebaseFirestore.instance,
+        requestId: req.id,
+        actionLabel: 'approve leave',
+        allowedStatuses: const {'pending'},
+        blockIfAttendancePayrollLocked: true,
+      );
+      guard.throwIfBlocked();
+      await widget.leaveService.approveLeave(
+        requestId: req.id,
+        reviewedBy: widget.managerEmail,
+        operationId: 'approve_leave_${req.id}_${widget.managerEmail}',
+      );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('✅ Leave approved and attendance records created'),
@@ -3575,8 +3962,13 @@ class _LeaveRequestList extends StatelessWidget {
       }
     } catch (e) {
       if (context.mounted) {
-        await showAttendanceErrorDialog(context, e);
+        await showAttendanceErrorDialog(
+          context,
+          Exception(AttendanceActionGuard.friendlyError(e)),
+        );
       }
+    } finally {
+      if (mounted) setState(() => _busyActions.remove(key));
     }
   }
 
@@ -3601,11 +3993,24 @@ class _LeaveRequestList extends StatelessWidget {
             onPressed: () async {
               if (ctrl.text.trim().isEmpty) return;
               Navigator.pop(ctx);
+              final key = '${req.id}:reject';
+              if (_busyActions.contains(key)) return;
+              setState(() => _busyActions.add(key));
               try {
-                await leaveService.rejectLeave(
+                final guard =
+                    await AttendanceActionGuard.validateLatestLeaveRequest(
+                  db: FirebaseFirestore.instance,
+                  requestId: req.id,
+                  actionLabel: 'reject leave',
+                  allowedStatuses: const {'pending'},
+                );
+                guard.throwIfBlocked();
+                await widget.leaveService.rejectLeave(
                     requestId: req.id,
-                    reviewedBy: managerEmail,
-                    reviewNote: ctrl.text.trim());
+                    reviewedBy: widget.managerEmail,
+                    reviewNote: ctrl.text.trim(),
+                    operationId:
+                        'reject_leave_${req.id}_${widget.managerEmail}');
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('Leave rejected'),
@@ -3613,8 +4018,13 @@ class _LeaveRequestList extends StatelessWidget {
                 }
               } catch (e) {
                 if (context.mounted) {
-                  await showAttendanceErrorDialog(context, e);
+                  await showAttendanceErrorDialog(
+                    context,
+                    Exception(AttendanceActionGuard.friendlyError(e)),
+                  );
                 }
+              } finally {
+                if (mounted) setState(() => _busyActions.remove(key));
               }
             },
             child: const Text('REJECT', style: TextStyle(color: Colors.white)),
@@ -3622,6 +4032,80 @@ class _LeaveRequestList extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  void _showCancelDialog(BuildContext context, LeaveRequest req) {
+    final ctrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel Leave Request'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: 'Reason for cancellation (optional)',
+            border: OutlineInputBorder(),
+          ),
+          maxLines: 3,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Keep'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.orange),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _cancelRequest(context, req, ctrl.text.trim());
+            },
+            child: const Text('CANCEL LEAVE',
+                style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _cancelRequest(
+    BuildContext context,
+    LeaveRequest req,
+    String reason,
+  ) async {
+    final key = '${req.id}:cancel';
+    if (_busyActions.contains(key)) return;
+    setState(() => _busyActions.add(key));
+    try {
+      final guard = await AttendanceActionGuard.validateLatestLeaveRequest(
+        db: FirebaseFirestore.instance,
+        requestId: req.id,
+        actionLabel: 'cancel leave',
+        allowedStatuses: const {'pending', 'approved'},
+        blockIfAttendancePayrollLocked: true,
+      );
+      guard.throwIfBlocked();
+      await widget.leaveService.cancelLeave(
+        requestId: req.id,
+        cancelledBy: widget.managerEmail,
+        reason: reason,
+        operationId: 'cancel_leave_${req.id}_${widget.managerEmail}',
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Leave cancelled safely'),
+          backgroundColor: Colors.orange,
+        ));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(
+          context,
+          Exception(AttendanceActionGuard.friendlyError(e)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyActions.remove(key));
+    }
   }
 }
 

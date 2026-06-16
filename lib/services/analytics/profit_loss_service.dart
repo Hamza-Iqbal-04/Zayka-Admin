@@ -492,6 +492,8 @@ class ProfitLossService {
                   ? payrollBranchIds
                   : normalizedBranchIds,
               shifts: shiftsByStaff[staffId] ?? const [],
+              joiningDate: _dateFromValue(sd['joiningDate']),
+              createdAt: _dateFromValue(sd['createdAt']),
             );
 
             accruedLabourCost += projection.netPay;
@@ -988,6 +990,9 @@ class ProfitLossService {
             .map((d) => d.data())
             .toList();
 
+        final staffDoc = await _db.collection('staff').doc(summary.staffId).get();
+        final staffData = staffDoc.exists ? staffDoc.data() : null;
+
         final projection = payrollService.computePnlPayrollProjection(
           staffId: summary.staffId,
           staffName: summary.staffName,
@@ -1001,6 +1006,8 @@ class ProfitLossService {
           branchIds:
               summary.branchIds.isNotEmpty ? summary.branchIds : branchIds,
           shifts: staffShifts,
+          joiningDate: _dateFromValue(staffData?['joiningDate']),
+          createdAt: _dateFromValue(staffData?['createdAt']),
         );
 
         final trackedMonthDays =

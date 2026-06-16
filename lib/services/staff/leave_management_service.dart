@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../core/branch_query_snapshot_helper.dart';
+import 'hr_safety.dart';
 
 Stream<T> _shareStream<T>(Stream<T> stream) {
   return stream.isBroadcast ? stream : stream.asBroadcastStream();
@@ -99,39 +100,82 @@ class LeaveRequest {
       };
 
   factory LeaveRequest.fromFirestore(DocumentSnapshot doc) {
-    final d = doc.data() as Map<String, dynamic>;
-    return LeaveRequest(
-      id: doc.id,
-      staffId: d['staffId'] as String? ?? '',
-      staffName: d['staffName'] as String? ?? '',
-      staffEmail: d['staffEmail'] as String? ?? '',
-      branchIds: _parseBranchIds(d),
-      startDate: _parseDate(d['startDate']),
-      endDate: _parseDate(d['endDate']),
-      leaveType: LeaveType.fromKey(d['leaveType'] as String? ?? 'other'),
-      reason: d['reason'] as String? ?? '',
-      status: LeaveStatus.fromKey(d['status'] as String? ?? 'pending'),
-      requestedAt: _parseNullableDate(d['requestedAt']) ?? DateTime.now(),
-      reviewedBy: d['reviewedBy'] as String?,
-      reviewedAt: _parseNullableDate(d['reviewedAt']),
-      reviewNote: d['reviewNote'] as String?,
-      totalDays: (d['totalDays'] as num?)?.toInt() ?? 1,
-      isPaid: d['isPaid'] as bool? ?? true,
-    );
+    final parsed = tryFromFirestore(doc);
+    if (parsed == null) {
+      throw FormatException('Leave request ${doc.id} is malformed.');
+    }
+    return parsed;
+  }
+
+  static LeaveRequest? tryFromFirestore(DocumentSnapshot doc) {
+    return tryFromMap(id: doc.id, data: doc.data(), source: 'leave request');
+  }
+
+  static LeaveRequest? tryFromMap({
+    required String id,
+    required dynamic data,
+    String source = 'leave request',
+  }) {
+    try {
+      final d = HrSafety.map(data);
+      if (d.isEmpty) {
+        debugPrint('Skipped malformed $source $id: empty data');
+        return null;
+      }
+      final staffId = HrSafety.text(d['staffId']).trim();
+      final staffName = HrSafety.text(d['staffName']).trim();
+      final staffEmail = HrSafety.text(d['staffEmail']).trim();
+      final startDate = _parseNullableDate(d['startDate']);
+      final endDate = _parseNullableDate(d['endDate']);
+      if (id.trim().isEmpty ||
+          staffId.isEmpty ||
+          startDate == null ||
+          endDate == null ||
+          endDate.isBefore(startDate)) {
+        debugPrint('Skipped malformed $source $id: invalid identity/date');
+        return null;
+      }
+
+      final totalDays = HrSafety.integer(d['totalDays'], fallback: 1);
+      final requestedAt = _parseNullableDate(d['requestedAt']);
+
+      return LeaveRequest(
+        id: id,
+        staffId: staffId,
+        staffName: staffName.isNotEmpty ? staffName : staffId,
+        staffEmail: staffEmail,
+        branchIds: _parseBranchIds(d),
+        startDate: startDate,
+        endDate: endDate,
+        leaveType: LeaveType.fromKey(
+            HrSafety.text(d['leaveType'], fallback: LeaveType.other.key)),
+        reason: HrSafety.text(d['reason']),
+        status: LeaveStatus.fromKey(HrSafety.normalizeStatus(d['status'],
+            fallback: LeaveStatus.pending.key)),
+        requestedAt: requestedAt ?? DateTime.now(),
+        reviewedBy: _optionalText(d['reviewedBy']),
+        reviewedAt: _parseNullableDate(d['reviewedAt']),
+        reviewNote: _optionalText(d['reviewNote']),
+        totalDays: totalDays <= 0 ? 1 : totalDays,
+        isPaid: d['isPaid'] is bool ? d['isPaid'] as bool : true,
+      );
+    } catch (e, stack) {
+      debugPrint('Skipped malformed $source $id: $e\n$stack');
+      return null;
+    }
+  }
+
+  static String? _optionalText(dynamic value) {
+    final text = HrSafety.text(value).trim();
+    return text.isEmpty ? null : text;
   }
 
   static String _dateStr(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
 
-  static DateTime _parseDate(dynamic value) {
-    return _parseNullableDate(value) ?? DateTime.now();
-  }
-
   static DateTime? _parseNullableDate(dynamic value) {
-    if (value == null) return null;
-    if (value is Timestamp) return value.toDate();
-    if (value is DateTime) return value;
-    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    final parsed = HrSafety.date(value);
+    if (parsed != null) return parsed;
     if (value is String) {
       final trimmed = value.trim();
       if (trimmed.isEmpty) return null;
@@ -152,11 +196,7 @@ class LeaveRequest {
 
   static List<String> _parseBranchIds(Map<String, dynamic> data) {
     final ids = <String>{};
-    final raw = data['branchIds'];
-    if (raw is Iterable) {
-      ids.addAll(
-          raw.map((id) => id.toString().trim()).where((id) => id.isNotEmpty));
-    }
+    ids.addAll(HrSafety.stringList(data['branchIds']));
     return ids.toList()..sort();
   }
 }
@@ -186,6 +226,7 @@ class LeaveBalance {
 
 class LeaveManagementService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final ValueNotifier<int> malformedRowCount = ValueNotifier<int>(0);
 
   static const String _col = 'leave_requests';
   static const String _attendance = 'attendance';
@@ -203,6 +244,7 @@ class LeaveManagementService {
     required String reason,
     bool isPaid = true,
   }) async {
+    await _assertAttendanceFeatureEnabled(action: 'submit leave requests');
     if (endDate.isBefore(startDate)) {
       throw Exception('End date cannot be before start date.');
     }
@@ -222,7 +264,8 @@ class LeaveManagementService {
       final configRef = _db.collection('payroll_config').doc(configDoc);
       var configSnap = await transaction.get(configRef);
       if (!configSnap.exists) {
-        final defaultConfigRef = _db.collection('payroll_config').doc('default');
+        final defaultConfigRef =
+            _db.collection('payroll_config').doc('default');
         configSnap = await transaction.get(defaultConfigRef);
       }
       final config =
@@ -238,18 +281,19 @@ class LeaveManagementService {
       // 3. Calculate working days (exclude dynamic weekends)
       final totalDays = _countWorkingDays(startDate, endDate, weekendDays);
       if (totalDays <= 0) {
-        throw Exception('Selected leave period contains only weekends or no working days.');
+        throw Exception(
+            'Selected leave period contains only weekends or no working days.');
       }
 
       // 4. Check for overlapping pending/approved leave
       final overlapSnap = await _db
           .collection(_col)
           .where('staffId', isEqualTo: staffId)
-          .where('status', whereIn: ['pending', 'approved'])
-          .get();
+          .where('status', whereIn: ['pending', 'approved']).get();
 
       for (final doc in overlapSnap.docs) {
-        final req = LeaveRequest.fromFirestore(doc);
+        final req = LeaveRequest.tryFromFirestore(doc);
+        if (req == null) continue;
         final overlaps =
             !req.endDate.isBefore(startDate) && !req.startDate.isAfter(endDate);
         if (overlaps) {
@@ -311,103 +355,111 @@ class LeaveManagementService {
     required String requestId,
     required String reviewedBy,
     String? reviewNote,
+    String? operationId,
   }) async {
+    await _assertAttendanceFeatureEnabled(action: 'approve leave');
     final docRef = _db.collection(_col).doc(requestId);
-    final snap = await docRef.get();
-    if (!snap.exists) throw Exception('Leave request not found.');
 
-    final request = LeaveRequest.fromFirestore(snap);
-    if (request.status != LeaveStatus.pending) {
-      throw Exception('Only pending requests can be approved.');
-    }
+    await _db.runTransaction((tx) async {
+      final latest = await tx.get(docRef);
+      if (!latest.exists) throw Exception('Leave request not found.');
+      final request = LeaveRequest.fromFirestore(latest);
+      if (request.status == LeaveStatus.approved) return;
+      if (request.status != LeaveStatus.pending) {
+        throw Exception('This leave request was already handled.');
+      }
 
-    // Retrieve all attendance records in the leave date range in a single query with retry/fallback
-    final Map<String, DocumentSnapshot> existingRecords = {};
-    try {
-      final snap = await _db
-          .collection(_attendance)
-          .where('staffId', isEqualTo: request.staffId)
-          .where('date', isGreaterThanOrEqualTo: _dateStr(request.startDate))
-          .where('date', isLessThanOrEqualTo: _dateStr(request.endDate))
-          .get();
-      for (final doc in snap.docs) {
-        final d = doc.data();
-        if (d.containsKey('date')) {
-          existingRecords[d['date'] as String] = doc;
+      final days = _getDaysInRange(request.startDate, request.endDate);
+      final attendanceRefs = {
+        for (final day in days)
+          _dateStr(day): _db.collection(_attendance).doc(
+                _attendanceDocId(request.staffId, _dateStr(day)),
+              ),
+      };
+      final attendanceSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final entry in attendanceRefs.entries) {
+        attendanceSnaps[entry.key] = await tx.get(entry.value);
+      }
+
+      for (final entry in attendanceSnaps.entries) {
+        final snap = entry.value;
+        if (!snap.exists) continue;
+        final d = HrSafety.map(snap.data());
+        if (HrSafety.isPayrollLocked(d)) {
+          throw Exception(
+            'This leave overlaps attendance that is locked by payroll.',
+          );
+        }
+        final existingLeaveId = HrSafety.text(d['leaveRequestId']).trim();
+        final status = HrSafety.normalizeStatus(d['status']);
+        final hasClockIn = HrSafety.date(d['clockIn']) != null;
+        final hasClockOut = HrSafety.date(d['clockOut']) != null;
+        final isSameLeave = existingLeaveId == requestId;
+        final leaveStatus = status == 'approved_leave' ||
+            status == 'unpaid_leave' ||
+            status == 'leave';
+        final replaceable = isSameLeave ||
+            status == 'absent' ||
+            status == 'scheduled' ||
+            status == 'restaurant_closed' ||
+            status == 'day_off' ||
+            status.isEmpty;
+
+        if (!replaceable ||
+            (hasClockIn || hasClockOut) ||
+            (leaveStatus && !isSameLeave)) {
+          throw Exception(
+            'This leave overlaps an attendance record that already has activity. Regularize that record before approving leave.',
+          );
         }
       }
-    } catch (e) {
-      debugPrint('⚠️ [Leave approve] Composite query failed, falling back to sequential lookup: $e');
-      final days = _getDaysInRange(request.startDate, request.endDate);
+
+      tx.update(docRef, {
+        'status': LeaveStatus.approved.key,
+        'reviewedBy': reviewedBy,
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'reviewNote': reviewNote ?? '',
+        'approvedOperationId': operationId ?? 'approve_leave_$requestId',
+        'lastActionAt': FieldValue.serverTimestamp(),
+        'lastActionBy': reviewedBy,
+      });
+
       for (final day in days) {
         final dateStr = _dateStr(day);
-        final snap = await _db
-            .collection(_attendance)
-            .where('staffId', isEqualTo: request.staffId)
-            .where('date', isEqualTo: dateStr)
-            .limit(1)
-            .get();
-        if (snap.docs.isNotEmpty) {
-          existingRecords[dateStr] = snap.docs.first;
-        }
+        final attRef = attendanceRefs[dateStr]!;
+        final attData = <String, dynamic>{
+          'staffId': request.staffId,
+          'staffEmail': request.staffEmail,
+          'staffName': request.staffName,
+          'branchIds': request.branchIds,
+          'date': dateStr,
+          'clockIn': null,
+          'clockOut': null,
+          'status': request.isPaid ? 'approved_leave' : 'unpaid_leave',
+          'leaveType': request.leaveType.key,
+          'leaveRequestId': requestId,
+          'leaveApprovedAt': FieldValue.serverTimestamp(),
+          'leaveApprovedBy': reviewedBy,
+          'lateMinutes': 0,
+          'earlyLeaveMinutes': 0,
+          'overtimeMinutes': 0,
+          'totalHoursWorked': 0.0,
+          'scheduledStart': '',
+          'scheduledEnd': '',
+          'shiftId': '',
+          'isApproved': true,
+          'approvedBy': reviewedBy,
+          'note': 'Approved ${request.leaveType.label} - ${request.reason}',
+          'isAutoAbsent': false,
+          'updatedAt': FieldValue.serverTimestamp(),
+          'createdAt': FieldValue.serverTimestamp(),
+        };
+        tx.set(attRef, attData, SetOptions(merge: true));
       }
-    }
-
-    final batch = _db.batch();
-
-    // Update the leave request
-    batch.update(docRef, {
-      'status': LeaveStatus.approved.key,
-      'reviewedBy': reviewedBy,
-      'reviewedAt': FieldValue.serverTimestamp(),
-      'reviewNote': reviewNote ?? '',
     });
-
-    // Create or update attendance records for each day of the leave
-    final days = _getDaysInRange(request.startDate, request.endDate);
-    for (final day in days) {
-      final dateStr = _dateStr(day);
-      final existingDoc = existingRecords[dateStr];
-
-      final attData = <String, dynamic>{
-        'staffId': request.staffId,
-        'staffEmail': request.staffEmail,
-        'staffName': request.staffName,
-        'branchIds': request.branchIds,
-        'date': dateStr,
-        'clockIn': null,
-        'clockOut': null,
-        'status': request.isPaid ? 'approved_leave' : 'unpaid_leave',
-        'leaveType': request.leaveType.key,
-        'leaveRequestId': requestId,
-        'lateMinutes': 0,
-        'earlyLeaveMinutes': 0,
-        'overtimeMinutes': 0,
-        'totalHoursWorked': 0.0,
-        'scheduledStart': '',
-        'scheduledEnd': '',
-        'shiftId': '',
-        'isApproved': true,
-        'approvedBy': reviewedBy,
-        'note': 'Approved ${request.leaveType.label} — ${request.reason}',
-        'isAutoAbsent': false,
-      };
-
-      if (existingDoc != null) {
-        // Update existing record to mark as leave
-        batch.update(
-            _db.collection(_attendance).doc(existingDoc.id), attData);
-      } else {
-        // Create new attendance record
-        final newAttRef = _db.collection(_attendance).doc();
-        attData['createdAt'] = FieldValue.serverTimestamp();
-        batch.set(newAttRef, attData);
-      }
-    }
-
-    await batch.commit();
     debugPrint(
-        '✅ [Leave] Approved: $requestId (${days.length} attendance records created/updated)');
+        '✅ [Leave] Approved: $requestId attendance records created/updated');
   }
 
   // ── Reject ─────────────────────────────────────────────────────────────────
@@ -416,17 +468,31 @@ class LeaveManagementService {
     required String requestId,
     required String reviewedBy,
     required String reviewNote,
+    String? operationId,
   }) async {
+    await _assertAttendanceFeatureEnabled(action: 'reject leave');
     if (reviewNote.trim().isEmpty) {
       throw Exception('A reason is required when rejecting a leave request.');
     }
 
     final docRef = _db.collection(_col).doc(requestId);
-    await docRef.update({
-      'status': LeaveStatus.rejected.key,
-      'reviewedBy': reviewedBy,
-      'reviewedAt': FieldValue.serverTimestamp(),
-      'reviewNote': reviewNote,
+    await _db.runTransaction((tx) async {
+      final snap = await tx.get(docRef);
+      if (!snap.exists) throw Exception('Leave request not found.');
+      final request = LeaveRequest.fromFirestore(snap);
+      if (request.status == LeaveStatus.rejected) return;
+      if (request.status != LeaveStatus.pending) {
+        throw Exception('This leave request was already handled.');
+      }
+      tx.update(docRef, {
+        'status': LeaveStatus.rejected.key,
+        'reviewedBy': reviewedBy,
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'reviewNote': reviewNote,
+        'rejectedOperationId': operationId ?? 'reject_leave_$requestId',
+        'lastActionAt': FieldValue.serverTimestamp(),
+        'lastActionBy': reviewedBy,
+      });
     });
   }
 
@@ -435,43 +501,94 @@ class LeaveManagementService {
   Future<void> cancelLeave({
     required String requestId,
     required String cancelledBy,
+    String? reason,
+    String? operationId,
   }) async {
+    await _assertAttendanceFeatureEnabled(action: 'cancel leave');
     final docRef = _db.collection(_col).doc(requestId);
     final snap = await docRef.get();
     if (!snap.exists) return;
 
     final request = LeaveRequest.fromFirestore(snap);
+    if (request.status == LeaveStatus.cancelled) return;
+    if (request.status == LeaveStatus.rejected) {
+      throw Exception('Rejected leave requests cannot be cancelled.');
+    }
 
-    final batch = _db.batch();
-    batch.update(docRef, {
-      'status': LeaveStatus.cancelled.key,
-      'reviewedBy': cancelledBy,
-      'reviewedAt': FieldValue.serverTimestamp(),
-      'reviewNote': 'Cancelled by $cancelledBy',
-    });
-
-    // Remove or clean up attendance records created for this leave
+    final attRefs = <DocumentReference<Map<String, dynamic>>>{};
     if (request.status == LeaveStatus.approved) {
       final attSnap = await _db
           .collection(_attendance)
           .where('leaveRequestId', isEqualTo: requestId)
           .get();
-      for (final doc in attSnap.docs) {
-        final d = doc.data();
-        final status = d['status'] as String? ?? '';
-        if (status == 'approved_leave' || status == 'unpaid_leave') {
-          batch.delete(doc.reference);
-        } else {
-          // Keep regularized/modified record, but remove leave references
-          batch.update(doc.reference, {
-            'leaveRequestId': FieldValue.delete(),
-            'leaveType': FieldValue.delete(),
-          });
-        }
+      attRefs.addAll(attSnap.docs.map((doc) => doc.reference));
+      for (final day in _getDaysInRange(request.startDate, request.endDate)) {
+        final dateStr = _dateStr(day);
+        attRefs.add(_db
+            .collection(_attendance)
+            .doc(_attendanceDocId(request.staffId, dateStr)));
       }
     }
 
-    await batch.commit();
+    await _db.runTransaction((tx) async {
+      final latest = await tx.get(docRef);
+      if (!latest.exists) return;
+      final latestRequest = LeaveRequest.fromFirestore(latest);
+      if (latestRequest.status == LeaveStatus.cancelled) return;
+      if (latestRequest.status == LeaveStatus.rejected) {
+        throw Exception('Rejected leave requests cannot be cancelled.');
+      }
+
+      final attendanceSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final ref in attRefs) {
+        attendanceSnaps.add(await tx.get(ref));
+      }
+
+      var cleanedRecords = 0;
+      var deletedRecords = 0;
+      for (final att in attendanceSnaps) {
+        if (!att.exists) continue;
+        final d = HrSafety.map(att.data());
+        final leaveId = HrSafety.text(d['leaveRequestId']).trim();
+        if (leaveId != requestId) continue;
+        if (HrSafety.isPayrollLocked(d)) {
+          throw Exception(
+            'This leave cannot be cancelled because related attendance is locked by payroll.',
+          );
+        }
+        final status = HrSafety.normalizeStatus(d['status']);
+        if (status == 'approved_leave' || status == 'unpaid_leave') {
+          tx.delete(att.reference);
+          deletedRecords++;
+        } else {
+          tx.update(att.reference, {
+            'leaveRequestId': FieldValue.delete(),
+            'leaveType': FieldValue.delete(),
+            'leaveCancelledAt': FieldValue.serverTimestamp(),
+            'leaveCancelledBy': cancelledBy,
+            'note': 'Leave cancelled. Previous leave reference removed.',
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          cleanedRecords++;
+        }
+      }
+
+      tx.update(docRef, {
+        'status': LeaveStatus.cancelled.key,
+        'reviewedBy': cancelledBy,
+        'reviewedAt': FieldValue.serverTimestamp(),
+        'reviewNote': reason?.trim().isNotEmpty == true
+            ? reason!.trim()
+            : 'Cancelled by $cancelledBy',
+        'cancelledBy': cancelledBy,
+        'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelOperationId': operationId ?? 'cancel_leave_$requestId',
+        'attendanceRecordsDeleted': deletedRecords,
+        'attendanceRecordsCleaned': cleanedRecords,
+        'lastActionAt': FieldValue.serverTimestamp(),
+        'lastActionBy': cancelledBy,
+      });
+    });
   }
 
   // ── Streams ────────────────────────────────────────────────────────────────
@@ -496,20 +613,38 @@ class LeaveManagementService {
       query = query.where('status', isEqualTo: statusFilter.key);
     }
 
-    return _shareStream(BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: query,
-      branchIds: staffId != null && staffId.isNotEmpty
-          ? const <String>[]
-          : filterBranchIds,
-      isSuperAdmin: filterBranchIds.isEmpty,
-      operation: 'Leave requests stream',
-    ).map((snap) => snap.docs
-        .map((d) => LeaveRequest.fromFirestore(d))
-        .where((request) =>
-            staffId != null ||
-            filterBranchIds.isEmpty ||
-            request.branchIds.any(filterBranchIds.contains))
-        .toList()));
+    return _shareStream(
+      BranchQuerySnapshotHelper.streamByBranches(
+        baseQuery: query,
+        branchIds: staffId != null && staffId.isNotEmpty
+            ? const <String>[]
+            : filterBranchIds,
+        isSuperAdmin: filterBranchIds.isEmpty,
+        operation: 'Leave requests stream',
+      ).map((snap) {
+        var skipped = 0;
+        final requests = <LeaveRequest>[];
+        for (final doc in snap.docs) {
+          final request = LeaveRequest.tryFromFirestore(doc);
+          if (request == null) {
+            skipped++;
+            continue;
+          }
+          if (staffId != null ||
+              filterBranchIds.isEmpty ||
+              request.branchIds.any(filterBranchIds.contains)) {
+            requests.add(request);
+          }
+        }
+        if (skipped > 0) {
+          debugPrint('Skipped $skipped malformed leave request rows.');
+        }
+        if (malformedRowCount.value != skipped) {
+          malformedRowCount.value = skipped;
+        }
+        return requests;
+      }),
+    );
   }
 
   Stream<List<LeaveRequest>> getPendingLeavesStream(
@@ -542,11 +677,10 @@ class LeaveManagementService {
           .get();
       docs = snap.docs;
     } catch (e) {
-      debugPrint('⚠️ [Leave Balance] Scoped query failed, falling back to full career fetch: $e');
-      final snap = await _db
-          .collection(_col)
-          .where('staffId', isEqualTo: staffId)
-          .get();
+      debugPrint(
+          '⚠️ [Leave Balance] Scoped query failed, falling back to full career fetch: $e');
+      final snap =
+          await _db.collection(_col).where('staffId', isEqualTo: staffId).get();
       docs = snap.docs;
     }
 
@@ -554,7 +688,8 @@ class LeaveManagementService {
     int totalApproved = 0, totalPending = 0;
 
     for (final doc in docs) {
-      final req = LeaveRequest.fromFirestore(doc);
+      final req = LeaveRequest.tryFromFirestore(doc);
+      if (req == null) continue;
       if (req.startDate.year != year && req.endDate.year != year) continue;
 
       int daysInYear = 0;
@@ -604,25 +739,8 @@ class LeaveManagementService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  Future<void> _checkNoOverlap(
-      String staffId, DateTime startDate, DateTime endDate) async {
-    final snap = await _db
-        .collection(_col)
-        .where('staffId', isEqualTo: staffId)
-        .where('status', whereIn: ['pending', 'approved']).get();
-
-    for (final doc in snap.docs) {
-      final req = LeaveRequest.fromFirestore(doc);
-      final overlaps =
-          !req.endDate.isBefore(startDate) && !req.startDate.isAfter(endDate);
-      if (overlaps) {
-        throw Exception(
-          'This leave overlaps with an existing ${req.status.key} request '
-          '(${_dateStr(req.startDate)} → ${_dateStr(req.endDate)}). '
-          'Please cancel the existing request first.',
-        );
-      }
-    }
+  Future<void> _assertAttendanceFeatureEnabled({required String action}) {
+    return HrSafety.requireAttendanceEnabled(_db, action: action);
   }
 
   int _countWorkingDays(DateTime start, DateTime end, List<int> weekendDays) {
@@ -658,4 +776,16 @@ class LeaveManagementService {
 
   String _dateStr(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  String _attendanceDocId(String staffId, String date) {
+    return 'attendance_${_safeDocIdSegment(staffId)}_$date';
+  }
+
+  String _safeDocIdSegment(String value) {
+    final sanitized = value
+        .trim()
+        .replaceAll('/', '_')
+        .replaceAll(RegExp(r'[^A-Za-z0-9@._-]'), '_');
+    return sanitized.isEmpty ? 'unknown' : sanitized;
+  }
 }

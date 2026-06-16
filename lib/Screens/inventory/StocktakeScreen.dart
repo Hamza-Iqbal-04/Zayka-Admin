@@ -19,6 +19,7 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/safe_firestore_value.dart';
 
 class StocktakeScreen extends StatefulWidget {
   const StocktakeScreen({super.key});
@@ -84,7 +85,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final stocktakeEnabled = context.select<AppFeatureService, bool>(
       (features) => FeatureAccessMatrix.requirementForRouteKey('stocktake')
-          .allows(features, isDevAdmin: false),
+          .allowsOperational(features),
     );
     if (!stocktakeEnabled) {
       return _buildFeatureUnavailableState();
@@ -171,7 +172,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           // FIX M1: update lastSync whenever the stream emits
                           if (snapshot.hasData) {
                             WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted) setState(() => _lastSync = DateTime.now());
+                              if (mounted)
+                                setState(() => _lastSync = DateTime.now());
                             });
                           }
 
@@ -199,8 +201,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                     ))
                                   : _buildMainContent(
                                       allItems, safeDraftKey, branchIds),
-                              _buildActionBar(allItems, userScope,
-                                  safeDraftKey, branchIds),
+                              _buildActionBar(
+                                  allItems, userScope, safeDraftKey, branchIds),
                             ],
                           );
                         },
@@ -439,8 +441,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
             final branchLabel = docBranchIds.isNotEmpty
                 ? docBranchIds.first.replaceAll('_', ' ')
                 : 'Unknown';
-            final date =
-                (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now();
+            final date = SafeFirestoreValue.timestamp(data['createdAt']) ??
+                DateTime.now();
             final recorder = data['recordedBy'] as String? ?? 'Unknown';
             final items = data['items'] as List? ?? [];
             final totalVariance =
@@ -920,58 +922,52 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: Row(
-                          children: [
-                            'All',
-                            ...IngredientModel.categories
-                          ]
-                              .map((cat) {
-                                final label = cat == 'All'
-                                    ? 'All'
-                                    : IngredientModel.categoryLabel(cat);
-                                return Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: InkWell(
-                                    onTap: () =>
-                                        setState(() => _selectedCategory = cat),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 12, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        color: _selectedCategory == cat
-                                            ? Theme.of(context)
-                                                .colorScheme
-                                                .primary
-                                            : Theme.of(context)
-                                                .colorScheme
-                                                .primary
-                                                .withOpacity(0.2),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: _selectedCategory == cat
-                                              ? Theme.of(context)
-                                                  .colorScheme
-                                                  .primary
-                                              : Theme.of(context)
-                                                  .colorScheme
-                                                  .primary
-                                                  .withOpacity(0.4),
-                                        ),
-                                      ),
-                                      child: Text(label,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold,
-                                            color: _selectedCategory == cat
-                                                ? Colors.white
-                                                : Theme.of(context)
-                                                    .colorScheme
-                                                    .primary,
-                                          )),
+                          children:
+                              ['All', ...IngredientModel.categories].map((cat) {
+                            final label = cat == 'All'
+                                ? 'All'
+                                : IngredientModel.categoryLabel(cat);
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: InkWell(
+                                onTap: () =>
+                                    setState(() => _selectedCategory = cat),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: _selectedCategory == cat
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Theme.of(context)
+                                            .colorScheme
+                                            .primary
+                                            .withOpacity(0.2),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: _selectedCategory == cat
+                                          ? Theme.of(context)
+                                              .colorScheme
+                                              .primary
+                                          : Theme.of(context)
+                                              .colorScheme
+                                              .primary
+                                              .withOpacity(0.4),
                                     ),
                                   ),
-                                );
-                              })
-                              .toList(),
+                                  child: Text(label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                        color: _selectedCategory == cat
+                                            ? Colors.white
+                                            : Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                      )),
+                                ),
+                              ),
+                            );
+                          }).toList(),
                         ),
                       ),
                     ],
@@ -1595,7 +1591,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     pw.Text('Branch: $branchName',
                         style: pw.TextStyle(font: font, fontSize: 12)),
                     // FIX M2: use displayName with email fallback — not raw UID
-                    pw.Text('Recorder: ${userScope.displayName.isNotEmpty ? userScope.displayName : (userScope.userEmail.isNotEmpty ? userScope.userEmail : userScope.userIdentifier)}',
+                    pw.Text(
+                        'Recorder: ${userScope.displayName.isNotEmpty ? userScope.displayName : (userScope.userEmail.isNotEmpty ? userScope.userEmail : userScope.userIdentifier)}',
                         style: pw.TextStyle(font: font, fontSize: 12)),
                   ],
                 ),
@@ -2000,9 +1997,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                             final data = rawData is Map
                                 ? Map<String, dynamic>.from(rawData)
                                 : <String, dynamic>{};
-                            final date =
-                                (data['createdAt'] as Timestamp?)?.toDate() ??
-                                    DateTime.now();
+                            final date = SafeFirestoreValue.timestamp(
+                                    data['createdAt']) ??
+                                DateTime.now();
                             final status =
                                 data['status'] as String? ?? 'completed';
                             final recorder =
@@ -2300,11 +2297,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
               .limit(1)
               .get();
           if (snap.docs.isNotEmpty) {
-            final lastSubmittedAt = (snap.docs.first.data()['createdAt']
-                    as Timestamp?)
-                ?.toDate();
-            if (lastSubmittedAt != null &&
-                lastSubmittedAt.isAfter(savedAt)) {
+            final lastSubmittedAt = SafeFirestoreValue.timestamp(
+              snap.docs.first.data()['createdAt'],
+            );
+            if (lastSubmittedAt != null && lastSubmittedAt.isAfter(savedAt)) {
               // Draft pre-dates the last submission — discard it silently.
               await prefs.remove(key);
               return;
@@ -2319,8 +2315,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       setState(() {
         counts.forEach((k, v) {
           if (_actualControllers.containsKey(k)) {
-            _actualControllers[k]!.text =
-                (v as num? ?? 0.0).toStringAsFixed(2);
+            _actualControllers[k]!.text = (v as num? ?? 0.0).toStringAsFixed(2);
           }
         });
         reasons.forEach((k, v) => _reasons[k] = v.toString());

@@ -243,9 +243,11 @@ class PrintingService {
     try {
       final db = FirebaseFirestore.instance;
       DocumentSnapshot<Map<String, dynamic>>? doc;
-      final direct =
-          await db.collection(AppConstants.collectionAggregators).doc(sourceKey).get()
-              .timeout(AppConstants.firestoreTimeout);
+      final direct = await db
+          .collection(AppConstants.collectionAggregators)
+          .doc(sourceKey)
+          .get()
+          .timeout(AppConstants.firestoreTimeout);
       if (direct.exists) {
         doc = direct;
       } else {
@@ -369,6 +371,7 @@ class PrintingService {
             pw.TextAlign? align,
             pw.FontStyle? fontStyle,
             int? maxLines,
+            bool clip = false,
           }) {
             return pw.Text(
               value,
@@ -376,7 +379,11 @@ class PrintingService {
                   size: size, bold: bold, color: color, fontStyle: fontStyle),
               textAlign: align,
               maxLines: maxLines,
-              overflow: maxLines == null ? null : pw.TextOverflow.clip,
+              overflow: maxLines == null
+                  ? null
+                  : clip
+                      ? pw.TextOverflow.clip
+                      : pw.TextOverflow.visible,
               textDirection: _containsArabic(value)
                   ? pw.TextDirection.rtl
                   : pw.TextDirection.ltr,
@@ -386,6 +393,20 @@ class PrintingService {
           pw.Widget row(String label, String value,
               {bool bold = false, bool hideEmpty = true}) {
             if (hideEmpty && value.trim().isEmpty) return pw.SizedBox.shrink();
+            final valueText = value.isEmpty ? '-' : value;
+            final shouldStack = label.length > 16 || valueText.length > 28;
+            if (shouldStack) {
+              return pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 3),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(label, style: bold ? fontBold : fontReg),
+                    text(valueText, bold: bold, maxLines: 5),
+                  ],
+                ),
+              );
+            }
             return pw.Padding(
               padding: const pw.EdgeInsets.only(bottom: 2),
               child: pw.Row(
@@ -396,8 +417,8 @@ class PrintingService {
                     child: pw.Text(label, style: bold ? fontBold : fontReg),
                   ),
                   pw.Expanded(
-                    child: text(value.isEmpty ? '-' : value,
-                        bold: bold, align: pw.TextAlign.right),
+                    child:
+                        text(valueText, bold: bold, align: pw.TextAlign.right),
                   ),
                 ],
               ),
@@ -439,8 +460,8 @@ class PrintingService {
                   {PdfColor borderColor = PdfColors.grey500}) =>
               pw.Container(
                 width: double.infinity,
-                padding: const pw.EdgeInsets.symmetric(
-                    horizontal: 6, vertical: 5),
+                padding:
+                    const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                 decoration: pw.BoxDecoration(
                   border: pw.Border.all(color: borderColor, width: 0.5),
                   borderRadius: pw.BorderRadius.circular(4),
@@ -461,6 +482,45 @@ class PrintingService {
             PdfColor? valueColor,
           }) {
             if (hideEmpty && value.trim().isEmpty) return pw.SizedBox.shrink();
+            final valueText = value.isEmpty ? '-' : value;
+            final shouldStack = english.length > 13 ||
+                arabic.length > 12 ||
+                valueText.length > 22;
+            if (shouldStack) {
+              return pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 4),
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Row(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Expanded(
+                          child: pw.Text(english,
+                              style: bold ? fontBold : fontReg),
+                        ),
+                        if (arabicFont != null && arabic.isNotEmpty)
+                          pw.Expanded(
+                            child: pw.Text(
+                              arabic,
+                              style: bold ? fontArBold : fontArSmall,
+                              textDirection: pw.TextDirection.rtl,
+                              textAlign: pw.TextAlign.right,
+                            ),
+                          ),
+                      ],
+                    ),
+                    pw.SizedBox(height: 1),
+                    text(
+                      valueText,
+                      bold: bold,
+                      color: valueColor,
+                      maxLines: 6,
+                    ),
+                  ],
+                ),
+              );
+            }
             return pw.Padding(
               padding: const pw.EdgeInsets.only(bottom: 3),
               child: pw.Row(
@@ -485,7 +545,7 @@ class PrintingService {
                   ),
                   pw.Expanded(
                     child: text(
-                      value.isEmpty ? '-' : value,
+                      valueText,
                       bold: bold,
                       color: valueColor,
                       align: pw.TextAlign.right,
@@ -560,7 +620,8 @@ class PrintingService {
             }
             return pw.Container(
               width: double.infinity,
-              padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 6),
+              padding:
+                  const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 6),
               decoration: pw.BoxDecoration(
                 color: receipt.sourceKind == 'pos'
                     ? PdfColors.white
@@ -583,7 +644,8 @@ class PrintingService {
                     textAlign: pw.TextAlign.center,
                     maxLines: 2,
                   ),
-                  if (arabicFont != null && receipt.sourceArabicLabel.isNotEmpty)
+                  if (arabicFont != null &&
+                      receipt.sourceArabicLabel.isNotEmpty)
                     pw.Text(
                       receipt.sourceArabicLabel,
                       style: pw.TextStyle(
@@ -740,14 +802,16 @@ class PrintingService {
 
           pw.Widget totalsBox() {
             final rows = <pw.Widget>[
-              bilingualRow('Items', 'الأصناف', _formatQty(receipt.totalItemCount),
+              bilingualRow(
+                  'Items', 'الأصناف', _formatQty(receipt.totalItemCount),
                   hideEmpty: false),
-              bilingualRow('Subtotal', 'المجموع الفرعي', money(receipt.subtotal),
+              bilingualRow(
+                  'Subtotal', 'المجموع الفرعي', money(receipt.subtotal),
                   hideEmpty: false),
             ];
             if (receipt.itemSavings > 0.01) {
-              rows.add(bilingualRow(
-                  'Item Disc.', 'خصم الصنف', '- ${money(receipt.itemSavings)}'));
+              rows.add(bilingualRow('Item Disc.', 'خصم الصنف',
+                  '- ${money(receipt.itemSavings)}'));
             }
             if (receipt.discountAmount > 0.01) {
               rows.add(bilingualRow(
@@ -758,15 +822,16 @@ class PrintingService {
                   'Coupon', 'القسيمة', receipt.couponCode.toUpperCase()));
             }
             if (receipt.deliveryCharge > 0.01) {
-              rows.add(bilingualRow(
-                  'Delivery Fee', 'رسوم التوصيل', money(receipt.deliveryCharge)));
+              rows.add(bilingualRow('Delivery Fee', 'رسوم التوصيل',
+                  money(receipt.deliveryCharge)));
             }
             if (receipt.serviceCharge > 0.01) {
               rows.add(bilingualRow(
                   'Service Fee', 'رسوم الخدمة', money(receipt.serviceCharge)));
             }
             rows.add(pw.Divider(thickness: 1));
-            rows.add(bilingualRow('TOTAL', 'الإجمالي', money(receipt.totalAmount),
+            rows.add(bilingualRow(
+                'TOTAL', 'الإجمالي', money(receipt.totalAmount),
                 bold: true, hideEmpty: false, valueColor: PdfColors.black));
             rows.add(bilingualRow('Paid', 'المدفوع', money(receipt.amountPaid),
                 hideEmpty: false));
@@ -854,17 +919,22 @@ class PrintingService {
                               : receipt.sourceBadge,
                         ),
                         topBadge(
-                          title: receipt.orderType.toLowerCase().contains('dine')
-                              ? 'Table'
-                              : receipt.orderType.toLowerCase().contains('delivery')
-                                  ? 'Deliver At'
-                                  : 'Pickup At',
+                          title:
+                              receipt.orderType.toLowerCase().contains('dine')
+                                  ? 'Table'
+                                  : receipt.orderType
+                                          .toLowerCase()
+                                          .contains('delivery')
+                                      ? 'Deliver At'
+                                      : 'Pickup At',
                           value: receipt.timeText,
                           subtitle: receipt.dateText,
                         ),
                         topBadge(
                           title: receipt.paymentStatus,
-                          value: receipt.paymentStatus.toLowerCase().contains('paid')
+                          value: receipt.paymentStatus
+                                  .toLowerCase()
+                                  .contains('paid')
                               ? 'PAID'
                               : 'DUE',
                           subtitle: receipt.paymentMethod,
@@ -928,9 +998,10 @@ class PrintingService {
                           child: pw.Column(
                             crossAxisAlignment: pw.CrossAxisAlignment.end,
                             children: [
-                              text(receipt.customerName.isEmpty
-                                  ? 'Walk-in Customer'
-                                  : receipt.customerName,
+                              text(
+                                  receipt.customerName.isEmpty
+                                      ? 'Walk-in Customer'
+                                      : receipt.customerName,
                                   bold: true,
                                   align: pw.TextAlign.right,
                                   maxLines: 3),
@@ -968,20 +1039,20 @@ class PrintingService {
                       detailsBox([
                         bilingualRow('Source', 'المصدر', receipt.orderSource),
                         bilingualRow('Type', 'نوع الطلب', receipt.orderType),
-                        bilingualRow('Order Status', 'حالة الطلب',
-                            receipt.orderStatus),
+                        bilingualRow(
+                            'Order Status', 'حالة الطلب', receipt.orderStatus),
                         bilingualRow('Cashier', 'الموظف', receipt.createdBy),
-                        bilingualRow('Register', 'الصندوق',
-                            receipt.registerSessionId),
+                        bilingualRow(
+                            'Register', 'الصندوق', receipt.registerSessionId),
                         bilingualRow('Guests', 'الضيوف', receipt.guestCount),
                         bilingualRow(
                             'Car Plate', 'رقم السيارة', receipt.carPlateNumber),
-                        bilingualRow(
-                            'Email', 'البريد الإلكتروني', receipt.customerEmail),
+                        bilingualRow('Email', 'البريد الإلكتروني',
+                            receipt.customerEmail),
                         bilingualRow(
                             'Address', 'العنوان', receipt.deliveryAddress),
-                        bilingualRow('Rider', 'التوصيل',
-                            receipt.aggregatorRiderMode),
+                        bilingualRow(
+                            'Rider', 'التوصيل', receipt.aggregatorRiderMode),
                       ]),
                     ],
                     pw.SizedBox(height: 9),

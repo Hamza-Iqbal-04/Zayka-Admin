@@ -8,6 +8,7 @@ import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
+import '../../utils/safe_firestore_value.dart';
 import '../exceptions/inventory_exceptions.dart';
 import 'offline_inventory_queue.dart';
 
@@ -123,8 +124,8 @@ class CentralKitchenService {
   ) {
     final list = transfers.toList();
     list.sort((a, b) {
-      final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+      final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
       return db.compareTo(da);
     });
     return list;
@@ -1448,7 +1449,7 @@ class CentralKitchenService {
           t['transferType'] != transferType) {
         return false;
       }
-      final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
+      final createdAt = SafeFirestoreValue.timestamp(t['createdAt']);
       if (createdAt == null) return true;
       if (start != null && createdAt.isBefore(start)) return false;
       if (end != null && createdAt.isAfter(end)) return false;
@@ -1456,8 +1457,8 @@ class CentralKitchenService {
     }).toList();
 
     filtered.sort((a, b) {
-      final dateA = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
-      final dateB = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
+      final dateA = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+      final dateB = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
       return dateB.compareTo(dateA);
     });
 
@@ -1520,14 +1521,14 @@ class CentralKitchenService {
     double monthInValue = 0;
 
     for (final transfer in outgoing) {
-      final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
+      final createdAt = SafeFirestoreValue.timestamp(transfer['createdAt']);
       if (createdAt != null && createdAt.isAfter(startOfMonth)) {
         monthOutValue += (transfer['totalCost'] as num?)?.toDouble() ?? 0;
       }
     }
 
     for (final transfer in incoming) {
-      final createdAt = (transfer['createdAt'] as Timestamp?)?.toDate();
+      final createdAt = SafeFirestoreValue.timestamp(transfer['createdAt']);
       if (createdAt != null && createdAt.isAfter(startOfMonth)) {
         monthInValue += (transfer['totalCost'] as num?)?.toDouble() ?? 0;
       }
@@ -1579,7 +1580,7 @@ class CentralKitchenService {
 
     // Filter by date range client-side
     final filtered = all.where((t) {
-      final createdAt = (t['createdAt'] as Timestamp?)?.toDate();
+      final createdAt = SafeFirestoreValue.timestamp(t['createdAt']);
       if (createdAt == null) return false;
       return !createdAt.isBefore(start) && !createdAt.isAfter(end);
     }).toList();

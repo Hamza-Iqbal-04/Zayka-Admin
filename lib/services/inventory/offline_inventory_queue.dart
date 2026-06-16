@@ -6,6 +6,7 @@ class OfflineInventoryQueue {
   static const processing = 'processing';
   static const completed = 'completed';
   static const failed = 'failed';
+  static const skippedFeatureDisabled = 'skipped_feature_disabled';
 
   static Future<String> queueOperation({
     required String type,

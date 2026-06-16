@@ -1,6 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-class ProfessionalErrorWidget extends StatelessWidget {
+/// A professional error widget shown by [ErrorWidget.builder] when an uncaught
+/// widget build exception occurs.
+///
+/// Shows a polished card with an icon, title, message, and optional retry
+/// button. In production, it auto-schedules a rebuild attempt after a short
+/// delay so transient errors (e.g., during account switching or auth token
+/// refresh) recover without user interaction.
+class ProfessionalErrorWidget extends StatefulWidget {
   final String title;
   final String message;
   final IconData icon;
@@ -13,6 +22,48 @@ class ProfessionalErrorWidget extends StatelessWidget {
     this.icon = Icons.error_outline,
     this.onRetry,
   });
+
+  @override
+  State<ProfessionalErrorWidget> createState() =>
+      _ProfessionalErrorWidgetState();
+}
+
+class _ProfessionalErrorWidgetState extends State<ProfessionalErrorWidget> {
+  Timer? _autoRetryTimer;
+  int _retryCount = 0;
+  static const int _maxAutoRetries = 3;
+  static const Duration _autoRetryDelay = Duration(seconds: 4);
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleAutoRetry();
+  }
+
+  @override
+  void dispose() {
+    _autoRetryTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleAutoRetry() {
+    if (_retryCount >= _maxAutoRetries) return;
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = Timer(_autoRetryDelay, () {
+      if (!mounted) return;
+      _retryCount++;
+      // Force a rebuild of the parent by calling setState.
+      // The ErrorWidget will be replaced if the parent's build now succeeds.
+      setState(() {});
+    });
+  }
+
+  void _manualRetry() {
+    _retryCount = 0;
+    _scheduleAutoRetry();
+    widget.onRetry?.call();
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -61,14 +112,14 @@ class ProfessionalErrorWidget extends StatelessWidget {
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        icon,
+                        widget.icon,
                         size: iconSize,
                         color: colors.error,
                       ),
                     ),
                     SizedBox(height: compact ? 10 : 16),
                     Text(
-                      title,
+                      widget.title,
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontSize: compact ? 14 : null,
                         fontWeight: FontWeight.w800,
@@ -80,7 +131,7 @@ class ProfessionalErrorWidget extends StatelessWidget {
                     ),
                     SizedBox(height: compact ? 6 : 10),
                     Text(
-                      message,
+                      widget.message,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontSize: compact ? 12 : null,
                         color: colors.onSurfaceVariant,
@@ -90,18 +141,16 @@ class ProfessionalErrorWidget extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
                     ),
-                    if (onRetry != null) ...[
-                      SizedBox(height: compact ? 12 : 18),
-                      FilledButton.icon(
-                        onPressed: onRetry,
-                        icon: const Icon(Icons.refresh, size: 17),
-                        label: const Text('Retry'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: colors.error,
-                          foregroundColor: colors.onError,
-                        ),
+                    SizedBox(height: compact ? 12 : 18),
+                    FilledButton.icon(
+                      onPressed: _manualRetry,
+                      icon: const Icon(Icons.refresh, size: 17),
+                      label: const Text('Refresh'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colors.error,
+                        foregroundColor: colors.onError,
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),

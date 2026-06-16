@@ -1,12 +1,12 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:intl/intl.dart';
 import '../../Widgets/OrderService.dart';
 import '../../services/orders/order_mutation_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/OrderUIComponents.dart';
 import '../../Widgets/PrintingService.dart';
 import '../../Widgets/RiderAssignment.dart';
@@ -25,7 +25,9 @@ import '../../utils/responsive_helper.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../services/core/global_search_service.dart';
+import '../../services/orders/live_order_safety.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../utils/safe_firestore_value.dart';
 
 Map<String, dynamic> _orderDataMap(dynamic value) {
   if (value is Map<String, dynamic>) return value;
@@ -39,6 +41,34 @@ List<Map<String, dynamic>> _orderMapList(dynamic value) {
       .whereType<Map>()
       .map((item) => Map<String, dynamic>.from(item))
       .toList();
+}
+
+AggregatorOrderCharge _safeOrderAggregatorCharge(
+  Map<String, dynamic> data, {
+  List<AggregatorConfig> configs = const <AggregatorConfig>[],
+  required String source,
+}) {
+  try {
+    return AggregatorService.calculateOrderCharge(data, configs: configs);
+  } catch (error, stack) {
+    LargeScreenErrorState.logTechnical(source, error, stack);
+    final total = SafeFirestoreValue.number(data['totalAmount']);
+    return AggregatorOrderCharge(
+      isAggregator: false,
+      sourceKey: AppConstants.orderSourcePos,
+      displayName: 'POS',
+      riderMode: AggregatorService.riderModeOwn,
+      grossOrderAmount: total,
+      commissionPercent: 0,
+      commissionPercentAmount: 0,
+      commissionPerOrderAmount: 0,
+      aggregatorRiderFee: 0,
+      ownRiderCost: 0,
+      totalAggregatorDeduction: 0,
+      netReceivableFromAggregator: total,
+      netAfterOwnRiderCost: total,
+    );
+  }
 }
 
 class OrdersScreenLarge extends StatefulWidget {
@@ -73,12 +103,27 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   void initState() {
     super.initState();
     _tabController = TabController(length: _orderTypeMap.length, vsync: this);
+    _tabController.addListener(() {
+      if (!_tabController.indexIsChanging) return;
+      _clearSelectedOrderPostFrame();
+    });
     if (widget.initialOrderId != null) _selectedOrderId = widget.initialOrderId;
     if (widget.initialOrderType != null) {
       final idx =
           _orderTypeMap.values.toList().indexOf(widget.initialOrderType!);
       if (idx != -1) _tabController.animateTo(idx);
     }
+  }
+
+  void _clearSelectedOrderPostFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_selectedOrderDoc == null && _selectedOrderId == null) return;
+      setState(() {
+        _selectedOrderDoc = null;
+        _selectedOrderId = null;
+      });
+    });
   }
 
   @override
@@ -100,16 +145,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
     final currentBranchId = branchFilter.selectedBranchId;
     if (_lastBranchFilterId != currentBranchId) {
       _lastBranchFilterId = currentBranchId;
-      // Schedule post-frame to avoid setState during build
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            (_selectedOrderDoc != null || _selectedOrderId != null)) {
-          setState(() {
-            _selectedOrderDoc = null;
-            _selectedOrderId = null;
-          });
-        }
-      });
+      _clearSelectedOrderPostFrame();
     }
 
     final theme = Theme.of(context);
@@ -127,6 +163,12 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       body: StreamBuilder<List<AggregatorConfig>>(
         stream: _aggregatorService.streamConfigs(),
         builder: (context, aggregatorSnapshot) {
+          if (aggregatorSnapshot.hasError) {
+            LargeScreenErrorState.logTechnical(
+              'OrdersScreenLarge.aggregatorConfigs',
+              aggregatorSnapshot.error,
+            );
+          }
           final aggregatorConfigs =
               aggregatorSnapshot.data ?? const <AggregatorConfig>[];
 
@@ -289,7 +331,11 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                   fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
                   fontSize: 12,
                 ),
-                onSelected: (_) => setState(() => _statusFilter = s.$2),
+                onSelected: (_) => setState(() {
+                  _statusFilter = s.$2;
+                  _selectedOrderDoc = null;
+                  _selectedOrderId = null;
+                }),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(20),
                   side: BorderSide(
@@ -329,6 +375,17 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
         if (snapshot.connectionState == ConnectionState.waiting) {
           return Center(child: CircularProgressIndicator(color: primary));
         }
+        if (snapshot.hasError) {
+          return LargeScreenErrorState(
+            title: 'Orders could not load',
+            message:
+                'This order list could not refresh safely. Check branch access or try again.',
+            source: 'OrdersScreenLarge.orderTable.$orderType',
+            error: snapshot.error,
+            compact: true,
+            onRetry: () => setState(() {}),
+          );
+        }
         if (!snapshot.hasData || snapshot.data!.isEmpty) {
           return Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -344,18 +401,30 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
         }
 
         var orders = snapshot.data!;
+        if (_selectedOrderId != null &&
+            !orders.any((order) => order.id == _selectedOrderId)) {
+          _clearSelectedOrderPostFrame();
+        }
         // Apply search filter
         if (currentSearchQuery.isNotEmpty) {
           orders = orders.where((o) {
             final d = o.data();
-            final orderNum =
-                (d['dailyOrderNumber'] ?? o.id).toString().toLowerCase();
-            final customer = (d['customerName'] ?? '').toString().toLowerCase();
-            final phone = (d['customerPhone'] ?? '').toString().toLowerCase();
+            final orderNum = SafeFirestoreValue.text(
+              d['dailyOrderNumber'],
+              fallback: o.id,
+            ).toLowerCase();
+            final customer =
+                SafeFirestoreValue.text(d['customerName']).toLowerCase();
+            final phone =
+                SafeFirestoreValue.text(d['customerPhone']).toLowerCase();
             return orderNum.contains(currentSearchQuery) ||
                 customer.contains(currentSearchQuery) ||
                 phone.contains(currentSearchQuery);
           }).toList();
+        }
+        if (_selectedOrderId != null &&
+            !orders.any((order) => order.id == _selectedOrderId)) {
+          _clearSelectedOrderPostFrame();
         }
 
         return Container(
@@ -421,27 +490,30 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
       Color primary,
       bool isDark,
       List<AggregatorConfig> aggregatorConfigs) {
-    final status = data['status'] ?? 'pending';
+    final orderModel = LiveOrderReadModel(id: order.id, data: data);
+    final status = orderModel.status;
     final statusColor = StatusUtils.getColor(status);
     final orderNum =
         OrderNumberHelper.getDisplayNumber(data, orderId: order.id);
-    final rawTs = (data['timestamp'] as Timestamp?)?.toDate();
+    final rawTs = orderModel.timestamp;
     final ts = rawTs != null ? TimeUtils.getRestaurantTime(rawTs) : null;
     final timeStr =
         ts != null ? DateFormat('MMM d, hh:mm a').format(ts) : 'N/A';
-    final total = (data['totalAmount'] as num? ?? 0).toDouble();
-    final customerName = data['customerName']?.toString() ?? 'Guest';
-    final customerPhone = data['customerPhone']?.toString() ?? '';
-    final tableNumber = data['tableNumber']?.toString() ?? '';
+    final total = orderModel.totalAmount;
+    final customerName =
+        SafeFirestoreValue.text(data['customerName'], fallback: 'Guest');
+    final customerPhone = SafeFirestoreValue.text(data['customerPhone']);
+    final tableNumber = SafeFirestoreValue.text(data['tableNumber']);
     final displayOrderType = AppConstants.normalizeOrderType(orderType)
         .replaceAll('_', ' ')
         .split(' ')
         .map(
             (w) => w.isNotEmpty ? '${w[0].toUpperCase()}${w.substring(1)}' : '')
         .join(' ');
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: aggregatorConfigs,
+      source: 'OrdersScreenLarge.row.${order.id}',
     );
     final sourceLabel = OrderSourceUtils.labelForOrder(
       data,
@@ -755,12 +827,39 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       DocumentSnapshot order, Map<String, dynamic> data) async {
     const actionKey = 'payment';
     if (_hasPendingAction) return;
-    final branchIds = data['branchIds'] is List
-        ? List<String>.from(data['branchIds'])
-        : <String>[];
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    late LiveOrderReadModel latestOrder;
+    try {
+      final fresh = await order.reference.get();
+      if (!fresh.exists) {
+        throw const LiveOrderSafetyException(
+          'This order is no longer available. Refresh the order list.',
+        );
+      }
+      latestOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      LiveOrderReadModel.ensureCanCollectPayment(
+        latestOrder,
+        userScope.branchIds,
+        hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
+      );
+    } catch (error, stack) {
+      debugPrint('Orders payment pre-check failed: $error\n$stack');
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(LiveOrderReadModel.friendlyError(error)),
+        );
+      }
+      return;
+    }
 
-    final totalAmount = (data['totalAmount'] as num? ?? 0).toDouble();
+    final branchIds = <String>{
+      ...latestOrder.branchIds,
+      if (latestOrder.branchId.isNotEmpty) latestOrder.branchId,
+    }.toList(growable: false);
+    final totalAmount = latestOrder.totalAmount;
 
+    if (!mounted) return;
     final PosPayment? payment = await showDialog<PosPayment>(
       context: context,
       barrierDismissible: false,
@@ -775,6 +874,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     );
 
     if (payment != null && mounted) {
+      final branchId = branchIds
+          .map((id) => id.trim())
+          .firstWhere((id) => id.isNotEmpty, orElse: () => '');
       try {
         setState(() => _loadingActionKey = actionKey);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -784,16 +886,20 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           ),
         );
 
-        final userScope = Provider.of<UserScopeService>(context, listen: false);
+        final fresh = await order.reference.get();
+        final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+        LiveOrderReadModel.ensureCanCollectPayment(
+          freshOrder,
+          userScope.branchIds,
+          hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
+        );
+        if (!mounted) return;
         await OrderService().markOrderAsPaidWithPayment(
           context,
           order.id,
           payment,
           currentUserEmail: userScope.userEmail,
         );
-        final branchId = branchIds
-            .map((id) => id.trim())
-            .firstWhere((id) => id.isNotEmpty, orElse: () => '');
         WalletPosPaymentSettlement().capturePaymentEventually(
           payment: payment,
           branchId: branchId,
@@ -810,8 +916,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           );
         }
       } catch (e) {
+        debugPrint('Orders payment failed: $e');
+        WalletPosPaymentSettlement().releasePaymentEventually(
+          payment: payment,
+          branchId: branchId,
+          reason: 'orders_payment_failed',
+        );
         if (mounted) {
-          showAppErrorDialog(context, e);
+          showAppErrorDialog(
+            context,
+            Exception(LiveOrderReadModel.friendlyError(e)),
+          );
         }
       } finally {
         if (mounted) setState(() => _loadingActionKey = null);
@@ -827,9 +942,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
     final riderId = (data['riderId'] ?? '').toString();
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
+      source: 'OrdersScreenLarge.status.precheck.${widget.order.id}',
     );
     final shouldShowAutoAssignLoading =
         newStatus == AppConstants.statusPreparing &&
@@ -846,21 +962,30 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     });
     try {
       final fresh = await widget.order.reference.get();
-      if (fresh.exists) {
-        final freshData = _orderDataMap(fresh.data());
-        final currentStatus = AppConstants.normalizeStatus(freshData['status']);
-        if (currentStatus == AppConstants.normalizeStatus(newStatus)) {
-          statusUpdated = true;
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Order is already in that status.'),
-                duration: Duration(seconds: 1),
-              ),
-            );
-          }
-          return;
+      if (!fresh.exists) {
+        throw const LiveOrderSafetyException(
+          'This order is no longer available. Refresh the order list.',
+        );
+      }
+      final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      LiveOrderReadModel.ensureCanUpdateStatus(
+        freshOrder,
+        newStatus,
+        widget.userScope.branchIds,
+        hasAllBranchAccess:
+            widget.userScope.isSuperAdmin || widget.userScope.isDevAdmin,
+      );
+      if (LiveOrderReadModel.isSameStatus(freshOrder.status, newStatus)) {
+        statusUpdated = true;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Order is already in that status.'),
+              duration: Duration(seconds: 1),
+            ),
+          );
         }
+        return;
       }
       if (!mounted) return;
       await OrderService().updateOrderStatus(
@@ -880,10 +1005,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         ));
       }
     } catch (e) {
+      debugPrint('Orders status update failed: $e');
       if (mounted) {
         showAppErrorDialog(
           context,
-          Exception(NetworkUtils.getUserFriendlyError(e)),
+          Exception(LiveOrderReadModel.friendlyError(e)),
         );
       }
     } finally {
@@ -917,9 +1043,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   Future<void> _assignRiderManually() async {
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     final data = _orderDataMap(widget.order.data());
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
+      source: 'OrdersScreenLarge.assign.precheck.${widget.order.id}',
     );
     if (aggregatorCharge.isThirdPartyRiderFlow) {
       scaffoldMessenger.showSnackBar(
@@ -957,6 +1084,25 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (!mounted) return;
       setState(() => _loadingActionKey = 'assign_rider');
       try {
+        final fresh = await widget.order.reference.get();
+        if (!fresh.exists) {
+          throw const LiveOrderSafetyException(
+            'This order is no longer available. Refresh the order list.',
+          );
+        }
+        final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+        final freshCharge = _safeOrderAggregatorCharge(
+          freshOrder.data,
+          configs: widget.aggregatorConfigs,
+          source: 'OrdersScreenLarge.assign.latest.${widget.order.id}',
+        );
+        LiveOrderReadModel.ensureCanAssignRider(
+          freshOrder,
+          widget.userScope.branchIds,
+          hasAllBranchAccess:
+              widget.userScope.isSuperAdmin || widget.userScope.isDevAdmin,
+          isThirdPartyRiderFlow: freshCharge.isThirdPartyRiderFlow,
+        );
         final assignResult = await RiderAssignmentService.manualAssignRider(
             orderId: widget.order.id,
             riderId: riderId,
@@ -970,8 +1116,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           );
         }
       } catch (e) {
+        debugPrint('Orders rider assignment failed: $e');
         if (mounted) {
-          showAppErrorDialog(context, e);
+          showAppErrorDialog(
+            context,
+            Exception(LiveOrderReadModel.friendlyError(e)),
+          );
         }
       } finally {
         if (mounted) setState(() => _loadingActionKey = null);
@@ -979,14 +1129,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
   }
 
-  Future<void> _handleRefundAction(bool approved, String? imageUrl) async {
+  Future<void> _handleRefundAction(bool approved, String? proofImageUrl) async {
     setState(() => _isProcessingRefund = true);
     try {
-      if (imageUrl != null && imageUrl.isNotEmpty) {
-        try {
-          await FirebaseStorage.instance.refFromURL(imageUrl).delete();
-        } catch (_) {}
+      final fresh = await widget.order.reference.get();
+      if (!fresh.exists) {
+        throw const LiveOrderSafetyException(
+          'This order is no longer available. Refresh the order list.',
+        );
       }
+      final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
+      LiveOrderReadModel.ensureCanHandleRefund(
+        freshOrder,
+        widget.userScope.branchIds,
+        hasAllBranchAccess:
+            widget.userScope.isSuperAdmin || widget.userScope.isDevAdmin,
+      );
       await OrderMutationService().handleRefund(
         orderId: widget.order.id,
         approved: approved,
@@ -998,8 +1156,12 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             backgroundColor: approved ? Colors.green : Colors.grey));
       }
     } catch (e) {
+      debugPrint('Orders refund action failed: $e');
       if (mounted) {
-        showAppErrorDialog(context, e);
+        showAppErrorDialog(
+          context,
+          Exception(LiveOrderReadModel.friendlyError(e)),
+        );
       }
     } finally {
       if (mounted) setState(() => _isProcessingRefund = false);
@@ -1014,21 +1176,36 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           .doc(widget.order.id)
           .snapshots(),
       builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return _buildDetailFallback(
+            title: 'Order details unavailable',
+            message:
+                'This order could not refresh safely. Close the panel and reopen it from the list.',
+            error: snapshot.error,
+          );
+        }
+        if (snapshot.hasData && snapshot.data?.exists == false) {
+          return _buildDetailFallback(
+            title: 'Order no longer available',
+            message: 'This order may have been moved, deleted, or hidden.',
+          );
+        }
         final doc = snapshot.data ?? widget.order;
         final data = _orderDataMap(doc.data());
-        final status = data['status']?.toString() ?? 'pending';
+        final orderModel = LiveOrderReadModel(id: widget.order.id, data: data);
+        final status = orderModel.status;
         final items = _orderMapList(data['items']);
         final orderNum =
             OrderNumberHelper.getDisplayNumber(data, orderId: widget.order.id);
-        final rawTs = (data['timestamp'] as Timestamp?)?.toDate();
+        final rawTs = orderModel.timestamp;
         final ts = rawTs != null ? TimeUtils.getRestaurantTime(rawTs) : null;
-        final total = (data['totalAmount'] as num? ?? 0).toDouble();
-        final subtotal = (data['subtotal'] as num? ?? 0).toDouble();
-        final deliveryFee = (data['riderPaymentAmount'] as num? ??
-                data['deliveryFee'] as num? ??
-                data['deliveryCharge'] as num? ??
-                0)
-            .toDouble();
+        final total = orderModel.totalAmount;
+        final subtotal = SafeFirestoreValue.number(data['subtotal']);
+        final deliveryFee = SafeFirestoreValue.number(
+          data['riderPaymentAmount'] ??
+              data['deliveryFee'] ??
+              data['deliveryCharge'],
+        );
         final orderType = (data['Order_type'] ?? 'delivery').toString();
         final specialInstructions =
             (data['specialInstructions'] ?? '').toString();
@@ -1036,16 +1213,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final bool isDelivery = AppConstants.isDeliveryOrder(orderType);
         final bool isDineIn = AppConstants.isDineInOrder(orderType);
         final riderId = data['riderId']?.toString() ?? '';
-        final aggregatorCharge = AggregatorService.calculateOrderCharge(
+        final aggregatorCharge = _safeOrderAggregatorCharge(
           data,
           configs: widget.aggregatorConfigs,
+          source: 'OrdersScreenLarge.detail.${widget.order.id}',
         );
         final bool isAutoAssigning = (data.containsKey('autoAssignStarted') ||
                 _isStartingAutoAssignment) &&
             isDelivery &&
             aggregatorCharge.requiresOwnRider &&
             riderId.isEmpty &&
-            !AppConstants.isTerminalStatus(status) &&
+            !LiveOrderReadModel.isTerminalStatus(status) &&
             status != AppConstants.statusRiderAssigned;
 
         return Container(
@@ -1312,6 +1490,43 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           color: Theme.of(context).colorScheme.primary.withOpacity(0.5),
           letterSpacing: 1.2));
 
+  Widget _buildDetailFallback({
+    required String title,
+    required String message,
+    Object? error,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(right: 24, bottom: 24, top: 16),
+      decoration: BoxDecoration(
+        color: widget.cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: widget.glassBorder),
+        boxShadow: widget.premiumShadow,
+      ),
+      child: Column(
+        children: [
+          Align(
+            alignment: Alignment.centerRight,
+            child: IconButton(
+              onPressed: widget.onClose,
+              icon: Icon(Icons.close, color: Theme.of(context).disabledColor),
+            ),
+          ),
+          Expanded(
+            child: LargeScreenErrorState(
+              title: title,
+              message: message,
+              source: 'OrdersScreenLarge.detail.${widget.order.id}',
+              error: error,
+              compact: true,
+              onRetry: () => setState(() {}),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAggregatorHeaderBadge(String name) {
     final label = name.trim().isEmpty ? 'Aggregator' : name.trim();
     final color = Colors.deepOrange.shade600;
@@ -1375,9 +1590,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final phone = data['customerPhone']?.toString() ?? 'N/A';
     final table = data['tableNumber']?.toString() ?? '';
     final carPlate = data['carPlateNumber']?.toString() ?? '';
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
+      source: 'OrdersScreenLarge.customer.${widget.order.id}',
     );
     final sourceLabel = OrderSourceUtils.labelForOrder(
       data,
@@ -1460,12 +1676,18 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
   }
 
   Widget _buildItemRow(Map<String, dynamic> item) {
-    final name = item['name'] ?? 'Item';
-    final qty = (item['quantity'] as num? ?? 1).toInt();
-    final price = (item['price'] as num? ?? 0).toDouble();
-    final discountedPrice = (item['discountedPrice'] as num?)?.toDouble();
-    final finalPrice =
-        (item['finalPrice'] as num?)?.toDouble() ?? discountedPrice ?? price;
+    final name = SafeFirestoreValue.text(item['name'], fallback: 'Item');
+    final qty = SafeFirestoreValue.number(item['quantity'], fallback: 1)
+        .round()
+        .clamp(1, 999)
+        .toInt();
+    final price = SafeFirestoreValue.number(item['price']);
+    final discountedRaw = item['discountedPrice'];
+    final discountedPrice =
+        discountedRaw == null ? null : SafeFirestoreValue.number(discountedRaw);
+    final finalPrice = item['finalPrice'] == null
+        ? (discountedPrice ?? price)
+        : SafeFirestoreValue.number(item['finalPrice']);
     final isCombo = item['isCombo'] == true;
     final hasDiscount = discountedPrice != null && discountedPrice < price;
     final subItems = <Map<String, dynamic>>[];
@@ -1688,9 +1910,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final isTakeaway = AppConstants.normalizeOrderType(orderType) ==
         AppConstants.orderTypeTakeaway;
     final riderId = data['riderId']?.toString() ?? '';
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
+      source: 'OrdersScreenLarge.footer.${widget.order.id}',
     );
     // ✅ Bug #5 fix: isAutoAssigning must also check riderId is empty and not
     // terminal. This prevents the ghost spinner when autoAssignStarted is a
@@ -1700,7 +1923,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             isDelivery &&
             aggregatorCharge.requiresOwnRider &&
             riderId.isEmpty &&
-            !AppConstants.isTerminalStatus(status) &&
+            !LiveOrderReadModel.isTerminalStatus(status) &&
             status != AppConstants.statusRiderAssigned;
     final needsManualAssignment = status == AppConstants.statusNeedsAssignment;
 
@@ -1729,9 +1952,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       bool isAutoAssigning,
       bool needsManualAssignment) {
     final List<Widget> buttons = [];
-    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+    final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
       configs: widget.aggregatorConfigs,
+      source: 'OrdersScreenLarge.actions.${widget.order.id}',
     );
     final String paymentMethod =
         (data['payment_method'] ?? data['paymentMethod'] ?? '')
@@ -1939,11 +2163,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     }
 
     // Cancel (for non-terminal statuses)
-    if (status != AppConstants.statusCancelled &&
-        status != AppConstants.statusDelivered &&
-        status != AppConstants.statusPaid &&
-        status != AppConstants.statusCollected &&
-        status != 'refunded') {
+    if (!LiveOrderReadModel.isTerminalStatus(status)) {
       buttons.add(SizedBox(
         width: double.infinity,
         child: OutlinedButton.icon(

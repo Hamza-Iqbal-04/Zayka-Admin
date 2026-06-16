@@ -6,6 +6,21 @@ class OfflineAttendanceQueue {
   static const processing = 'processing';
   static const completed = 'completed';
   static const failed = 'failed';
+  static const skippedFeatureDisabled = 'skipped_feature_disabled';
+  static const skippedPayrollLocked = 'skipped_payroll_locked';
+  static const skippedBranchDenied = 'skipped_branch_denied';
+  static const skippedStaffInactive = 'skipped_staff_inactive';
+  static const skippedPayloadInvalid = 'skipped_payload_invalid';
+  static const skippedDuplicateOperation = 'skipped_duplicate_operation';
+
+  static const skippedStatuses = {
+    skippedFeatureDisabled,
+    skippedPayrollLocked,
+    skippedBranchDenied,
+    skippedStaffInactive,
+    skippedPayloadInvalid,
+    skippedDuplicateOperation,
+  };
 
   static Future<String> queueOperation({
     required String type,

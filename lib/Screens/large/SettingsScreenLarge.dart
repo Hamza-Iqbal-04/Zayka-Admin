@@ -709,7 +709,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       isDark: isDark,
                       onTap: () => setState(() => _selectedSection = 'tables'),
                     ),
-                  if (userScope.isSuperAdmin)
+                  if (userScope.isDevAdmin)
                     _buildSettingsNavItem(
                       icon: Icons.system_update_alt_rounded,
                       label: 'Force Update',
@@ -1259,6 +1259,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
               try {
                 await AppUpdateService().triggerForceUpdate(
                   triggeredBy: triggeredBy,
+                  isDevAdmin: hostContext.read<UserScopeService>().isDevAdmin,
                   reason: reason,
                 );
                 if (hostContext.mounted) {

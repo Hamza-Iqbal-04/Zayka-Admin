@@ -50,6 +50,46 @@ extension ReservationStatusExtension on ReservationStatus {
   bool get isActive => this == ReservationStatus.upcoming;
 }
 
+class ReservationSlotAvailability {
+  final DateTime slot;
+  final bool available;
+  final String? reason;
+  final TableReservation? conflict;
+
+  const ReservationSlotAvailability({
+    required this.slot,
+    required this.available,
+    this.reason,
+    this.conflict,
+  });
+}
+
+class ReservationTableAvailability {
+  final String tableId;
+  final String tableName;
+  final bool available;
+  final String? reason;
+  final TableReservation? conflict;
+
+  const ReservationTableAvailability({
+    required this.tableId,
+    required this.tableName,
+    required this.available,
+    this.reason,
+    this.conflict,
+  });
+}
+
+class ReservationActionResult {
+  final ReservationStatus status;
+  final String message;
+
+  const ReservationActionResult({
+    required this.status,
+    required this.message,
+  });
+}
+
 /// Represents a table reservation made by staff on behalf of a customer
 class TableReservation {
   final String id;

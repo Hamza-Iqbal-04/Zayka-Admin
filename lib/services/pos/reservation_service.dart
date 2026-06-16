@@ -15,6 +15,7 @@ class ReservationService {
   static const String _branchCollection = 'Branch';
   static const Duration holdBeforeReservation = Duration(minutes: 30);
   static const Duration holdAfterReservation = Duration(minutes: 15);
+  static const Duration noShowGracePeriod = Duration(minutes: 15);
   static const int defaultDurationMinutes = 90;
   static const int maxDurationMinutes = 720;
   static const int lockSlotMinutes = 15;
@@ -96,6 +97,72 @@ class ReservationService {
     });
   }
 
+  Stream<List<TableReservation>> streamActiveReservationsForDate(
+    String branchId,
+    DateTime date,
+  ) {
+    if (branchId.trim().isEmpty) return Stream.value(const []);
+    final dayStart = TimeUtils.startOfRestaurantDay(date);
+    final start =
+        dayStart.subtract(const Duration(minutes: maxDurationMinutes));
+    final end = TimeUtils.endOfRestaurantDay(date)
+        .add(const Duration(minutes: defaultDurationMinutes));
+
+    return _reservations(branchId)
+        .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
+        .limit(500)
+        .snapshots()
+        .map((snap) => _fromSnapshot(snap).where((reservation) {
+              return reservation.dateTime.isBefore(end) &&
+                  reservation.endTime.isAfter(start);
+            }).toList())
+        .handleError((Object e) {
+      debugPrint('ReservationService: date availability stream error: $e');
+    });
+  }
+
+  static bool windowsOverlap({
+    required DateTime firstStart,
+    required int firstDurationMinutes,
+    required DateTime secondStart,
+    required int secondDurationMinutes,
+  }) {
+    final firstEnd = firstStart.add(Duration(minutes: firstDurationMinutes));
+    final secondEnd = secondStart.add(Duration(minutes: secondDurationMinutes));
+    return firstStart.isBefore(secondEnd) && firstEnd.isAfter(secondStart);
+  }
+
+  static TableReservation? firstConflictForWindow({
+    required Iterable<TableReservation> reservations,
+    required String tableId,
+    required DateTime dateTime,
+    int durationMinutes = defaultDurationMinutes,
+  }) {
+    final cleanTableId = tableId.trim();
+    if (cleanTableId.isEmpty) return null;
+    for (final reservation in reservations) {
+      if (!reservation.isUpcoming || reservation.tableId != cleanTableId) {
+        continue;
+      }
+      if (windowsOverlap(
+        firstStart: dateTime,
+        firstDurationMinutes: durationMinutes,
+        secondStart: reservation.dateTime,
+        secondDurationMinutes: reservation.durationMinutes,
+      )) {
+        return reservation;
+      }
+    }
+    return null;
+  }
+
+  bool canMarkNoShow(TableReservation reservation, {DateTime? now}) {
+    if (!reservation.isUpcoming) return false;
+    final current = now ?? TimeUtils.nowQatar();
+    final allowedAt = reservation.dateTime.add(noShowGracePeriod);
+    return !current.isBefore(allowedAt);
+  }
+
   Future<String> createReservation({
     required String branchId,
     required String tableId,
@@ -115,13 +182,6 @@ class ReservationService {
       tableId: tableId,
       customerName: customerName,
       partySize: partySize,
-      dateTime: normalizedDate,
-      durationMinutes: normalizedDuration,
-    );
-
-    await _ensureNoReservationConflict(
-      branchId: branchId,
-      tableId: tableId,
       dateTime: normalizedDate,
       durationMinutes: normalizedDuration,
     );
@@ -211,13 +271,13 @@ class ReservationService {
     return reservationRef.id;
   }
 
-  Future<void> seatReservation({
+  Future<ReservationActionResult> seatReservation({
     required String branchId,
     required String reservationId,
     required String tableId,
     String? handledBy,
   }) async {
-    await _transitionReservation(
+    return _transitionReservation(
       branchId: branchId,
       reservationId: reservationId,
       tableId: tableId,
@@ -227,13 +287,13 @@ class ReservationService {
     );
   }
 
-  Future<void> cancelReservation({
+  Future<ReservationActionResult> cancelReservation({
     required String branchId,
     required String reservationId,
     required String tableId,
     String? handledBy,
   }) async {
-    await _transitionReservation(
+    return _transitionReservation(
       branchId: branchId,
       reservationId: reservationId,
       tableId: tableId,
@@ -243,13 +303,13 @@ class ReservationService {
     );
   }
 
-  Future<void> markNoShow({
+  Future<ReservationActionResult> markNoShow({
     required String branchId,
     required String reservationId,
     required String tableId,
     String? handledBy,
   }) async {
-    await _transitionReservation(
+    return _transitionReservation(
       branchId: branchId,
       reservationId: reservationId,
       tableId: tableId,
@@ -331,7 +391,8 @@ class ReservationService {
             reservation.tableId == tableId &&
             shouldHoldTable(reservation.dateTime, now: now);
         if (!stillHeld) {
-          updates['$tableRoot.$tableId.status'] = 'available';
+          updates['$tableRoot.$tableId.status'] =
+              _statusAfterReservationRelease(table);
           updates['$tableRoot.$tableId.reservationId'] = FieldValue.delete();
           updates['$tableRoot.$tableId.reservationCustomer'] =
               FieldValue.delete();
@@ -377,6 +438,54 @@ class ReservationService {
     return !current.isBefore(start) && !current.isAfter(end);
   }
 
+  static String displayReservationError(Object? error) {
+    final raw = error?.toString() ?? '';
+    final stripped = raw
+        .replaceFirst(
+            RegExp(r'^(Bad state|Invalid argument\(s\)|Exception):\s*'), '')
+        .trim();
+    final message = stripped.isEmpty ? raw : stripped;
+    final normalized = message.toLowerCase();
+
+    if (normalized.contains('active reservation during that time')) {
+      return 'This table is already booked for that time. Choose another slot.';
+    }
+    if (normalized.contains('reservation no longer exists')) {
+      return 'This reservation no longer exists. Refresh reservations and try again.';
+    }
+    if (normalized.contains('already handled')) {
+      return message;
+    }
+    if (normalized.contains('no show can be used')) {
+      return 'No Show can be used 15 minutes after the reservation time.';
+    }
+    if (normalized.contains('selected branch no longer exists')) {
+      return 'The selected branch changed. Refresh and try again.';
+    }
+    if (normalized.contains('selected table no longer exists') ||
+        normalized.contains('reservation table changed')) {
+      return 'This table changed. Refresh reservations and try again.';
+    }
+    if (normalized.contains('party size exceeds')) {
+      return 'Party size exceeds this table capacity.';
+    }
+    if (normalized.contains('occupied')) {
+      return 'This table is currently occupied. Choose another table or open the active table.';
+    }
+    if (normalized.contains('dirty') || normalized.contains('cleaning')) {
+      return 'This table needs cleaning before it can be reserved.';
+    }
+    if (normalized.contains('past')) {
+      return 'Reservation time cannot be in the past.';
+    }
+    if (normalized.contains('permission-denied') ||
+        normalized.contains('missing or insufficient permissions')) {
+      return 'You do not have permission to update this reservation.';
+    }
+    if (message.isNotEmpty && !message.contains('package:')) return message;
+    return 'Reservation could not be updated. Refresh and try again.';
+  }
+
   List<TableReservation> _fromSnapshot(
     QuerySnapshot<Map<String, dynamic>> snap,
   ) {
@@ -384,7 +493,7 @@ class ReservationService {
       ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
   }
 
-  Future<void> _transitionReservation({
+  Future<ReservationActionResult> _transitionReservation({
     required String branchId,
     required String reservationId,
     required String tableId,
@@ -404,6 +513,12 @@ class ReservationService {
       if (!reservation.isUpcoming) {
         throw StateError(
           'This reservation was already handled as ${reservation.status.displayLabel}.',
+        );
+      }
+      if (targetStatus == ReservationStatus.noShow &&
+          !canMarkNoShow(reservation, now: now)) {
+        throw StateError(
+          'No Show can be used 15 minutes after the reservation time.',
         );
       }
       if (reservation.tableId.isNotEmpty && reservation.tableId != tableId) {
@@ -496,7 +611,8 @@ class ReservationService {
           '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
         });
         if (status == 'reserved') {
-          updates['$tableRoot.$tableId.status'] = 'available';
+          updates['$tableRoot.$tableId.status'] =
+              _statusAfterReservationRelease(table);
         }
       }
 
@@ -516,6 +632,11 @@ class ReservationService {
         txn.update(branchRef, updates);
       }
     });
+
+    return ReservationActionResult(
+      status: targetStatus,
+      message: _actionSuccessMessage(targetStatus),
+    );
   }
 
   void _validateReservationInput({
@@ -541,54 +662,6 @@ class ReservationService {
     final now = TimeUtils.nowQatar();
     if (dateTime.isBefore(now.subtract(const Duration(minutes: 5)))) {
       throw ArgumentError('Reservation time cannot be in the past.');
-    }
-  }
-
-  Future<void> _ensureNoReservationConflict({
-    required String branchId,
-    required String tableId,
-    required DateTime dateTime,
-    required int durationMinutes,
-  }) async {
-    final requestedEnd = dateTime.add(Duration(minutes: durationMinutes));
-    final fetchStart =
-        dateTime.subtract(const Duration(minutes: maxDurationMinutes));
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs = const [];
-    try {
-      final snap = await _reservations(branchId)
-          .where('tableId', isEqualTo: tableId)
-          .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
-          .where('dateTime', isGreaterThan: Timestamp.fromDate(fetchStart))
-          .where('dateTime', isLessThan: Timestamp.fromDate(requestedEnd))
-          .get();
-      docs = snap.docs;
-    } catch (e) {
-      debugPrint('ReservationService: conflict query fallback: $e');
-      final snap = await _reservations(branchId)
-          .where('status', isEqualTo: ReservationStatus.upcoming.firestoreValue)
-          .get();
-      docs = snap.docs.where((doc) {
-        final data = doc.data();
-        final existingTime = data['dateTime'];
-        if (data['tableId']?.toString() != tableId ||
-            existingTime is! Timestamp) {
-          return false;
-        }
-        final dt = TimeUtils.getRestaurantTime(existingTime.toDate());
-        return dt.isAfter(fetchStart) && dt.isBefore(requestedEnd);
-      }).toList();
-    }
-
-    for (final doc in docs) {
-      final existing = TableReservation.fromFirestore(doc);
-      final existingEnd = existing.endTime;
-      final overlaps = dateTime.isBefore(existingEnd) &&
-          requestedEnd.isAfter(existing.dateTime);
-      if (overlaps) {
-        throw StateError(
-          'This table already has an active reservation during that time.',
-        );
-      }
     }
   }
 
@@ -657,6 +730,41 @@ class ReservationService {
         reservationId != null &&
         reservationId.isNotEmpty) {
       throw StateError('This table is already held for another reservation.');
+    }
+  }
+
+  String _statusAfterReservationRelease(Map<String, dynamic> table) {
+    final status = (table['status'] ?? 'available').toString().toLowerCase();
+    if (status == 'dirty') return 'dirty';
+    if (_hasActiveTableBlocker(table)) return 'occupied';
+    return 'available';
+  }
+
+  bool _hasActiveTableBlocker(Map<String, dynamic> table) {
+    final currentOrderId = table['currentOrderId']?.toString().trim();
+    if (currentOrderId != null && currentOrderId.isNotEmpty) return true;
+    final activeOrderIds = table['activeOrderIds'];
+    if (activeOrderIds is Iterable && activeOrderIds.isNotEmpty) return true;
+    if (table['qrSessionActive'] == true) return true;
+    final occupiedSource = table['occupiedSource']?.toString().trim();
+    if (occupiedSource != null &&
+        occupiedSource.isNotEmpty &&
+        occupiedSource != 'reservation') {
+      return true;
+    }
+    return false;
+  }
+
+  String _actionSuccessMessage(ReservationStatus status) {
+    switch (status) {
+      case ReservationStatus.seated:
+        return 'Reservation seated. Table is ready for ordering.';
+      case ReservationStatus.cancelled:
+        return 'Reservation cancelled. The slot is available again.';
+      case ReservationStatus.noShow:
+        return 'Reservation marked as No Show. The slot is available again.';
+      case ReservationStatus.upcoming:
+        return 'Reservation updated.';
     }
   }
 

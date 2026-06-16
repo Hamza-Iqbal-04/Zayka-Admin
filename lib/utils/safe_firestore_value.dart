@@ -30,6 +30,7 @@ class SafeFirestoreValue {
   static List<String> stringList(dynamic value) {
     if (value is Iterable) {
       return value
+          .where((item) => item != null)
           .map((item) => item.toString().trim())
           .where((item) => item.isNotEmpty)
           .toSet()

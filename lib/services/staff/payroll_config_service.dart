@@ -2,6 +2,45 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import 'hr_safety.dart';
+
+double _configDouble(dynamic value, {double fallback = 0}) {
+  final parsed = HrSafety.number(value, fallback: fallback);
+  return parsed.isFinite ? parsed : fallback;
+}
+
+int _configInt(dynamic value, {int fallback = 0}) {
+  return HrSafety.integer(value, fallback: fallback);
+}
+
+bool _configBool(dynamic value, {bool fallback = false}) {
+  if (value is bool) return value;
+  if (value is String) {
+    final normalized = value.trim().toLowerCase();
+    if (normalized == 'true' || normalized == '1' || normalized == 'yes') {
+      return true;
+    }
+    if (normalized == 'false' || normalized == '0' || normalized == 'no') {
+      return false;
+    }
+  }
+  return fallback;
+}
+
+List<int> _configWeekendDays(dynamic value) {
+  final parsed = <int>{};
+  if (value is Iterable) {
+    for (final item in value) {
+      final day = _configInt(item, fallback: -1);
+      if (day >= DateTime.monday && day <= DateTime.sunday) {
+        parsed.add(day);
+      }
+    }
+  }
+  if (parsed.isEmpty) return [DateTime.friday, DateTime.saturday];
+  return parsed.toList()..sort();
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // PAYROLL CONFIG DATA MODEL
 // ═══════════════════════════════════════════════════════════════════════════
@@ -58,37 +97,38 @@ class PayrollConfigData {
 
   factory PayrollConfigData.fromMap(Map<String, dynamic> d) {
     return PayrollConfigData(
-      workingDaysPerMonth: (d['working_days_per_month'] as num?)?.toInt() ?? 26,
-      overtimeMultiplier: (d['overtime_multiplier'] as num?)?.toDouble() ?? 1.5,
-      absentDeductionEnabled: d['absent_deduction_enabled'] as bool? ?? true,
+      workingDaysPerMonth:
+          _configInt(d['working_days_per_month'], fallback: 26),
+      overtimeMultiplier:
+          _configDouble(d['overtime_multiplier'], fallback: 1.5),
+      absentDeductionEnabled:
+          _configBool(d['absent_deduction_enabled'], fallback: true),
       partialShiftDeductionType:
-          d['partial_shift_deduction_type'] as String? ?? 'half_day',
-      lateDeductionEnabled: d['late_deduction_enabled'] as bool? ?? true,
-      lateDeductionPerMinute:
-          (d['late_deduction_per_minute'] as num?)?.toDouble() ?? 0.0,
+          d['partial_shift_deduction_type']?.toString() ?? 'half_day',
+      lateDeductionEnabled:
+          _configBool(d['late_deduction_enabled'], fallback: true),
+      lateDeductionPerMinute: _configDouble(d['late_deduction_per_minute']),
       lateDeductionFractionBased:
-          d['late_deduction_fraction_based'] as bool? ?? true,
+          _configBool(d['late_deduction_fraction_based'], fallback: true),
       lateDeductionMaxFraction:
-          (d['late_deduction_max_fraction'] as num?)?.toDouble() ?? 0.5,
-      maxHoursPerDay: (d['max_hours_per_day'] as num?)?.toInt() ?? 16,
+          _configDouble(d['late_deduction_max_fraction'], fallback: 0.5),
+      maxHoursPerDay: _configInt(d['max_hours_per_day'], fallback: 16),
       earlyLeaveDeductionEnabled:
-          d['early_leave_deduction_enabled'] as bool? ?? true,
-      currency: d['currency'] as String? ?? 'QAR',
-      minimumWageFloor: (d['minimum_wage_floor'] as num?)?.toDouble() ?? 0.0,
-      enableMinimumWage: d['enable_minimum_wage'] as bool? ?? false,
-      payrollGracePeriodMinutes:
-          (d['payroll_grace_period_minutes'] as num?)?.toInt() ?? 0,
-      payrollApprovalMode: d['payroll_approval_mode'] as String? ?? 'auto',
-      enableOvertime: d['enable_overtime'] as bool? ?? true,
-      housingAllowance: (d['housing_allowance'] as num?)?.toDouble() ?? 0.0,
-      transportAllowance: (d['transport_allowance'] as num?)?.toDouble() ?? 0.0,
-      weekendDays: (d['weekend_days'] as List?)
-              ?.map((e) => (e as num).toInt())
-              .toList() ??
-          [DateTime.friday, DateTime.saturday],
-      annualLeaveQuota: (d['annual_leave_quota'] as num?)?.toInt() ?? 30,
-      sickLeaveQuota: (d['sick_leave_quota'] as num?)?.toInt() ?? 14,
-      updatedAt: (d['updated_at'] as Timestamp?)?.toDate(),
+          _configBool(d['early_leave_deduction_enabled'], fallback: true),
+      currency: (d['currency']?.toString().trim().isNotEmpty ?? false)
+          ? d['currency'].toString().trim()
+          : 'QAR',
+      minimumWageFloor: _configDouble(d['minimum_wage_floor']),
+      enableMinimumWage: _configBool(d['enable_minimum_wage']),
+      payrollGracePeriodMinutes: _configInt(d['payroll_grace_period_minutes']),
+      payrollApprovalMode: d['payroll_approval_mode']?.toString() ?? 'auto',
+      enableOvertime: _configBool(d['enable_overtime'], fallback: true),
+      housingAllowance: _configDouble(d['housing_allowance']),
+      transportAllowance: _configDouble(d['transport_allowance']),
+      weekendDays: _configWeekendDays(d['weekend_days']),
+      annualLeaveQuota: _configInt(d['annual_leave_quota'], fallback: 30),
+      sickLeaveQuota: _configInt(d['sick_leave_quota'], fallback: 14),
+      updatedAt: HrSafety.date(d['updated_at']),
     );
   }
 
@@ -115,6 +155,109 @@ class PayrollConfigData {
         'annual_leave_quota': annualLeaveQuota,
         'sick_leave_quota': sickLeaveQuota,
       };
+}
+
+class PayrollConfigValidationResult {
+  final bool isValid;
+  final String message;
+  final String reason;
+
+  const PayrollConfigValidationResult._({
+    required this.isValid,
+    required this.message,
+    required this.reason,
+  });
+
+  const PayrollConfigValidationResult.valid()
+      : this._(isValid: true, message: '', reason: 'valid');
+
+  const PayrollConfigValidationResult.invalid(
+    this.message, {
+    required this.reason,
+  }) : isValid = false;
+
+  static PayrollConfigValidationResult validate(PayrollConfigData config) {
+    bool finiteInRange(double value, double min, double max) {
+      return value.isFinite && value >= min && value <= max;
+    }
+
+    if (config.currency.trim().isEmpty || config.currency.length > 12) {
+      return const PayrollConfigValidationResult.invalid(
+        'Payroll currency is missing or invalid.',
+        reason: 'payroll_config_currency_invalid',
+      );
+    }
+    if (config.workingDaysPerMonth < 1 || config.workingDaysPerMonth > 31) {
+      return const PayrollConfigValidationResult.invalid(
+        'Working days must be between 1 and 31.',
+        reason: 'payroll_config_working_days_invalid',
+      );
+    }
+    if (!finiteInRange(config.overtimeMultiplier, 1, 10)) {
+      return const PayrollConfigValidationResult.invalid(
+        'Overtime multiplier must be between 1 and 10.',
+        reason: 'payroll_config_overtime_invalid',
+      );
+    }
+    if (!finiteInRange(config.lateDeductionPerMinute, 0, 10000)) {
+      return const PayrollConfigValidationResult.invalid(
+        'Late deduction per minute must be a valid non-negative amount.',
+        reason: 'payroll_config_late_deduction_invalid',
+      );
+    }
+    if (!finiteInRange(config.lateDeductionMaxFraction, 0, 1)) {
+      return const PayrollConfigValidationResult.invalid(
+        'Late deduction max fraction must be between 0 and 1.',
+        reason: 'payroll_config_late_fraction_invalid',
+      );
+    }
+    if (config.maxHoursPerDay < 1 || config.maxHoursPerDay > 72) {
+      return const PayrollConfigValidationResult.invalid(
+        'Maximum hours per day must be between 1 and 72.',
+        reason: 'payroll_config_max_hours_invalid',
+      );
+    }
+    if (!finiteInRange(config.housingAllowance, 0, 1000000) ||
+        !finiteInRange(config.transportAllowance, 0, 1000000) ||
+        !finiteInRange(config.minimumWageFloor, 0, 1000000)) {
+      return const PayrollConfigValidationResult.invalid(
+        'Allowance and wage floor values must be valid non-negative amounts.',
+        reason: 'payroll_config_amount_invalid',
+      );
+    }
+    if (config.payrollGracePeriodMinutes < 0 ||
+        config.payrollGracePeriodMinutes > 240) {
+      return const PayrollConfigValidationResult.invalid(
+        'Payroll grace period must be between 0 and 240 minutes.',
+        reason: 'payroll_config_grace_invalid',
+      );
+    }
+    if (config.payrollApprovalMode != 'auto' &&
+        config.payrollApprovalMode != 'manual') {
+      return const PayrollConfigValidationResult.invalid(
+        'Payroll approval mode is invalid.',
+        reason: 'payroll_config_approval_mode_invalid',
+      );
+    }
+    if (config.weekendDays.any(
+      (day) => day < DateTime.monday || day > DateTime.sunday,
+    )) {
+      return const PayrollConfigValidationResult.invalid(
+        'Weekend configuration is invalid.',
+        reason: 'payroll_config_weekend_invalid',
+      );
+    }
+    if (config.annualLeaveQuota < 0 ||
+        config.annualLeaveQuota > 365 ||
+        config.sickLeaveQuota < 0 ||
+        config.sickLeaveQuota > 365) {
+      return const PayrollConfigValidationResult.invalid(
+        'Leave quotas must be between 0 and 365 days.',
+        reason: 'payroll_config_leave_quota_invalid',
+      );
+    }
+    return const PayrollConfigValidationResult.valid();
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -233,43 +376,69 @@ class PayrollConfigService extends ChangeNotifier {
   }) async {
     final updates = <String, dynamic>{};
 
-    if (workingDaysPerMonth != null)
+    if (workingDaysPerMonth != null) {
       updates['working_days_per_month'] = workingDaysPerMonth;
-    if (overtimeMultiplier != null)
+    }
+    if (overtimeMultiplier != null) {
       updates['overtime_multiplier'] = overtimeMultiplier;
-    if (absentDeductionEnabled != null)
+    }
+    if (absentDeductionEnabled != null) {
       updates['absent_deduction_enabled'] = absentDeductionEnabled;
-    if (partialShiftDeductionType != null)
+    }
+    if (partialShiftDeductionType != null) {
       updates['partial_shift_deduction_type'] = partialShiftDeductionType;
-    if (lateDeductionEnabled != null)
+    }
+    if (lateDeductionEnabled != null) {
       updates['late_deduction_enabled'] = lateDeductionEnabled;
-    if (lateDeductionPerMinute != null)
+    }
+    if (lateDeductionPerMinute != null) {
       updates['late_deduction_per_minute'] = lateDeductionPerMinute;
-    if (lateDeductionFractionBased != null)
+    }
+    if (lateDeductionFractionBased != null) {
       updates['late_deduction_fraction_based'] = lateDeductionFractionBased;
-    if (lateDeductionMaxFraction != null)
+    }
+    if (lateDeductionMaxFraction != null) {
       updates['late_deduction_max_fraction'] = lateDeductionMaxFraction;
-    if (maxHoursPerDay != null) updates['max_hours_per_day'] = maxHoursPerDay;
-    if (earlyLeaveDeductionEnabled != null)
+    }
+    if (maxHoursPerDay != null) {
+      updates['max_hours_per_day'] = maxHoursPerDay;
+    }
+    if (earlyLeaveDeductionEnabled != null) {
       updates['early_leave_deduction_enabled'] = earlyLeaveDeductionEnabled;
-    if (currency != null) updates['currency'] = currency;
-    if (minimumWageFloor != null)
+    }
+    if (currency != null) {
+      updates['currency'] = currency;
+    }
+    if (minimumWageFloor != null) {
       updates['minimum_wage_floor'] = minimumWageFloor;
-    if (enableMinimumWage != null)
+    }
+    if (enableMinimumWage != null) {
       updates['enable_minimum_wage'] = enableMinimumWage;
-    if (payrollGracePeriodMinutes != null)
+    }
+    if (payrollGracePeriodMinutes != null) {
       updates['payroll_grace_period_minutes'] = payrollGracePeriodMinutes;
-    if (payrollApprovalMode != null)
+    }
+    if (payrollApprovalMode != null) {
       updates['payroll_approval_mode'] = payrollApprovalMode;
-    if (enableOvertime != null) updates['enable_overtime'] = enableOvertime;
-    if (housingAllowance != null)
+    }
+    if (enableOvertime != null) {
+      updates['enable_overtime'] = enableOvertime;
+    }
+    if (housingAllowance != null) {
       updates['housing_allowance'] = housingAllowance;
-    if (transportAllowance != null)
+    }
+    if (transportAllowance != null) {
       updates['transport_allowance'] = transportAllowance;
-    if (weekendDays != null) updates['weekend_days'] = weekendDays;
-    if (annualLeaveQuota != null)
+    }
+    if (weekendDays != null) {
+      updates['weekend_days'] = weekendDays;
+    }
+    if (annualLeaveQuota != null) {
       updates['annual_leave_quota'] = annualLeaveQuota;
-    if (sickLeaveQuota != null) updates['sick_leave_quota'] = sickLeaveQuota;
+    }
+    if (sickLeaveQuota != null) {
+      updates['sick_leave_quota'] = sickLeaveQuota;
+    }
 
     if (updates.isNotEmpty) {
       updates['updated_at'] = FieldValue.serverTimestamp();
@@ -279,6 +448,14 @@ class PayrollConfigService extends ChangeNotifier {
           const PayrollConfigData();
       final snapshotUpdates = Map<String, dynamic>.from(updates)
         ..remove('updated_at');
+      final candidate = PayrollConfigData.fromMap({
+        ...previous.toMap(),
+        ...snapshotUpdates,
+      });
+      final validation = PayrollConfigValidationResult.validate(candidate);
+      if (!validation.isValid) {
+        throw Exception('${validation.reason}: ${validation.message}');
+      }
       final historySnapshot = <String, dynamic>{
         ...previous.toMap(),
         ...snapshotUpdates,

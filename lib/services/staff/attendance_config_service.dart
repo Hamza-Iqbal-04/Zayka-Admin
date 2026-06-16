@@ -2,6 +2,9 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import 'attendance_action_guard.dart';
+import 'hr_safety.dart';
+
 // ═══════════════════════════════════════════════════════════════════════════
 // ATTENDANCE CONFIG SERVICE
 // ═══════════════════════════════════════════════════════════════════════════
@@ -70,17 +73,38 @@ class AttendanceConfigService extends ChangeNotifier {
       _createDefaults();
       return;
     }
-    final d = snap.data() as Map<String, dynamic>;
-    gracePeriodMinutes = (d['grace_period_minutes'] as num?)?.toInt() ?? 10;
-    earlyArrivalMinutes = (d['early_arrival_minutes'] as num?)?.toInt() ?? 15;
+    final d = HrSafety.map(snap.data());
+    gracePeriodMinutes =
+        HrSafety.integer(d['grace_period_minutes'], fallback: 10);
+    earlyArrivalMinutes =
+        HrSafety.integer(d['early_arrival_minutes'], fallback: 15);
     overtimeTriggerMinutes =
-        (d['overtime_trigger_minutes'] as num?)?.toInt() ?? 10;
+        HrSafety.integer(d['overtime_trigger_minutes'], fallback: 10);
     autoAbsentAfterMinutes =
-        (d['auto_absent_after_minutes'] as num?)?.toInt() ?? 30;
+        HrSafety.integer(d['auto_absent_after_minutes'], fallback: 30);
     veryLateThresholdMinutes =
-        (d['very_late_threshold_minutes'] as num?)?.toInt() ?? 60;
-    maxHoursPerDay = (d['max_hours_per_day'] as num?)?.toInt() ?? 16;
-    allowUnscheduled = d['allow_unscheduled'] as bool? ?? true;
+        HrSafety.integer(d['very_late_threshold_minutes'], fallback: 60);
+    maxHoursPerDay = HrSafety.integer(d['max_hours_per_day'], fallback: 16);
+    allowUnscheduled =
+        d['allow_unscheduled'] is bool ? d['allow_unscheduled'] as bool : true;
+
+    final validation = AttendanceActionGuard.validateConfig(
+      gracePeriodMinutes: gracePeriodMinutes,
+      earlyArrivalMinutes: earlyArrivalMinutes,
+      overtimeTriggerMinutes: overtimeTriggerMinutes,
+      autoAbsentAfterMinutes: autoAbsentAfterMinutes,
+      veryLateThresholdMinutes: veryLateThresholdMinutes,
+      maxHoursPerDay: maxHoursPerDay,
+    );
+    if (!validation.allowed) {
+      debugPrint('⚠️ Attendance config is malformed: ${validation.message}');
+      gracePeriodMinutes = 10;
+      earlyArrivalMinutes = 15;
+      overtimeTriggerMinutes = 10;
+      autoAbsentAfterMinutes = 30;
+      veryLateThresholdMinutes = 60;
+      maxHoursPerDay = 16;
+    }
     isLoaded = true;
     notifyListeners();
   }
@@ -108,6 +132,23 @@ class AttendanceConfigService extends ChangeNotifier {
     int? maxHoursPerDay,
     bool? allowUnscheduled,
   }) async {
+    final nextGrace = gracePeriodMinutes ?? this.gracePeriodMinutes;
+    final nextEarly = earlyArrivalMinutes ?? this.earlyArrivalMinutes;
+    final nextOvertime = overtimeTriggerMinutes ?? this.overtimeTriggerMinutes;
+    final nextAutoAbsent =
+        autoAbsentAfterMinutes ?? this.autoAbsentAfterMinutes;
+    final nextVeryLate =
+        veryLateThresholdMinutes ?? this.veryLateThresholdMinutes;
+    final nextMaxHours = maxHoursPerDay ?? this.maxHoursPerDay;
+    AttendanceActionGuard.validateConfig(
+      gracePeriodMinutes: nextGrace,
+      earlyArrivalMinutes: nextEarly,
+      overtimeTriggerMinutes: nextOvertime,
+      autoAbsentAfterMinutes: nextAutoAbsent,
+      veryLateThresholdMinutes: nextVeryLate,
+      maxHoursPerDay: nextMaxHours,
+    ).throwIfBlocked();
+
     final updates = <String, dynamic>{};
     if (gracePeriodMinutes != null) {
       updates['grace_period_minutes'] = gracePeriodMinutes;
@@ -130,6 +171,7 @@ class AttendanceConfigService extends ChangeNotifier {
     if (allowUnscheduled != null) {
       updates['allow_unscheduled'] = allowUnscheduled;
     }
+    updates['updatedAt'] = FieldValue.serverTimestamp();
 
     await _db
         .collection(_docPath)
