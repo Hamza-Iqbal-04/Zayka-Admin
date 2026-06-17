@@ -2600,10 +2600,22 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         const beforeData = event.data.before.data();
         const afterData = event.data.after.data();
         const orderId = event.params.orderId;
+        logger.log(`[${orderId}] startAssignmentWorkflowV2 v4 — code loaded`);
 
         // --- GUARD 1: Only Delivery Orders ---
-        const rawOrderType = afterData.Order_type || afterData.orderType || '';
-        const orderType = normalizeOrderType(rawOrderType);
+        const rawOrderType = afterData.Order_type || afterData.orderType || afterData.type || '';
+        let orderType = normalizeOrderType(rawOrderType);
+
+        // Fallback: if type is unknown, check other delivery indicators
+        if (orderType === 'unknown') {
+            const isAggregator = !!(afterData.isAggregatorOrder || afterData.aggregatorSource || afterData.aggregatorName);
+            const hasDeliveryAddress = !!(afterData.deliveryAddress || afterData.deliveryLocation || afterData.address);
+            const hasDeliveryProvider = !!afterData.deliveryProvider;
+            
+            if (isAggregator || hasDeliveryAddress || hasDeliveryProvider) {
+                orderType = ORDER_TYPE.DELIVERY;
+            }
+        }
 
         if (orderType !== ORDER_TYPE.DELIVERY) {
             return null;
@@ -2689,30 +2701,50 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             // ============================================================
             // STEP 2B: SENDIT INTEGRATION CHECK & ROUTING
             // ============================================================
+            // Always load the sendit aggregator config from Firestore first,
+            // regardless of the app_features flag. This way if deliveryProvider
+            // is explicitly 'sendit' we can still route correctly.
+            const senditConfigDoc = await db.collection('aggregators').doc('sendit').get();
+            let senditConfig = senditConfigDoc.exists ? senditConfigDoc.data() : null;
+
             const appFeaturesDoc = await db.collection('config').doc('app_features').get();
             const appFeatures = appFeaturesDoc.exists ? appFeaturesDoc.data() : {};
-            const senditEntitled = appFeatures.features &&
-                                   appFeatures.features.delivery &&
-                                   appFeatures.features.delivery.sendit_integration === true;
+            const senditEntitled = !!(appFeatures.delivery &&
+                                   appFeatures.delivery.sendit_integration === true);
 
             let useSendit = false;
-            let senditConfig = null;
 
-            if (senditEntitled) {
-                const senditConfigDoc = await db.collection('aggregators').doc('sendit').get();
-                if (senditConfigDoc.exists) {
-                    senditConfig = senditConfigDoc.data();
-                    if (senditConfig.isActive === true) {
-                        const branchAutoDispatch = senditConfig.branchAutoDispatch || {};
-                        const autoDispatch = branchAutoDispatch[targetBranchId] !== undefined
-                            ? branchAutoDispatch[targetBranchId]
-                            : (senditConfig.autoDispatch === true);
+            // Diagnostic log so we can trace the decision in Cloud Logs
+            logger.log(`[${orderId}] [Sendit] Routing check — senditEntitled=${senditEntitled}, senditConfigExists=${senditConfigDoc.exists}, isActive=${senditConfig?.isActive}, deliveryProvider=${afterData.deliveryProvider}`);
 
-                        if (afterData.deliveryProvider === 'sendit' || autoDispatch) {
-                            useSendit = true;
-                        }
+            if (senditConfig && senditConfig.isActive === true) {
+                // senditIntegration is a nested sub-object inside the aggregators/sendit doc
+                const senditIntegration = senditConfig.senditIntegration || {};
+
+                // If the order explicitly targets Sendit (deliveryProvider === 'sendit'),
+                // ALWAYS route to Sendit regardless of the entitlement feature flag.
+                if (afterData.deliveryProvider === 'sendit') {
+                    useSendit = true;
+                    logger.log(`[${orderId}] [Sendit] useSendit=true — explicit deliveryProvider=sendit`);
+                } else if (senditEntitled) {
+                    // Only check autoDispatch if the feature flag is enabled.
+                    // autoDispatch and branchAutoDispatch are nested inside senditIntegration.
+                    const branchAutoDispatch = senditIntegration.branchAutoDispatch || {};
+                    const autoDispatch = branchAutoDispatch[targetBranchId] !== undefined
+                        ? branchAutoDispatch[targetBranchId]
+                        : (senditIntegration.autoDispatch === true);
+
+                    logger.log(`[${orderId}] [Sendit] autoDispatch check — branchAutoDispatch[${targetBranchId}]=${branchAutoDispatch[targetBranchId]}, globalAutoDispatch=${senditIntegration.autoDispatch}, resolved=${autoDispatch}`);
+
+                    if (autoDispatch) {
+                        useSendit = true;
+                        logger.log(`[${orderId}] [Sendit] useSendit=true — autoDispatch enabled`);
                     }
+                } else {
+                    logger.log(`[${orderId}] [Sendit] useSendit=false — senditEntitled=${senditEntitled}, deliveryProvider=${afterData.deliveryProvider}`);
                 }
+            } else {
+                logger.log(`[${orderId}] [Sendit] useSendit=false — config missing or isActive=${senditConfig?.isActive}`);
             }
 
             if (useSendit) {
@@ -2721,111 +2753,71 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     return markOrderForManualAssignment(orderId, 'Sendit DB connection failed');
                 }
 
-                logger.log(`🚀 [${orderId}] Routing order to Sendit aggregator workflow`);
+                logger.log(`🚀 [${orderId}] Routing order to Sendit dispatch system`);
 
-                // 1. Sync deliveryProvider to 'sendit' in Project A's Orders collection
+                // 1. Stamp deliveryProvider on the Admin order so re-triggers are blocked by GUARD 4
                 if (afterData.deliveryProvider !== 'sendit') {
                     await db.collection('Orders').doc(orderId).update({
                         deliveryProvider: 'sendit',
-                        _cloudFunctionUpdate: true
+                        _cloudFunctionUpdate: true,
                     });
                 }
 
-                // 2. Copy/sync order details to Project B's Orders collection
-                const senditOrderData = {
-                    ...afterData,
-                    status: 'preparing',
-                    deliveryProvider: 'sendit',
-                    _sourceProjectId: GCP_PROJECT_ID, // lets Project B sync status back to us
+                // 2. Fetch branch details for pickup location
+                const branchDoc = await db.collection('Branch').doc(targetBranchId).get();
+                const branchData = branchDoc.exists ? branchDoc.data() : {};
+
+                let branchLocation = branchData.location || null;
+                if (!branchLocation && branchData.latitude != null && branchData.longitude != null) {
+                    branchLocation = new GeoPoint(Number(branchData.latitude), Number(branchData.longitude));
+                }
+                if (!branchLocation && branchData.address && branchData.address.geolocation) {
+                    branchLocation = branchData.address.geolocation;
+                }
+
+                const customerName = afterData.customerName || (afterData.customer && afterData.customer.name) || 'Customer';
+                const customerPhone = afterData.customerPhone || afterData.phone || (afterData.customer && afterData.customer.phone) || '';
+
+                let dropoffLocation = afterData.deliveryLocation || afterData.dropoffLocation || null;
+                if (!dropoffLocation && afterData.deliveryAddress && afterData.deliveryAddress.geolocation) {
+                    dropoffLocation = afterData.deliveryAddress.geolocation;
+                }
+                if (!dropoffLocation && afterData.address && afterData.address.geolocation) {
+                    dropoffLocation = afterData.address.geolocation;
+                }
+
+                // 3. Write dispatch_requests to Sendit DB.
+                //    The Sendit project's startSenditDispatch Cloud Function listens to this
+                //    collection and handles all rider selection, FCM, timeouts, and retries.
+                const dispatchReqData = {
+                    status: 'requested',
+                    branchId: targetBranchId,
+                    pickup: {
+                        location: branchLocation,
+                        address: branchData.name || branchData.address || targetBranchId,
+                    },
+                    dropoff: {
+                        customerName: customerName,
+                        customerPhone: customerPhone,
+                        address: afterData.deliveryAddress || afterData.address || '',
+                        location: dropoffLocation,
+                    },
+                    items: afterData.items || [],
+                    orderSummary: afterData.orderNote || afterData.specialInstructions || '',
+                    paymentType: afterData.paymentMethod || afterData.payment_method || 'cash',
+                    totalAmount: Number(afterData.totalPrice || afterData.total || afterData.totalAmount || 0),
+                    sourceProjectId: GCP_PROJECT_ID,
+                    createdAt: FieldValue.serverTimestamp(),
                 };
-                delete senditOrderData._cloudFunctionUpdate;
-                await dbSendit.collection('Orders').doc(orderId).set(senditOrderData, { merge: true });
 
-                // 3. Find next available Sendit rider
-                const nextRider = await findNextSenditRider(null, orderId, targetBranchId);
-
-                if (!nextRider) {
-                    logger.warn(`[${orderId}] [Sendit] No riders available in Sendit database. Starting search retry workflow.`);
-
-                    await dbSendit.collection('rider_assignments').doc(orderId).set({
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: 'RETRY_SEARCH',
-                        status: 'searching',
-                        triedRiders: [],
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        retryCount: 0,
-                        notificationSent: false,
-                    });
-
-                    // Schedule retry task in Project A
-                    await createAssignmentTask(orderId, 'RETRY_SEARCH', 5);
-                    return null;
+                try {
+                    await dbSendit.collection('dispatch_requests').doc(orderId).set(dispatchReqData);
+                    logger.log(`[${orderId}] [Sendit] ✅ dispatch_requests written — Sendit functions will handle rider assignment.`);
+                } catch (err) {
+                    logger.error(`[${orderId}] [Sendit] ❌ Failed to write dispatch_requests:`, err);
+                    return markOrderForManualAssignment(orderId, `Sendit dispatch failed: ${err.message}`);
                 }
 
-                logger.log(`[${orderId}] [Sendit] Found nearest rider: ${nextRider.riderId} (distance: ${nextRider.distance?.toFixed(2) || 'N/A'}km)`);
-
-                // 4. Lock Sendit rider and create assignment doc in Project B
-                const transactionResult = await dbSendit.runTransaction(async (transaction) => {
-                    const riderRef = dbSendit.collection('staff').doc(nextRider.riderId);
-                    const assignRefSendit = dbSendit.collection('rider_assignments').doc(orderId);
-
-                    const riderDoc = await transaction.get(riderRef);
-                    if (!riderDoc.exists) {
-                        return { success: false, reason: 'Rider deleted' };
-                    }
-
-                    const riderData = riderDoc.data();
-                    if (riderData.isAvailable !== true || riderData.status !== 'online') {
-                        return { success: false, reason: `isAvailable=${riderData.isAvailable}, status=${riderData.status}` };
-                    }
-                    if (riderData.currentOfferOrderId && riderData.currentOfferOrderId !== orderId) {
-                        return { success: false, reason: `already evaluating offer: ${riderData.currentOfferOrderId}` };
-                    }
-
-                    const assignmentData = {
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: nextRider.riderId,
-                        status: 'pending',
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        expiresAt: new Date(Date.now() + ASSIGNMENT_TIMEOUT_SECONDS * 1000),
-                        triedRiders: [nextRider.riderId],
-                        notificationSent: false,
-                        retryCount: 0,
-                    };
-
-                    transaction.set(assignRefSendit, assignmentData);
-                    transaction.update(riderRef, {
-                        'isAvailable': false,
-                        'currentOfferOrderId': orderId
-                    });
-
-                    return { success: true, riderId: nextRider.riderId };
-                });
-
-                if (!transactionResult.success) {
-                    logger.warn(`[${orderId}] [Sendit] Rider ${nextRider.riderId} unavailable: ${transactionResult.reason}. Retrying...`);
-                    await dbSendit.collection('rider_assignments').doc(orderId).set({
-                        orderId: orderId,
-                        branchIds: [targetBranchId],
-                        riderId: 'RETRY_SEARCH',
-                        status: 'searching',
-                        triedRiders: [nextRider.riderId],
-                        createdAt: FieldValue.serverTimestamp(),
-                        workflowStartedAt: FieldValue.serverTimestamp(),
-                        retryCount: 0,
-                        notificationSent: false,
-                    });
-                    await createAssignmentTask(orderId, 'RETRY_SEARCH', 2);
-                    return null;
-                }
-
-                // Schedule timeout task in Project A
-                await createAssignmentTask(orderId, transactionResult.riderId, ASSIGNMENT_TIMEOUT_SECONDS);
-                logger.log(`[${orderId}] [Sendit] Auto-assignment workflow started. Rider ${transactionResult.riderId} locked.`);
                 return null;
             }
 
