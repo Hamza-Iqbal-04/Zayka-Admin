@@ -470,8 +470,12 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
             }
             final runIndex = index - (malformedCount > 0 ? 1 : 0);
             final run = runs[runIndex];
-            final periodStr =
-                DateFormat('MMMM yyyy').format(DateTime(run.year, run.month));
+            final String periodStr;
+            if (run.startDate != null && run.endDate != null) {
+              periodStr = '${DateFormat('dd MMM yyyy').format(run.startDate!)} - ${DateFormat('dd MMM yyyy').format(run.endDate!)}';
+            } else {
+              periodStr = DateFormat('MMMM yyyy').format(DateTime(run.year, run.month));
+            }
 
             final visibleStaff = run.summaries.where((s) {
               if (branchId == null) return true;

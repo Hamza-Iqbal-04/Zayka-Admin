@@ -45,8 +45,12 @@ class PayrollPdfService {
     logoBytes ??= await _loadFallbackLogo();
 
     final theme = pw.ThemeData.withFont(base: regular, bold: bold);
-    final period =
-        DateFormat('MMMM yyyy').format(DateTime(summary.year, summary.month));
+    final String period;
+    if (summary.startDate != null && summary.endDate != null) {
+      period = '${DateFormat('dd MMM yyyy').format(summary.startDate!)} - ${DateFormat('dd MMM yyyy').format(summary.endDate!)}';
+    } else {
+      period = DateFormat('MMMM yyyy').format(DateTime(summary.year, summary.month));
+    }
     final cur = summary.currency;
 
     // Calculate adjustment totals
@@ -397,8 +401,12 @@ class PayrollPdfService {
     logoBytes ??= await _loadFallbackLogo();
 
     final theme = pw.ThemeData.withFont(base: regular, bold: bold);
-    final period =
-        DateFormat('MMMM yyyy').format(DateTime(run.year, run.month));
+    final String period;
+    if (run.startDate != null && run.endDate != null) {
+      period = '${DateFormat('dd MMM yyyy').format(run.startDate!)} - ${DateFormat('dd MMM yyyy').format(run.endDate!)}';
+    } else {
+      period = DateFormat('MMMM yyyy').format(DateTime(run.year, run.month));
+    }
     // Fallback currency if summaries are empty
     final globalCur = config.getConfigForBranch(null).currency;
     final totalAdj = run.adjustedTotalNetPay;

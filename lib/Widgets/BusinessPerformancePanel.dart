@@ -740,7 +740,46 @@ class BusinessPerformancePanel extends StatelessWidget {
   Future<_MarginData> _fetchTodayMargin(
       List<QueryDocumentSnapshot<Map<String, dynamic>>> orders) async {
     try {
-      if (orders.isEmpty) return _MarginData.empty();
+      final now = DateTime.now();
+      final start = DateTime(now.year, now.month, now.day);
+      final end = DateTime(now.year, now.month, now.day, 23, 59, 59);
+
+      // 1. Fetch Today's Waste Loss
+      double wasteLoss = 0.0;
+      try {
+        final wasteSnap = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionWasteEntries)
+            .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+            .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
+            .get();
+
+        for (final doc in wasteSnap.docs) {
+          final wData = doc.data();
+          if (branchIds.isNotEmpty) {
+            final wasteBranches = (wData['branchIds'] as List? ?? const [])
+                .map((id) => id.toString().trim())
+                .toSet();
+            if (wasteBranches.isEmpty || !wasteBranches.any(branchIds.contains)) {
+              continue;
+            }
+          }
+          final loss = (wData['estimatedLoss'] ?? wData['totalCost'] ?? wData['lossAmount'] ?? 0.0) as num;
+          wasteLoss += loss.toDouble();
+        }
+      } catch (_) {}
+
+      if (orders.isEmpty) {
+        if (wasteLoss > 0) {
+          return _MarginData(
+            totalRevenue: 0.0,
+            totalCogs: wasteLoss,
+            grossProfit: -wasteLoss,
+            grossMarginPct: 0.0,
+            hasData: true,
+          );
+        }
+        return _MarginData.empty();
+      }
 
       // Collect all unique menuItemIds from completed orders
       const completedStatuses = {
@@ -751,13 +790,17 @@ class BusinessPerformancePanel extends StatelessWidget {
         'done',
         'served'
       };
-      final Map<String, int> itemQtyMap = {};
+      final Map<String, double> itemQtyMap = {};
       double totalRevenue = 0;
+      double totalCogs = 0;
 
       for (final doc in orders) {
         final data = doc.data();
         final status = (data['status']?.toString() ?? '').toLowerCase();
-        if (!completedStatuses.contains(status)) continue;
+        final isExchange = data['isExchange'] == true;
+        final isBillable = completedStatuses.contains(status) ||
+            (isExchange && status == 'preparing');
+        if (!isBillable) continue;
 
         totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
 
@@ -767,44 +810,107 @@ class BusinessPerformancePanel extends StatelessWidget {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
           final menuItemId =
-              (item['menuItemId'] ?? item['itemId'] ?? '').toString();
-          if (menuItemId.isEmpty) continue;
-          final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-          itemQtyMap[menuItemId] = (itemQtyMap[menuItemId] ?? 0) + qty;
-        }
-      }
+              (item['menuItemId'] ?? item['itemId'] ?? '').toString().trim();
+          final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
+          final safeQty = qty > 0 ? qty : 1.0;
 
-      if (itemQtyMap.isEmpty) return _MarginData.empty();
+          // Check if order item has snapshotted cost
+          double itemCostSnapshot = 0.0;
+          final snapshotFields = [
+            'dishCost',
+            'recipeCost',
+            'costOfDish',
+            'foodCost',
+            'unitCost',
+            'costPerUnit',
+            'cost',
+          ];
+          for (final field in snapshotFields) {
+            if (item.containsKey(field) && item[field] is num) {
+              final val = (item[field] as num).toDouble();
+              if (val > 0) {
+                itemCostSnapshot = val;
+                break;
+              }
+            }
+          }
 
-      // ✅ Fetch dishCost from menu_items (in batches of 30 — Firestore 'in' limit)
-      final menuItemIds = itemQtyMap.keys.toList();
-      final Map<String, double> dishCostMap = {};
-
-      const chunkSize = 30;
-      for (int i = 0; i < menuItemIds.length; i += chunkSize) {
-        final chunk = menuItemIds.sublist(
-            i,
-            i + chunkSize > menuItemIds.length
-                ? menuItemIds.length
-                : i + chunkSize);
-        final snaps = await Future.wait(
-          chunk.map((id) => FirebaseFirestore.instance
-              .collection(AppConstants.collectionMenuItems)
-              .doc(id)
-              .get()),
-        );
-        for (final s in snaps) {
-          if (s.exists) {
-            dishCostMap[s.id] =
-                (s.data()?['dishCost'] as num?)?.toDouble() ?? 0.0;
+          if (itemCostSnapshot > 0) {
+            totalCogs += itemCostSnapshot * safeQty;
+          } else if (menuItemId.isNotEmpty) {
+            itemQtyMap[menuItemId] = (itemQtyMap[menuItemId] ?? 0.0) + safeQty;
           }
         }
       }
 
-      double totalCogs = 0;
-      itemQtyMap.forEach((menuItemId, qty) {
-        totalCogs += (dishCostMap[menuItemId] ?? 0.0) * qty;
-      });
+      // 2. Fetch missing dishCosts from database fallback
+      if (itemQtyMap.isNotEmpty) {
+        final menuItemIds = itemQtyMap.keys.toList();
+        final Map<String, double> dishCostMap = {};
+
+        const chunkSize = 30;
+        for (int i = 0; i < menuItemIds.length; i += chunkSize) {
+          final chunk = menuItemIds.sublist(
+              i,
+              i + chunkSize > menuItemIds.length
+                  ? menuItemIds.length
+                  : i + chunkSize);
+          final snaps = await Future.wait(
+            chunk.map((id) => FirebaseFirestore.instance
+                .collection(AppConstants.collectionMenuItems)
+                .doc(id)
+                .get()),
+          );
+          for (final s in snaps) {
+            if (s.exists) {
+              final mData = s.data();
+              double c = 0.0;
+              final mCostFields = ['dishCost', 'recipeCost', 'costOfDish', 'foodCost', 'cost'];
+              for (final f in mCostFields) {
+                if (mData != null && mData.containsKey(f) && mData[f] is num) {
+                  final val = (mData[f] as num).toDouble();
+                  if (val > 0) {
+                    c = val;
+                    break;
+                  }
+                }
+              }
+
+              if (c > 0) {
+                dishCostMap[s.id] = c;
+              } else {
+                // Fetch recipe fallback
+                try {
+                  final rSnap = await FirebaseFirestore.instance
+                      .collection(AppConstants.collectionRecipes)
+                      .where('linkedMenuItemId', isEqualTo: s.id)
+                      .limit(1)
+                      .get();
+                  if (rSnap.docs.isNotEmpty) {
+                    final rData = rSnap.docs.first.data();
+                    final rCostFields = ['totalCost', 'dishCost', 'cost'];
+                    for (final rf in rCostFields) {
+                      if (rData.containsKey(rf) && rData[rf] is num) {
+                        final rVal = (rData[rf] as num).toDouble();
+                        if (rVal > 0) {
+                          dishCostMap[s.id] = rVal;
+                          break;
+                        }
+                      }
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+          }
+        }
+
+        itemQtyMap.forEach((menuItemId, qty) {
+          totalCogs += (dishCostMap[menuItemId] ?? 0.0) * qty;
+        });
+      }
+
+      totalCogs += wasteLoss;
 
       if (totalRevenue <= 0 && totalCogs <= 0) return _MarginData.empty();
 

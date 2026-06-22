@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../../Widgets/BranchFilterService.dart';
 import 'tabs/run_payroll_tab.dart';
 import 'tabs/payroll_history_tab.dart';
 import 'tabs/payroll_settings_tab.dart';
@@ -84,6 +86,7 @@ class _PayrollScreenState extends State<PayrollScreen>
     final isCompact = screenWidth < 720;
     final horizontalPadding = isCompact ? 16.0 : 32.0;
     final largeWorkspace = ResponsiveHelper.isLargeWorkspace(context);
+    final branchFilter = context.watch<BranchFilterService>();
 
     return Container(
       color: colors.pageBackground,
@@ -124,6 +127,9 @@ class _PayrollScreenState extends State<PayrollScreen>
               ],
             ),
 
+          if (branchFilter.selectedBranchId == null)
+            _buildAllBranchesAlert(context),
+
           // ── Tab Views ────────────────────────────────────────────────────
           Expanded(
             child: TabBarView(
@@ -133,6 +139,38 @@ class _PayrollScreenState extends State<PayrollScreen>
                 PayrollHistoryTab(),
                 PayrollSettingsTab(),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAllBranchesAlert(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
+    final horizontalPadding = isCompact ? 16.0 : 32.0;
+    return Container(
+      width: double.infinity,
+      margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF59E0B).withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF59E0B).withOpacity(0.3)),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 18),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'All Branches Selected. Operations and modifications are restricted; select a specific branch to make changes.',
+              style: TextStyle(
+                color: Color(0xFFB45309),
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
             ),
           ),
         ],

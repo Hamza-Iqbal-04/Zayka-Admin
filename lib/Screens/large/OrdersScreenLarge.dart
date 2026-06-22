@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -1226,6 +1227,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             !LiveOrderReadModel.isTerminalStatus(status) &&
             status != AppConstants.statusRiderAssigned;
 
+        // Sendit dispatch is active when the order has deliveryProvider='sendit'
+        // and no rider has been assigned yet.
+        final deliveryProvider =
+            (data['deliveryProvider'] ?? '').toString().toLowerCase();
+        final bool isSenditDispatching = deliveryProvider == 'sendit' &&
+            riderId.isEmpty &&
+            isDelivery &&
+            !LiveOrderReadModel.isTerminalStatus(status) &&
+            status != AppConstants.statusRiderAssigned;
+
         return Container(
           margin: const EdgeInsets.only(
               right: 24, bottom: 24, top: 16), // ✅ Floating margin
@@ -1376,6 +1387,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                             orderId: widget.order.id,
                             compact: false,
                             onManualAssign: _assignRiderManually,
+                          ),
+                        ),
+                      // ── Sendit Dispatch Banner ──
+                      if (isSenditDispatching)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 24),
+                          child: _SenditDispatchBanner(
+                            orderId: widget.order.id,
                           ),
                         ),
                       if (RafeeqDeliveryService.isRafeeqOrder(
@@ -2886,5 +2905,203 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
 
     // Available rider — assign directly, no force needed
     Navigator.pop(context, (riderId, false));
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// SENDIT DISPATCH BANNER
+// ═══════════════════════════════════════════════════════════════════════════
+/// Shown in the order detail panel when `deliveryProvider == 'sendit'` and
+/// no rider has been assigned yet. Gives admins real-time feedback that the
+/// Sendit auto-dispatch is running in the background.
+class _SenditDispatchBanner extends StatefulWidget {
+  final String orderId;
+  const _SenditDispatchBanner({required this.orderId});
+
+  @override
+  State<_SenditDispatchBanner> createState() => _SenditDispatchBannerState();
+}
+
+class _SenditDispatchBannerState extends State<_SenditDispatchBanner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse;
+  late final Animation<double> _pulseAnim;
+  Timer? _dotTimer;
+  int _dotCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+    _pulseAnim = CurvedAnimation(parent: _pulse, curve: Curves.easeInOut);
+    _dotTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted) setState(() => _dotCount = (_dotCount + 1) % 4);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    _dotTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    const orange = Colors.deepOrange;
+    final dots = '.' * _dotCount;
+
+    return AnimatedBuilder(
+      animation: _pulseAnim,
+      builder: (context, child) {
+        return Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                orange.withValues(alpha: 0.08 + _pulseAnim.value * 0.05),
+                Colors.amber.withValues(alpha: 0.04 + _pulseAnim.value * 0.03),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: orange.withValues(alpha: 0.25 + _pulseAnim.value * 0.15),
+              width: 1.3,
+            ),
+          ),
+          child: child,
+        );
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              // Pulsing motorcycle icon
+              _PulsingMotorcycle(animation: _pulseAnim),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Searching for Sendit Driver$dots',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: theme.textTheme.bodyLarge?.color,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.deepOrange.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'AUTO-DISPATCH',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.deepOrange,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Text(
+                            'SENDIT FLEET',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.orange,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // Progress bar
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              backgroundColor: Colors.deepOrange.withValues(alpha: 0.12),
+              valueColor: const AlwaysStoppedAnimation<Color>(Colors.deepOrange),
+              minHeight: 3,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'The Sendit platform is assigning the nearest available driver. '
+            'No action needed — this updates automatically.',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.color
+                  ?.withValues(alpha: 0.8),
+              height: 1.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PulsingMotorcycle extends StatelessWidget {
+  final Animation<double> animation;
+  const _PulsingMotorcycle({required this.animation});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (_, __) => Container(
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.deepOrange
+              .withValues(alpha: 0.1 + animation.value * 0.08),
+          border: Border.all(
+            color: Colors.deepOrange
+                .withValues(alpha: 0.3 + animation.value * 0.2),
+            width: 1.5,
+          ),
+        ),
+        child: Icon(
+          Icons.delivery_dining_rounded,
+          size: 24,
+          color: Colors.deepOrange.shade600,
+        ),
+      ),
+    );
   }
 }

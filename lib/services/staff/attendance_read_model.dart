@@ -20,6 +20,13 @@ const attendanceDisplayStatuses = <String>{
   'day_off',
   'scheduled',
   'restaurant_closed',
+  // ── Leave-linked statuses ───────────────────────────────────────────────
+  // approved_leave: paid leave approved by manager — treated as present in
+  //   payroll (no salary deduction). Must show as "On Leave", NOT "Present".
+  'approved_leave',
+  // unpaid_leave: leave approved but unpaid — treated as absent in payroll
+  //   (daily rate deducted). Must show as "Unpaid Leave", NOT "Present".
+  'unpaid_leave',
 };
 
 class AttendanceRowModel {

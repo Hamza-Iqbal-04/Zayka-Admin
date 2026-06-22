@@ -160,6 +160,8 @@ class PayrollSummary {
   final int month;
   final int year;
   final DateTime computedAt;
+  final DateTime? startDate;
+  final DateTime? endDate;
 
   const PayrollSummary({
     required this.staffId,
@@ -203,6 +205,8 @@ class PayrollSummary {
     required this.month,
     required this.year,
     required this.computedAt,
+    this.startDate,
+    this.endDate,
   });
 
   double get totalAllowancePay => housingAllowance + transportAllowance;
@@ -254,6 +258,8 @@ class PayrollSummary {
         'month': month,
         'year': year,
         'computedAt': Timestamp.fromDate(computedAt),
+        'startDate': startDate != null ? Timestamp.fromDate(startDate!) : null,
+        'endDate': endDate != null ? Timestamp.fromDate(endDate!) : null,
       };
 
   factory PayrollSummary.fromMap(Map<String, dynamic> d) => PayrollSummary(
@@ -317,6 +323,8 @@ class PayrollSummary {
         month: _payrollIntFromValue(d['month'], fallback: 1),
         year: _payrollIntFromValue(d['year'], fallback: 2024),
         computedAt: _payrollDateFromValue(d['computedAt']),
+        startDate: d['startDate'] != null ? _payrollDateFromValue(d['startDate']) : null,
+        endDate: d['endDate'] != null ? _payrollDateFromValue(d['endDate']) : null,
       );
 }
 
@@ -336,6 +344,8 @@ class PayrollRun {
   final double totalNetPay;
   final double totalGrossPay;
   final double totalDeductions;
+  final DateTime? startDate;
+  final DateTime? endDate;
 
   const PayrollRun({
     required this.id,
@@ -353,6 +363,8 @@ class PayrollRun {
     this.totalNetPay = 0,
     this.totalGrossPay = 0,
     this.totalDeductions = 0,
+    this.startDate,
+    this.endDate,
   });
 
   double get adjustedTotalNetPay {
@@ -407,6 +419,8 @@ class PayrollRun {
       totalNetPay: _payrollDoubleFromValue(d['totalNetPay']),
       totalGrossPay: computedGross > 0 ? computedGross : storedGross,
       totalDeductions: _payrollDoubleFromValue(d['totalDeductions']),
+      startDate: d['startDate'] != null ? _payrollDateFromValue(d['startDate']) : null,
+      endDate: d['endDate'] != null ? _payrollDateFromValue(d['endDate']) : null,
     );
   }
 
@@ -503,8 +517,10 @@ class PayrollPreviewFingerprint {
   const PayrollPreviewFingerprint(this.value);
 
   factory PayrollPreviewFingerprint.fromSummaries({
-    required int month,
-    required int year,
+    int? month,
+    int? year,
+    DateTime? startDate,
+    DateTime? endDate,
     required Iterable<String> branchIds,
     required List<PayrollSummary> summaries,
     Map<String, dynamic> configSnapshot = const {},
@@ -547,8 +563,10 @@ class PayrollPreviewFingerprint {
       ..remove('updated_at')
       ..remove('updatedAt');
     final payload = {
-      'month': month,
-      'year': year,
+      'month': month ?? startDate?.month,
+      'year': year ?? startDate?.year,
+      'startDate': startDate?.toIso8601String(),
+      'endDate': endDate?.toIso8601String(),
       'branchIds': normalizedBranches,
       'config': normalizedConfig,
       'summaries': normalizedSummaries,
@@ -770,14 +788,12 @@ class PayrollService {
     required String staffName,
     required String staffEmail,
     required double salary,
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required PayrollConfigService config,
     String staffRole = '',
   }) async {
-    final startDate = DateTime(year, month, 1);
-    final endDate = DateTime(year, month + 1, 0);
-    final periodEnd = _payrollPeriodEnd(month, year);
+    final periodEnd = endDate;
     final snap = await _db
         .collection('attendance')
         .where('staffId', isEqualTo: staffId)
@@ -832,8 +848,8 @@ class PayrollService {
       salary: periodSalary,
       staffRole: staffRole,
       records: records,
-      month: month,
-      year: year,
+      startDate: startDate,
+      endDate: endDate,
       config: staffConfig,
       branchIds: staffBranchIds,
       shifts: staffShifts,
@@ -843,13 +859,13 @@ class PayrollService {
   }
 
   Future<List<PayrollSummary>> computeForBranch({
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required PayrollConfigService config,
     required List<String> branchIds,
   }) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
-    final periodEnd = _payrollPeriodEnd(month, year);
+    final periodEnd = endDate;
     // EC-5: chunk staff query for >10 branches
     List<QueryDocumentSnapshot> allStaffDocs = [];
     if (normalizedBranchIds.isEmpty) {
@@ -874,8 +890,8 @@ class PayrollService {
       }
     }
 
-    final startStr = _dateStr(DateTime(year, month, 1));
-    final endStr = _dateStr(DateTime(year, month + 1, 0));
+    final startStr = _dateStr(startDate);
+    final endStr = _dateStr(endDate);
 
     // EC-5: chunk attendance query for >10 branches
     List<QueryDocumentSnapshot> allAttDocs = [];
@@ -945,10 +961,6 @@ class PayrollService {
       if (staffDoc.exists) staffDocsById[sid] = staffDoc;
     }
 
-    // [BUG-8 FIX] Pre-fetch compensation history for ALL staff IDs in batches
-    // of 10 (Firestore whereIn limit). This replaces N serial reads with ~N/10
-    // parallel batch reads, cutting payroll compute time from 10-30s to <5s
-    // for large branches (50+ staff).
     final allStaffIds = staffDocsById.keys.toList();
     final Map<String, double> resolvedSalaries =
         await _batchResolveSalariesForPeriod(
@@ -989,8 +1001,8 @@ class PayrollService {
         staffRole: sd['role'] as String? ?? '',
         salary: salary,
         records: staffRecords,
-        month: month,
-        year: year,
+        startDate: startDate,
+        endDate: endDate,
         config: staffConfig,
         branchIds: payrollBranchIds,
         shifts: shiftsByStaff[sid] ?? const [],
@@ -1003,8 +1015,8 @@ class PayrollService {
   }
 
   Future<String> savePayrollRun({
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required String runBy,
     required List<PayrollSummary> summaries,
     required List<String> branchIds,
@@ -1014,6 +1026,8 @@ class PayrollService {
   }) async {
     await ConnectionUtils.requireOnline(action: 'save payroll runs');
     await _assertPayrollExpenseCreationEnabled();
+    final month = startDate.month;
+    final year = startDate.year;
     final requestedBranchIds = _normalizeBranchIds(branchIds);
     final normalizedBranchIds = requestedBranchIds.isNotEmpty
         ? requestedBranchIds
@@ -1033,15 +1047,15 @@ class PayrollService {
         0, (a, s) => a + s.housingAllowance + s.transportAllowance);
     final totalOvertimePay =
         summaries.fold<double>(0, (a, s) => a + s.overtimePay);
-    final periodStr = DateFormat('MMMM yyyy').format(DateTime(year, month));
+    final periodStr = '${DateFormat('dd MMM yyyy').format(startDate)} - ${DateFormat('dd MMM yyyy').format(endDate)}';
 
     final runDocId = existingRunId?.trim().isNotEmpty == true
         ? existingRunId!.trim()
         : buildPayrollRunId(
-            month: month, year: year, branchIds: normalizedBranchIds);
+            startDate: startDate, endDate: endDate, branchIds: normalizedBranchIds);
     final docRef = _db.collection('payroll_runs').doc(runDocId);
 
-    final payrollPeriodEnd = _payrollPeriodEnd(month, year);
+    final payrollPeriodEnd = endDate;
     final defaultConfigSnapshot = (await resolveConfigForPeriod(
       config: config,
       periodEnd: payrollPeriodEnd,
@@ -1115,6 +1129,8 @@ class PayrollService {
       final runData = <String, dynamic>{
         'month': month,
         'year': year,
+        'startDate': Timestamp.fromDate(startDate),
+        'endDate': Timestamp.fromDate(endDate),
         'branchIds': normalizedBranchIds,
         'scopeKey': scopeKey,
         'runBy': runBy,
@@ -1185,8 +1201,8 @@ class PayrollService {
 
     await _lockAttendanceForPayrollRun(
       runId: runDocId,
-      month: month,
-      year: year,
+      startDate: startDate,
+      endDate: endDate,
       scopeKey: scopeKey,
       runBy: runBy,
       summaries: summaries,
@@ -1198,6 +1214,8 @@ class PayrollService {
       data: {
         'month': month,
         'year': year,
+        'startDate': Timestamp.fromDate(startDate),
+        'endDate': Timestamp.fromDate(endDate),
         'branchIds': normalizedBranchIds,
         'staffCount': summaries.length,
         'totalNetPay': totalNetPay,
@@ -1742,15 +1760,15 @@ class PayrollService {
   }
 
   Future<String?> findExistingPayrollRunId({
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required List<String> branchIds,
   }) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
     final targetScopeKey = buildScopeKey(normalizedBranchIds);
     final deterministicId = buildPayrollRunId(
-      month: month,
-      year: year,
+      startDate: startDate,
+      endDate: endDate,
       branchIds: normalizedBranchIds,
     );
 
@@ -1761,29 +1779,90 @@ class PayrollService {
     try {
       final snap = await _db
           .collection('payroll_runs')
-          .where('month', isEqualTo: month)
-          .where('year', isEqualTo: year)
           .where('scopeKey', isEqualTo: targetScopeKey)
-          .orderBy('runAt', descending: true)
-          .limit(1)
           .get();
-      if (snap.docs.isNotEmpty) return snap.docs.first.id;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final status = data['status']?.toString().toLowerCase().trim() ?? '';
+        if (status == 'cancelled' || status == 'voided') continue;
+
+        DateTime runStart;
+        DateTime runEnd;
+        if (data.containsKey('startDate') && data['startDate'] != null) {
+          runStart = _payrollDateFromValue(data['startDate']);
+        } else {
+          final m = _payrollIntFromValue(data['month'], fallback: 1);
+          final y = _payrollIntFromValue(data['year'], fallback: 2024);
+          runStart = DateTime(y, m, 1);
+        }
+
+        if (data.containsKey('endDate') && data['endDate'] != null) {
+          runEnd = _payrollDateFromValue(data['endDate']);
+        } else {
+          final m = _payrollIntFromValue(data['month'], fallback: 1);
+          final y = _payrollIntFromValue(data['year'], fallback: 2024);
+          runEnd = DateTime(y, m + 1, 0, 23, 59, 59, 999);
+        }
+
+        if (runStart.year == startDate.year &&
+            runStart.month == startDate.month &&
+            runStart.day == startDate.day &&
+            runEnd.year == endDate.year &&
+            runEnd.month == endDate.month &&
+            runEnd.day == endDate.day) {
+          return doc.id;
+        }
+      }
     } catch (e) {
       debugPrint('⚠️ [Payroll] scopeKey lookup fallback: $e');
     }
+    return null;
+  }
 
-    final fallback = await _db
-        .collection('payroll_runs')
-        .where('month', isEqualTo: month)
-        .where('year', isEqualTo: year)
-        .orderBy('runAt', descending: true)
-        .limit(100)
-        .get();
-    for (final doc in fallback.docs) {
-      final data = doc.data();
-      final docScope = data['scopeKey'] as String? ??
-          buildScopeKey(_payrollBranchIdsFromValue(data['branchIds']));
-      if (docScope == targetScopeKey) return doc.id;
+  Future<PayrollRun?> findOverlappingPayrollRun({
+    required DateTime startDate,
+    required DateTime endDate,
+    required List<String> branchIds,
+  }) async {
+    final normalized = _normalizeBranchIds(branchIds);
+    if (normalized.isEmpty) return null;
+
+    try {
+      final snap = await _db.collection('payroll_runs').get();
+
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final status = data['status']?.toString().toLowerCase().trim() ?? '';
+        if (status == 'cancelled' || status == 'voided') continue;
+        final runBranches = _normalizeBranchIds(_payrollBranchIdsFromValue(data['branchIds']));
+        final intersection = normalized.toSet().intersection(runBranches.toSet());
+        if (intersection.isEmpty) continue;
+
+        DateTime runStart;
+        DateTime runEnd;
+        if (data.containsKey('startDate') && data['startDate'] != null) {
+          runStart = _payrollDateFromValue(data['startDate']);
+        } else {
+          final m = _payrollIntFromValue(data['month'], fallback: 1);
+          final y = _payrollIntFromValue(data['year'], fallback: 2024);
+          runStart = DateTime(y, m, 1);
+        }
+
+        if (data.containsKey('endDate') && data['endDate'] != null) {
+          runEnd = _payrollDateFromValue(data['endDate']);
+        } else {
+          final m = _payrollIntFromValue(data['month'], fallback: 1);
+          final y = _payrollIntFromValue(data['year'], fallback: 2024);
+          runEnd = DateTime(y, m + 1, 0, 23, 59, 59, 999);
+        }
+
+        if ((startDate.isBefore(runEnd) || startDate.isAtSameMomentAs(runEnd)) &&
+            (endDate.isAfter(runStart) || endDate.isAtSameMomentAs(runStart))) {
+          return PayrollRun.fromFirestore(doc);
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Payroll] findOverlappingPayrollRun error: $e');
     }
     return null;
   }
@@ -2187,8 +2266,8 @@ class PayrollService {
 
   Future<void> _lockAttendanceForPayrollRun({
     required String runId,
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required String scopeKey,
     required String runBy,
     required List<PayrollSummary> summaries,
@@ -2202,7 +2281,7 @@ class PayrollService {
     }
     if (docIds.isEmpty) return;
 
-    final periodKey = '$year-${month.toString().padLeft(2, '0')}';
+    final periodKey = '${startDate.year}-${startDate.month.toString().padLeft(2, '0')}';
     final ids = docIds.toList()..sort();
     for (var i = 0; i < ids.length; i += 450) {
       final batch = _db.batch();
@@ -2345,8 +2424,8 @@ class PayrollService {
 
       if (run == null) {
         final projectedSummaries = await computeForBranch(
-          month: month,
-          year: year,
+          startDate: DateTime(year, month, 1),
+          endDate: DateTime(year, month + 1, 0),
           config: PayrollConfigService(),
           branchIds: normalizedBranchIds,
         );
@@ -2455,20 +2534,21 @@ class PayrollService {
     required String staffRole,
     required double salary,
     required List<Map<String, dynamic>> records,
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required PayrollConfigData config,
     List<String> branchIds = const [],
     List<Map<String, dynamic>> shifts = const [],
     DateTime? joiningDate,
     DateTime? createdAt,
   }) {
-    final monthStart = DateTime(year, month, 1);
-    final monthEnd = DateTime(year, month + 1, 0, 23, 59, 59, 999);
+    final periodEnd = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59, 999);
     final employeeStartDate = joiningDate ?? createdAt ?? DateTime(1970, 1, 1);
+    final month = startDate.month;
+    final year = startDate.year;
 
-    // Case 1: Employee was hired/registered AFTER the payroll month
-    if (employeeStartDate.isAfter(monthEnd)) {
+    // Case 1: Employee was hired/registered AFTER the payroll period
+    if (employeeStartDate.isAfter(periodEnd)) {
       return PayrollSummary(
         staffId: staffId,
         staffName: staffName,
@@ -2510,20 +2590,32 @@ class PayrollService {
         month: month,
         year: year,
         computedAt: DateTime.now(),
+        startDate: startDate,
+        endDate: endDate,
       );
     }
 
-    // Case 2: Employee joined/registered DURING the payroll month (prorated calculation)
-    double prorationRatio = 1.0;
-    if (employeeStartDate.isAfter(monthStart) && !employeeStartDate.isAfter(monthEnd)) {
-      final totalDaysInMonth = DateTime(year, month + 1, 0).day;
-      final activeDays = totalDaysInMonth - employeeStartDate.day + 1;
-      prorationRatio = (activeDays / totalDaysInMonth).clamp(0.0, 1.0);
+    // Daily proration based on active days in the selected range
+    double proratedSalary = 0.0;
+    int calendarDaysInPeriod = 0;
+    int activeDaysInPeriod = 0;
+
+    DateTime dateOnly(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
+    final startD = dateOnly(startDate);
+    final endD = dateOnly(endDate);
+
+    for (var d = startD; !d.isAfter(endD); d = d.add(const Duration(days: 1))) {
+      calendarDaysInPeriod++;
+      if (!d.isBefore(dateOnly(employeeStartDate))) {
+        activeDaysInPeriod++;
+        final daysInMonth = DateTime(d.year, d.month + 1, 0).day;
+        proratedSalary += salary / daysInMonth;
+      }
     }
 
     final workingDays =
         config.workingDaysPerMonth > 0 ? config.workingDaysPerMonth : 26;
-    final dailyRate = (salary * prorationRatio) / workingDays;
+    final dailyRate = salary / workingDays;
     final hourlyRate = dailyRate / 8.0;
 
     int presentDays = 0, absentDays = 0, lateDays = 0, overtimeDays = 0;
@@ -2558,27 +2650,16 @@ class PayrollService {
 
     if (hasAnyWorkShifts) {
       final now = TimeUtils.nowQatar();
-      final totalDaysInMonth = DateTime(year, month + 1, 0).day;
-      final int maxDayToCheck;
-      if (year == now.year && month == now.month) {
-        maxDayToCheck = now.day;
-      } else if (year < now.year || (year == now.year && month < now.month)) {
-        maxDayToCheck = totalDaysInMonth;
-      } else {
-        maxDayToCheck = 0;
-      }
+      final minDate = employeeStartDate.isAfter(startDate) ? employeeStartDate : startDate;
+      final maxDate = endDate.isAfter(now) ? now : endDate;
 
-      // Start checking for absences only from the employee's joining day if they joined during this month
-      final int minDayToCheck = (employeeStartDate.year == year && employeeStartDate.month == month)
-          ? employeeStartDate.day
-          : 1;
+      final minD = dateOnly(minDate);
+      final maxD = dateOnly(maxDate);
 
-      for (int day = minDayToCheck; day <= maxDayToCheck; day++) {
-        final date = DateTime(year, month, day);
-        final dateStr =
-            '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+      for (var d = minD; !d.isAfter(maxD); d = d.add(const Duration(days: 1))) {
+        final dateStr = _dateStr(d);
         if (!recordedDates.contains(dateStr)) {
-          final hasShift = workShiftsByWeekday.containsKey(date.weekday);
+          final hasShift = workShiftsByWeekday.containsKey(d.weekday);
           if (hasShift) {
             mutableRecords.add({
               'date': dateStr,
@@ -2679,36 +2760,35 @@ class PayrollService {
         (totalLateMinutes - config.payrollGracePeriodMinutes)
             .clamp(0, totalLateMinutes);
 
-    // PAY-1 FIX: Gross Pay shows the full contractual salary for all working
-    // days in the month. Absent deduction is then applied transparently so
-    // payslips clearly show: Full Salary → Deductions → Net Pay.
-    // Industry standard: grossBasePay = workingDays × dailyRate.
-    final grossBasePay = workingDays * dailyRate;
+    final grossBasePay = proratedSalary;
     final payableOvertimeMinutes =
         config.enableOvertime ? totalOvertimeMinutes : 0;
     final overtimePay = (payableOvertimeMinutes / 60.0) *
         hourlyRate *
         config.overtimeMultiplier;
 
-    // Attendance-based proration factor: scales allowances for employees with
-    // poor attendance in a full month (prorationRatio == 1.0).
-    final allowanceProrationFactor =
-        workingDays > 0 ? (presentDays / workingDays).clamp(0.0, 1.0) : 1.0;
+    final double expectedWorkingDays = hasAnyWorkShifts
+        ? (presentDays + absentDays).toDouble()
+        : workingDays.toDouble();
+    final attendanceProrationFactor = expectedWorkingDays > 0
+        ? (presentDays / expectedWorkingDays).clamp(0.0, 1.0)
+        : 1.0;
+
+    final double joiningDateRatio = calendarDaysInPeriod > 0
+        ? activeDaysInPeriod / calendarDaysInPeriod
+        : 1.0;
+
+    final double effectiveAllowanceProration = joiningDateRatio < 1.0
+        ? joiningDateRatio
+        : attendanceProrationFactor;
 
     // [BUG-10 NOTE] Unpaid leave days are always deducted as an absent-equivalent
-    // regardless of config.absentDeductionEnabled. This is intentional: "unpaid"
-    // means the employee explicitly agreed to no pay for those days. Only
-    // unexcused absences (not on leave) are governed by absentDeductionEnabled.
+    // regardless of config.absentDeductionEnabled. This is intentional.
     final unexcusedAbsentDays =
         (absentDays - unpaidLeaveDays).clamp(0, absentDays);
     final absentDeduction = (unpaidLeaveDays * dailyRate) +
         (config.absentDeductionEnabled ? unexcusedAbsentDays * dailyRate : 0.0);
 
-    // [BUG-2 FIX] When partialShiftDeductionType == 'half_day', partial-shift
-    // early minutes are covered by the half-day flat rate. Only standalone
-    // early-leave minutes (from non-partial days) should feed earlyLeaveDeduction.
-    // When type == 'minutes', ALL early minutes go into partialDeduction and
-    // earlyLeaveDeduction is zeroed out via the partialDays guard below.
     final standaloneEarlyLeaveMinutes =
         (totalEarlyLeaveMinutes - partialShiftEarlyLeaveMinutes)
             .clamp(0, totalEarlyLeaveMinutes);
@@ -2736,31 +2816,16 @@ class PayrollService {
       }
     }
 
-    // [BUG-2 FIX] Only deduct standalone early-leave minutes (those NOT already
-    // captured by partialDeduction). The original guard `partialDays == 0` was
-    // too broad: it zeroed early-leave deduction even on days that had standalone
-    // early_leave records separate from partial-shift days.
     double earlyLeaveDeduction = 0.0;
     if (config.earlyLeaveDeductionEnabled &&
         standaloneEarlyLeaveMinutes > 0 &&
         config.partialShiftDeductionType != 'minutes') {
-      // Only apply in half_day mode; in minutes mode partialDeduction covers all.
       earlyLeaveDeduction =
           (standaloneEarlyLeaveMinutes / _standardDayMinutes) * dailyRate;
     }
 
-    // [BUG-3 FIX] Allowances must only be scaled by ONE proration factor:
-    // - If the employee is a mid-month joiner (prorationRatio < 1.0), use that
-    //   ratio because it already captures partial-month entitlement.
-    // - Otherwise use the attendance-based factor for existing employees.
-    // Applying BOTH simultaneously double-penalises a mid-month joiner with
-    // perfect attendance (e.g. salary × 0.8 × 0.77 instead of salary × 0.8).
-    final effectiveAllowanceProration =
-        prorationRatio < 1.0 ? prorationRatio : allowanceProrationFactor;
-    final housingAllowancePay =
-        config.housingAllowance * effectiveAllowanceProration;
-    final transportAllowancePay =
-        config.transportAllowance * effectiveAllowanceProration;
+    final housingAllowancePay = config.housingAllowance * effectiveAllowanceProration;
+    final transportAllowancePay = config.transportAllowance * effectiveAllowanceProration;
     double grossWithAllowances =
         grossBasePay + housingAllowancePay + transportAllowancePay;
     final totalDeductions = absentDeduction +
@@ -2770,11 +2835,10 @@ class PayrollService {
     double rawNetPay = grossWithAllowances + overtimePay - totalDeductions;
     if (rawNetPay < 0) rawNetPay = 0.0;
 
-    // Apply minimum wage floor — also uses effectiveAllowanceProration for
-    // consistency with allowance scaling (avoids double-prorating the floor).
+    // Apply minimum wage floor
     if (config.enableMinimumWage) {
       final proratedFloor =
-          config.minimumWageFloor * effectiveAllowanceProration;
+          config.minimumWageFloor * (calendarDaysInPeriod > 0 ? activeDaysInPeriod / calendarDaysInPeriod : 1.0);
       if (rawNetPay < proratedFloor) {
         rawNetPay = proratedFloor;
       }
@@ -2786,7 +2850,7 @@ class PayrollService {
       staffEmail: staffEmail,
       staffRole: staffRole,
       monthlySalary: salary,
-      hasSalaryWarning: salary == 0 || employeeStartDate.isAfter(monthEnd),
+      hasSalaryWarning: salary == 0 || employeeStartDate.isAfter(periodEnd),
       presentDays: presentDays,
       absentDays: absentDays,
       lateDays: lateDays,
@@ -2822,6 +2886,8 @@ class PayrollService {
       month: month,
       year: year,
       computedAt: TimeUtils.nowQatar(), // [BUG-14 FIX] use Qatar timezone
+      startDate: startDate,
+      endDate: endDate,
     );
   }
 
@@ -2834,8 +2900,8 @@ class PayrollService {
     required String staffRole,
     required double salary,
     required List<Map<String, dynamic>> records,
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required PayrollConfigData config,
     List<String> branchIds = const [],
     List<Map<String, dynamic>> shifts = const [],
@@ -2849,8 +2915,8 @@ class PayrollService {
       staffRole: staffRole,
       salary: salary,
       records: records,
-      month: month,
-      year: year,
+      startDate: startDate,
+      endDate: endDate,
       config: config,
       branchIds: branchIds,
       shifts: shifts,
@@ -3076,12 +3142,14 @@ class PayrollService {
   }
 
   static String buildPayrollRunId({
-    required int month,
-    required int year,
+    required DateTime startDate,
+    required DateTime endDate,
     required Iterable<String> branchIds,
   }) {
     final scopeKey = buildScopeKey(branchIds);
-    return 'payroll_${year}_${month.toString().padLeft(2, '0')}_${_safeDocSegment(scopeKey)}';
+    final startStr = DateFormat('yyyyMMdd').format(startDate);
+    final endStr = DateFormat('yyyyMMdd').format(endDate);
+    return 'payroll_${startStr}_${endStr}_${_safeDocSegment(scopeKey)}';
   }
 
   static String _safeDocSegment(String value) {

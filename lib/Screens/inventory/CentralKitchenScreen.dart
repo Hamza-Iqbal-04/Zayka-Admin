@@ -2110,16 +2110,28 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                     hint: const Text('Select ingredient',
                                         style: TextStyle(fontSize: 12)),
                                     items: _ingredients
-                                        .map((ing) => DropdownMenuItem<String>(
-                                              value: ing['id'] as String,
-                                              child: Text(
-                                                ing['name'] ?? '',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                    fontSize: 12),
+                                        .map((ing) {
+                                          final available = _getAvailableStock(ing);
+                                          final hasSource = _sourceBranchId != null;
+                                          final stockText = hasSource
+                                              ? ' (Stock: ${available.toStringAsFixed(1)} ${ing['unit'] ?? 'pieces'})'
+                                              : '';
+                                          final isOutOfStock = hasSource && available <= 0;
+                                          final label = '${ing['name'] ?? ''}${isOutOfStock ? ' - OUT OF STOCK' : stockText}';
+                                          return DropdownMenuItem<String>(
+                                            value: ing['id'] as String,
+                                            child: Text(
+                                              label,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: isOutOfStock ? Colors.red : null,
+                                                fontWeight: isOutOfStock ? FontWeight.bold : null,
                                               ),
-                                            ))
+                                            ),
+                                          );
+                                        })
                                         .toList(),
                                     onChanged: (v) {
                                       final ing = _ingredients
@@ -2170,6 +2182,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                   fontSize: 12,
                                   color: theme.textTheme.bodySmall?.color)),
                         ]),
+                        _buildStockStatus(item, theme),
                       ],
                     ),
                   );
@@ -2224,6 +2237,70 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
               ? AppConstants.transferItemTypeDish
               : AppConstants.transferItemTypeIngredient,
         )));
+  }
+
+  double _getAvailableStock(Map<String, dynamic> ingData) {
+    if (_sourceBranchId == null || _sourceBranchId!.isEmpty) return 0.0;
+    final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+    final branchReserved = ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
+    final onHand = (branchStocks[_sourceBranchId] as num?)?.toDouble() ?? 0.0;
+    final reserved = (branchReserved[_sourceBranchId] as num?)?.toDouble() ?? 0.0;
+    return onHand - reserved;
+  }
+
+  Widget _buildStockStatus(_TransferItem item, ThemeData theme) {
+    if (_sourceBranchId == null || item.ingredientId == null || item.itemType != AppConstants.transferItemTypeIngredient) {
+      return const SizedBox.shrink();
+    }
+    final ingData = _ingredients.firstWhere(
+      (ing) => ing['id'] == item.ingredientId,
+      orElse: () => <String, dynamic>{},
+    );
+    if (ingData.isEmpty) return const SizedBox.shrink();
+
+    final available = _getAvailableStock(ingData);
+    final unit = ingData['unit'] ?? 'pieces';
+
+    if (available <= 0) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, left: 2),
+        child: Row(
+          children: [
+            const Icon(Icons.warning_amber_rounded, color: Colors.red, size: 14),
+            const SizedBox(width: 4),
+            const Text(
+              'OUT OF STOCK',
+              style: TextStyle(color: Colors.red, fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final exceeds = item.quantity > available;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, left: 2),
+      child: Row(
+        children: [
+          Icon(
+            exceeds ? Icons.warning_amber_rounded : Icons.info_outline,
+            color: exceeds ? Colors.orange : theme.colorScheme.primary,
+            size: 14,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            exceeds
+                ? 'Quantity exceeds available stock ($available $unit)'
+                : 'Available Stock: $available $unit',
+            style: TextStyle(
+              color: exceeds ? Colors.orange : theme.textTheme.bodySmall?.color,
+              fontSize: 11,
+              fontWeight: exceeds ? FontWeight.bold : FontWeight.normal,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showError(String message) {

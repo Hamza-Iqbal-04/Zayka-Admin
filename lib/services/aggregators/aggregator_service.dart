@@ -218,6 +218,135 @@ class SenditIntegrationConfig {
   }
 }
 
+class AggregatorApiConfig {
+  static const String statusNotConfigured = 'not_configured';
+  static const String statusConnected = 'connected';
+  static const String statusError = 'error';
+  static const String statusPolling = 'polling';
+
+  static const String envSandbox = 'sandbox';
+  static const String envProduction = 'production';
+
+  final bool enabled;
+  final String apiKey;
+  final String apiSecret;
+  final String storeId;
+  final String baseUrl;
+  final String environment;
+  final int pollingIntervalMinutes;
+  final bool autoAcceptOrders;
+  final DateTime? lastPolledAt;
+  final String? lastError;
+  final String connectionStatus;
+  final Map<String, String> branchStoreIds;
+
+  const AggregatorApiConfig({
+    required this.enabled,
+    required this.apiKey,
+    required this.apiSecret,
+    required this.storeId,
+    required this.baseUrl,
+    required this.environment,
+    required this.pollingIntervalMinutes,
+    required this.autoAcceptOrders,
+    this.lastPolledAt,
+    this.lastError,
+    required this.connectionStatus,
+    this.branchStoreIds = const {},
+  });
+
+  factory AggregatorApiConfig.disabled() {
+    return const AggregatorApiConfig(
+      enabled: false,
+      apiKey: '',
+      apiSecret: '',
+      storeId: '',
+      baseUrl: '',
+      environment: envSandbox,
+      pollingIntervalMinutes: 2,
+      autoAcceptOrders: false,
+      connectionStatus: statusNotConfigured,
+    );
+  }
+
+  factory AggregatorApiConfig.fromMap(dynamic value) {
+    final data = value is Map ? Map<String, dynamic>.from(value) : {};
+    return AggregatorApiConfig(
+      enabled: data['enabled'] == true,
+      apiKey: _string(data['apiKey']),
+      apiSecret: _string(data['apiSecret']),
+      storeId: _string(data['storeId']),
+      baseUrl: _string(data['baseUrl']),
+      environment: _normalizeApiEnvironment(data['environment']),
+      pollingIntervalMinutes:
+          (data['pollingIntervalMinutes'] is num)
+              ? (data['pollingIntervalMinutes'] as num).toInt().clamp(1, 60)
+              : 2,
+      autoAcceptOrders: data['autoAcceptOrders'] == true,
+      lastPolledAt: _date(data['lastPolledAt']),
+      lastError: data['lastError']?.toString(),
+      connectionStatus: _normalizeConnectionStatus(data['connectionStatus']),
+      branchStoreIds: _stringMap(data['branchStoreIds']),
+    );
+  }
+
+  bool get isConfigured =>
+      apiKey.isNotEmpty && storeId.isNotEmpty;
+
+  bool get hasError => connectionStatus == statusError;
+
+  bool get isConnected => connectionStatus == statusConnected;
+
+  Map<String, dynamic> toFirestore() {
+    return {
+      'enabled': enabled,
+      'apiKey': apiKey,
+      'apiSecret': apiSecret,
+      'storeId': storeId.trim(),
+      'baseUrl': baseUrl.trim(),
+      'environment': _normalizeApiEnvironment(environment),
+      'pollingIntervalMinutes': pollingIntervalMinutes.clamp(1, 60),
+      'autoAcceptOrders': autoAcceptOrders,
+      'connectionStatus': _normalizeConnectionStatus(connectionStatus),
+      'branchStoreIds': branchStoreIds.map(
+        (branchId, storeId) => MapEntry(branchId, storeId.trim()),
+      )..removeWhere((_, storeId) => storeId.isEmpty),
+      // lastPolledAt and lastError are written by Cloud Functions, not the client
+    };
+  }
+
+  AggregatorApiConfig copyWith({
+    bool? enabled,
+    String? apiKey,
+    String? apiSecret,
+    String? storeId,
+    String? baseUrl,
+    String? environment,
+    int? pollingIntervalMinutes,
+    bool? autoAcceptOrders,
+    DateTime? lastPolledAt,
+    String? lastError,
+    String? connectionStatus,
+    Map<String, String>? branchStoreIds,
+  }) {
+    return AggregatorApiConfig(
+      enabled: enabled ?? this.enabled,
+      apiKey: apiKey ?? this.apiKey,
+      apiSecret: apiSecret ?? this.apiSecret,
+      storeId: storeId ?? this.storeId,
+      baseUrl: baseUrl ?? this.baseUrl,
+      environment: environment ?? this.environment,
+      pollingIntervalMinutes:
+          pollingIntervalMinutes ?? this.pollingIntervalMinutes,
+      autoAcceptOrders: autoAcceptOrders ?? this.autoAcceptOrders,
+      lastPolledAt: lastPolledAt ?? this.lastPolledAt,
+      lastError: lastError ?? this.lastError,
+      connectionStatus: connectionStatus ?? this.connectionStatus,
+      branchStoreIds: branchStoreIds ?? this.branchStoreIds,
+    );
+  }
+}
+
 class AggregatorConfig {
   final String id;
   final String name;
@@ -232,6 +361,7 @@ class AggregatorConfig {
   final Map<String, AggregatorBranchRate> branchRates;
   final RafeeqApiIntegrationConfig? apiIntegration;
   final SenditIntegrationConfig? senditIntegration;
+  final AggregatorApiConfig? orderApiConfig;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -249,6 +379,7 @@ class AggregatorConfig {
     this.branchRates = const {},
     this.apiIntegration,
     this.senditIntegration,
+    this.orderApiConfig,
     this.createdAt,
     this.updatedAt,
   });
@@ -290,6 +421,9 @@ class AggregatorConfig {
           : data['senditIntegration'] is Map
               ? SenditIntegrationConfig.fromMap(data['senditIntegration'])
               : null,
+      orderApiConfig: data['orderApiConfig'] is Map
+          ? AggregatorApiConfig.fromMap(data['orderApiConfig'])
+          : null,
       createdAt: _date(data['createdAt']),
       updatedAt: _date(data['updatedAt']),
     );
@@ -318,6 +452,7 @@ class AggregatorConfig {
       senditIntegration: AggregatorService.normalizeSource(sourceKey) == 'sendit'
           ? SenditIntegrationConfig.disabled()
           : null,
+      orderApiConfig: null,
     );
   }
 
@@ -346,6 +481,8 @@ class AggregatorConfig {
         'senditIntegration':
             (senditIntegration ?? SenditIntegrationConfig.disabled())
                 .toFirestore(),
+      if (orderApiConfig != null)
+        'orderApiConfig': orderApiConfig!.toFirestore(),
       if (includeCreatedAt) 'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     };
@@ -365,6 +502,7 @@ class AggregatorConfig {
     Map<String, AggregatorBranchRate>? branchRates,
     RafeeqApiIntegrationConfig? apiIntegration,
     SenditIntegrationConfig? senditIntegration,
+    AggregatorApiConfig? orderApiConfig,
   }) {
     return AggregatorConfig(
       id: id ?? this.id,
@@ -380,6 +518,7 @@ class AggregatorConfig {
       branchRates: branchRates ?? this.branchRates,
       apiIntegration: apiIntegration ?? this.apiIntegration,
       senditIntegration: senditIntegration ?? this.senditIntegration,
+      orderApiConfig: orderApiConfig ?? this.orderApiConfig,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -1060,4 +1199,23 @@ double _roundMoney(double value) => double.parse(value.toStringAsFixed(2));
 
 Map<String, double> _roundMoneyMap(Map<String, double> values) {
   return values.map((key, value) => MapEntry(key, _roundMoney(value)));
+}
+
+String _normalizeApiEnvironment(dynamic value) {
+  final raw = _string(value).toLowerCase();
+  if (raw == 'production' || raw == 'prod' || raw == 'live') {
+    return AggregatorApiConfig.envProduction;
+  }
+  return AggregatorApiConfig.envSandbox;
+}
+
+String _normalizeConnectionStatus(dynamic value) {
+  final raw = _string(value).toLowerCase();
+  const valid = {
+    AggregatorApiConfig.statusNotConfigured,
+    AggregatorApiConfig.statusConnected,
+    AggregatorApiConfig.statusError,
+    AggregatorApiConfig.statusPolling,
+  };
+  return valid.contains(raw) ? raw : AggregatorApiConfig.statusNotConfigured;
 }

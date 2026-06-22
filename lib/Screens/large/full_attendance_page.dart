@@ -35,6 +35,9 @@ const _statusColors = <String, Color>{
   'day_off': Color(0xFF94A3B8),
   'scheduled': Color(0xFF06B6D4),
   'restaurant_closed': Color(0xFF64748B),
+  // Leave statuses — distinct from both Present and Absent
+  'approved_leave': Color(0xFF0EA5E9), // Sky-blue: paid leave, no deduction
+  'unpaid_leave': Color(0xFFDC2626),   // Red: unpaid, daily rate deducted
 };
 
 const _statusLabels = <String, String>{
@@ -49,6 +52,9 @@ const _statusLabels = <String, String>{
   'day_off': 'DAY OFF',
   'scheduled': 'SCHEDULED',
   'restaurant_closed': 'CLOSED',
+  // Leave statuses
+  'approved_leave': 'ON LEAVE',
+  'unpaid_leave': 'UNPAID LEAVE',
 };
 
 const _statusIcons = <String, IconData>{
@@ -63,6 +69,9 @@ const _statusIcons = <String, IconData>{
   'day_off': Icons.weekend_rounded,
   'scheduled': Icons.event_available_rounded,
   'restaurant_closed': Icons.store_mall_directory_rounded,
+  // Leave statuses
+  'approved_leave': Icons.event_available_rounded,
+  'unpaid_leave': Icons.money_off_rounded,
 };
 
 // ── Page ──────────────────────────────────────────────────────────────────────
@@ -434,23 +443,46 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           r.status != 'day_off' &&
           r.status != 'restaurant_closed')
       .length;
+  // approved_leave = paid leave approved by manager (no salary deduction)
+  // → counts as present so attendance rate is not penalised
   int get _totalPresent => _rows
-      .where((r) => ['present', 'early', 'late', 'very_late', 'overtime']
-          .contains(r.status))
+      .where((r) => const {
+            'present', 'early', 'late', 'very_late', 'overtime',
+            'approved_leave',
+          }.contains(r.status))
       .length;
   int get _totalLate =>
       _rows.where((r) => r.status == 'late' || r.status == 'very_late').length;
-  int get _totalAbsent => _rows.where((r) => r.status == 'absent').length;
+  // unpaid_leave = absence with salary deduction → counted with absent
+  int get _totalAbsent =>
+      _rows.where((r) => r.status == 'absent' || r.status == 'unpaid_leave').length;
   int get _totalOvertime => _rows.where((r) => r.status == 'overtime').length;
   int get _totalPending =>
       _rows.where((r) => r.status == 'unscheduled_present').length;
   int get _totalPayrollLocked => _rows.where((r) => r.payrollLocked).length;
+  // Leave-specific KPIs (exposed for future KPI strip additions)
+  int get _totalApprovedLeave =>
+      _rows.where((r) => r.status == 'approved_leave').length;
+  int get _totalUnpaidLeave =>
+      _rows.where((r) => r.status == 'unpaid_leave').length;
   double get _rate =>
       _totalScheduled > 0 ? _totalPresent / _totalScheduled : 0.0;
 
+  // _normalizeAttendanceStatus: validate via the canonical display set first
+  // (which now includes approved_leave + unpaid_leave), then confirm the label
+  // map knows how to render it. Unknown statuses fall back to 'fallback'.
   static String _normalizeAttendanceStatus(dynamic value, String fallback) {
     final normalized = HrSafety.normalizeStatus(value, fallback: fallback);
-    return _statusLabels.containsKey(normalized) ? normalized : fallback;
+    // attendanceDisplayStatuses is the canonical source-of-truth set;
+    // _statusLabels is a superset used for rendering.
+    if (attendanceDisplayStatuses.contains(normalized) &&
+        _statusLabels.containsKey(normalized)) {
+      return normalized;
+    }
+    // Edge-case: known leave status but not in the label map (shouldn't happen
+    // after this fix, but kept as a safety net).
+    if (_statusLabels.containsKey(normalized)) return normalized;
+    return fallback;
   }
 
   // ── Date helpers ──────────────────────────────────────────────────────────
@@ -1039,6 +1071,27 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         progress: _rows.isEmpty
             ? 0
             : (_totalPayrollLocked / _rows.length).clamp(0, 1),
+      ),
+      // Leave KPIs — added so managers see leave at a glance alongside presence
+      LargeKpiMetric(
+        label: 'On Leave',
+        value: '$_totalApprovedLeave',
+        trend: 'Paid • No deduction',
+        icon: Icons.event_available_rounded,
+        color: const Color(0xFF0EA5E9),
+        progress: _totalScheduled == 0
+            ? 0
+            : (_totalApprovedLeave / _totalScheduled).clamp(0, 1),
+      ),
+      LargeKpiMetric(
+        label: 'Unpaid Leave',
+        value: '$_totalUnpaidLeave',
+        trend: 'Salary deducted',
+        icon: Icons.money_off_rounded,
+        color: const Color(0xFFDC2626),
+        progress: _totalScheduled == 0
+            ? 0
+            : (_totalUnpaidLeave / _totalScheduled).clamp(0, 1),
       ),
     ];
 

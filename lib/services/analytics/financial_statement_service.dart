@@ -1774,6 +1774,10 @@ class FinancialStatementService {
   }
 
   DateTime? _payrollPeriodEnd(Map<String, dynamic> data) {
+    if (data.containsKey('endDate') && data['endDate'] != null) {
+      final dateVal = _date(data['endDate']);
+      if (dateVal != null) return dateVal;
+    }
     final month = _safeInt(data['month']);
     final year = _safeInt(data['year']);
     if (month <= 0 || year <= 0) return _date(data['runAt']);

@@ -21,6 +21,8 @@ import '../../services/staff/leave_management_service.dart';
 import '../../services/staff/hr_safety.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../../Widgets/large_segmented_tabs.dart';
+import '../../utils/responsive_helper.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STATUS DEFINITIONS
@@ -38,8 +40,13 @@ const Map<String, Color> _statusColor = {
   'unscheduled_present': Color(0xFFFCD34D),
   'regularized': Color(0xFF14B8A6),
   'rejected': Color(0xFF9CA3AF),
-  'suspicious': Color(0xFFDC2626), // Red — needs manager review
-  'auto_closed': Color(0xFF7C3AED), // Purple — system auto-closed
+  'suspicious': Color(0xFFDC2626),
+  'auto_closed': Color(0xFF7C3AED),
+  // ── Leave statuses ──────────────────────────────────────────────────────
+  // Sky-blue: paid leave approved by manager — no salary deduction
+  'approved_leave': Color(0xFF0EA5E9),
+  // Red: unpaid leave — daily rate deducted from pay
+  'unpaid_leave': Color(0xFFDC2626),
 };
 
 const Map<String, String> _statusLabel = {
@@ -56,6 +63,9 @@ const Map<String, String> _statusLabel = {
   'rejected': 'REJECTED',
   'suspicious': 'SUSPICIOUS',
   'auto_closed': 'AUTO CLOSED',
+  // Leave statuses
+  'approved_leave': 'ON LEAVE',
+  'unpaid_leave': 'UNPAID LEAVE',
 };
 
 const Map<String, IconData> _statusIcon = {
@@ -72,6 +82,9 @@ const Map<String, IconData> _statusIcon = {
   'rejected': Icons.cancel_rounded,
   'suspicious': Icons.report_problem_rounded,
   'auto_closed': Icons.lock_clock,
+  // Leave statuses
+  'approved_leave': Icons.event_available_rounded,
+  'unpaid_leave': Icons.money_off_rounded,
 };
 
 class _AttendanceStateView extends StatelessWidget {
@@ -159,12 +172,24 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   DateTime _historyEnd = TimeUtils.nowQatar();
   String? _historyStatusFilter;
 
-  // Stable stream references
-  Stream<QuerySnapshot>? _todayStream;
-  Stream<QuerySnapshot>? _pendingStream;
-  Stream<QuerySnapshot>? _pendingBannerStream;
-  Stream<QuerySnapshot>? _historyStream;
-  Stream<List<Map<String, dynamic>>>? _staleStream;
+  // ── Stable broadcast stream controllers ───────────────────────────────────
+  // These controllers are created once and live for the entire lifetime of this
+  // State. StreamBuilders always listen to the same controller stream, which
+  // means they never detach/re-attach. The *underlying* Firestore subscriptions
+  // are individually tracked and cancelled before a new one starts, so old
+  // listeners never accumulate — eliminating the asBroadcastStream() leak that
+  // caused the infinite rebuild loop on long-open pages.
+  final _todayCtrl = StreamController<QuerySnapshot>.broadcast();
+  final _pendingCtrl = StreamController<QuerySnapshot>.broadcast();
+  final _staleCtrl = StreamController<List<Map<String, dynamic>>>.broadcast();
+  final _historyCtrl = StreamController<QuerySnapshot>.broadcast();
+
+  // ── Active Firestore subscriptions (one per logical stream slot) ─────────
+  StreamSubscription<QuerySnapshot>? _todaySub;
+  StreamSubscription<QuerySnapshot>? _pendingSub;
+  StreamSubscription<List<Map<String, dynamic>>>? _staleSub;
+  StreamSubscription<QuerySnapshot>? _historySub;
+
   StaffService? _lastStreamService;
   List<String>? _lastRealtimeBranchIds;
   String? _lastRealtimeSelectedBranchId;
@@ -184,6 +209,16 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   void dispose() {
     _tabControllerActive = false;
     _tabs.dispose();
+    // Cancel all active Firestore subscriptions before closing controllers.
+    // This is the critical cleanup that prevents listener accumulation.
+    _todaySub?.cancel();
+    _pendingSub?.cancel();
+    _staleSub?.cancel();
+    _historySub?.cancel();
+    _todayCtrl.close();
+    _pendingCtrl.close();
+    _staleCtrl.close();
+    _historyCtrl.close();
     super.dispose();
   }
 
@@ -237,49 +272,65 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     final scopedSelectedBranchId = _normalizeSelectedBranchId(selectedBranchId);
     final serviceChanged = !identical(_lastStreamService, svc);
 
+    // Realtime streams: today, pending approvals, stale sessions
     final realtimeChanged = serviceChanged ||
-        _todayStream == null ||
-        _pendingStream == null ||
-        _pendingBannerStream == null ||
-        _staleStream == null ||
+        _todaySub == null ||
         _lastRealtimeSelectedBranchId != scopedSelectedBranchId ||
         !_sameBranchScope(_lastRealtimeBranchIds, scopedBranchIds);
 
     if (realtimeChanged) {
-      _todayStream = _shareAttendanceStream(svc.getTodayAttendanceStream(
-          selectedBranchId: scopedSelectedBranchId,
-          branchIds: scopedBranchIds));
-      _pendingStream = _shareAttendanceStream(svc.getPendingApprovalsStream(
-          selectedBranchId: scopedSelectedBranchId,
-          branchIds: scopedBranchIds));
-      // The banner and Today tab are mounted at the same time. Give each
-      // StreamBuilder its own stable stream so single-subscription providers
-      // never get listened to twice.
-      _pendingBannerStream = _shareAttendanceStream(
-          svc.getPendingApprovalsStream(
+      // Cancel old subscriptions BEFORE starting new ones — this is the
+      // critical step that prevents Firestore listener accumulation.
+      _todaySub?.cancel();
+      _todaySub = svc
+          .getTodayAttendanceStream(
               selectedBranchId: scopedSelectedBranchId,
-              branchIds: scopedBranchIds));
-      _staleStream = _shareAttendanceStream(svc.getStaleClockedInStream(
-          selectedBranchId: scopedSelectedBranchId,
-          branchIds: scopedBranchIds));
+              branchIds: scopedBranchIds)
+          .listen(_todayCtrl.add,
+              onError: _todayCtrl.addError, cancelOnError: false);
+
+      // One pending subscription fans out to both the Today tab inner
+      // StreamBuilder AND the pending banner via the broadcast controller.
+      _pendingSub?.cancel();
+      _pendingSub = svc
+          .getPendingApprovalsStream(
+              selectedBranchId: scopedSelectedBranchId,
+              branchIds: scopedBranchIds)
+          .listen(_pendingCtrl.add,
+              onError: _pendingCtrl.addError, cancelOnError: false);
+
+      _staleSub?.cancel();
+      _staleSub = svc
+          .getStaleClockedInStream(
+              selectedBranchId: scopedSelectedBranchId,
+              branchIds: scopedBranchIds)
+          .listen(_staleCtrl.add,
+              onError: _staleCtrl.addError, cancelOnError: false);
+
       _lastRealtimeBranchIds = List<String>.from(scopedBranchIds);
       _lastRealtimeSelectedBranchId = scopedSelectedBranchId;
     }
 
+    // History stream: date-range query — re-subscribe only when scope or dates change
     final historyChanged = serviceChanged ||
-        _historyStream == null ||
+        _historySub == null ||
         _lastHistorySelectedBranchId != scopedSelectedBranchId ||
         !_sameBranchScope(_lastHistoryBranchIds, scopedBranchIds) ||
         !_sameCalendarDay(_lastHistoryStart, _historyStart) ||
         !_sameCalendarDay(_lastHistoryEnd, _historyEnd);
 
     if (historyChanged) {
-      _historyStream = _shareAttendanceStream(svc.getAttendanceByDateRange(
-        _historyStart,
-        _historyEnd,
-        selectedBranchId: scopedSelectedBranchId,
-        branchIds: scopedBranchIds,
-      ));
+      _historySub?.cancel();
+      _historySub = svc
+          .getAttendanceByDateRange(
+            _historyStart,
+            _historyEnd,
+            selectedBranchId: scopedSelectedBranchId,
+            branchIds: scopedBranchIds,
+          )
+          .listen(_historyCtrl.add,
+              onError: _historyCtrl.addError, cancelOnError: false);
+
       _lastHistoryBranchIds = List<String>.from(scopedBranchIds);
       _lastHistorySelectedBranchId = scopedSelectedBranchId;
       _lastHistoryStart = _historyStart;
@@ -325,47 +376,57 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     _updateStreams(
         filterBranchIds, branchFilter.selectedBranchId, staffService);
 
-    if (_todayStream == null ||
-        _pendingStream == null ||
-        _pendingBannerStream == null ||
-        _staleStream == null ||
-        _historyStream == null) {
-      return const _AttendanceStateView(
-        icon: Icons.fingerprint_outlined,
-        title: 'Preparing attendance workspace',
-        message: 'Loading attendance streams for the selected branch scope.',
-        showLoader: true,
-      );
-    }
+    // Streams are always available via the broadcast controllers —
+    // individual StreamBuilders show their own loading state via
+    // ConnectionState.waiting until the first Firestore event arrives.
 
     final colors = context.appColors;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
+    final horizontalPadding = isCompact ? 16.0 : 32.0;
+    final largeWorkspace = ResponsiveHelper.isLargeWorkspace(context);
 
     return Container(
       color: colors.pageBackground,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Pending Alert Banner ─────────────────────────────────────────
-          _PendingBanner(
-            pendingStream: _pendingBannerStream!,
-            filterBranchIds: filterBranchIds,
-            primaryColor: primaryColor,
-            onViewPending: () => _safeAnimateToTab(0),
-          ),
+          // ── Large screen: premium tab strip header ───────────────────────
+          if (largeWorkspace)
+            _AttendanceLargeTabStrip(
+              controller: _tabs,
+              onHelp: () => _showAttendanceHelp(context),
+              horizontalPadding: horizontalPadding,
+              pendingStream: _pendingCtrl.stream,
+              filterBranchIds: filterBranchIds,
+              primaryColor: primaryColor,
+              onViewPending: () => _safeAnimateToTab(0),
+            )
+          else ...
+          [
+            // ── Mobile: pending banner + tab bar ──────────────────────────
+            _PendingBanner(
+              pendingStream: _pendingCtrl.stream,
+              filterBranchIds: filterBranchIds,
+              primaryColor: primaryColor,
+              onViewPending: () => _safeAnimateToTab(0),
+            ),
+            QoreMobileTabBar(
+              controller: _tabs,
+              isScrollable: true,
+              margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+              tabs: const [
+                Tab(text: 'Today'),
+                Tab(text: 'History'),
+                Tab(text: 'Leaves'),
+                Tab(text: 'Settings'),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
 
-          QoreMobileTabBar(
-            controller: _tabs,
-            isScrollable: true,
-            margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            tabs: const [
-              Tab(text: 'Today'),
-              Tab(text: 'History'),
-              Tab(text: 'Leaves'),
-              Tab(text: 'Settings'),
-            ],
-          ),
-
-          const SizedBox(height: 8),
+          if (branchFilter.selectedBranchId == null)
+            _buildAllBranchesAlert(context),
 
           // ── Tab Views ────────────────────────────────────────────────────
           Expanded(
@@ -374,9 +435,9 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               children: [
                 // Tab 0: Today
                 _TodayTab(
-                  todayStream: _todayStream!,
-                  pendingStream: _pendingStream!,
-                  staleStream: _staleStream!,
+                  todayStream: _todayCtrl.stream,
+                  pendingStream: _pendingCtrl.stream,
+                  staleStream: _staleCtrl.stream,
                   filterBranchIds: filterBranchIds,
                   primaryColor: primaryColor,
                   staffService: staffService,
@@ -384,7 +445,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
                 ),
                 // Tab 1: History
                 _HistoryTab(
-                  historyStream: _historyStream!,
+                  historyStream: _historyCtrl.stream,
                   primaryColor: primaryColor,
                   staffService: staffService,
                   userEmail: userScope.userEmail,
@@ -415,6 +476,93 @@ class _AttendanceScreenState extends State<AttendanceScreen>
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAllBranchesAlert(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 720;
+    final horizontalPadding = isCompact ? 16.0 : 32.0;
+    return Container(
+      width: double.infinity,
+      margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF59E0B).withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFF59E0B).withOpacity(0.3)),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 18),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'All Branches Selected. Operations and modifications are restricted; select a specific branch to make changes.',
+              style: TextStyle(
+                color: Color(0xFFB45309),
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAttendanceHelp(BuildContext context) {
+    final colors = context.appColors;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(children: [
+          Icon(Icons.fingerprint_rounded, color: colors.primary),
+          const SizedBox(width: 8),
+          Text('Attendance Guide',
+              style: TextStyle(
+                  fontWeight: FontWeight.bold, color: colors.textPrimary)),
+        ]),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _AttendanceHelpRow(
+                icon: Icons.today_rounded,
+                color: colors.primary,
+                title: 'Today',
+                desc:
+                    'Live attendance dashboard — view clock-ins, approve unscheduled arrivals, and resolve stale sessions.'),
+            const SizedBox(height: 12),
+            _AttendanceHelpRow(
+                icon: Icons.history_rounded,
+                color: colors.info,
+                title: 'History',
+                desc:
+                    'Browse past attendance records by date range, filter by employee or status, and export CSV or PDF reports.'),
+            const SizedBox(height: 12),
+            _AttendanceHelpRow(
+                icon: Icons.event_note_rounded,
+                color: colors.success,
+                title: 'Leaves',
+                desc:
+                    'Review and approve leave requests, configure leave types, and track balances per employee.'),
+            const SizedBox(height: 12),
+            _AttendanceHelpRow(
+                icon: Icons.tune_rounded,
+                color: colors.warning,
+                title: 'Settings',
+                desc:
+                    'Configure late thresholds, grace periods, auto-absent rules, and shift tolerance policies.'),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Got it')),
         ],
       ),
     );
@@ -547,9 +695,12 @@ class _TodayTab extends StatelessWidget {
         int present = 0, late = 0, absent = 0, pending = 0, overtime = 0;
         for (final r in records) {
           final s = r['status'] as String? ?? '';
-          if (s == 'present' || s == 'early' || s == 'regularized') present++;
+          // approved_leave = paid leave → no deduction, count as present
+          if (s == 'present' || s == 'early' || s == 'regularized' ||
+              s == 'approved_leave') present++;
           if (s == 'late' || s == 'very_late' || s == 'partial_shift') late++;
-          if (s == 'absent') absent++;
+          // unpaid_leave = salary deducted → count with absent
+          if (s == 'absent' || s == 'unpaid_leave') absent++;
           if (s == 'unscheduled_present') pending++;
           if (s == 'overtime') overtime++;
         }
@@ -2147,98 +2298,23 @@ class _HistoryTab extends StatefulWidget {
 }
 
 class _HistoryTabState extends State<_HistoryTab> {
-  String? _selectedBranchId;
-  List<Map<String, dynamic>> _branches = [];
-  Stream<QuerySnapshot>? _selectedBranchStream;
   bool _exportingCsv = false;
-  StaffService? _selectedBranchStreamService;
-  String? _selectedBranchStreamBranchId;
-  DateTime? _selectedBranchStreamStart;
-  DateTime? _selectedBranchStreamEnd;
 
   @override
   void initState() {
     super.initState();
-    if (widget.isSuperAdmin) _loadBranches();
   }
 
   @override
   void didUpdateWidget(covariant _HistoryTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final branchScopeChanged = !_sameBranchScope(
-      oldWidget.branchIds,
-      widget.branchIds,
-    );
-
-    if (!identical(oldWidget.staffService, widget.staffService) ||
-        !_sameCalendarDay(oldWidget.startDate, widget.startDate) ||
-        !_sameCalendarDay(oldWidget.endDate, widget.endDate) ||
-        branchScopeChanged) {
-      _selectedBranchStream = null;
-      _selectedBranchStreamService = null;
-      _selectedBranchStreamBranchId = null;
-      _selectedBranchStreamStart = null;
-      _selectedBranchStreamEnd = null;
-    }
-
-    if (!widget.isSuperAdmin ||
-        (_selectedBranchId != null &&
-            branchScopeChanged &&
-            widget.branchIds.isNotEmpty &&
-            !widget.branchIds.contains(_selectedBranchId))) {
-      _selectedBranchId = null;
-    }
-  }
-
-  Future<void> _loadBranches() async {
-    try {
-      final snap = await FirebaseFirestore.instance.collection('Branch').get();
-      if (mounted) {
-        setState(() {
-          _branches = snap.docs.map((d) {
-            final data = d.data();
-            return {
-              'id': d.id,
-              'name': HrSafety.text(data['name'], fallback: d.id),
-            };
-          }).toList();
-        });
-      }
-    } catch (e) {
-      debugPrint('Attendance branch filter load failed: $e');
-    }
   }
 
   Stream<QuerySnapshot> get _effectiveStream {
-    final selected = _normalizeSelectedBranchId(_selectedBranchId);
-    if (selected != null) {
-      final changed = _selectedBranchStream == null ||
-          !identical(_selectedBranchStreamService, widget.staffService) ||
-          _selectedBranchStreamBranchId != selected ||
-          !_sameCalendarDay(_selectedBranchStreamStart, widget.startDate) ||
-          !_sameCalendarDay(_selectedBranchStreamEnd, widget.endDate);
-
-      if (changed) {
-        _selectedBranchStream =
-            _shareAttendanceStream(widget.staffService.getAttendanceByDateRange(
-          widget.startDate,
-          widget.endDate,
-          selectedBranchId: selected,
-        ));
-        _selectedBranchStreamService = widget.staffService;
-        _selectedBranchStreamBranchId = selected;
-        _selectedBranchStreamStart = widget.startDate;
-        _selectedBranchStreamEnd = widget.endDate;
-      }
-
-      return _selectedBranchStream!;
-    }
     return widget.historyStream;
   }
 
   List<String> get _effectiveFilterBranchIds {
-    final selected = _selectedBranchId?.trim() ?? '';
-    if (selected.isNotEmpty) return [selected];
     return widget.branchIds;
   }
 
@@ -2264,14 +2340,6 @@ class _HistoryTabState extends State<_HistoryTab> {
                 primaryColor: widget.primaryColor,
                 onChanged: widget.onStatusFilterChanged,
               ),
-              const SizedBox(width: 12),
-              if (widget.isSuperAdmin && _branches.length > 1)
-                _BranchDropdown(
-                  branches: _branches,
-                  selected: _selectedBranchId,
-                  primaryColor: widget.primaryColor,
-                  onChanged: (v) => setState(() => _selectedBranchId = v),
-                ),
             ];
             final exportControls = Wrap(
               spacing: 8,
@@ -2410,15 +2478,7 @@ class _HistoryTabState extends State<_HistoryTab> {
     if (_exportingCsv) return;
     setState(() => _exportingCsv = true);
     try {
-      final selected = _normalizeSelectedBranchId(_selectedBranchId);
-      final snap = await widget.staffService
-          .getAttendanceByDateRange(
-            widget.startDate,
-            widget.endDate,
-            selectedBranchId: selected,
-            branchIds: selected == null ? widget.branchIds : null,
-          )
-          .first;
+      final snap = await widget.historyStream.first;
       if (snap.docs.isEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -2518,68 +2578,7 @@ class _HistoryTabState extends State<_HistoryTab> {
   }
 }
 
-/// Inline branch dropdown for super-admin branch switching in History tab.
-class _BranchDropdown extends StatelessWidget {
-  final List<Map<String, dynamic>> branches;
-  final String? selected;
-  final Color primaryColor;
-  final void Function(String?) onChanged;
 
-  const _BranchDropdown({
-    required this.branches,
-    required this.selected,
-    required this.primaryColor,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return PopupMenuButton<String?>(
-      onSelected: onChanged,
-      itemBuilder: (_) => [
-        const PopupMenuItem<String?>(value: null, child: Text('All Branches')),
-        ...branches.map((b) => PopupMenuItem<String?>(
-              value: b['id'] as String,
-              child: Text(b['name'] as String),
-            )),
-      ],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          border: Border.all(
-              color: selected != null
-                  ? primaryColor.withOpacity(0.5)
-                  : theme.dividerColor),
-          borderRadius: BorderRadius.circular(10),
-          color: selected != null
-              ? primaryColor.withOpacity(0.08)
-              : Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF303134)
-                  : Colors.white,
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.business, size: 15, color: primaryColor),
-          const SizedBox(width: 8),
-          Text(
-            selected != null
-                ? (branches.firstWhere((b) => b['id'] == selected,
-                    orElse: () => {'name': selected!})['name'] as String)
-                : 'All Branches',
-            style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: selected != null
-                    ? primaryColor
-                    : theme.textTheme.bodyLarge?.color),
-          ),
-          const SizedBox(width: 4),
-          const Icon(Icons.arrow_drop_down, size: 16, color: Colors.grey),
-        ]),
-      ),
-    );
-  }
-}
 
 class _DateRangeButton extends StatelessWidget {
   final DateTime start, end;
@@ -3449,34 +3448,53 @@ class _LeaveTabState extends State<_LeaveTab> {
   final _leaveService = LeaveManagementService();
   // 0=Pending, 1=All Requests, 2=Submit
   int _subTab = 0;
-  Stream<List<LeaveRequest>>? _pendingLeavesStream;
-  Stream<List<LeaveRequest>>? _allLeavesStream;
+
+  // Broadcast controllers — stable for the lifetime of this widget
+  final _pendingLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
+  final _allLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
+
+  // Tracked subscriptions — cancelled and replaced when branch scope changes
+  StreamSubscription<List<LeaveRequest>>? _pendingLeavesSub;
+  StreamSubscription<List<LeaveRequest>>? _allLeavesSub;
   List<String>? _lastLeaveBranchIds;
 
   @override
   void didUpdateWidget(covariant _LeaveTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_sameBranchScope(oldWidget.branchIds, widget.branchIds)) {
-      _pendingLeavesStream = null;
-      _allLeavesStream = null;
-      _lastLeaveBranchIds = null;
+      _lastLeaveBranchIds = null; // force re-subscription on next build
     }
+  }
+
+  @override
+  void dispose() {
+    _pendingLeavesSub?.cancel();
+    _allLeavesSub?.cancel();
+    _pendingLeavesCtrl.close();
+    _allLeavesCtrl.close();
+    super.dispose();
   }
 
   void _ensureLeaveStreams() {
     final branchIds = _normalizeBranchIds(widget.branchIds);
-    if (_pendingLeavesStream != null &&
-        _allLeavesStream != null &&
+    if (_pendingLeavesSub != null &&
+        _allLeavesSub != null &&
         _sameBranchScope(_lastLeaveBranchIds, branchIds)) {
       return;
     }
 
-    _pendingLeavesStream = _shareAttendanceStream(
-      _leaveService.getPendingLeavesStream(branchIds: branchIds),
-    );
-    _allLeavesStream = _shareAttendanceStream(
-      _leaveService.getLeaveRequestsStream(branchIds: branchIds),
-    );
+    _pendingLeavesSub?.cancel();
+    _pendingLeavesSub = _leaveService
+        .getPendingLeavesStream(branchIds: branchIds)
+        .listen(_pendingLeavesCtrl.add,
+            onError: _pendingLeavesCtrl.addError, cancelOnError: false);
+
+    _allLeavesSub?.cancel();
+    _allLeavesSub = _leaveService
+        .getLeaveRequestsStream(branchIds: branchIds)
+        .listen(_allLeavesCtrl.add,
+            onError: _allLeavesCtrl.addError, cancelOnError: false);
+
     _lastLeaveBranchIds = List<String>.from(branchIds);
   }
 
@@ -3521,7 +3539,7 @@ class _LeaveTabState extends State<_LeaveTab> {
             children: [
               // Pending Requests
               _LeaveRequestList(
-                stream: _pendingLeavesStream!,
+                stream: _pendingLeavesCtrl.stream,
                 leaveService: _leaveService,
                 managerEmail: widget.managerEmail,
                 primaryColor: primary,
@@ -3530,7 +3548,7 @@ class _LeaveTabState extends State<_LeaveTab> {
               ),
               // All Requests
               _LeaveRequestList(
-                stream: _allLeavesStream!,
+                stream: _allLeavesCtrl.stream,
                 leaveService: _leaveService,
                 managerEmail: widget.managerEmail,
                 primaryColor: primary,
@@ -4140,6 +4158,12 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
   bool _saving = false;
   String? _staffId;
 
+  List<int> _weekendDays = const [DateTime.friday, DateTime.saturday];
+  LeaveBalance? _leaveBalance;
+  bool _loadingBalance = false;
+  int? _lastFetchedYear;
+  String? _lastFetchedStaffId;
+
   @override
   void initState() {
     super.initState();
@@ -4148,6 +4172,7 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
         .where('isActive', isEqualTo: true)
         .orderBy('name')
         .snapshots());
+    _loadWeekendDays();
   }
 
   @override
@@ -4158,10 +4183,311 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
     super.dispose();
   }
 
+  void _loadWeekendDays() async {
+    final configDoc = widget.branchIds.isNotEmpty ? widget.branchIds.first : 'default';
+    try {
+      var doc = await FirebaseFirestore.instance
+          .collection('payroll_config')
+          .doc(configDoc)
+          .get();
+      if (!doc.exists && configDoc != 'default') {
+        doc = await FirebaseFirestore.instance
+            .collection('payroll_config')
+            .doc('default')
+            .get();
+      }
+      if (doc.exists) {
+        final data = doc.data();
+        if (data != null && data['weekend_days'] is List) {
+          if (mounted) {
+            setState(() {
+              _weekendDays = (data['weekend_days'] as List)
+                  .map((e) => (e as num).toInt())
+                  .toList();
+              _lastFetchedStaffId = null; // force refetch balance
+              _lastFetchedYear = null;
+              _fetchBalance();
+            });
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed to load weekend days: $e');
+    }
+  }
+
+  Future<void> _fetchBalance() async {
+    final sid = _staffId;
+    final year = _startDate.year;
+    if (sid == null) {
+      setState(() {
+        _leaveBalance = null;
+        _loadingBalance = false;
+      });
+      return;
+    }
+    if (_lastFetchedStaffId == sid && _lastFetchedYear == year) {
+      return; // Already fetched/fetching
+    }
+    _lastFetchedStaffId = sid;
+    _lastFetchedYear = year;
+
+    setState(() {
+      _loadingBalance = true;
+    });
+    try {
+      final balance = await widget.leaveService.getStaffLeaveBalance(
+        sid,
+        year,
+        weekendDays: _weekendDays,
+      );
+      if (mounted && _staffId == sid && _startDate.year == year) {
+        setState(() {
+          _leaveBalance = balance;
+          _loadingBalance = false;
+        });
+      }
+    } catch (e) {
+      if (mounted && _staffId == sid && _startDate.year == year) {
+        setState(() {
+          _loadingBalance = false;
+        });
+      }
+    }
+  }
+
+  int get _workingDays {
+    int count = 0;
+    var current = DateTime(_startDate.year, _startDate.month, _startDate.day);
+    final last = DateTime(_endDate.year, _endDate.month, _endDate.day);
+    while (!current.isAfter(last)) {
+      if (!_weekendDays.contains(current.weekday)) {
+        count++;
+      }
+      current = current.add(const Duration(days: 1));
+    }
+    return count;
+  }
+
+  void _selectStartDate() async {
+    final d = await showDatePicker(
+        context: context,
+        initialDate: _startDate,
+        firstDate: DateTime(2024),
+        lastDate: TimeUtils.nowQatar().add(const Duration(days: 365)));
+    if (d != null) {
+      setState(() {
+        _startDate = d;
+        if (_endDate.isBefore(_startDate)) {
+          _endDate = _startDate.add(const Duration(days: 1));
+        }
+      });
+      _fetchBalance();
+    }
+  }
+
+  void _selectEndDate() async {
+    final d = await showDatePicker(
+        context: context,
+        initialDate: _endDate.isBefore(_startDate) ? _startDate.add(const Duration(days: 1)) : _endDate,
+        firstDate: _startDate,
+        lastDate: _startDate.add(const Duration(days: 365)));
+    if (d != null) {
+      setState(() {
+        _endDate = d;
+      });
+    }
+  }
+
+  Widget _buildBalancePreview(ThemeData theme) {
+    if (_staffId == null) return const SizedBox.shrink();
+    if (_loadingBalance) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              valueColor: AlwaysStoppedAnimation<Color>(widget.primaryColor),
+            ),
+          ),
+        ),
+      );
+    }
+    final bal = _leaveBalance;
+    if (bal == null) return const SizedBox.shrink();
+
+    final isDark = theme.brightness == Brightness.dark;
+
+    Widget cell(String title, int count, Color color) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            color: color.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: color.withOpacity(0.2)),
+          ),
+          child: Column(
+            children: [
+              Text(
+                title.toUpperCase(),
+                style: TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '$count day${count != 1 ? 's' : ''}',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w900,
+                  color: isDark ? Colors.white : Colors.black87,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF28292B) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: theme.dividerColor.withOpacity(0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.pie_chart_outline_rounded, size: 16, color: widget.primaryColor),
+              const SizedBox(width: 8),
+              Text(
+                'LEAVE BALANCE SUMMARY (${_startDate.year})',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.0,
+                  color: theme.hintColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              cell('Annual', bal.annualUsed, Colors.blue),
+              const SizedBox(width: 8),
+              cell('Sick', bal.sickUsed, Colors.orange),
+              const SizedBox(width: 8),
+              cell('Unpaid', bal.unpaidUsed, Colors.red),
+              const SizedBox(width: 8),
+              cell('Emergency', bal.emergencyUsed, Colors.teal),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Total Approved: ${bal.totalApproved} days',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: theme.hintColor,
+                ),
+              ),
+              if (bal.totalPending > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    '${bal.totalPending} pending request${bal.totalPending != 1 ? 's' : ''}',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.orange,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDurationIndicator(ThemeData theme) {
+    final days = _workingDays;
+    final isDark = theme.brightness == Brightness.dark;
+    
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: widget.primaryColor.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: widget.primaryColor.withOpacity(0.2)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.timelapse_rounded, color: widget.primaryColor, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Calculated Duration: $days working day${days != 1 ? 's' : ''}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Excludes weekend days configured for this branch/default.',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: theme.hintColor,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _submit() async {
-    if (_nameCtrl.text.trim().isEmpty || _reasonCtrl.text.trim().isEmpty) {
+    final finalStaffId = _staffId ?? _emailCtrl.text.trim();
+    final finalStaffName = _nameCtrl.text.trim();
+    final finalStaffEmail = _emailCtrl.text.trim();
+
+    if (finalStaffName.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Staff name and reason are required'),
+          content: Text('Staff name is required'),
+          backgroundColor: Colors.orange));
+      return;
+    }
+    if (_reasonCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Reason/Notes are required'),
           backgroundColor: Colors.orange));
       return;
     }
@@ -4174,9 +4500,9 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
     setState(() => _saving = true);
     try {
       await widget.leaveService.submitLeaveRequest(
-        staffId: _staffId ?? _emailCtrl.text.trim(),
-        staffName: _nameCtrl.text.trim(),
-        staffEmail: _emailCtrl.text.trim(),
+        staffId: finalStaffId.isNotEmpty ? finalStaffId : finalStaffName,
+        staffName: finalStaffName,
+        staffEmail: finalStaffEmail,
         branchIds: widget.branchIds,
         startDate: _startDate,
         endDate: _endDate,
@@ -4191,6 +4517,12 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
         _nameCtrl.clear();
         _emailCtrl.clear();
         _reasonCtrl.clear();
+        setState(() {
+          _staffId = null;
+          _leaveBalance = null;
+          _lastFetchedStaffId = null;
+          _lastFetchedYear = null;
+        });
         widget.onSubmitted();
       }
     } catch (e) {
@@ -4232,47 +4564,136 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
             StreamBuilder<QuerySnapshot>(
               stream: _activeStaffStream,
               builder: (ctx, snap) {
+                if (snap.hasError) {
+                  debugPrint('Error loading staff dropdown: ${snap.error}');
+                  return DropdownButtonFormField<String>(
+                    decoration: const InputDecoration(
+                      labelText: 'Select Staff Member',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [],
+                    onChanged: null,
+                    hint: Text('Error: ${snap.error}'),
+                  );
+                }
+
+                if (snap.connectionState == ConnectionState.waiting && snap.data == null) {
+                  return DropdownButtonFormField<String>(
+                    decoration: const InputDecoration(
+                      labelText: 'Select Staff Member',
+                      border: OutlineInputBorder(),
+                      prefixIcon: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: Padding(
+                          padding: EdgeInsets.all(12.0),
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    ),
+                    items: const [],
+                    onChanged: null,
+                    hint: const Text('Loading staff list...'),
+                  );
+                }
+
                 final staffList = (snap.data?.docs ?? []).where((doc) {
                   final data = doc.data();
                   if (data is! Map<String, dynamic>) return false;
+                  final isActive = data['isActive'] as bool? ?? false;
+                  if (!isActive) return false;
+
                   final role = (data['role'] ?? '')
                       .toString()
                       .trim()
                       .toLowerCase()
                       .replaceAll(RegExp(r'[\s\-]+'), '_');
-                  return role != 'dev_admin' && role != 'devadmin';
+                  if (role == 'dev_admin' || role == 'devadmin') return false;
+
+                  // Branch filtering
+                  if (widget.branchIds.isNotEmpty) {
+                    final staffBranches = (data['branchIds'] as List? ?? [])
+                        .map((id) => id.toString().trim())
+                        .where((id) => id.isNotEmpty)
+                        .toSet();
+                    final hasOverlap = widget.branchIds.any((bid) => staffBranches.contains(bid));
+                    if (!hasOverlap) return false;
+                  }
+
+                  return true;
                 }).toList();
+
+                // If the selected staff is no longer in the filtered list (e.g. branch filter changed), clear the selection.
+                if (_staffId != null && !staffList.any((doc) => doc.id == _staffId)) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      setState(() {
+                        _staffId = null;
+                        _nameCtrl.clear();
+                        _emailCtrl.clear();
+                      });
+                      _fetchBalance();
+                    }
+                  });
+                }
+
                 if (staffList.isEmpty) {
-                  return TextField(
-                    controller: _nameCtrl,
+                  return DropdownButtonFormField<String>(
                     decoration: const InputDecoration(
-                        labelText: 'Staff Name', border: OutlineInputBorder()),
+                      labelText: 'Select Staff Member',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: const [],
+                    onChanged: null,
+                    hint: Text(widget.branchIds.isEmpty 
+                        ? 'No active staff found'
+                        : 'No active staff in selected branch'),
                   );
                 }
+
                 final staffItems = SafeDropdown.uniqueItems(
                   staffList.map((doc) {
                     final d = doc.data() as Map<String, dynamic>;
+                    final email = d['email'] != null ? ' (${d['email']})' : '';
                     return DropdownMenuItem<String>(
                       value: doc.id,
-                      child: Text(d['name'] ?? doc.id),
-                      onTap: () {
-                        _nameCtrl.text = d['name'] ?? '';
-                        _emailCtrl.text = d['email'] ?? '';
-                      },
+                      child: Text('${d['name'] ?? doc.id}$email'),
                     );
                   }),
                 );
+
                 return DropdownButtonFormField<String>(
                   decoration: const InputDecoration(
-                      labelText: 'Select Staff Member',
-                      border: OutlineInputBorder()),
+                    labelText: 'Select Staff Member',
+                    border: OutlineInputBorder(),
+                  ),
                   value: SafeDropdown.value(_staffId, staffItems),
                   items: staffItems,
-                  onChanged: (v) => setState(() => _staffId = v),
+                  onChanged: (v) {
+                    if (v != null) {
+                      final selectedDoc = staffList.firstWhere((doc) => doc.id == v);
+                      final d = selectedDoc.data() as Map<String, dynamic>;
+                      setState(() {
+                        _staffId = v;
+                        _nameCtrl.text = d['name'] ?? '';
+                        _emailCtrl.text = d['email'] ?? '';
+                      });
+                      _fetchBalance();
+                    } else {
+                      setState(() {
+                        _staffId = null;
+                        _nameCtrl.clear();
+                        _emailCtrl.clear();
+                      });
+                      _fetchBalance();
+                    }
+                  },
                 );
               },
             ),
             const SizedBox(height: 16),
+
+            _buildBalancePreview(theme),
 
             // Leave type & paid/unpaid
             Row(children: [
@@ -4311,15 +4732,7 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
             Row(children: [
               Expanded(
                 child: InkWell(
-                  onTap: () async {
-                    final d = await showDatePicker(
-                        context: context,
-                        initialDate: _startDate,
-                        firstDate: DateTime(2024),
-                        lastDate: TimeUtils.nowQatar()
-                            .add(const Duration(days: 365)));
-                    if (d != null) setState(() => _startDate = d);
-                  },
+                  onTap: _selectStartDate,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 14),
@@ -4338,14 +4751,7 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
               const SizedBox(width: 12),
               Expanded(
                 child: InkWell(
-                  onTap: () async {
-                    final d = await showDatePicker(
-                        context: context,
-                        initialDate: _endDate,
-                        firstDate: _startDate,
-                        lastDate: _startDate.add(const Duration(days: 60)));
-                    if (d != null) setState(() => _endDate = d);
-                  },
+                  onTap: _selectEndDate,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 12, vertical: 14),
@@ -4362,7 +4768,8 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
                 ),
               ),
             ]),
-            const SizedBox(height: 16),
+
+            _buildDurationIndicator(theme),
 
             TextField(
               controller: _reasonCtrl,
@@ -4398,6 +4805,174 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
           ]),
         ),
       ]),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// LARGE SCREEN TAB STRIP — mirrors PayrollScreen's _PayrollLargeTabStrip
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _AttendanceLargeTabStrip extends StatelessWidget {
+  const _AttendanceLargeTabStrip({
+    required this.controller,
+    required this.onHelp,
+    required this.horizontalPadding,
+    required this.pendingStream,
+    required this.filterBranchIds,
+    required this.primaryColor,
+    required this.onViewPending,
+  });
+
+  final TabController controller;
+  final VoidCallback onHelp;
+  final double horizontalPadding;
+  final Stream<QuerySnapshot> pendingStream;
+  final List<String> filterBranchIds;
+  final Color primaryColor;
+  final VoidCallback onViewPending;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final compact = MediaQuery.sizeOf(context).width < 720;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // ── Tab bar row ────────────────────────────────────────────────────
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+              horizontalPadding, 16, horizontalPadding, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: QoreLargeTabControllerBar(
+                  controller: controller,
+                  labels: const ['Today', 'History', 'Leaves', 'Settings'],
+                  icons: const [
+                    Icons.today_rounded,
+                    Icons.history_rounded,
+                    Icons.event_note_rounded,
+                    Icons.tune_rounded,
+                  ],
+                  compact: compact,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Tooltip(
+                message: 'Attendance guide',
+                child: IconButton.filledTonal(
+                  onPressed: onHelp,
+                  icon: const Icon(Icons.help_outline_rounded),
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.primary.withValues(alpha: 0.10),
+                    foregroundColor: colors.primary,
+                    fixedSize: const Size(48, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(color: colors.border),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        // ── Pending banner (inline, slim, below tab bar) ───────────────────
+        StreamBuilder<QuerySnapshot>(
+          stream: pendingStream,
+          builder: (context, snap) {
+            if (snap.hasError || snap.data == null) {
+              return const SizedBox.shrink();
+            }
+            final count =
+                _recordsFromSnapshot(snap.data!, filterBranchIds).length;
+            if (count == 0) return const SizedBox.shrink();
+            return Container(
+              margin: EdgeInsets.fromLTRB(
+                  horizontalPadding, 0, horizontalPadding, 8),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFCD34D).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                    color: const Color(0xFFFCD34D).withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.pending_actions_rounded,
+                      color: Color(0xFFD97706), size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '$count unscheduled arrival${count > 1 ? 's' : ''} pending manager approval.',
+                      style: const TextStyle(
+                        color: Color(0xFF92400E),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: onViewPending,
+                    style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFFD97706)),
+                    child: const Text('Review',
+                        style: TextStyle(fontWeight: FontWeight.w900)),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ATTENDANCE HELP ROW — mirrors PayrollScreen's _HelpRow
+// ─────────────────────────────────────────────────────────────────────────────
+
+class _AttendanceHelpRow extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String desc;
+
+  const _AttendanceHelpRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.desc,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: color, size: 24),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title,
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: colors.textPrimary)),
+              const SizedBox(height: 2),
+              Text(desc,
+                  style:
+                      TextStyle(fontSize: 13, color: colors.textMuted)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

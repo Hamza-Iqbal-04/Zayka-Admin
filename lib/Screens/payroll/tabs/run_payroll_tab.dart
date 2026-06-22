@@ -21,13 +21,16 @@ class RunPayrollTab extends StatefulWidget {
 
 class _RunPayrollTabState extends State<RunPayrollTab>
     with AutomaticKeepAliveClientMixin {
-  DateTime _selectedDate = DateTime.now();
+  DateTime _startDate = DateTime(DateTime.now().year, DateTime.now().month, 1);
+  DateTime _endDate = DateTime(DateTime.now().year, DateTime.now().month + 1, 0);
   bool _isLoading = false;
   List<PayrollSummary>? _previewData;
   String? _lastSavedRunId;
   DateTime? _dataComputedAt;
   List<String>? _lastComputedBranchIds;
   PayrollPreviewFingerprint? _previewFingerprint;
+  bool _isOverlapping = false;
+  String? _overlappingRunMessage;
 
   @override
   bool get wantKeepAlive => true;
@@ -54,20 +57,83 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   Future<void> _checkIfAlreadySaved() async {
-    // EC-9: guard against unmounted context and Provider not yet ready
     if (!mounted) return;
     try {
-      final branchIds = context.read<BranchFilterService>().getFilterBranchIds(
+      final branchFilter = context.read<BranchFilterService>();
+      final branchIds = branchFilter.getFilterBranchIds(
             context.read<UserScopeService>().branchIds,
           );
       final runId = await PayrollService().findExistingPayrollRunId(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         branchIds: branchIds,
       );
-      if (mounted) setState(() => _lastSavedRunId = runId);
+      
+      final overlappingRun = await PayrollService().findOverlappingPayrollRun(
+        startDate: _startDate,
+        endDate: _endDate,
+        branchIds: branchIds,
+      );
+
+      if (mounted) {
+        setState(() {
+          _lastSavedRunId = runId;
+          if (overlappingRun != null && overlappingRun.id != runId) {
+            _isOverlapping = true;
+            final isAll = branchFilter.selectedBranchId == null;
+            if (isAll) {
+              _overlappingRunMessage = 'Overlap detected: Payroll is already approved and locked for Branch: ${overlappingRun.branchIds.join(", ")} (Locked by ${overlappingRun.runBy}). Please cancel or adjust that run first.';
+            } else {
+              _overlappingRunMessage = 'Overlap detected: Payroll for this period has already been approved and locked at the company-wide level (All Branches / ${overlappingRun.branchIds.join(", ")}) by ${overlappingRun.runBy}. Specific branch actions are restricted.';
+            }
+          } else {
+            _isOverlapping = false;
+            _overlappingRunMessage = null;
+          }
+        });
+      }
     } catch (e) {
       debugPrint('⚠️ [RunPayrollTab] _checkIfAlreadySaved error: $e');
+    }
+  }
+
+  Future<void> _selectDateRange() async {
+    if (!_canUsePayrollForCurrentTier()) {
+      _showPayrollDisabledNotice();
+      return;
+    }
+    final colors = context.appColors;
+    final initialRange = DateTimeRange(start: _startDate, end: _endDate);
+    final picked = await showDateRangePicker(
+      context: context,
+      initialDateRange: initialRange,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+      builder: (context, child) {
+        return Theme(
+          data: Theme.of(context).copyWith(
+            colorScheme: ColorScheme.light(
+              primary: colors.primary,
+              onPrimary: Colors.white,
+              surface: colors.surface,
+              onSurface: colors.textPrimary,
+            ),
+            dialogBackgroundColor: colors.surface,
+          ),
+          child: child!,
+        );
+      },
+    );
+
+    if (picked != null) {
+      setState(() {
+        _startDate = picked.start;
+        _endDate = picked.end;
+        _previewData = null;
+        _dataComputedAt = null;
+        _previewFingerprint = null;
+      });
+      await _checkIfAlreadySaved();
     }
   }
 
@@ -90,8 +156,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           );
 
       final data = await PayrollService().computeForBranch(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         config: config,
         branchIds: branchIds,
       );
@@ -104,8 +170,10 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           _dataComputedAt = DateTime.now();
           _lastComputedBranchIds = List.from(branchIds);
           _previewFingerprint = PayrollPreviewFingerprint.fromSummaries(
-            month: _selectedDate.month,
-            year: _selectedDate.year,
+            month: _startDate.month,
+            year: _startDate.year,
+            startDate: _startDate,
+            endDate: _endDate,
             branchIds: branchIds,
             summaries: data,
             configSnapshot: config.toConfigSnapshot(branchId),
@@ -153,8 +221,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         context.read<UserScopeService>().branchIds,
       );
       final latestRunId = await PayrollService().findExistingPayrollRunId(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         branchIds: branchIds,
       );
       if (latestRunId != null) {
@@ -162,15 +230,34 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           'This payroll period is already approved and locked. Use adjustments for corrections.',
         );
       }
+      final overlappingRun = await PayrollService().findOverlappingPayrollRun(
+        startDate: _startDate,
+        endDate: _endDate,
+        branchIds: branchIds,
+      );
+      if (overlappingRun != null) {
+        final isAll = branchFilter.selectedBranchId == null;
+        if (isAll) {
+          throw Exception(
+            'Overlap detected: Payroll is already approved and locked for Branch: ${overlappingRun.branchIds.join(", ")} (Locked by ${overlappingRun.runBy}). Please cancel or adjust that run first.',
+          );
+        } else {
+          throw Exception(
+            'Overlap detected: Payroll for this period has already been approved and locked at the company-wide level (All Branches / ${overlappingRun.branchIds.join(", ")}) by ${overlappingRun.runBy}. Specific branch actions are restricted.',
+          );
+        }
+      }
       final latestPreview = await PayrollService().computeForBranch(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         config: config,
         branchIds: branchIds,
       );
       final latestFingerprint = PayrollPreviewFingerprint.fromSummaries(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        month: _startDate.month,
+        year: _startDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         branchIds: branchIds,
         summaries: latestPreview,
         configSnapshot: config.toConfigSnapshot(branchId),
@@ -187,8 +274,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       }
 
       final newRunId = await PayrollService().savePayrollRun(
-        month: _selectedDate.month,
-        year: _selectedDate.year,
+        startDate: _startDate,
+        endDate: _endDate,
         runBy: user,
         summaries: _previewData!,
         branchIds: branchIds,
@@ -216,18 +303,27 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   bool get _isStalePreview {
-    // EC-10: guard against empty list crash (.first throws on empty)
     if (_previewData == null ||
         _previewData!.isEmpty ||
         _dataComputedAt == null) {
       return false;
     }
     final pd = _previewData!.first;
-    if (pd.month != _selectedDate.month || pd.year != _selectedDate.year) {
-      return true;
+    if (pd.startDate == null || pd.endDate == null) {
+      if (pd.month != _startDate.month || pd.year != _startDate.year) {
+        return true;
+      }
+    } else {
+      if (pd.startDate!.year != _startDate.year ||
+          pd.startDate!.month != _startDate.month ||
+          pd.startDate!.day != _startDate.day ||
+          pd.endDate!.year != _endDate.year ||
+          pd.endDate!.month != _endDate.month ||
+          pd.endDate!.day != _endDate.day) {
+        return true;
+      }
     }
 
-    // Check if the selected branches have changed since we last computed
     try {
       final currentBranchIds =
           context.read<BranchFilterService>().getFilterBranchIds(
@@ -245,28 +341,12 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   bool get _isPartialMonth {
-    final now = DateTime.now();
-    return _selectedDate.month == now.month && _selectedDate.year == now.year;
+    return _endDate.isAfter(DateTime.now());
   }
 
   bool get _hasZeroSalary {
     if (_previewData == null) return false;
     return _previewData!.any((s) => s.hasSalaryWarning);
-  }
-
-  void _shiftMonth(int delta) {
-    setState(() {
-      _selectedDate = DateTime(_selectedDate.year, _selectedDate.month + delta);
-      _lastSavedRunId = null;
-      _previewFingerprint = null;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkIfAlreadySaved());
-  }
-
-  bool get _canMoveToNextMonth {
-    final now = DateTime.now();
-    return _selectedDate.year < now.year ||
-        (_selectedDate.year == now.year && _selectedDate.month < now.month);
   }
 
   Widget _buildMobilePayrollCard({
@@ -587,6 +667,13 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                     message:
                         'Preview is stale. Re-compute before approving this payroll run.',
                   ),
+                if (_isOverlapping)
+                  _buildStatusNotice(
+                    colors: colors,
+                    icon: Icons.warning_amber_rounded,
+                    color: colors.danger,
+                    message: _overlappingRunMessage ?? 'Overlapping payroll run detected.',
+                  ),
                 if (_isPartialMonth && !_isStalePreview)
                   _buildStatusNotice(
                     colors: colors,
@@ -828,7 +915,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         : <LargeKpiMetric>[
             LargeKpiMetric(
               label: 'Payroll Period',
-              value: DateFormat('MMM yyyy').format(_selectedDate),
+              value: '${DateFormat('dd MMM').format(_startDate)} - ${DateFormat('dd MMM').format(_endDate)}',
               trend: 'Ready to preview',
               icon: Icons.calendar_month_rounded,
               color: colors.primary,
@@ -901,53 +988,40 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         child: LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 760;
-            final periodSelector = Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: colors.surfaceSubtle,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: colors.border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: 'Previous month',
-                    icon: const Icon(Icons.chevron_left_rounded),
-                    onPressed: () => _shiftMonth(-1),
-                  ),
-                  Container(
-                    constraints: const BoxConstraints(minWidth: 156),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 10,
+            final periodSelector = InkWell(
+              onTap: _isLoading ? null : _selectDateRange,
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: colors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: colors.border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.calendar_today_rounded,
+                      size: 18,
+                      color: colors.primary,
                     ),
-                    decoration: BoxDecoration(
-                      color: colors.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      DateFormat('MMMM yyyy').format(_selectedDate),
-                      textAlign: TextAlign.center,
+                    const SizedBox(width: 12),
+                    Text(
+                      '${DateFormat('dd MMM yyyy').format(_startDate)} - ${DateFormat('dd MMM yyyy').format(_endDate)}',
                       style: TextStyle(
                         fontWeight: FontWeight.w900,
-                        fontSize: 15,
-                        color: colors.primary,
+                        fontSize: 14,
+                        color: colors.textPrimary,
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Next month',
-                    icon: Icon(
-                      Icons.chevron_right_rounded,
-                      color: _canMoveToNextMonth
-                          ? colors.textSecondary
-                          : colors.textMuted.withValues(alpha: 0.35),
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.arrow_drop_down_rounded,
+                      color: colors.textSecondary,
                     ),
-                    onPressed:
-                        _canMoveToNextMonth ? () => _shiftMonth(1) : null,
-                  ),
-                ],
+                  ],
+                ),
               ),
             );
 
@@ -1034,14 +1108,14 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                 ),
                 if (_previewData != null && !_isStalePreview)
                   ElevatedButton.icon(
-                    onPressed: _isLoading || _lastSavedRunId != null
+                    onPressed: _isLoading || _lastSavedRunId != null || _isOverlapping
                         ? null
                         : _savePayroll,
                     icon: Icon(_lastSavedRunId == null
-                        ? Icons.verified_rounded
+                        ? (_isOverlapping ? Icons.block_outlined : Icons.verified_rounded)
                         : Icons.lock_outline_rounded),
                     label: Text(_lastSavedRunId == null
-                        ? 'Approve & Lock'
+                        ? (_isOverlapping ? 'Blocked (Overlap)' : 'Approve & Lock')
                         : 'Locked Snapshot'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: colors.success,

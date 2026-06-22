@@ -1689,7 +1689,31 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final recipes = await recipeService.getRecipesByIds(recipeIds);
     final recipeById = {for (final r in recipes) r.id: r};
 
-    const completedStatuses = {'delivered', 'paid', 'collected', 'served'};
+    final wasteService = Provider.of<WasteService>(context, listen: false);
+    final wasteEntries = await wasteService.getWasteEntriesByRange(
+      branchIds,
+      start: _dateRange.start,
+      end: _dateRange.end,
+    );
+
+    final wasteCostByDay = <DateTime, double>{};
+    for (final entry in wasteEntries) {
+      final ts = entry['wasteDate'] as Timestamp?;
+      if (ts == null) continue;
+      final d = ts.toDate();
+      final day = DateTime(d.year, d.month, d.day);
+      final loss = ((entry['estimatedLoss'] ?? entry['totalCost'] ?? entry['lossAmount'] ?? 0.0) as num).toDouble();
+      wasteCostByDay[day] = (wasteCostByDay[day] ?? 0.0) + loss;
+    }
+
+    const completedStatuses = {
+      'delivered',
+      'paid',
+      'completed',
+      'collected',
+      'done',
+      'served'
+    };
     final foodCostByDay = <DateTime, double>{};
     final revenueByDay = <DateTime, double>{};
     final qtyByDay = <DateTime, int>{};
@@ -1697,7 +1721,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final profitabilityByItem = <String, double>{};
     for (final order in orders) {
       final status = (order['status'] ?? '').toString().toLowerCase();
-      if (!completedStatuses.contains(status)) continue;
+      final isExchange = order['isExchange'] == true;
+      final isBillable = completedStatuses.contains(status) ||
+          (isExchange && status == 'preparing');
+      if (!isBillable) continue;
+
       final ts = order['timestamp'] as Timestamp?;
       if (ts == null) continue;
       final d = ts.toDate();
@@ -1705,7 +1733,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final items = List<Map<String, dynamic>>.from(order['items'] ?? const []);
       for (final item in items) {
         final menuItemId =
-            (item['menuItemId'] ?? item['itemId'] ?? '').toString();
+            (item['menuItemId'] ?? item['itemId'] ?? '').toString().trim();
         final itemName = (item['name'] ?? 'Unknown').toString();
         final qty = (item['quantity'] as num?)?.toInt() ?? 1;
         final unitPrice = (item['discountedPrice'] as num?)?.toDouble() ??
@@ -1713,16 +1741,39 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             0.0;
         final menu = menuById[menuItemId];
 
-        // ✅ Use persisted dishCost if available, otherwise fallback to recipe cost
-        double recipeCost = 0.0;
-        if (menu != null && menu.containsKey('dishCost')) {
-          recipeCost = ((menu['dishCost'] as num?)?.toDouble() ?? 0.0) * qty;
-        } else {
-          final recipeId = (menu?['recipeId'] ?? '').toString();
-          if (recipeId.isNotEmpty && recipeById.containsKey(recipeId)) {
-            recipeCost = (recipeById[recipeId]!.totalCost) * qty;
+        // Check if order item has snapshotted cost
+        double itemCost = 0.0;
+        final snapshotFields = [
+          'dishCost',
+          'recipeCost',
+          'costOfDish',
+          'foodCost',
+          'unitCost',
+          'costPerUnit',
+          'cost',
+        ];
+        for (final field in snapshotFields) {
+          if (item.containsKey(field) && item[field] is num) {
+            final val = (item[field] as num).toDouble();
+            if (val > 0) {
+              itemCost = val;
+              break;
+            }
           }
         }
+
+        if (itemCost <= 0) {
+          // Fallback to menu list or recipe list
+          if (menu != null && menu.containsKey('dishCost')) {
+            itemCost = ((menu['dishCost'] as num?)?.toDouble() ?? 0.0);
+          } else {
+            final recipeId = (menu?['recipeId'] ?? '').toString();
+            if (recipeId.isNotEmpty && recipeById.containsKey(recipeId)) {
+              itemCost = recipeById[recipeId]!.totalCost;
+            }
+          }
+        }
+        final recipeCost = itemCost * qty;
 
         final revenue = unitPrice * qty;
         foodCostByDay[day] = (foodCostByDay[day] ?? 0.0) + recipeCost;
@@ -1742,7 +1793,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     double totalRevenue = 0.0;
     int totalItems = 0;
     for (final day in allDays) {
-      final c = foodCostByDay[day] ?? 0.0;
+      final wasteCost = wasteCostByDay[day] ?? 0.0;
+      final c = (foodCostByDay[day] ?? 0.0) + wasteCost;
       final r = revenueByDay[day] ?? 0.0;
       final q = qtyByDay[day] ?? 0;
       totalCost += c;

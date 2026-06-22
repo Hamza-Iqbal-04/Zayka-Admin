@@ -115,6 +115,25 @@ class AttendanceActionGuard {
         );
       }
 
+      final date = HrSafety.date(data['clockIn']) ?? HrSafety.date(data['clockOut']) ?? _dateFromPlainString(data['date']?.toString() ?? '');
+      if (date != null) {
+        final branchId = HrSafety.text(data['branchId'] ?? data['restaurantId']).trim();
+        if (branchId.isNotEmpty) {
+          final isLocked = await checkPayrollLockedForBranch(
+            db: db,
+            month: date.month,
+            year: date.year,
+            branchId: branchId,
+          );
+          if (isLocked) {
+            return AttendanceGuardResult.blocked(
+              'This record is locked because payroll has already been prepared and locked for this branch/period.',
+              reason: 'attendance_payroll_locked',
+            );
+          }
+        }
+      }
+
       final status = AttendanceRowModel.normalizeStatus(
         data['status'],
         fallback: '',
@@ -269,6 +288,50 @@ class AttendanceActionGuard {
             );
           }
         }
+
+        final startDate = HrSafety.date(data['startDate']) ?? _dateFromPlainString(HrSafety.text(data['startDate']));
+        final endDate = HrSafety.date(data['endDate']) ?? _dateFromPlainString(HrSafety.text(data['endDate']));
+        final staffBranchIds = HrSafety.stringList(data['branchIds'] ?? data['restaurantIds']);
+        final staffId = HrSafety.text(data['staffId']).trim();
+
+        if (startDate != null && endDate != null && staffId.isNotEmpty) {
+          List<String> branches = [];
+          if (staffBranchIds.isNotEmpty) {
+            branches = staffBranchIds;
+          } else {
+            try {
+              final staffDoc = await db.collection('staff').doc(staffId).get();
+              if (staffDoc.exists) {
+                branches = HrSafety.stringList(staffDoc.data()?['branchIds']);
+              }
+            } catch (_) {}
+          }
+          if (branches.isEmpty && branchIds.isNotEmpty) {
+            branches = branchIds;
+          }
+
+          if (branches.isNotEmpty) {
+            var currentDate = DateTime(startDate.year, startDate.month, 1);
+            final limitDate = DateTime(endDate.year, endDate.month + 1, 1);
+            while (currentDate.isBefore(limitDate)) {
+              for (final bId in branches) {
+                final isLocked = await checkPayrollLockedForBranch(
+                  db: db,
+                  month: currentDate.month,
+                  year: currentDate.year,
+                  branchId: bId,
+                );
+                if (isLocked) {
+                  return AttendanceGuardResult.blocked(
+                    'This leave request spans dates locked by an approved payroll run for Branch $bId.',
+                    reason: 'leave_payroll_locked',
+                  );
+                }
+              }
+              currentDate = DateTime(currentDate.year, currentDate.month + 1, 1);
+            }
+          }
+        }
       }
 
       return const AttendanceGuardResult.allowed();
@@ -281,6 +344,34 @@ class AttendanceActionGuard {
         reason: 'leave_latest_check_failed',
       );
     }
+  }
+
+  static Future<bool> checkPayrollLockedForBranch({
+    required FirebaseFirestore db,
+    required int month,
+    required int year,
+    required String branchId,
+  }) async {
+    try {
+      final snap = await db
+          .collection('payroll_runs')
+          .where('month', isEqualTo: month)
+          .where('year', isEqualTo: year)
+          .get();
+      for (final doc in snap.docs) {
+        final status = doc.data()['status']?.toString().toLowerCase().trim() ?? '';
+        if (status == 'cancelled' || status == 'voided') continue;
+        final runBranches = doc.data()['branchIds'];
+        if (runBranches is List) {
+          if (runBranches.map((b) => b.toString().trim()).contains(branchId.trim())) {
+            return true;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [AttendanceActionGuard] error checking payroll lock: $e');
+    }
+    return false;
   }
 
   static String friendlyError(Object error) {

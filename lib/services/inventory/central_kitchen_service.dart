@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
-import 'package:rxdart/rxdart.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -25,8 +24,6 @@ import 'offline_inventory_queue.dart';
 class CentralKitchenService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final FirebaseFunctions _functions = FirebaseFunctions.instance;
-  final Map<String, Stream<List<Map<String, dynamic>>>> _transferStreamCache =
-      {};
 
   CollectionReference<Map<String, dynamic>> get _transfersCol =>
       _db.collection(AppConstants.collectionStockTransfers);
@@ -71,22 +68,6 @@ class CentralKitchenService {
     return {...?doc.data(), 'id': doc.id};
   }
 
-  String _transferStreamKey(
-    String type,
-    List<String> branchIds, {
-    String? status,
-    bool isSuperAdmin = false,
-    String? roleFilter,
-  }) {
-    final ids = _normalizeIds(branchIds)..sort();
-    return [
-      type,
-      'admin=$isSuperAdmin',
-      'status=${status ?? ''}',
-      'role=${roleFilter ?? ''}',
-      'branches=${ids.join(',')}',
-    ].join('|');
-  }
 
   Map<String, double> _ingredientQuantities(
     List<Map<String, dynamic>> items,
@@ -1295,48 +1276,33 @@ class CentralKitchenService {
     required String roleFilter, // 'source' | 'destination'
   }) {
     final scopedBranchIds = _normalizeIds(branchIds);
-    final cacheKey = _transferStreamKey(
-      'status',
-      scopedBranchIds,
-      status: status,
-      isSuperAdmin: isSuperAdmin,
-      roleFilter: roleFilter,
-    );
-    final cached = _transferStreamCache[cacheKey];
-    if (cached != null) return cached;
 
-    Stream<List<Map<String, dynamic>>> buildStream() {
-      // Super admin with ALL branches filter → unscoped, see everything
-      if (isSuperAdmin && scopedBranchIds.isEmpty) {
-        return _transfersCol.snapshots().map(
-              (snap) => _mapTransferSnapshot(snap, statusFilter: status),
-            );
-      }
-      if (scopedBranchIds.isEmpty) {
-        return Stream.value(<Map<String, dynamic>>[]);
-      }
-
-      // Pick the correct Firestore field based on role
-      final field =
-          roleFilter == 'source' ? 'sourceBranchId' : 'destinationBranchId';
-
-      final queries = <Query<Map<String, dynamic>>>[];
-      for (final chunk in _chunks(scopedBranchIds, 10)) {
-        queries.add(chunk.length == 1
-            ? _transfersCol.where(field, isEqualTo: chunk.first)
-            : _transfersCol.where(field, whereIn: chunk));
-      }
-
-      return _watchTransferQueries(
-        queries,
-        branchIds: scopedBranchIds,
-        statusFilter: status,
-      );
+    // Super admin with ALL branches filter → unscoped, see everything
+    if (isSuperAdmin && scopedBranchIds.isEmpty) {
+      return _transfersCol.snapshots().map(
+            (snap) => _mapTransferSnapshot(snap, statusFilter: status),
+          );
+    }
+    if (scopedBranchIds.isEmpty) {
+      return Stream.value(<Map<String, dynamic>>[]);
     }
 
-    final stream = buildStream().shareReplay(maxSize: 1);
-    _transferStreamCache[cacheKey] = stream;
-    return stream;
+    // Pick the correct Firestore field based on role
+    final field =
+        roleFilter == 'source' ? 'sourceBranchId' : 'destinationBranchId';
+
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (final chunk in _chunks(scopedBranchIds, 10)) {
+      queries.add(chunk.length == 1
+          ? _transfersCol.where(field, isEqualTo: chunk.first)
+          : _transfersCol.where(field, whereIn: chunk));
+    }
+
+    return _watchTransferQueries(
+      queries,
+      branchIds: scopedBranchIds,
+      statusFilter: status,
+    );
   }
 
   /// Stream all transfers visible to specified branches.
@@ -1346,43 +1312,29 @@ class CentralKitchenService {
     bool isSuperAdmin = false,
   }) {
     final scopedBranchIds = _normalizeIds(branchIds);
-    final cacheKey = _transferStreamKey(
-      'all',
-      scopedBranchIds,
-      status: statusFilter,
-      isSuperAdmin: isSuperAdmin,
-    );
-    final cached = _transferStreamCache[cacheKey];
-    if (cached != null) return cached;
 
-    Stream<List<Map<String, dynamic>>> buildStream() {
-      if (scopedBranchIds.isEmpty && !isSuperAdmin) {
-        return Stream.value(<Map<String, dynamic>>[]);
-      }
-
-      if (scopedBranchIds.isEmpty) {
-        return _transfersCol.snapshots().map(
-              (snap) => _mapTransferSnapshot(snap, statusFilter: statusFilter),
-            );
-      }
-
-      final queries = <Query<Map<String, dynamic>>>[];
-      for (final chunk in _chunks(scopedBranchIds, 10)) {
-        queries.add(chunk.length == 1
-            ? _transfersCol.where('branchIds', arrayContains: chunk.first)
-            : _transfersCol.where('branchIds', arrayContainsAny: chunk));
-      }
-
-      return _watchTransferQueries(
-        queries,
-        branchIds: scopedBranchIds,
-        statusFilter: statusFilter,
-      );
+    if (scopedBranchIds.isEmpty && !isSuperAdmin) {
+      return Stream.value(<Map<String, dynamic>>[]);
     }
 
-    final stream = buildStream().shareReplay(maxSize: 1);
-    _transferStreamCache[cacheKey] = stream;
-    return stream;
+    if (scopedBranchIds.isEmpty) {
+      return _transfersCol.snapshots().map(
+            (snap) => _mapTransferSnapshot(snap, statusFilter: statusFilter),
+          );
+    }
+
+    final queries = <Query<Map<String, dynamic>>>[];
+    for (final chunk in _chunks(scopedBranchIds, 10)) {
+      queries.add(chunk.length == 1
+          ? _transfersCol.where('branchIds', arrayContains: chunk.first)
+          : _transfersCol.where('branchIds', arrayContainsAny: chunk));
+    }
+
+    return _watchTransferQueries(
+      queries,
+      branchIds: scopedBranchIds,
+      statusFilter: statusFilter,
+    );
   }
 
   /// Stream pending transfers for a specific branch (for approval queue).

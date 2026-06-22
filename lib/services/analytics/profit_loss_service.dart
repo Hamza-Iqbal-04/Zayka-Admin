@@ -485,8 +485,8 @@ class ProfitLossService {
               staffRole: sd['role'] ?? '',
               salary: salary,
               records: staffRecords,
-              month: month,
-              year: year,
+              startDate: DateTime(year, month, 1),
+              endDate: DateTime(year, month + 1, 0),
               config: staffConfig,
               branchIds: payrollBranchIds.isNotEmpty
                   ? payrollBranchIds
@@ -779,8 +779,8 @@ class ProfitLossService {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
       final targetScopeKey = PayrollService.buildScopeKey(normalizedBranchIds);
       final deterministicId = PayrollService.buildPayrollRunId(
-        month: month,
-        year: year,
+        startDate: DateTime(year, month, 1),
+        endDate: DateTime(year, month + 1, 0),
         branchIds: normalizedBranchIds,
       );
       final deterministicDoc =
@@ -1000,8 +1000,8 @@ class ProfitLossService {
           staffRole: summary.staffRole,
           salary: summary.monthlySalary,
           records: records,
-          month: month,
-          year: year,
+          startDate: start,
+          endDate: end,
           config: config,
           branchIds:
               summary.branchIds.isNotEmpty ? summary.branchIds : branchIds,

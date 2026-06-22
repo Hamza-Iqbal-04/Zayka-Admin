@@ -19,6 +19,7 @@ import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
+import '../../../../services/integrations/aggregator_order_integration_service.dart';
 import '../../../../utils/responsive_helper.dart';
 import 'force_clear_pin_dialog.dart';
 
@@ -331,6 +332,70 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     super.dispose();
   }
 
+  AggregatorConfig? _getConfigForSource(String sourceKey) {
+    for (final c in _aggregatorConfigs) {
+      if (c.sourceKey == sourceKey) return c;
+    }
+    return null;
+  }
+
+  List<AggregatorConfig> get _enabledIntegrations => _aggregatorConfigs
+      .where((c) => c.orderApiConfig != null && c.orderApiConfig!.enabled)
+      .toList();
+
+  List<AggregatorConfig> get _erroredIntegrations => _enabledIntegrations
+      .where((c) => c.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusError)
+      .toList();
+
+  DateTime? get _latestSyncTime {
+    DateTime? latest;
+    for (final c in _enabledIntegrations) {
+      final polled = c.orderApiConfig!.lastPolledAt;
+      if (polled != null) {
+        if (latest == null || polled.isAfter(latest)) {
+          latest = polled;
+        }
+      }
+    }
+    return latest;
+  }
+
+  String _formatLastSynced(DateTime dateTime) {
+    final diff = DateTime.now().difference(dateTime);
+    if (diff.inMinutes < 1) return 'Just now';
+    if (diff.inMinutes == 1) return '1 min ago';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} mins ago';
+    return '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
+  }
+
+  Widget? _buildStatusDot(AggregatorConfig? config) {
+    if (config == null || config.orderApiConfig == null || !config.orderApiConfig!.enabled) {
+      return Container(
+        width: 8,
+        height: 8,
+        decoration: const BoxDecoration(
+          color: Colors.grey,
+          shape: BoxShape.circle,
+        ),
+      );
+    }
+    final status = config.orderApiConfig!.connectionStatus;
+    Color dotColor = Colors.grey;
+    if (status == AggregatorApiConfig.statusConnected || status == AggregatorApiConfig.statusPolling) {
+      dotColor = Colors.green;
+    } else if (status == AggregatorApiConfig.statusError) {
+      dotColor = Colors.red;
+    }
+    return Container(
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(
+        color: dotColor,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -444,6 +509,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
             !AggregatorService.defaultAggregatorNames
                 .containsKey(config.sourceKey))
         .toList();
+
+    final enabled = _enabledIntegrations;
+    final syncTime = _latestSyncTime;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
       decoration: BoxDecoration(
@@ -452,42 +521,66 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
         border: Border.all(color: colors.border),
         boxShadow: colors.panelShadow(blur: 12, y: 4),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+          if (enabled.isNotEmpty && syncTime != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8, left: 4),
               child: Row(
                 children: [
-                  ...DeliveryPlatform.values.map(_buildPlatformChip),
-                  ...customAggregators.map(_buildAggregatorChipFilter),
+                  Icon(Icons.sync_rounded, color: Colors.green, size: 14),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Aggregator Integration Active · Last Synced: ${_formatLastSynced(syncTime)}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textMuted,
+                    ),
+                  ),
                 ],
               ),
             ),
-          ),
-          const SizedBox(width: 12),
-          // Layout Toggle
-          Container(
-            decoration: BoxDecoration(
-              color: colors.surfaceSubtle,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: colors.border),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildLayoutToggleButton(
-                  icon: Icons.list_rounded,
-                  isSelected: !_isGridView,
-                  onTap: () => setState(() => _isGridView = false),
+          ],
+          Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      ...DeliveryPlatform.values.map(_buildPlatformChip),
+                      ...customAggregators.map(_buildAggregatorChipFilter),
+                    ],
+                  ),
                 ),
-                _buildLayoutToggleButton(
-                  icon: Icons.grid_view_rounded,
-                  isSelected: _isGridView,
-                  onTap: () => setState(() => _isGridView = true),
+              ),
+              const SizedBox(width: 12),
+              // Layout Toggle
+              Container(
+                decoration: BoxDecoration(
+                  color: colors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.border),
                 ),
-              ],
-            ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildLayoutToggleButton(
+                      icon: Icons.list_rounded,
+                      isSelected: !_isGridView,
+                      onTap: () => setState(() => _isGridView = false),
+                    ),
+                    _buildLayoutToggleButton(
+                      icon: Icons.grid_view_rounded,
+                      isSelected: _isGridView,
+                      onTap: () => setState(() => _isGridView = true),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -498,6 +591,20 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     final colors = context.appColors;
     final isSelected =
         _selectedPlatform == platform && _selectedAggregatorSourceKey == null;
+
+    final String? sourceKey = platform == DeliveryPlatform.snoonu
+        ? 'snoonu'
+        : platform == DeliveryPlatform.talabat
+            ? 'talabat'
+            : platform == DeliveryPlatform.rafeeq
+                ? 'rafeeq'
+                : platform == DeliveryPlatform.keeta
+                    ? 'keeta'
+                    : null;
+    final config = sourceKey != null ? _getConfigForSource(sourceKey) : null;
+    final showDot = sourceKey != null && config != null && config.orderApiConfig != null && config.orderApiConfig!.enabled;
+    final dot = showDot ? _buildStatusDot(config) : null;
+
     return Padding(
       padding: const EdgeInsets.only(right: 10),
       child: Material(
@@ -539,6 +646,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                     color: isSelected ? platform.color : colors.textSecondary,
                   ),
                 ),
+                if (dot != null) ...[
+                  const SizedBox(width: 6),
+                  dot,
+                ],
               ],
             ),
           ),
@@ -551,6 +662,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     final colors = context.appColors;
     final isSelected = _selectedAggregatorSourceKey == config.sourceKey;
     const color = Color(0xFF0F9D58);
+    final showDot = config.orderApiConfig != null && config.orderApiConfig!.enabled;
+    final dot = showDot ? _buildStatusDot(config) : null;
+
     return Padding(
       padding: const EdgeInsets.only(right: 10),
       child: Material(
@@ -592,6 +706,10 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                     color: isSelected ? color : colors.textSecondary,
                   ),
                 ),
+                if (dot != null) ...[
+                  const SizedBox(width: 6),
+                  dot,
+                ],
               ],
             ),
           ),
@@ -627,6 +745,81 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     );
   }
 
+  Widget _buildErrorBanner(List<AggregatorConfig> errored) {
+    final colors = context.appColors;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: colors.danger.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.danger.withValues(alpha: 0.24)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.error_outline, color: colors.danger, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Integration Sync Issues (${errored.length})',
+                  style: TextStyle(
+                    color: colors.danger,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: colors.danger,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _retryAllErroredIntegrations(errored),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final config in errored)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '• ${config.name}: ${config.orderApiConfig?.lastError ?? 'Unknown error'}',
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 12.5,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _retryAllErroredIntegrations(List<AggregatorConfig> errored) async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Retrying aggregator connection(s)...')),
+    );
+    try {
+      for (final config in errored) {
+        await AggregatorOrderIntegrationService().forceSync(config.id);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Retry triggers sent successfully.')),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Retry failed: $e'), backgroundColor: Colors.red.shade700),
+      );
+    }
+  }
+
   // ── Orders List ────────────────────────────────────────────────
   Widget _buildOrdersList() {
     final userScope = Provider.of<UserScopeService>(context);
@@ -637,6 +830,8 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     if (effectiveBranchIds.isEmpty) {
       return _buildEmptyState('No branch selected', Icons.store_outlined);
     }
+
+    final errored = _erroredIntegrations;
 
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
       stream: _getDeliveryOrdersStream(effectiveBranchIds),
@@ -657,6 +852,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
 
         final orders = snapshot.data ?? const [];
 
+        Widget listContent;
         if (orders.isEmpty) {
           final selectedAggregatorName = _selectedAggregatorSourceKey == null
               ? null
@@ -664,65 +860,76 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                   _selectedAggregatorSourceKey,
                   configs: _aggregatorConfigs,
                 );
-          return _buildEmptyState(
-            'No active ${selectedAggregatorName ?? (_selectedPlatform == DeliveryPlatform.all ? 'delivery' : _selectedPlatform.label)} orders',
-            Icons.delivery_dining_outlined,
-          );
-        }
-
-        if (_isGridView) {
-          return GridView.builder(
-            padding: const EdgeInsets.all(16),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
-              childAspectRatio: 0.8, // Increased height to prevent overflow
+          listContent = Expanded(
+            child: _buildEmptyState(
+              'No active ${selectedAggregatorName ?? (_selectedPlatform == DeliveryPlatform.all ? 'delivery' : _selectedPlatform.label)} orders',
+              Icons.delivery_dining_outlined,
             ),
-            itemCount: orders.length,
-            itemBuilder: (context, index) {
-              final doc = orders[index];
-              final data = doc.data();
-              final isSelected = _selectedOrderId == doc.id;
+          );
+        } else if (_isGridView) {
+          listContent = Expanded(
+            child: GridView.builder(
+              padding: const EdgeInsets.all(16),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
+                childAspectRatio: 0.8, // Increased height to prevent overflow
+              ),
+              itemCount: orders.length,
+              itemBuilder: (context, index) {
+                final doc = orders[index];
+                final data = doc.data();
+                final isSelected = _selectedOrderId == doc.id;
 
-              return InkWell(
-                onTap: () => setState(() {
-                  _selectedOrderId = doc.id;
-                  _selectedOrderDoc = doc;
-                }),
-                child: _DeliveryOrderGridCard(
-                  orderId: doc.id,
-                  data: data,
-                  aggregatorConfigs: _aggregatorConfigs,
-                  isSelected: isSelected,
-                ),
-              );
-            },
+                return InkWell(
+                  onTap: () => setState(() {
+                    _selectedOrderId = doc.id;
+                    _selectedOrderDoc = doc;
+                  }),
+                  child: _DeliveryOrderGridCard(
+                    orderId: doc.id,
+                    data: data,
+                    aggregatorConfigs: _aggregatorConfigs,
+                    isSelected: isSelected,
+                  ),
+                );
+              },
+            ),
+          );
+        } else {
+          listContent = Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(16),
+              itemCount: orders.length,
+              itemBuilder: (context, index) {
+                final doc = orders[index];
+                final data = doc.data();
+                final isSelected = _selectedOrderId == doc.id;
+
+                return InkWell(
+                  onTap: () => setState(() {
+                    _selectedOrderId = doc.id;
+                    _selectedOrderDoc = doc;
+                  }),
+                  child: _DeliveryOrderCard(
+                    orderId: doc.id,
+                    data: data,
+                    branchIds: effectiveBranchIds,
+                    aggregatorConfigs: _aggregatorConfigs,
+                    isSelected: isSelected,
+                  ),
+                );
+              },
+            ),
           );
         }
 
-        return ListView.builder(
-          padding: const EdgeInsets.all(16),
-          itemCount: orders.length,
-          itemBuilder: (context, index) {
-            final doc = orders[index];
-            final data = doc.data();
-            final isSelected = _selectedOrderId == doc.id;
-
-            return InkWell(
-              onTap: () => setState(() {
-                _selectedOrderId = doc.id;
-                _selectedOrderDoc = doc;
-              }),
-              child: _DeliveryOrderCard(
-                orderId: doc.id,
-                data: data,
-                branchIds: effectiveBranchIds,
-                aggregatorConfigs: _aggregatorConfigs,
-                isSelected: isSelected,
-              ),
-            );
-          },
+        return Column(
+          children: [
+            if (errored.isNotEmpty) _buildErrorBanner(errored),
+            listContent,
+          ],
         );
       },
     );

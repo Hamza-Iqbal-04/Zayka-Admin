@@ -7,6 +7,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/integrations/rafeeq_delivery_service.dart';
+import '../../services/integrations/aggregator_order_integration_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 import '../../services/core/app_feature_service.dart';
@@ -504,6 +505,26 @@ class _AggregatorCard extends StatelessWidget {
                             ? Colors.indigo
                             : Colors.blueGrey,
                       ),
+                    if (config.orderApiConfig != null && config.orderApiConfig!.enabled)
+                      _InfoChip(
+                        icon: config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusConnected
+                            ? Icons.cloud_done_outlined
+                            : config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusError
+                                ? Icons.cloud_off_outlined
+                                : Icons.cloud_queue_outlined,
+                        text: config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusConnected
+                            ? 'Orders Connected'
+                            : config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusError
+                                ? 'Connection Error'
+                                : config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusPolling
+                                    ? 'Polling Orders'
+                                    : 'Orders Off',
+                        color: config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusConnected
+                            ? Colors.green
+                            : config.orderApiConfig!.connectionStatus == AggregatorApiConfig.statusError
+                                ? Colors.red
+                                : Colors.blueGrey,
+                      ),
                   ],
                 ),
               ],
@@ -639,6 +660,19 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
   late bool _senditFallback;
   late Map<String, bool> _senditBranchAutoDispatch;
   late Map<String, bool> _senditBranchFallback;
+  // ── Order API Integration fields ──
+  late final TextEditingController _orderApiKeyController;
+  late final TextEditingController _orderApiSecretController;
+  late final TextEditingController _orderStoreIdController;
+  late final TextEditingController _orderBaseUrlController;
+  late final Map<String, TextEditingController> _orderBranchStoreIdControllers;
+  late bool _orderApiEnabled;
+  late String _orderApiEnvironment;
+  late bool _orderAutoAccept;
+  late int _orderPollingInterval;
+  bool _showApiKey = false;
+  bool _showApiSecret = false;
+  bool _isTestingOrderApi = false;
   bool _isSaving = false;
   bool _isTestingRafeeq = false;
   bool _sourceManuallyEdited = false;
@@ -690,6 +724,16 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     _senditFallback = senditApi.fallback;
     _senditBranchAutoDispatch = Map.from(senditApi.branchAutoDispatch);
     _senditBranchFallback = Map.from(senditApi.branchFallback);
+    // ── Order API Integration init ──
+    final orderApi = initial?.orderApiConfig ?? AggregatorApiConfig.disabled();
+    _orderApiEnabled = orderApi.enabled;
+    _orderApiEnvironment = orderApi.environment;
+    _orderAutoAccept = orderApi.autoAcceptOrders;
+    _orderPollingInterval = orderApi.pollingIntervalMinutes;
+    _orderApiKeyController = TextEditingController(text: orderApi.apiKey);
+    _orderApiSecretController = TextEditingController(text: orderApi.apiSecret);
+    _orderStoreIdController = TextEditingController(text: orderApi.storeId);
+    _orderBaseUrlController = TextEditingController(text: orderApi.baseUrl);
     _branchRateStates = {
       for (final branch in widget.branchOptions)
         branch.id: _BranchRateEditState(
@@ -701,6 +745,12 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
       for (final branch in widget.branchOptions)
         branch.id: TextEditingController(
           text: rafeqApi.branchLocationIds[branch.id] ?? '',
+        ),
+    };
+    _orderBranchStoreIdControllers = {
+      for (final branch in widget.branchOptions)
+        branch.id: TextEditingController(
+          text: orderApi.branchStoreIds[branch.id] ?? '',
         ),
     };
 
@@ -727,6 +777,13 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
       state.dispose();
     }
     for (final controller in _rafeeqBranchLocationControllers.values) {
+      controller.dispose();
+    }
+    _orderApiKeyController.dispose();
+    _orderApiSecretController.dispose();
+    _orderStoreIdController.dispose();
+    _orderBaseUrlController.dispose();
+    for (final controller in _orderBranchStoreIdControllers.values) {
       controller.dispose();
     }
     super.dispose();
@@ -949,6 +1006,8 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
                   const SizedBox(height: 16),
                   _buildSenditIntegrationSection(theme),
                 ],
+                const SizedBox(height: 16),
+                _buildOrderIntegrationSection(theme),
                 const SizedBox(height: 14),
                 SwitchListTile(
                   value: _isActive,
@@ -1469,6 +1528,26 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
               branchFallback: _senditBranchFallback,
             )
           : null;
+      final orderBranchStoreIds = <String, String>{};
+      for (final entry in _orderBranchStoreIdControllers.entries) {
+        final value = entry.value.text.trim();
+        if (value.isNotEmpty) orderBranchStoreIds[entry.key] = value;
+      }
+      final orderApiConfig = _orderApiEnabled || _orderApiKeyController.text.trim().isNotEmpty
+          ? AggregatorApiConfig(
+              enabled: _orderApiEnabled,
+              apiKey: _orderApiKeyController.text.trim(),
+              apiSecret: _orderApiSecretController.text.trim(),
+              storeId: _orderStoreIdController.text.trim(),
+              baseUrl: _orderBaseUrlController.text.trim(),
+              environment: _orderApiEnvironment,
+              pollingIntervalMinutes: _orderPollingInterval,
+              autoAcceptOrders: _orderAutoAccept,
+              connectionStatus: initial?.orderApiConfig?.connectionStatus ??
+                  AggregatorApiConfig.statusNotConfigured,
+              branchStoreIds: orderBranchStoreIds,
+            )
+          : null;
       final config = AggregatorConfig(
         id: initial?.id ?? '',
         name: _nameController.text.trim(),
@@ -1483,6 +1562,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         branchRates: branchRates,
         apiIntegration: apiIntegration,
         senditIntegration: senditIntegration,
+        orderApiConfig: orderApiConfig,
         createdAt: initial?.createdAt,
         updatedAt: initial?.updatedAt,
       );
@@ -1635,6 +1715,339 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         ],
       ),
     );
+  }
+
+  Widget _buildOrderIntegrationSection(ThemeData theme) {
+    final primary = theme.colorScheme.primary;
+    final config = widget.initial?.orderApiConfig;
+    final hasStatus = config != null && config.enabled;
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ExpansionTile(
+        initiallyExpanded: _orderApiEnabled,
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        leading: Icon(Icons.sync_alt_rounded, color: primary),
+        title: const Text(
+          'Order API Integration',
+          style: TextStyle(fontWeight: FontWeight.w800),
+        ),
+        subtitle: Text(
+          _orderApiEnabled
+              ? 'Receive orders directly from aggregator API.'
+              : 'Automatically fetch incoming orders from this aggregator.',
+        ),
+        children: [
+          SwitchListTile(
+            value: _orderApiEnabled,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable Order Integration'),
+            subtitle: const Text(
+              'Backend service will poll aggregator API or listen to webhooks for new orders.',
+            ),
+            onChanged: (value) => setState(() => _orderApiEnabled = value),
+          ),
+          if (_orderApiEnabled) ...[
+            const Divider(),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    value: _orderApiEnvironment,
+                    decoration: const InputDecoration(
+                      labelText: 'Environment',
+                      prefixIcon: Icon(Icons.cloud_queue_rounded),
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: AggregatorApiConfig.envSandbox,
+                        child: Text('Sandbox / QA'),
+                      ),
+                      DropdownMenuItem(
+                        value: AggregatorApiConfig.envProduction,
+                        child: Text('Production'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _orderApiEnvironment = value;
+                      });
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: DropdownButtonFormField<int>(
+                    value: _orderPollingInterval,
+                    decoration: const InputDecoration(
+                      labelText: 'Polling Interval',
+                      prefixIcon: Icon(Icons.timer_outlined),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 1, child: Text('1 min')),
+                      DropdownMenuItem(value: 2, child: Text('2 min')),
+                      DropdownMenuItem(value: 5, child: Text('5 min')),
+                      DropdownMenuItem(value: 10, child: Text('10 min')),
+                      DropdownMenuItem(value: 15, child: Text('15 min')),
+                    ],
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _orderPollingInterval = value;
+                      });
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _orderApiKeyController,
+              enabled: _orderApiEnabled,
+              obscureText: !_showApiKey,
+              decoration: InputDecoration(
+                labelText: 'API Key',
+                prefixIcon: const Icon(Icons.vpn_key_outlined),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _showApiKey ? Icons.visibility : Icons.visibility_off,
+                  ),
+                  onPressed: () => setState(() => _showApiKey = !_showApiKey),
+                ),
+              ),
+              validator: (value) {
+                if (_orderApiEnabled && (value ?? '').trim().isEmpty) {
+                  return 'API Key is required when integration is enabled';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _orderApiSecretController,
+              enabled: _orderApiEnabled,
+              obscureText: !_showApiSecret,
+              decoration: InputDecoration(
+                labelText: 'API Secret (Optional)',
+                prefixIcon: const Icon(Icons.security_outlined),
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _showApiSecret ? Icons.visibility : Icons.visibility_off,
+                  ),
+                  onPressed: () => setState(() => _showApiSecret = !_showApiSecret),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _orderStoreIdController,
+                    enabled: _orderApiEnabled,
+                    decoration: const InputDecoration(
+                      labelText: 'Store / Merchant ID',
+                      prefixIcon: Icon(Icons.storefront_outlined),
+                    ),
+                    validator: (value) {
+                      if (_orderApiEnabled && (value ?? '').trim().isEmpty) {
+                        return 'Store/Merchant ID is required';
+                      }
+                      return null;
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: _orderBaseUrlController,
+                    enabled: _orderApiEnabled,
+                    decoration: const InputDecoration(
+                      labelText: 'API URL Override (Optional)',
+                      prefixIcon: Icon(Icons.link_rounded),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            SwitchListTile(
+              value: _orderAutoAccept,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Auto-Accept Orders'),
+              subtitle: const Text(
+                'Automatically mark orders as Accepted and push to KDS without manual approval.',
+              ),
+              onChanged: (value) => setState(() => _orderAutoAccept = value),
+            ),
+            if (widget.branchOptions.isNotEmpty) ...[
+              const Divider(),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Branch-specific Store IDs',
+                  style: TextStyle(
+                    color: theme.textTheme.titleSmall?.color,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final branch in widget.branchOptions)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: TextFormField(
+                    controller: _orderBranchStoreIdControllers[branch.id],
+                    enabled: _orderApiEnabled,
+                    decoration: InputDecoration(
+                      labelText: branch.name,
+                      hintText: 'Uses default ${_orderStoreIdController.text.trim().isEmpty ? 'Store ID' : _orderStoreIdController.text.trim()}',
+                      prefixIcon: const Icon(Icons.location_on_outlined),
+                    ),
+                  ),
+                ),
+            ],
+            if (hasStatus) ...[
+              const Divider(),
+              const SizedBox(height: 8),
+              _buildStatusIndicator(theme, config),
+            ],
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                onPressed: _isTestingOrderApi ? null : _testOrderApiConnection,
+                icon: _isTestingOrderApi
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.wifi_tethering_rounded),
+                label: Text(_isTestingOrderApi ? 'Testing...' : 'Test Saved Setup'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusIndicator(ThemeData theme, AggregatorApiConfig config) {
+    Color statusColor = Colors.grey;
+    String statusText = 'Not Configured';
+    IconData statusIcon = Icons.info_outline;
+
+    switch (config.connectionStatus) {
+      case AggregatorApiConfig.statusConnected:
+        statusColor = Colors.green;
+        statusText = 'Connected';
+        statusIcon = Icons.check_circle_outline;
+        break;
+      case AggregatorApiConfig.statusError:
+        statusColor = Colors.red;
+        statusText = 'Connection Error';
+        statusIcon = Icons.error_outline;
+        break;
+      case AggregatorApiConfig.statusPolling:
+        statusColor = Colors.blue;
+        statusText = 'Polling Active';
+        statusIcon = Icons.sync;
+        break;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(statusIcon, color: statusColor, size: 16),
+            const SizedBox(width: 6),
+            Text(
+              'Status: $statusText',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: statusColor,
+              ),
+            ),
+          ],
+        ),
+        if (config.lastPolledAt != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Last Sync: ${config.lastPolledAt!.toLocal().toString().split('.')[0]}',
+            style: TextStyle(
+              fontSize: 12,
+              color: theme.textTheme.bodySmall?.color,
+            ),
+          ),
+        ],
+        if (config.lastError != null && config.lastError!.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.red.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: Colors.red.withOpacity(0.18)),
+            ),
+            child: Text(
+              config.lastError!,
+              style: const TextStyle(
+                color: Colors.red,
+                fontSize: 11,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _testOrderApiConnection() async {
+    final id = widget.initial?.id;
+    if (id == null || id.isEmpty) {
+      showAppErrorDialog(
+        context,
+        Exception('Please save the aggregator config first before testing the connection.'),
+      );
+      return;
+    }
+    setState(() => _isTestingOrderApi = true);
+    try {
+      final result = await AggregatorOrderIntegrationService().testConnection(id);
+      if (!mounted) return;
+      
+      final success = result['success'] == true;
+      final message = result['message']?.toString() ?? (success ? 'Connection test succeeded!' : 'Connection test failed.');
+      
+      if (success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: Colors.green.shade700,
+          ),
+        );
+      } else {
+        showAppErrorDialog(
+          context,
+          Exception(message),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Connection test failed: $e'));
+    } finally {
+      if (mounted) setState(() => _isTestingOrderApi = false);
+    }
   }
 }
 

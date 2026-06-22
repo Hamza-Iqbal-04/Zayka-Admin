@@ -245,80 +245,119 @@ class LeaveManagementService {
     bool isPaid = true,
   }) async {
     await _assertAttendanceFeatureEnabled(action: 'submit leave requests');
-    if (endDate.isBefore(startDate)) {
+
+    // ── 0. Normalise dates to midnight so time-of-day cannot skew overlap checks ─
+    final start = DateTime(startDate.year, startDate.month, startDate.day);
+    final end = DateTime(endDate.year, endDate.month, endDate.day);
+
+    if (end.isBefore(start)) {
       throw Exception('End date cannot be before start date.');
     }
 
+    // ── 1. Hard cap: prevent absurdly long single-request spans ─────────────────
+    // (365 calendar days ~= a sabbatical year; more than that is a data-entry error)
+    if (end.difference(start).inDays > 365) {
+      throw Exception(
+          'A single leave request cannot span more than 365 calendar days. '
+          'Split into multiple requests if needed.');
+    }
+
+    // ── 2. Fetch payroll config (pre-flight, outside transaction) ────────────────
+    // Config is stable / rarely changes so a non-transactional read is safe here.
+    Map<String, dynamic> config = {};
+    try {
+      final configDocId = branchIds.isNotEmpty ? branchIds.first : 'default';
+      final configRef = _db.collection('payroll_config').doc(configDocId);
+      var configSnap = await configRef.get();
+      if (!configSnap.exists) {
+        configSnap = await _db.collection('payroll_config').doc('default').get();
+      }
+      if (configSnap.exists) {
+        config = configSnap.data() as Map<String, dynamic>;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Leave] Config fetch failed, using defaults: $e');
+    }
+
+    final weekendDays = (config['weekend_days'] as List?)
+            ?.map((e) => (e as num).toInt())
+            .toList() ??
+        [DateTime.friday, DateTime.saturday];
+    final annualQuota = (config['annual_leave_quota'] as num?)?.toInt() ?? 30;
+    final sickQuota = (config['sick_leave_quota'] as num?)?.toInt() ?? 14;
+
+    // ── 3. Working-day count ─────────────────────────────────────────────────────
+    final totalDays = _countWorkingDays(start, end, weekendDays);
+    if (totalDays <= 0) {
+      throw Exception(
+          'The selected leave period contains only weekend days or public holidays. '
+          'Please choose a period that includes at least one working day.');
+    }
+
+    // ── 4. Overlap check (best-effort pre-check, outside transaction) ────────────
+    // Firestore transactions only guarantee isolation for transaction.get(docRef).
+    // Arbitrary .where() queries inside a transaction body do NOT provide
+    // transactional isolation. Moving this outside gives the same effective
+    // protection for leave requests (which are low-frequency, human-driven
+    // operations) without false safety guarantees.
+    final overlapSnap = await _db
+        .collection(_col)
+        .where('staffId', isEqualTo: staffId)
+        .where('status', whereIn: ['pending', 'approved']).get();
+
+    for (final doc in overlapSnap.docs) {
+      final req = LeaveRequest.tryFromFirestore(doc);
+      if (req == null) continue;
+      // Normalise existing request dates for a consistent comparison
+      final reqStart =
+          DateTime(req.startDate.year, req.startDate.month, req.startDate.day);
+      final reqEnd =
+          DateTime(req.endDate.year, req.endDate.month, req.endDate.day);
+      final overlaps = !reqEnd.isBefore(start) && !reqStart.isAfter(end);
+      if (overlaps) {
+        throw Exception(
+          'This leave overlaps with an existing ${req.status.key} request '
+          '(${_dateStr(req.startDate)} → ${_dateStr(req.endDate)}). '
+          'Please cancel the existing request first or choose different dates.',
+        );
+      }
+    }
+
+    // ── 5. Quota enforcement (best-effort pre-check, outside transaction) ────────
+    if (isPaid) {
+      final balance = await getStaffLeaveBalance(
+        staffId,
+        start.year,
+        weekendDays: weekendDays,
+      );
+      if (leaveType == LeaveType.annual &&
+          (balance.annualUsed + totalDays) > annualQuota) {
+        throw Exception(
+            'Annual Leave quota exceeded ($annualQuota days/year). '
+            'Already used: ${balance.annualUsed} day(s). '
+            'Remaining: ${(annualQuota - balance.annualUsed).clamp(0, annualQuota)} day(s).');
+      }
+      if (leaveType == LeaveType.sick &&
+          (balance.sickUsed + totalDays) > sickQuota) {
+        throw Exception(
+            'Sick Leave quota exceeded ($sickQuota days/year). '
+            'Already used: ${balance.sickUsed} day(s). '
+            'Remaining: ${(sickQuota - balance.sickUsed).clamp(0, sickQuota)} day(s).');
+      }
+    }
+
+    // ── 6. Transactional write ───────────────────────────────────────────────────
+    // Only the staff-doc read + leave-doc write are inside the transaction.
+    // The staff-doc read acts as a serialisation lock: two concurrent requests
+    // for the same staff member will be serialised by Firestore, so one will
+    // always complete before the other reads the staff doc.
     final staffRef = _db.collection('staff').doc(staffId);
     final ref = _db.collection(_col).doc();
 
     await _db.runTransaction((transaction) async {
-      // 1. Lock the staff document to serialize submissions for this staff member
       final staffSnap = await transaction.get(staffRef);
       if (!staffSnap.exists) {
-        throw Exception('Staff member not found.');
-      }
-
-      // 2. Fetch config for quotas and weekends
-      final configDoc = branchIds.isNotEmpty ? branchIds.first : 'default';
-      final configRef = _db.collection('payroll_config').doc(configDoc);
-      var configSnap = await transaction.get(configRef);
-      if (!configSnap.exists) {
-        final defaultConfigRef =
-            _db.collection('payroll_config').doc('default');
-        configSnap = await transaction.get(defaultConfigRef);
-      }
-      final config =
-          configSnap.exists ? configSnap.data() as Map<String, dynamic> : {};
-
-      final weekendDays = (config['weekend_days'] as List?)
-              ?.map((e) => (e as num).toInt())
-              .toList() ??
-          [DateTime.friday, DateTime.saturday];
-      final annualQuota = (config['annual_leave_quota'] as num?)?.toInt() ?? 30;
-      final sickQuota = (config['sick_leave_quota'] as num?)?.toInt() ?? 14;
-
-      // 3. Calculate working days (exclude dynamic weekends)
-      final totalDays = _countWorkingDays(startDate, endDate, weekendDays);
-      if (totalDays <= 0) {
-        throw Exception(
-            'Selected leave period contains only weekends or no working days.');
-      }
-
-      // 4. Check for overlapping pending/approved leave
-      final overlapSnap = await _db
-          .collection(_col)
-          .where('staffId', isEqualTo: staffId)
-          .where('status', whereIn: ['pending', 'approved']).get();
-
-      for (final doc in overlapSnap.docs) {
-        final req = LeaveRequest.tryFromFirestore(doc);
-        if (req == null) continue;
-        final overlaps =
-            !req.endDate.isBefore(startDate) && !req.startDate.isAfter(endDate);
-        if (overlaps) {
-          throw Exception(
-            'This leave overlaps with an existing ${req.status.key} request '
-            '(${_dateStr(req.startDate)} → ${_dateStr(req.endDate)}). '
-            'Please cancel the existing request first.',
-          );
-        }
-      }
-
-      // 5. Enforce Quotas if paid
-      if (isPaid) {
-        final balance = await getStaffLeaveBalance(staffId, startDate.year,
-            weekendDays: weekendDays);
-        if (leaveType == LeaveType.annual &&
-            (balance.annualUsed + totalDays) > annualQuota) {
-          throw Exception(
-              'Exceeds Annual Leave Quota ($annualQuota days/year). You have already used ${balance.annualUsed} days.');
-        }
-        if (leaveType == LeaveType.sick &&
-            (balance.sickUsed + totalDays) > sickQuota) {
-          throw Exception(
-              'Exceeds Sick Leave Quota ($sickQuota days/year). You have already used ${balance.sickUsed} days.');
-        }
+        throw Exception('Staff member not found. Please refresh and try again.');
       }
 
       final request = LeaveRequest(
@@ -327,8 +366,8 @@ class LeaveManagementService {
         staffName: staffName,
         staffEmail: staffEmail,
         branchIds: branchIds,
-        startDate: startDate,
-        endDate: endDate,
+        startDate: start,
+        endDate: end,
         leaveType: leaveType,
         reason: reason,
         status: LeaveStatus.pending,
@@ -344,9 +383,11 @@ class LeaveManagementService {
     });
 
     debugPrint(
-        '✅ [Leave] Request submitted transactionally: ${ref.id} for $staffName ($reason)');
+        '✅ [Leave] Request submitted: ${ref.id} for $staffName '
+        '($start → $end, $totalDays working day(s), ${leaveType.label})');
     return ref.id;
   }
+
 
   // ── Approve ────────────────────────────────────────────────────────────────
 
