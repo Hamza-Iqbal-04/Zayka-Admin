@@ -13,6 +13,8 @@ import '../../main.dart';
 import '../../services/inventory/replenishment_service.dart';
 import '../../constants.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
+import '../../services/core/app_feature_service.dart';
+import '../../services/core/feature_access_matrix.dart';
 
 class _Debouncer {
   final int milliseconds;
@@ -811,6 +813,8 @@ class _GlobalStockVisibilityScreenState
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final stack = constraints.maxWidth < 360;
+                final isCkAllowed = FeatureAccessMatrix.requirementForRouteKey('central_kitchen')
+                    .allowsOperational(context.read<AppFeatureService>());
                 final request = ElevatedButton.icon(
                   onPressed: () =>
                       _showRequestStockDialog(context, item, branchNames),
@@ -846,16 +850,20 @@ class _GlobalStockVisibilityScreenState
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      request,
-                      const SizedBox(height: 8),
+                      if (isCkAllowed) ...[
+                        request,
+                        const SizedBox(height: 8),
+                      ],
                       procure,
                     ],
                   );
                 }
                 return Row(
                   children: [
-                    Expanded(child: request),
-                    const SizedBox(width: 12),
+                    if (isCkAllowed) ...[
+                      Expanded(child: request),
+                      const SizedBox(width: 12),
+                    ],
                     Expanded(child: procure),
                   ],
                 );
@@ -1221,6 +1229,10 @@ class _GlobalStockVisibilityScreenState
 
   Widget _buildPendingTasksButton(
       ThemeData theme, Color primary, UserScopeService userScope) {
+    final isCkAllowed = FeatureAccessMatrix.requirementForRouteKey('central_kitchen')
+        .allowsOperational(context.read<AppFeatureService>());
+    if (!isCkAllowed) return const SizedBox.shrink();
+
     final branchFilter = context.watch<BranchFilterService>();
     final activeBranchId = branchFilter.selectedBranchId;
 

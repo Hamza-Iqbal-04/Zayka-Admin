@@ -395,25 +395,15 @@ class PosFirestoreMutationService {
 
     final completedSync = _syncCompletedLists(nextItems);
 
-    tx.update(orderSnap.reference, {
+    final String newStatus = isPreviousServed ? AppConstants.statusPending : currentStatus;
+
+    final updatePayload = <String, dynamic>{
       'items': nextItems,
       'subtotal': nextSubtotal,
       'discount': nextDiscount,
       'totalAmount': nextTotal,
       'itemCount': nextItemCount,
-
-      // Reset status for cooking the new add-on items
-      'status': AppConstants.statusPending,
-      'orderStatus':
-          PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
-      'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionPending,
-      'isAutoAccepted': false,
-      'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
-      'pendingAt': FieldValue.serverTimestamp(),
-
-      // Remove served / completed markers so KDS treats the order card as active
-      'servedAt': FieldValue.delete(),
-      'completedAt': FieldValue.delete(),
+      'status': newStatus,
 
       // Add-on metadata
       'hasActiveAddOns': true,
@@ -430,7 +420,19 @@ class PosFirestoreMutationService {
       'posOperationIds': FieldValue.arrayUnion([operationId]),
       'offlineUpdated': false,
       'offlineSyncStatus': 'synced',
-    });
+    };
+
+    if (isPreviousServed) {
+      updatePayload['orderStatus'] = PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
+      updatePayload['kitchenDecisionStatus'] = PosOrderLifecycle.kitchenDecisionPending;
+      updatePayload['isAutoAccepted'] = false;
+      updatePayload['autoAcceptDeadline'] = Timestamp.fromDate(autoAcceptDeadline);
+      updatePayload['pendingAt'] = FieldValue.serverTimestamp();
+      updatePayload['servedAt'] = FieldValue.delete();
+      updatePayload['completedAt'] = FieldValue.delete();
+    }
+
+    tx.update(orderSnap.reference, updatePayload);
 
     _occupyTableIfNeeded(
       tx: tx,
@@ -593,21 +595,15 @@ class PosFirestoreMutationService {
 
         final completedSync = _syncCompletedLists(nextItems);
 
-        batch.update(orderRef, {
+        final String newStatus = isPreviousServed ? AppConstants.statusPending : currentStatus;
+
+        final updatePayload = <String, dynamic>{
           'items': nextItems,
           'subtotal': nextSubtotal,
           'discount': nextDiscount,
           'totalAmount': nextTotal,
           'itemCount': nextItemCount,
-          'status': AppConstants.statusPending,
-          'orderStatus':
-              PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending),
-          'kitchenDecisionStatus': PosOrderLifecycle.kitchenDecisionPending,
-          'isAutoAccepted': false,
-          'autoAcceptDeadline': Timestamp.fromDate(autoAcceptDeadline),
-          'pendingAt': FieldValue.serverTimestamp(),
-          'servedAt': FieldValue.delete(),
-          'completedAt': FieldValue.delete(),
+          'status': newStatus,
           'hasActiveAddOns': true,
           'previousItemCount': currentItems.length,
           'addOnRound': nextAddOnRound,
@@ -619,7 +615,19 @@ class PosFirestoreMutationService {
           'posOperationIds': FieldValue.arrayUnion([operationId]),
           'offlineUpdated': true,
           'offlineSyncStatus': 'pending_upload',
-        });
+        };
+
+        if (isPreviousServed) {
+          updatePayload['orderStatus'] = PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
+          updatePayload['kitchenDecisionStatus'] = PosOrderLifecycle.kitchenDecisionPending;
+          updatePayload['isAutoAccepted'] = false;
+          updatePayload['autoAcceptDeadline'] = Timestamp.fromDate(autoAcceptDeadline);
+          updatePayload['pendingAt'] = FieldValue.serverTimestamp();
+          updatePayload['servedAt'] = FieldValue.delete();
+          updatePayload['completedAt'] = FieldValue.delete();
+        }
+
+        batch.update(orderRef, updatePayload);
       } else {
         // Fallback if cached document was not found or is empty
         batch.update(orderRef, {
@@ -2765,6 +2773,11 @@ class PosFirestoreMutationService {
       };
     }
     switch (action) {
+      case 'dismiss_cancelled':
+        return {
+          'isKdsDismissed': true,
+          'lastUpdated': now,
+        };
       case '__kds_reject_pending__':
       case '__kds_cancel_order__':
       case '__kds_approve_cancellation__':
@@ -2866,6 +2879,8 @@ class PosFirestoreMutationService {
   static String _kdsMessage(String action, bool requestOnly) {
     if (requestOnly) return 'Cancellation request sent for manager approval.';
     switch (action) {
+      case 'dismiss_cancelled':
+        return 'Cancelled order dismissed.';
       case '__kds_reject_pending__':
       case '__kds_cancel_order__':
       case '__kds_approve_cancellation__':
@@ -3509,7 +3524,7 @@ class PosFirestoreMutationService {
     if (value is! Iterable) return <Map<String, dynamic>>[];
     return value.whereType<Map>().map((entry) {
       return Map<String, dynamic>.from(entry);
-    }).toList(growable: false);
+    }).toList(growable: true);
   }
 
   static List<String> _stringList(dynamic value) {

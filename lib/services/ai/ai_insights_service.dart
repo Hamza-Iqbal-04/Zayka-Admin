@@ -181,8 +181,9 @@ Rules:
 
       if (aiResponse == "THROTTLED") {
         isThrottled = true;
-        if (briefingText == null)
+        if (briefingText == null) {
           briefingError = "Service is throttled. Please try again later.";
+        }
       } else if (aiResponse.isNotEmpty) {
         briefingText = aiResponse;
         await cacheService.setBriefing(
@@ -190,8 +191,9 @@ Rules:
         _parseAndApplyUnifiedResponse(aiResponse);
         briefingError = null;
       } else {
-        if (briefingText == null)
+        if (briefingText == null) {
           briefingError = "Failed to load briefing insights.";
+        }
       }
     } catch (e) {
       briefingError = e.toString();
@@ -1178,8 +1180,9 @@ Rules:
       if (valid.isEmpty) {
         trendingError =
             'No valid trending suggestions found. Please try again.';
-        if (kDebugMode)
+        if (kDebugMode) {
           print('Trending: no valid suggestions after validation');
+        }
         return trendingSuggestions;
       }
 

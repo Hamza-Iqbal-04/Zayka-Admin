@@ -135,8 +135,9 @@ class AIDataFetcher {
   // Phase 5: Expense Summaries
   Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds,
       {DateTime? startDate, DateTime? endDate}) async {
-    if (branchIds.isEmpty)
+    if (branchIds.isEmpty) {
       return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
+    }
 
     final targetStart =
         startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
@@ -543,12 +544,10 @@ class AIDataFetcher {
     }
 
     double totalRevenue = 0.0;
-    int totalOrders = 0;
     int days = historyMap.length;
 
     historyMap.forEach((date, stats) {
       totalRevenue += (stats['revenue'] as num).toDouble();
-      totalOrders += (stats['orders'] as num).toInt();
     });
 
     double avgRevenue = totalRevenue / days;

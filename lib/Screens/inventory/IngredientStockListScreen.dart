@@ -329,6 +329,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
       return;
     }
+    if (!userScope.can(Permissions.canManageIngredients)) {
+      _showSnackBar('You do not have permission to manage ingredients.');
+      return;
+    }
 
     final branchIds = effectiveBranchIds
         .map((id) => id.trim())
@@ -353,7 +357,18 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   void _openEditIngredientForm(
       BuildContext context, IngredientModel ingredient) {
+    final requirement = FeatureAccessMatrix.requirementForRouteKey(
+      'add_ingredient',
+    );
+    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
+      _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
+      return;
+    }
     final userScope = Provider.of<UserScopeService>(context, listen: false);
+    if (!userScope.can(Permissions.canManageIngredients)) {
+      _showSnackBar('You do not have permission to manage ingredients.');
+      return;
+    }
     final branchIds = Provider.of<BranchFilterService>(context, listen: false)
         .getFilterBranchIds(userScope.branchIds);
     final effectiveBranchIds = branchIds.isNotEmpty
@@ -2397,6 +2412,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) async {
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
+      _showSnackBar('Manual stock adjustments are restricted to managers.');
+      return;
+    }
     final actionBranchIds = _resolveActionBranchIds(ingredient, branchIds);
     if (actionBranchIds.isEmpty) {
       _showSnackBar('Select a branch before adjusting stock.');

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../../Widgets/AppErrorDialog.dart';
 import '../../../Widgets/BranchFilterService.dart';
+import '../../../Widgets/Permissions.dart';
 import '../../../main.dart';
 import '../../../services/core/app_feature_service.dart';
 import '../../../services/core/feature_access_matrix.dart';
@@ -363,6 +364,14 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
       );
       return;
     }
+    if (!widget.userScope.can(Permissions.canManageWaste)) {
+      await showAppErrorDialog(
+        context,
+        Exception('You do not have permission to manage waste tracking.'),
+        title: 'Notice',
+      );
+      return;
+    }
 
     final qty = (row['quantity'] as num?)?.toDouble() ?? 0.0;
     final unit = row['unit']?.toString() ?? '';
@@ -482,6 +491,14 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
   Future<void> _confirmAssignExpiry(Map<String, dynamic> row) async {
     final busyKey = _busyKey(row);
     if (_busyKeys.contains(busyKey)) return;
+    if (!widget.userScope.can(Permissions.canManageWaste)) {
+      await showAppErrorDialog(
+        context,
+        Exception('You do not have permission to manage waste tracking.'),
+        title: 'Notice',
+      );
+      return;
+    }
     // Cache service BEFORE the async date-picker gap so that even if the
     // parent stream triggers a rebuild while the picker is open, the service
     // reference stays valid.

@@ -30,6 +30,7 @@ import '../settings/RecipesScreen.dart';
 import '../../services/export/export_report_service.dart';
 import 'ingredient_import_format_dialog.dart';
 import 'QuickStockInScreen.dart';
+import '../../Widgets/Permissions.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
@@ -295,6 +296,10 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     }
 
     final userScope = context.read<UserScopeService>();
+    if (!userScope.can(Permissions.canManageIngredients)) {
+      _showSnackBar('You do not have permission to manage ingredients.');
+      return;
+    }
     final branchFilter = context.read<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
 
@@ -467,6 +472,10 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       return;
     }
     final userScope = Provider.of<UserScopeService>(context, listen: false);
+    if (!userScope.can(Permissions.canManageIngredients)) {
+      _showSnackBar('You do not have permission to manage ingredients.');
+      return;
+    }
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
@@ -778,6 +787,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     final canManageIngredients = FeatureAccessMatrix.requirementForRouteKey(
       'add_ingredient',
     ).allowsOperational(featureService);
+    final userScope = context.watch<UserScopeService>();
+    final hasIngredientsPermission = userScope.can(Permissions.canManageIngredients);
 
     return AppScreenHeader(
       title: 'Inventory Management',
@@ -794,7 +805,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
                 MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
               ),
             ),
-          if (idx == 3 && canManageIngredients) ...[
+          if (idx == 3 && canManageIngredients && hasIngredientsPermission) ...[
             AppHeaderButton(
               icon: Icons.upload_file_rounded,
               label: 'Bulk Upload',

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:flutter/scheduler.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -13,18 +15,19 @@ import '../services/core/critical_modal_service.dart';
 import '../services/core/feature_access_matrix.dart';
 import '../services/pos/pos_service.dart';
 import '../services/qr/qr_token_service.dart';
-import 'AppErrorDialog.dart';
+import '../theme/app_theme_tokens.dart';
 import 'BranchFilterService.dart';
 
 class QrServiceRequestNotificationService with ChangeNotifier {
   static const int _maxSeenIds = 250;
   static const int _maxBacklogAgeMs = 15 * 60 * 1000;
+  static const Duration _requestActionTimeout = Duration(seconds: 14);
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final QrTokenService _qrService = QrTokenService();
   final List<StreamSubscription> _subscriptions = [];
   final Queue<String> _queue = Queue<String>();
-  final Set<String> _seenRequestIds = LinkedHashSet<String>();
+  final Map<String, int> _seenRequestTimestamps = LinkedHashMap<String, int>();
 
   UserScopeService? _scopeService;
   AppFeatureService? _featureService;
@@ -120,7 +123,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     _featureListener = null;
     _branchFilterListener = null;
     _queue.clear();
-    _seenRequestIds.clear();
+    _seenRequestTimestamps.clear();
     _isDialogOpen = false;
     _isProcessingQueue = false;
     _lastBranchIds = const [];
@@ -223,31 +226,32 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   ) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     for (final change in snapshot.docChanges) {
-      if (change.type != DocumentChangeType.added) continue;
+      if (change.type != DocumentChangeType.added && change.type != DocumentChangeType.modified) continue;
       final requestId = change.doc.id;
       final data = change.doc.data() ?? <String, dynamic>{};
       if ((data['status'] ?? '').toString() != 'pending') continue;
-      if (_seenRequestIds.contains(requestId)) continue;
 
       final createdAtMs = _createdAtMs(data);
+      if (_seenRequestTimestamps.containsKey(requestId) && _seenRequestTimestamps[requestId] == createdAtMs) continue;
+
       final isStaleBacklog =
           createdAtMs > 0 && (nowMs - createdAtMs) > _maxBacklogAgeMs;
       if (isStaleBacklog) {
-        _markSeen(requestId);
+        _markSeen(requestId, createdAtMs);
         continue;
       }
 
-      _markSeen(requestId);
+      _markSeen(requestId, createdAtMs);
       _queue.add(requestId);
       _processQueue(scopeService);
     }
   }
 
-  void _markSeen(String requestId) {
-    if (_seenRequestIds.length >= _maxSeenIds) {
-      _seenRequestIds.remove(_seenRequestIds.first);
+  void _markSeen(String requestId, int createdAtMs) {
+    if (_seenRequestTimestamps.length >= _maxSeenIds) {
+      _seenRequestTimestamps.remove(_seenRequestTimestamps.keys.first);
     }
-    _seenRequestIds.add(requestId);
+    _seenRequestTimestamps[requestId] = createdAtMs;
   }
 
   int _createdAtMs(Map<String, dynamic> data) {
@@ -266,6 +270,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     }
     if (_deferQueueForCriticalModal(scopeService)) return;
     _isProcessingQueue = true;
+    _isDialogOpen = true; // Set early so re-entrant calls are blocked
     final requestId = _queue.removeFirst();
 
     try {
@@ -283,11 +288,11 @@ class QrServiceRequestNotificationService with ChangeNotifier {
         }
         return;
       }
-      _isDialogOpen = true;
 
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
+        useRootNavigator: true,
         builder: (dialogContext) => _QrServiceRequestDialog(
           requestId: requestId,
           data: data,
@@ -340,24 +345,26 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     String staffEmail,
   ) async {
     try {
-      await _qrService.readActionableRequest(requestId);
+      await _qrService.readActionableRequest(requestId).timeout(
+            _requestActionTimeout,
+          );
       await _qrService.acknowledgeServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
-      );
-      if (context.mounted) Navigator.pop(context);
+      ).timeout(_requestActionTimeout);
+      if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    } on TimeoutException {
+      throw StateError('Connection is taking too long. Please try again.');
     } catch (e) {
       if (e is QrRequestAlreadyHandledException) {
         if (context.mounted) {
-          Navigator.pop(context);
+          Navigator.of(context, rootNavigator: true).pop();
           _showAlreadyHandled(
               _navigatorKey?.currentContext ?? context, e.handledBy);
         }
         return;
       }
-      if (context.mounted) {
-        showAppErrorDialog(context, Exception('Could not acknowledge: $e'));
-      }
+      throw StateError('Could not acknowledge this request. ${_friendlyActionError(e)}');
     }
   }
 
@@ -368,25 +375,25 @@ class QrServiceRequestNotificationService with ChangeNotifier {
   ) async {
     try {
       await _qrService.readActionableRequest(requestId,
-          allowAcknowledged: true);
+          allowAcknowledged: true).timeout(_requestActionTimeout);
       await _qrService.resolveServiceRequest(
         requestId: requestId,
         staffEmail: staffEmail,
         resolution: 'resolved_from_global_popup',
-      );
-      if (context.mounted) Navigator.pop(context);
+      ).timeout(_requestActionTimeout);
+      if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    } on TimeoutException {
+      throw StateError('Connection is taking too long. Please try again.');
     } catch (e) {
       if (e is QrRequestAlreadyHandledException) {
         if (context.mounted) {
-          Navigator.pop(context);
+          Navigator.of(context, rootNavigator: true).pop();
           _showAlreadyHandled(
               _navigatorKey?.currentContext ?? context, e.handledBy);
         }
         return;
       }
-      if (context.mounted) {
-        showAppErrorDialog(context, Exception('Could not resolve: $e'));
-      }
+      throw StateError('Could not resolve this request. ${_friendlyActionError(e)}');
     }
   }
 
@@ -399,11 +406,13 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     try {
       latestData = await _qrService.openServiceRequestTable(
         requestId: requestId,
-      );
+      ).timeout(_requestActionTimeout);
+    } on TimeoutException {
+      throw StateError('Connection is taking too long. Please try again.');
     } catch (e) {
       if (e is QrRequestAlreadyHandledException) {
         if (context.mounted) {
-          Navigator.pop(context);
+          Navigator.of(context, rootNavigator: true).pop();
           _showAlreadyHandled(
             _navigatorKey?.currentContext ?? context,
             e.handledBy,
@@ -411,10 +420,7 @@ class QrServiceRequestNotificationService with ChangeNotifier {
         }
         return;
       }
-      if (context.mounted) {
-        showAppErrorDialog(context, Exception('Could not open table: $e'));
-      }
-      return;
+      throw StateError('Could not open this table. ${_friendlyActionError(e)}');
     }
 
     final openData = latestData.isEmpty ? data : latestData;
@@ -423,50 +429,95 @@ class QrServiceRequestNotificationService with ChangeNotifier {
     final branchIds = _branchIdsFromData(openData);
     final isBill = (openData['type'] ?? '').toString() == 'request_bill';
     if (tableId.isEmpty || branchIds.isEmpty) {
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('This QR request is missing table or branch details.'),
-        );
-      }
-      return;
+      throw StateError('This QR request is missing table or branch details.');
     }
 
-    final navContext = _navigatorKey?.currentContext;
-    if (context.mounted) Navigator.pop(context);
-    if (navContext == null || !navContext.mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!navContext.mounted) return;
-      showDialog<void>(
-        context: navContext,
+    // Resolve the POS and UserScope services from the current dialog context
+    // *before* we do anything, ensuring we have valid providers.
+    if (!context.mounted) return;
+    final PosService posService;
+    final UserScopeService userScopeService;
+    try {
+      posService = context.read<PosService>();
+      userScopeService = context.read<UserScopeService>();
+    } catch (e) {
+      throw StateError('POS services are not ready. Please try again.');
+    }
+
+    CriticalModalLease? lease;
+    try {
+      lease = _criticalModalService?.acquire('qr_service_open_table');
+    } catch (e) {
+      debugPrint('⚠️ QR open table critical lock unavailable: $e');
+    }
+
+    try {
+      // Show the new dialog ON TOP of the current notification dialog.
+      // This keeps _isDialogOpen = true and blocks other notifications from stacking.
+      await showDialog<void>(
+        context: context,
+        useRootNavigator: true,
         builder: (tableContext) {
           if (isBill) {
-            return QrBillRequestDialog(
+            return MultiProvider(
+              providers: [
+                ChangeNotifierProvider<PosService>.value(value: posService),
+                ChangeNotifierProvider<UserScopeService>.value(value: userScopeService),
+              ],
+              child: QrBillRequestDialog(
+                tableId: tableId,
+                tableName: tableName,
+                branchIds: branchIds,
+                sourceRequestId: requestId,
+                requestData: openData,
+              ),
+            );
+          }
+          return MultiProvider(
+            providers: [
+              ChangeNotifierProvider<PosService>.value(value: posService),
+              ChangeNotifierProvider<UserScopeService>.value(value: userScopeService),
+            ],
+            child: TableOrdersDialog(
               tableId: tableId,
               tableName: tableName,
               branchIds: branchIds,
+              initialAction: TableOrdersInitialAction.none,
               sourceRequestId: requestId,
-              requestData: openData,
-            );
-          }
-          return TableOrdersDialog(
-            tableId: tableId,
-            tableName: tableName,
-            branchIds: branchIds,
-            initialAction: TableOrdersInitialAction.none,
-            sourceRequestId: requestId,
-            onAddItems: () {
-              final pos = navContext.read<PosService>();
-              pos.clearCart();
-              pos.loadTableContext(tableId, tableName, branchIds: branchIds);
-              ScaffoldMessenger.of(navContext).showSnackBar(
-                const SnackBar(content: Text('Table loaded in POS.')),
-              );
-            },
+              onAddItems: () {
+                posService.clearCart();
+                posService.loadTableContext(tableId, tableName, branchIds: branchIds);
+                final messenger = ScaffoldMessenger.maybeOf(context);
+                messenger?.showSnackBar(
+                  const SnackBar(content: Text('Table loaded in POS.')),
+                );
+              },
+            ),
           );
         },
       );
-    });
+    } finally {
+      lease?.release();
+      // Now that the top dialog is closed, pop the notification dialog.
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
+  }
+
+  String _friendlyActionError(Object error) {
+    final message = error.toString().replaceFirst('Exception: ', '');
+    if (message.contains('deadline-exceeded') ||
+        message.toLowerCase().contains('timeout')) {
+      return 'The network is taking longer than expected.';
+    }
+    if (message.contains('permission-denied')) {
+      return 'You do not have access to this table.';
+    }
+    if (message.contains('not-found')) {
+      return 'The request may have been cleared already.';
+    }
+    return message;
   }
 
   void _showAlreadyHandled(BuildContext context, String handledBy) {
@@ -521,6 +572,7 @@ class _QrServiceRequestDialog extends StatefulWidget {
 
 class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
   String? _busyAction;
+  String? _errorText;
 
   String get requestId => widget.requestId;
   Map<String, dynamic> get data => widget.data;
@@ -535,7 +587,10 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
       builder: (context, snapshot) {
         final liveData = snapshot.data?.data() ?? data;
         final status = (liveData['status'] ?? 'pending').toString();
-        if (status != 'pending') {
+        
+        // Prevent the dialog from morphing into "Already Handled" if the user
+        // just clicked a button and we are waiting for the network to finish.
+        if (status != 'pending' && _busyAction == null) {
           return _buildHandledDialog(context, liveData, status);
         }
         return _buildPendingDialog(context, liveData);
@@ -547,8 +602,11 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     BuildContext context,
     Map<String, dynamic> data,
   ) {
+    final colors = context.appColors;
     final type = (data['type'] ?? 'call_waiter').toString();
     final tableName = (data['tableName'] ?? 'Table').toString();
+    final tableId = (data['tableId'] ?? '').toString();
+    final sessionId = (data['sessionId'] ?? '').toString();
     final message = (data['message'] ?? '').toString().trim();
     final createdAt = data['createdAt'] is Timestamp
         ? (data['createdAt'] as Timestamp).toDate()
@@ -557,108 +615,203 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
                 ? (data['createdAtMs'] as num).toInt()
                 : 0,
           );
-    final color = _colorForType(type);
+    final color = _colorForType(type, colors);
+    final actionDisabled = _busyAction != null;
 
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      titlePadding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
-      contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-      actionsPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      title: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(_iconForType(type), color: color),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              _labelForType(type),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
+    return Dialog(
+      backgroundColor: colors.surface,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.border),
       ),
-      content: SizedBox(
-        width: 420,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              tableName,
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w800),
+            Container(
+              padding: const EdgeInsets.fromLTRB(22, 20, 18, 18),
+              decoration: BoxDecoration(
+                color: colors.surfaceSubtle,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+                border: Border(bottom: BorderSide(color: colors.border)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(_iconForType(type), color: color),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _labelForType(type),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Requested ${_ageLabel(createdAt)}',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _StatusPill(label: 'Pending', color: color),
+                ],
+              ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Requested ${_ageLabel(createdAt)}',
-              style: Theme.of(context).textTheme.bodySmall,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(22, 18, 22, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tableName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _MetaChip(
+                        icon: Icons.table_bar_rounded,
+                        label: tableId.isEmpty ? 'No table ID' : tableId,
+                      ),
+                      if (sessionId.isNotEmpty)
+                        _MetaChip(
+                          icon: Icons.qr_code_2_rounded,
+                          label: 'Session ${_shortId(sessionId)}',
+                        ),
+                    ],
+                  ),
+                  if (message.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: colors.border),
+                      ),
+                      child: Text(
+                        message,
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (_errorText != null) ...[
+                    const SizedBox(height: 14),
+                    _InlineError(message: _errorText!),
+                  ],
+                ],
+              ),
             ),
-            if (message.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Text(message),
-            ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 18),
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                runAlignment: WrapAlignment.end,
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: actionDisabled
+                        ? null
+                        : () => _runAction(
+                              'acknowledge',
+                              () => widget.onAcknowledge(context, data),
+                            ),
+                    icon: _busyAction == 'acknowledge'
+                        ? const _SmallActionSpinner()
+                        : const Icon(Icons.visibility_rounded, size: 18),
+                    label: const Text('Acknowledge'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: actionDisabled
+                        ? null
+                        : () => _runAction(
+                              'open',
+                              () => widget.onOpenTable(context, data),
+                            ),
+                    icon: _busyAction == 'open'
+                        ? const _SmallActionSpinner()
+                        : Icon(
+                            type == 'request_bill'
+                                ? Icons.receipt_long_rounded
+                                : Icons.table_bar_rounded,
+                            size: 18,
+                          ),
+                    label:
+                        Text(type == 'request_bill' ? 'Open Bill' : 'Open Table'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: actionDisabled
+                        ? null
+                        : () => _runAction(
+                              'resolve',
+                              () => widget.onResolve(context, data),
+                            ),
+                    icon: _busyAction == 'resolve'
+                        ? const _SmallActionSpinner(color: Colors.white)
+                        : const Icon(Icons.check_rounded, size: 18),
+                    label: const Text('Resolve'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: color,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _busyAction == null
-              ? () => _runAction(
-                    'acknowledge',
-                    () => widget.onAcknowledge(context, data),
-                  )
-              : null,
-          child: _busyAction == 'acknowledge'
-              ? const _SmallActionSpinner()
-              : const Text('Acknowledge'),
-        ),
-        OutlinedButton.icon(
-          onPressed: _busyAction == null
-              ? () => _runAction(
-                    'open',
-                    () => widget.onOpenTable(context, data),
-                  )
-              : null,
-          icon: _busyAction == 'open'
-              ? const _SmallActionSpinner()
-              : const Icon(Icons.table_bar_rounded, size: 18),
-          label: Text(type == 'request_bill' ? 'Open Bill' : 'Open Table'),
-        ),
-        ElevatedButton.icon(
-          onPressed: _busyAction == null
-              ? () => _runAction(
-                    'resolve',
-                    () => widget.onResolve(context, data),
-                  )
-              : null,
-          icon: _busyAction == 'resolve'
-              ? const _SmallActionSpinner(color: Colors.white)
-              : const Icon(Icons.check_rounded, size: 18),
-          label: const Text('Resolve'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: color,
-            foregroundColor: Colors.white,
-          ),
-        ),
-      ],
     );
   }
 
   Future<void> _runAction(String action, Future<void> Function() task) async {
     if (_busyAction != null) return;
-    setState(() => _busyAction = action);
+    setState(() {
+      _busyAction = action;
+      _errorText = null;
+    });
     try {
       await task();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorText = _dialogActionError(e));
     } finally {
       if (mounted) setState(() => _busyAction = null);
     }
@@ -669,6 +822,8 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     Map<String, dynamic> data,
     String status,
   ) {
+    final colors = context.appColors;
+    final statusColor = status == 'resolved' ? colors.success : colors.info;
     final handledBy = [
       data['handledByName'],
       data['handledBy'],
@@ -677,21 +832,62 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     ]
         .map((value) => value?.toString().trim() ?? '')
         .firstWhere((value) => value.isNotEmpty, orElse: () => 'another user');
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: const Text('Request Already Handled'),
-      content: SizedBox(
-        width: 380,
-        child: Text(
-          'This QR request is now ${status.replaceAll('_', ' ')} by $handledBy.',
+    return Dialog(
+      backgroundColor: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(color: colors.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(Icons.done_all_rounded, color: statusColor),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Request Already Handled',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'This QR request is now ${status.replaceAll('_', ' ')} by $handledBy.',
+                style: TextStyle(color: colors.textSecondary, height: 1.45),
+              ),
+              const SizedBox(height: 22),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: () =>
+                      Navigator.of(context, rootNavigator: true).pop(),
+                  child: const Text('Close'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
     );
   }
 
@@ -719,15 +915,15 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     }
   }
 
-  Color _colorForType(String type) {
+  Color _colorForType(String type, AppThemeColors colors) {
     switch (type) {
       case 'request_bill':
-        return Colors.green;
+        return colors.success;
       case 'report_issue':
-        return Colors.red;
+        return colors.danger;
       case 'call_waiter':
       default:
-        return Colors.orange;
+        return colors.warning;
     }
   }
 
@@ -738,6 +934,118 @@ class _QrServiceRequestDialogState extends State<_QrServiceRequestDialog> {
     if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
     if (diff.inHours < 24) return '${diff.inHours}h ago';
     return '${diff.inDays}d ago';
+  }
+
+  String _shortId(String value) {
+    if (value.length <= 8) return value;
+    return value.substring(0, 8);
+  }
+
+  String _dialogActionError(Object error) {
+    return error
+        .toString()
+        .replaceFirst('Bad state: ', '')
+        .replaceFirst('Exception: ', '');
+  }
+}
+
+class _StatusPill extends StatelessWidget {
+  final String label;
+  final Color color;
+
+  const _StatusPill({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.24)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+}
+
+class _MetaChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const _MetaChip({required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: colors.textSecondary),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: colors.textSecondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineError extends StatelessWidget {
+  final String message;
+
+  const _InlineError({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.danger.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.danger.withValues(alpha: 0.24)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: colors.danger),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: colors.danger,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

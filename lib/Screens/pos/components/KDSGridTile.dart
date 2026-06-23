@@ -54,6 +54,7 @@ class KDSGridTile extends StatelessWidget {
         : orderType.toUpperCase();
     final addOnRound = KdsData.intValue(data['addOnRound']);
     final hasActiveAddOns = data['hasActiveAddOns'] == true;
+    final orderNotes = data['notes']?.toString() ?? data['specialInstructions']?.toString() ?? '';
 
     final tileColor = KDSConfig.getGridTileColor(elapsed);
     final statusLabel = _statusLabel(status);
@@ -161,6 +162,28 @@ class KDSGridTile extends StatelessWidget {
                         fontWeight: FontWeight.w500,
                       ),
                     ),
+
+                    if (orderNotes.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Icon(Icons.notes, size: 12, color: Colors.amber[800]),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              orderNotes,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.amber[900],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
 
                     const Spacer(),
 

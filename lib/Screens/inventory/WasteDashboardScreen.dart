@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../Widgets/Permissions.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -46,6 +47,18 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   String _datePreset = 'this_month'; // Default to this month for dashboard
   DateTimeRange? _range;
   final Set<String> _writeOffBusyKeys = <String>{};
+
+  void _showSnackBar(String message, {Color? backgroundColor}) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: backgroundColor,
+      ),
+    );
+  }
 
   void _applyDatePreset(String preset) async {
     final now = DateTime.now();
@@ -668,11 +681,16 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: () =>
-                          Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(
-                            builder: (_) => const WasteEntryScreenLarge()),
-                      ),
+                      onTap: () {
+                        if (!userScope.can(Permissions.canManageWaste)) {
+                          _showSnackBar('You do not have permission to manage waste tracking.');
+                          return;
+                        }
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute(
+                              builder: (_) => const WasteEntryScreenLarge()),
+                        );
+                      },
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 14),
@@ -712,11 +730,16 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
-                      onTap: () =>
-                          Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute(
-                            builder: (_) => const WasteLoggingScannerScreen()),
-                      ),
+                      onTap: () {
+                        if (!userScope.can(Permissions.canManageWaste)) {
+                          _showSnackBar('You do not have permission to manage waste tracking.');
+                          return;
+                        }
+                        Navigator.of(context, rootNavigator: true).push(
+                          MaterialPageRoute(
+                              builder: (_) => const WasteLoggingScannerScreen()),
+                        );
+                      },
                       borderRadius: BorderRadius.circular(10),
                       child: Container(
                         padding: const EdgeInsets.symmetric(vertical: 14),

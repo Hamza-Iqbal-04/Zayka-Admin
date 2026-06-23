@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../../Widgets/TimeUtils.dart';
 import 'reservation_model.dart';
+import 'bulk_order_model.dart';
 
 class ReservationService {
   static const String _reservationsSubcollection = 'reservations';
@@ -834,5 +835,238 @@ class ReservationService {
         );
       }
     }
+  }
+
+  Future<void> syncBulkOrderReservation({
+    required String branchId,
+    required String bulkOrderId,
+    required String? tableId,
+    required String? tableName,
+    required String customerName,
+    required String? customerPhone,
+    required int partySize,
+    required DateTime eventDate,
+    required BulkOrderStatus bulkOrderStatus,
+    required String createdBy,
+  }) async {
+    final cleanBranchId = branchId.trim();
+    final cleanBulkOrderId = bulkOrderId.trim();
+    if (cleanBranchId.isEmpty || cleanBulkOrderId.isEmpty) return;
+
+    final cleanTableId = tableId?.trim() ?? '';
+    final cleanTableName = tableName?.trim() ?? '';
+
+    // 1. Query existing active reservation locks for this bulkOrderId
+    final locksQuery = await _reservationLocks(cleanBranchId)
+        .where('reservationId', isEqualTo: cleanBulkOrderId)
+        .where('status', isEqualTo: 'active')
+        .get();
+
+    final oldLockRefs = locksQuery.docs.map((doc) => doc.reference).toList();
+
+    // Determine the reservation status
+    ReservationStatus resStatus = ReservationStatus.upcoming;
+    if (bulkOrderStatus == BulkOrderStatus.cancelled) {
+      resStatus = ReservationStatus.cancelled;
+    } else if (bulkOrderStatus == BulkOrderStatus.fulfilled) {
+      resStatus = ReservationStatus.seated;
+    }
+
+    final hasTable = cleanTableId.isNotEmpty &&
+        bulkOrderStatus != BulkOrderStatus.cancelled;
+
+    final resRef = _reservations(cleanBranchId).doc(cleanBulkOrderId);
+    final branchRef = _db.collection(_branchCollection).doc(cleanBranchId);
+    final now = TimeUtils.nowQatar();
+
+    // If we have a table and the reservation is upcoming, prepare new locks
+    final List<DocumentReference<Map<String, dynamic>>> newLockRefs;
+    final int durationMinutes = 180; // 3 hours default for bulk order events
+    final normalizedDate = TimeUtils.getRestaurantTime(eventDate);
+    final startAtMs = normalizedDate.millisecondsSinceEpoch;
+    final endAtMs = normalizedDate.add(Duration(minutes: durationMinutes)).millisecondsSinceEpoch;
+
+    if (hasTable && resStatus == ReservationStatus.upcoming) {
+      newLockRefs = _reservationLockRefs(
+        branchId: cleanBranchId,
+        tableId: cleanTableId,
+        dateTime: normalizedDate,
+        durationMinutes: durationMinutes,
+      );
+    } else {
+      newLockRefs = const [];
+    }
+
+    await _db.runTransaction((txn) async {
+      // If we don't have a table or the bulk order is cancelled, we cancel or delete the reservation
+      if (!hasTable) {
+        // Delete or cancel reservation document
+        final resSnap = await txn.get(resRef);
+        if (resSnap.exists) {
+          if (bulkOrderStatus == BulkOrderStatus.cancelled) {
+            txn.update(resRef, {
+              'status': ReservationStatus.cancelled.firestoreValue,
+              'updatedAt': FieldValue.serverTimestamp(),
+              'statusChangedAt': FieldValue.serverTimestamp(),
+              'statusChangedBy': createdBy,
+            });
+          } else {
+            txn.delete(resRef);
+          }
+        }
+
+        // Release old locks
+        for (final lockRef in oldLockRefs) {
+          txn.set(
+              lockRef,
+              {
+                'status': 'released',
+                'releasedAt': FieldValue.serverTimestamp(),
+                'releasedBy': createdBy,
+                'updatedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true));
+        }
+
+        // If the table was held, release it from the branch document
+        final branchSnap = await txn.get(branchRef);
+        if (branchSnap.exists) {
+          final branchData = branchSnap.data() ?? {};
+          final tableRoot = _tablesRootKey(branchData);
+          final tables = _readTables(branchData);
+          
+          // Find if any table was holding this reservation
+          for (final entry in tables.entries) {
+            final tId = entry.key;
+            final tData = _readTable(entry.value);
+            if (tData != null && tData['reservationId']?.toString() == cleanBulkOrderId) {
+              txn.update(branchRef, {
+                '$tableRoot.$tId.status': _statusAfterReservationRelease(tData),
+                '$tableRoot.$tId.reservationId': FieldValue.delete(),
+                '$tableRoot.$tId.reservationCustomer': FieldValue.delete(),
+                '$tableRoot.$tId.reservationTime': FieldValue.delete(),
+              });
+            }
+          }
+        }
+        return;
+      }
+
+      // If we have a table:
+      final branchSnap = await txn.get(branchRef);
+      if (!branchSnap.exists) {
+        throw StateError('Selected branch no longer exists.');
+      }
+      final branchData = branchSnap.data() ?? {};
+      final tableRoot = _tablesRootKey(branchData);
+      final tables = _readTables(branchData);
+      final table = _readTable(tables[cleanTableId]);
+      if (table == null) {
+        throw StateError('Selected table no longer exists.');
+      }
+
+      // Check if new locks are available (only if status is upcoming)
+      if (resStatus == ReservationStatus.upcoming) {
+        final lockSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+        for (final lockRef in newLockRefs) {
+          lockSnaps.add(await txn.get(lockRef));
+        }
+        _assertReservationLocksAvailable(
+          lockSnaps,
+          requestingReservationId: cleanBulkOrderId,
+        );
+      }
+
+      // Prepare TableReservation object
+      final reservation = TableReservation(
+        id: cleanBulkOrderId,
+        branchIds: [cleanBranchId],
+        tableId: cleanTableId,
+        tableName: cleanTableName.isEmpty ? 'Table $cleanTableId' : cleanTableName,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        partySize: partySize,
+        dateTime: normalizedDate,
+        durationMinutes: durationMinutes,
+        notes: 'Bulk Order reservation',
+        status: resStatus,
+        createdBy: createdBy,
+        createdAt: now,
+      );
+
+      // Write reservation document
+      txn.set(resRef, reservation.toMap(branchId: cleanBranchId));
+
+      // Release old locks
+      for (final lockRef in oldLockRefs) {
+        txn.set(
+            lockRef,
+            {
+              'status': 'released',
+              'releasedAt': FieldValue.serverTimestamp(),
+              'releasedBy': createdBy,
+              'updatedAt': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true));
+      }
+
+      // Write new locks
+      if (resStatus == ReservationStatus.upcoming) {
+        for (final lockRef in newLockRefs) {
+          txn.set(
+              lockRef,
+              {
+                'branchIds': [cleanBranchId],
+                'tableId': cleanTableId,
+                'reservationId': cleanBulkOrderId,
+                'customerName': customerName,
+                'startAtMs': startAtMs,
+                'endAtMs': endAtMs,
+                'status': 'active',
+                'createdBy': createdBy,
+                'createdAt': FieldValue.serverTimestamp(),
+                'updatedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true));
+        }
+      }
+
+      // Update table status in Branch doc if we need to hold it now
+      final shouldHold = shouldHoldTable(normalizedDate, now: now);
+      if (shouldHold) {
+        if (resStatus == ReservationStatus.upcoming) {
+          txn.update(branchRef, {
+            '$tableRoot.$cleanTableId.status': 'reserved',
+            '$tableRoot.$cleanTableId.reservationId': cleanBulkOrderId,
+            '$tableRoot.$cleanTableId.reservationCustomer': customerName,
+            '$tableRoot.$cleanTableId.reservationTime': Timestamp.fromDate(normalizedDate),
+          });
+        } else if (resStatus == ReservationStatus.seated) {
+          // Seat reservation
+          txn.update(branchRef, {
+            '$tableRoot.$cleanTableId.status': 'occupied',
+            '$tableRoot.$cleanTableId.occupiedAt': FieldValue.serverTimestamp(),
+            '$tableRoot.$cleanTableId.occupiedSource': 'reservation',
+            '$tableRoot.$cleanTableId.occupiedReservationId': cleanBulkOrderId,
+            '$tableRoot.$cleanTableId.occupiedBy': createdBy,
+            '$tableRoot.$cleanTableId.guestCount': partySize,
+            '$tableRoot.$cleanTableId.reservationId': FieldValue.delete(),
+            '$tableRoot.$cleanTableId.reservationCustomer': FieldValue.delete(),
+            '$tableRoot.$cleanTableId.reservationTime': FieldValue.delete(),
+          });
+        }
+      } else {
+        // If not holding, ensure table status doesn't have old reservation reference
+        final tableStatus = (table['status'] ?? '').toString().toLowerCase();
+        if (tableStatus == 'reserved' && table['reservationId']?.toString() == cleanBulkOrderId) {
+          txn.update(branchRef, {
+            '$tableRoot.$cleanTableId.status': _statusAfterReservationRelease(table),
+            '$tableRoot.$cleanTableId.reservationId': FieldValue.delete(),
+            '$tableRoot.$cleanTableId.reservationCustomer': FieldValue.delete(),
+            '$tableRoot.$cleanTableId.reservationTime': FieldValue.delete(),
+          });
+        }
+      }
+    });
   }
 }

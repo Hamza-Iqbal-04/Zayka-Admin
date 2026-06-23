@@ -82,6 +82,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
+    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+    if (!canApprove && _selectedTab == 1) {
+      _selectedTab = 0;
+    }
     final branchFilter = context.watch<BranchFilterService>();
     final stocktakeEnabled = context.select<AppFeatureService, bool>(
       (features) => FeatureAccessMatrix.requirementForRouteKey('stocktake')
@@ -313,6 +317,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   Widget _buildTabs() {
+    final userScope = context.read<UserScopeService>();
+    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 32),
       decoration: BoxDecoration(
@@ -325,8 +332,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       child: Row(
         children: [
           _tabItem(0, 'Active Count', Icons.edit_note),
-          const SizedBox(width: 32),
-          _tabItem(1, 'Pending Approvals', Icons.rule),
+          if (canApprove) ...[
+            const SizedBox(width: 32),
+            _tabItem(1, 'Pending Approvals', Icons.rule),
+          ],
         ],
       ),
     );
@@ -379,6 +388,10 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildApprovalsTab(
       List<String> branchIds, UserScopeService userScope) {
+    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+    if (!canApprove) {
+      return const Center(child: Text('Access Denied'));
+    }
     final filterIds = BranchQuerySnapshotHelper.normalizeBranchIds(branchIds);
 
     if (filterIds.length != 1) {
@@ -581,6 +594,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Future<void> _handleApproval(
       String stocktakeId, UserScopeService userScope) async {
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('You do not have permission to approve stocktakes.')),
+      );
+      return;
+    }
     // FIX H2: track whether the loading dialog was actually pushed before
     // calling Navigator.pop so we don't accidentally pop the wrong route.
     _approvalDialogPushed = false;
@@ -698,6 +717,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Future<void> _handleRejection(
       String stocktakeId, UserScopeService userScope) async {
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('You do not have permission to reject stocktakes.')),
+      );
+      return;
+    }
     final controller = TextEditingController();
     final confirm = await showDialog<bool>(
       context: context,
@@ -1233,7 +1258,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 ),
                 // Data Rows
                 ...items.map((item) {
-                  final controller = _actualControllers[item.id]!;
+                  final controller = _actualControllers[item.id] ??= TextEditingController(text: '');
                   final actual = double.tryParse(controller.text.trim()) ?? 0.0;
                   final branchId = _stocktakeBranchId(branchIds);
                   final systemStock = item.getStock(branchId);
@@ -1414,7 +1439,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     int completedCount = 0;
 
     for (final item in allItems) {
-      final actualStr = _actualControllers[item.id]?.text ?? '';
+      final controller = _actualControllers[item.id] ??= TextEditingController(text: '');
+      final actualStr = controller.text;
       if (actualStr.isNotEmpty) completedCount++;
 
       final actual = double.tryParse(actualStr) ??
@@ -1487,8 +1513,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                         setState(() {
                           final branchId = _stocktakeBranchId(branchIds);
                           for (var item in allItems) {
-                            _actualControllers[item.id]?.text =
-                                item.getStock(branchId).toStringAsFixed(2);
+                            (_actualControllers[item.id] ??= TextEditingController(text: ''))
+                                .text = item.getStock(branchId).toStringAsFixed(2);
                           }
                         });
                       }),
@@ -1689,13 +1715,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
     for (final item in items) {
       final systemStock = item.getStock(_stocktakeBranchId(branchIds));
-      final actualText = _actualControllers[item.id]?.text.trim() ?? '';
+      final actualText = (_actualControllers[item.id] ??= TextEditingController(text: '')).text.trim();
       final actual = double.tryParse(actualText) ?? systemStock;
       final variance = actual - systemStock;
       final variancePct =
           systemStock > 0 ? ((variance / systemStock) * 100) : 0.0;
-      final reason = _reasons[item.id] ?? '';
-      final notes = _noteControllers[item.id]?.text.trim() ?? '';
+      final reason = _reasons[item.id] ??= 'Select reason...';
+      final notes = (_noteControllers[item.id] ??= TextEditingController()).text.trim();
 
       rows.add([
         item.name,
@@ -2383,7 +2409,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final List<String> skippedItems = [];
 
     for (final i in items) {
-      final rawText = _actualControllers[i.id]?.text.trim() ?? '';
+      final rawText = (_actualControllers[i.id] ??= TextEditingController(text: '')).text.trim();
       // FIX H1: blank field = not counted. Do NOT fall back to system stock
       // as that would mask genuine shortages. Skip the item entirely instead.
       if (rawText.isEmpty) {
@@ -2396,8 +2422,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         continue;
       }
       actualCountsMap[i.id] = actual;
-      reasonsMap[i.id] = _reasons[i.id] ?? '';
-      notesMap[i.id] = _noteControllers[i.id]?.text.trim() ?? '';
+      reasonsMap[i.id] = _reasons[i.id] ??= 'Select reason...';
+      notesMap[i.id] = (_noteControllers[i.id] ??= TextEditingController()).text.trim();
 
       if ((actual - i.getStock(_stocktakeBranchId(branchIds))).abs() < 0.001) {
         matched++;

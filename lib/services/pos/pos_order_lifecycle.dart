@@ -28,6 +28,12 @@ class PosOrderLifecycle {
       case AppConstants.statusPrepared:
       case AppConstants.statusServed:
         return normalized;
+      case 'needs_rider_assignment':
+        return AppConstants.statusNeedsAssignment;
+      case 'rider_assigned':
+        return AppConstants.statusRiderAssigned;
+      case 'pickedup':
+        return AppConstants.statusPickedUp;
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
       case AppConstants.statusDelivered:
@@ -111,7 +117,12 @@ class PosOrderLifecycle {
   }
 
   static double outstandingAmount(Map<String, dynamic> data) {
-    if (isPaymentCaptured(data)) return 0;
+    if (isPaymentCaptured(data)) return 0.0;
+    
+    // Explicit override if display status is paid but paymentStatus hasn't synced
+    final stage = stageFromData(data);
+    if (stage == AppConstants.statusPaid || stage == AppConstants.statusCollected) return 0.0;
+
     final explicitBalance = _firstPositive([
       data['balanceDue'],
       data['remainingBalance'],

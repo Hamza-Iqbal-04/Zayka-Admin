@@ -10,6 +10,7 @@ import '../ingredients/ingredient_service.dart';
 import 'bulk_order_model.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_models.dart';
+import 'reservation_service.dart';
 
 class BulkOrderService {
   static const String _bulkOrdersSubcollection = 'bulkOrders';
@@ -473,6 +474,24 @@ class BulkOrderService {
       'lastUpdated': FieldValue.serverTimestamp(),
     });
     await docRef.set(data);
+    if (tableId != null && tableId.isNotEmpty) {
+      try {
+        await ReservationService().syncBulkOrderReservation(
+          branchId: branchId,
+          bulkOrderId: docRef.id,
+          tableId: tableId,
+          tableName: tableName,
+          customerName: customerName,
+          customerPhone: customerPhone,
+          partySize: partySize,
+          eventDate: eventDate,
+          bulkOrderStatus: BulkOrderStatus.draft,
+          createdBy: createdBy,
+        );
+      } catch (e) {
+        debugPrint('Failed to sync reservation for bulk order ${docRef.id} on creation: $e');
+      }
+    }
     return docRef.id;
   }
 
@@ -554,6 +573,28 @@ class BulkOrderService {
         });
       }
     });
+
+    try {
+      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+      if (snap.exists) {
+        final updatedOrder = BulkOrder.fromFirestore(snap);
+        await ReservationService().syncBulkOrderReservation(
+          branchId: branchId,
+          bulkOrderId: orderId,
+          tableId: updatedOrder.tableId,
+          tableName: updatedOrder.tableName,
+          customerName: updatedOrder.customerName,
+          customerPhone: updatedOrder.customerPhone,
+          partySize: updatedOrder.partySize,
+          eventDate: updatedOrder.eventDate,
+          bulkOrderStatus: updatedOrder.status,
+          createdBy: updatedOrder.createdBy,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to sync reservation for bulk order $orderId on confirmation: $e');
+    }
+
     return reservations;
   }
 
@@ -623,10 +664,28 @@ class BulkOrderService {
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 
-      if (updates.isNotEmpty) {
-        txn.update(branchRef, updates);
-      }
     });
+
+    try {
+      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+      if (snap.exists) {
+        final updatedOrder = BulkOrder.fromFirestore(snap);
+        await ReservationService().syncBulkOrderReservation(
+          branchId: branchId,
+          bulkOrderId: orderId,
+          tableId: updatedOrder.tableId,
+          tableName: updatedOrder.tableName,
+          customerName: updatedOrder.customerName,
+          customerPhone: updatedOrder.customerPhone,
+          partySize: updatedOrder.partySize,
+          eventDate: updatedOrder.eventDate,
+          bulkOrderStatus: updatedOrder.status,
+          createdBy: updatedOrder.createdBy,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to sync reservation for bulk order $orderId on cancellation: $e');
+    }
   }
 
   // ── Fulfill Bulk Order (Convert to POS Order) ────────────────────────────────
@@ -768,6 +827,27 @@ class BulkOrderService {
         });
       }
     });
+
+    try {
+      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+      if (snap.exists) {
+        final updatedOrder = BulkOrder.fromFirestore(snap);
+        await ReservationService().syncBulkOrderReservation(
+          branchId: branchId,
+          bulkOrderId: orderId,
+          tableId: updatedOrder.tableId,
+          tableName: updatedOrder.tableName,
+          customerName: updatedOrder.customerName,
+          customerPhone: updatedOrder.customerPhone,
+          partySize: updatedOrder.partySize,
+          eventDate: updatedOrder.eventDate,
+          bulkOrderStatus: updatedOrder.status,
+          createdBy: updatedOrder.createdBy,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to sync reservation for bulk order $orderId on fulfillment: $e');
+    }
 
     return {
       'orderId': posResult.orderId,
@@ -925,6 +1005,27 @@ class BulkOrderService {
         txn.update(branchRef, reservationUpdates);
       }
     });
+
+    try {
+      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+      if (snap.exists) {
+        final updatedOrder = BulkOrder.fromFirestore(snap);
+        await ReservationService().syncBulkOrderReservation(
+          branchId: branchId,
+          bulkOrderId: orderId,
+          tableId: updatedOrder.tableId,
+          tableName: updatedOrder.tableName,
+          customerName: updatedOrder.customerName,
+          customerPhone: updatedOrder.customerPhone,
+          partySize: updatedOrder.partySize,
+          eventDate: updatedOrder.eventDate,
+          bulkOrderStatus: updatedOrder.status,
+          createdBy: updatedOrder.createdBy,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to sync reservation for bulk order $orderId on update: $e');
+    }
 
     return newReservations;
   }

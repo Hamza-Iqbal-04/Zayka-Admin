@@ -207,9 +207,17 @@ class _InventoryDiagnosticsScreenState
     final key =
         '${row.type}:${row.branchId}:${row.tableId}:${row.sessionId}:${row.orderId}';
     if (_repairingPos.contains(key)) return;
+
+    final userScope = context.read<UserScopeService>();
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Diagnostic repairs are restricted to super administrators.')),
+      );
+      return;
+    }
+
     setState(() => _repairingPos.add(key));
     try {
-      final userScope = context.read<UserScopeService>();
       final branchIds = row.branchId.isNotEmpty
           ? <String>[row.branchId]
           : userScope.branchIds;
@@ -234,6 +242,14 @@ class _InventoryDiagnosticsScreenState
 
   Future<void> _repair(_InventoryOperationRow row) async {
     if (_repairing.contains(row.path)) return;
+    final userScope = context.read<UserScopeService>();
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Diagnostic repairs are restricted to super administrators.')),
+      );
+      return;
+    }
+
     final branchId = row.branchIds.isNotEmpty ? row.branchIds.first : '';
     if (row.orderId.isEmpty || branchId.isEmpty) {
       await showAppErrorDialog(
@@ -246,7 +262,6 @@ class _InventoryDiagnosticsScreenState
 
     setState(() => _repairing.add(row.path));
     try {
-      final userScope = context.read<UserScopeService>();
       await _inventoryService.deductForOrder(
         orderId: row.orderId,
         branchIds: <String>[branchId],

@@ -1829,7 +1829,7 @@ class PrintingService {
         final String previousTableName =
             (order['previousTableName'] ?? '').toString();
         final String specialInstructions =
-            (order['specialInstructions'] ?? '').toString();
+            (order['specialInstructions'] ?? order['notes'] ?? '').toString();
 
         final pdf = pw.Document();
         final pw.TextStyle fontLarge = pw.TextStyle(

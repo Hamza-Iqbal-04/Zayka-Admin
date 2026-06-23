@@ -1946,6 +1946,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final stage = PosService.getOrderStatus(_data);
     final items = KdsData.mapList(_data['items'] ?? _data['orderItems']);
     final cancelledItems = KdsData.mapList(_data['cancelledItems']);
+    final orderNotes = _data['notes']?.toString() ?? _data['specialInstructions']?.toString() ?? '';
 
     int elapsed;
     if (widget.isRecall && KdsData.dateTime(_data['servedAt']) != null) {
@@ -2228,6 +2229,37 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                 ),
               ),
             ],
+
+            if (orderNotes.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: Colors.amber.shade700.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.notes, size: 14, color: Colors.amber[800]),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          orderNotes,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.amber[900],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
             // ─── DIVIDER ─────────────────────────────────────────────
             Divider(height: 1, thickness: 1, color: colors.border),

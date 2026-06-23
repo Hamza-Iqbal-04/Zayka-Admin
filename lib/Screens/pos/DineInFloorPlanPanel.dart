@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/scheduler.dart';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -1148,7 +1150,9 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     final acknowledgedAt = (data['acknowledgedAt'] as Timestamp?)?.toDate();
     final resolvedAt = (data['resolvedAt'] as Timestamp?)?.toDate();
     final color = _serviceRequestColor(type);
-    final userScope = dialogContext.read<UserScopeService>();
+    // NOTE: userScope is read inside StatefulBuilder using `cardContext`
+    // (a live context tied to the card's own state) instead of the outer
+    // `dialogContext` which may already be unmounted by the time the user taps.
     final rawStatus = (data['status'] ?? status).toString().toLowerCase();
     final isResolved =
         rawStatus == 'resolved' || status == 'resolved' || resolvedAt != null;
@@ -1157,6 +1161,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     String? busyAction;
     return StatefulBuilder(
       builder: (cardContext, setCardState) {
+        // Read userScope here so we always use a mounted context.
+        final userScope = cardContext.read<UserScopeService>();
         Future<void> runAction(
           String action,
           Future<void> Function() task,
@@ -1340,9 +1346,11 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                     staffEmail: userScope.userEmail,
                                   );
                                 }
-                                if (!dialogContext.mounted) return;
-                                _openRequestTable(
-                                  dialogContext,
+                                // Use cardContext (still mounted at this point)
+                                // to trigger the table open flow.
+                                if (!cardContext.mounted) return;
+                                await _openRequestTable(
+                                  cardContext,
                                   requestId: requestId,
                                   data: latest,
                                 );
@@ -1436,56 +1444,91 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
         : <String>[_currentBranchId.trim()];
   }
 
-  void _openRequestTable(
-    BuildContext dialogContext, {
+  Future<void> _openRequestTable(
+    BuildContext callerContext, {
     required String requestId,
     required Map<String, dynamic> data,
-  }) {
+  }) async {
     final tableId = (data['tableId'] ?? '').toString();
     final tableName = (data['tableName'] ?? tableId).toString();
     final branchIds = _serviceRequestBranchIds(data);
     final isBill = (data['type'] ?? '').toString() == 'request_bill';
     if (tableId.isEmpty || branchIds.isEmpty) {
-      showAppErrorDialog(
-        dialogContext,
-        Exception('This request is missing table or branch details.'),
-      );
+      if (callerContext.mounted) {
+        showAppErrorDialog(
+          callerContext,
+          Exception('This request is missing table or branch details.'),
+        );
+      }
       return;
     }
 
-    Navigator.pop(dialogContext);
+    // ── Snapshot providers while contexts are still alive ──────────
+    // We capture these NOW before any navigation, because after Navigator.pop
+    // the callerContext and dialog contexts may be unmounted.
     if (!mounted) return;
-    final rootContext = context;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !rootContext.mounted) return;
-      showDialog<void>(
-        context: rootContext,
+    final PosService posService;
+    final UserScopeService userScopeService;
+    try {
+      posService = context.read<PosService>();
+      userScopeService = context.read<UserScopeService>();
+    } catch (e) {
+      if (callerContext.mounted) {
+        showAppErrorDialog(
+          callerContext,
+          Exception('POS services are not ready. Please try again.'),
+        );
+      }
+      return;
+    }
+
+    try {
+      if (!callerContext.mounted) return;
+      await showDialog<void>(
+        context: callerContext,
+        useRootNavigator: true,
         builder: (tableContext) {
-          if (isBill) {
-            return QrBillRequestDialog(
-              tableId: tableId,
-              tableName: tableName,
-              branchIds: branchIds,
-              sourceRequestId: requestId,
-              requestData: data,
-            );
-          }
-          return TableOrdersDialog(
-            tableId: tableId,
-            tableName: tableName,
-            branchIds: branchIds,
-            initialAction: TableOrdersInitialAction.none,
-            sourceRequestId: requestId,
-            onAddItems: () {
-              final pos = rootContext.read<PosService>();
-              pos.clearCart();
-              pos.loadTableContext(tableId, tableName, branchIds: branchIds);
-              widget.onSwitchToPos();
-            },
+          // Wrap in MultiProvider so TableOrdersDialog / QrBillRequestDialog can
+          // always resolve PosService and UserScopeService even when shown at
+          // the root navigator level (above the normal Provider scope).
+          return MultiProvider(
+            providers: [
+              ChangeNotifierProvider<PosService>.value(value: posService),
+              ChangeNotifierProvider<UserScopeService>.value(value: userScopeService),
+            ],
+            child: isBill
+                ? QrBillRequestDialog(
+                    tableId: tableId,
+                    tableName: tableName,
+                    branchIds: branchIds,
+                    sourceRequestId: requestId,
+                    requestData: data,
+                  )
+                : TableOrdersDialog(
+                    tableId: tableId,
+                    tableName: tableName,
+                    branchIds: branchIds,
+                    initialAction: TableOrdersInitialAction.none,
+                    sourceRequestId: requestId,
+                    onAddItems: () {
+                      posService.clearCart();
+                      posService.loadTableContext(
+                          tableId, tableName, branchIds: branchIds);
+                      widget.onSwitchToPos();
+                    },
+                  ),
           );
         },
       );
-    });
+    } finally {
+      // Now that the top dialog is closed, pop the Service Requests dialog.
+      if (callerContext.mounted) {
+        final dialogNavigator = Navigator.maybeOf(callerContext, rootNavigator: true);
+        if (dialogNavigator != null && dialogNavigator.canPop()) {
+          dialogNavigator.pop();
+        }
+      }
+    }
   }
 
   IconData _serviceRequestIcon(String type) {

@@ -508,13 +508,43 @@ class _PosCartPanelState extends State<PosCartPanel> {
             final hasPendingCancel =
                 PosService.hasPendingCancellationRequest(data);
             final branchIds = _orderBranchIds(data, pos) ?? const <String>[];
+            final orderNotes = data['notes']?.toString() ?? '';
             return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (hasPendingCancel)
                   _buildCancellationRequestBanner(
                     data: data,
                     orderId: doc.id,
                     pos: pos,
+                  ),
+                if (orderNotes.isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                          color: Colors.amber.shade700.withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.notes, size: 16, color: Colors.amber[800]),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Order Note: $orderNotes',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amber[900],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ...items.asMap().entries.map((entry) {
                   return _OngoingOrderItemTile(
