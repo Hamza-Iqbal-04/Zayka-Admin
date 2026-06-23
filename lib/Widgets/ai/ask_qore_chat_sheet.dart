@@ -25,18 +25,44 @@ class AskQoreChatSheet extends StatefulWidget {
 class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final List<ChatMessage> _messages = [
-    ChatMessage(
-      text: "Hi! I'm Qore AI. You can ask me about menu prices, general stock (soon), or business queries.",
-      role: 'ai',
-      timestamp: DateTime.now(),
-    )
-  ];
+  final List<ChatMessage> _messages = [];
   bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  void _loadHistory() async {
+    final aiService = Provider.of<AIInsightsService>(context, listen: false);
+    final history = await aiService.getChatHistory();
+    if (mounted) {
+      setState(() {
+        if (history.isNotEmpty) {
+          _messages.addAll(history);
+        } else {
+          _messages.add(
+            ChatMessage(
+              text: "Hi! I'm Qore AI. You can ask me about menu prices, stock levels, expiry dates, expenses, or sales.",
+              role: 'ai',
+              timestamp: DateTime.now(),
+            ),
+          );
+        }
+      });
+      _scrollToBottom();
+    }
+  }
 
   void _sendMessage() async {
     final text = _messageController.text.trim();
     if (text.isEmpty) return;
+
+    final userScope = Provider.of<UserScopeService>(context, listen: false);
+    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final aiService = Provider.of<AIInsightsService>(context, listen: false);
 
     _messageController.clear();
     setState(() {
@@ -45,11 +71,7 @@ class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
     });
 
     _scrollToBottom();
-
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    final aiService = Provider.of<AIInsightsService>(context, listen: false);
+    aiService.saveChatHistory(_messages);
 
     final reply = await aiService.answerBusinessQuestion(text, branchIds);
 
@@ -59,6 +81,7 @@ class _AskQoreChatSheetState extends State<AskQoreChatSheet> {
         _messages.add(ChatMessage(text: reply, role: 'ai', timestamp: DateTime.now()));
       });
       _scrollToBottom();
+      aiService.saveChatHistory(_messages);
     }
   }
 

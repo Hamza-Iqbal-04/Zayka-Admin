@@ -190,6 +190,18 @@ async function assertCanManageRafeeqIntegration(request) {
     return staff;
 }
 
+async function assertCanManageAggregatorIntegration(request) {
+    if (!request.auth) {
+        throw new HttpsError("unauthenticated", "Authentication required");
+    }
+    const staff = await loadCallableStaffData(request.auth);
+    const role = normalizeStaffRole(staff?.data?.role);
+    if (!["super_admin", "superadmin"].includes(role)) {
+        throw new HttpsError("permission-denied", "Only super admins can manage aggregator integration setup");
+    }
+    return staff;
+}
+
 function toRafeeqHttpsError(error) {
     if (error instanceof HttpsError) return error;
     if (error instanceof RafeeqApiError) {
@@ -5506,11 +5518,12 @@ const VALID_TRANSITIONS = {
         'served',       // Dine-in only
         'paid',         // Takeaway only
         'collected',    // Pickup only (prepaid)
-        'cancelled'
+        'cancelled',
+        'pending'       // Allowed for appending new dishes
     ],
 
     // NEW: Served status (dine-in only)
-    'served': ['paid', 'cancelled'],
+    'served': ['paid', 'cancelled', 'pending'], // pending allowed for appending
 
     // NEW: Terminal statuses for non-delivery
     'paid': ['refunded'],       // Terminal for takeaway/dine-in
@@ -5547,7 +5560,7 @@ function getValidTransitionsForOrderType(currentStatus, orderType) {
         case ORDER_TYPE.PICKUP:
             // Pickup: prepared → collected (prepaid) OR paid (cash)
             if (currentStatus === 'preparing') return ['prepared', 'cancelled'];
-            if (currentStatus === 'prepared') return ['collected', 'paid', 'cancelled'];
+            if (currentStatus === 'prepared') return ['collected', 'paid', 'cancelled', 'pending'];
             return baseTransitions.filter(s =>
                 !['served', 'rider_assigned', 'needs_rider_assignment', 'pickedUp', 'pickedup', 'delivered'].includes(s)
             );
@@ -5555,7 +5568,7 @@ function getValidTransitionsForOrderType(currentStatus, orderType) {
         case ORDER_TYPE.TAKEAWAY:
             // Takeaway: prepared → paid (skip served, collected)
             if (currentStatus === 'preparing') return ['prepared', 'cancelled'];
-            if (currentStatus === 'prepared') return ['paid', 'cancelled'];
+            if (currentStatus === 'prepared') return ['paid', 'cancelled', 'pending'];
             return baseTransitions.filter(s =>
                 !['served', 'collected', 'rider_assigned', 'needs_rider_assignment', 'pickedUp', 'pickedup', 'delivered'].includes(s)
             );
@@ -5563,8 +5576,8 @@ function getValidTransitionsForOrderType(currentStatus, orderType) {
         case ORDER_TYPE.DINE_IN:
             // Dine-in: prepared → served → paid (skip collected)
             if (currentStatus === 'preparing') return ['prepared', 'cancelled'];
-            if (currentStatus === 'prepared') return ['served', 'cancelled'];
-            if (currentStatus === 'served') return ['paid', 'cancelled'];
+            if (currentStatus === 'prepared') return ['served', 'cancelled', 'pending'];
+            if (currentStatus === 'served') return ['paid', 'cancelled', 'pending'];
             return baseTransitions.filter(s =>
                 !['collected', 'rider_assigned', 'needs_rider_assignment', 'pickedUp', 'pickedup', 'delivered'].includes(s)
             );
@@ -8003,11 +8016,20 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             if (appendableOrderId) {
                 // ── APPEND to existing order (POS-style) ──────────────────────────
                 // Mark existing items as 'sent' so KDS can show them crossed out
-                const existingItems = (appendableOrderData.items || []).map(item => ({
-                    ...item,
-                    isSent: true,
-                    isNew: false,
-                }));
+                const wasServedOrPrepared = ['served', 'prepared', 'ready', 'delivered', 'collected'].includes(appendableOrderData.status);
+
+                const existingItems = (appendableOrderData.items || []).map(item => {
+                    const updatedItem = {
+                        ...item,
+                        isSent: true,
+                        isNew: false,
+                    };
+                    if (wasServedOrPrepared || item.kdsCompleted === true || item.completed === true) {
+                        updatedItem.kdsCompleted = true;
+                        updatedItem.completed = true;
+                    }
+                    return updatedItem;
+                });
                 const nextAddOnRound = (appendableOrderData.addOnRound || 0) + 1;
                 inventoryBatchKey = `addon_${nextAddOnRound}`;
                 const addonItems = validatedNewItems.map((item) => ({
@@ -8016,24 +8038,43 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     addOnRound: nextAddOnRound,
                 }));
                 const mergedItems = [...existingItems, ...addonItems];
-                const newTotalAmount = Math.round(
-                    (appendableOrderData.totalAmount || 0) * 100 + newTotal * 100
-                ) / 100;
+
+                // Recalculate completedItems and completedItemLineIds lists
+                const completedItems = [];
+                const completedItemLineIds = [];
+                for (let i = 0; i < mergedItems.length; i++) {
+                    const item = mergedItems[i];
+                    if (item.kdsCompleted === true || item.completed === true) {
+                        completedItems.push(i);
+                        const lineId = item.lineId || item.itemLineId || item.orderLineId || item.cartLineId || '';
+                        if (lineId && lineId.trim()) {
+                            completedItemLineIds.push(lineId.trim());
+                        }
+                    }
+                }
+
+                const prevSubtotal = numberOrZero(appendableOrderData.subtotal || appendableOrderData.totalAmount);
+                const prevTotalAmount = numberOrZero(appendableOrderData.totalAmount || appendableOrderData.subtotal);
+                const nextSubtotal = Math.round((prevSubtotal + newTotal) * 100) / 100;
+                const nextTotalAmount = Math.round((prevTotalAmount + newTotal) * 100) / 100;
+                
                 leadOrderCountIncrement = customerSnap.exists ? 0 : 1;
-                leadSpendAmount = customerSnap.exists ? newTotal : newTotalAmount;
+                leadSpendAmount = customerSnap.exists ? newTotal : nextTotalAmount;
 
                 const additionalNotes = orderNotes;
                 const existingNotes = appendableOrderData.notes || '';
                 const combinedNotes = [existingNotes, additionalNotes].filter(Boolean).join(' | ');
 
-                // If the order was served/prepared, reset to pending so KDS picks up new items
-                const wasServedOrPrepared = ['served', 'prepared'].includes(appendableOrderData.status);
+                // If the order was served/prepared/delivered, reset to pending so KDS picks up new items
                 const newStatus = wasServedOrPrepared ? STATUS.PENDING : appendableOrderData.status;
+
+                const nextItemCount = mergedItems.reduce((sum, item) => sum + Math.max(1, Math.floor(item.quantity || 1)), 0);
 
                 const updatePayload = {
                     items: mergedItems,
-                    totalAmount: newTotalAmount,
-                    subtotal: newTotalAmount,
+                    totalAmount: nextTotalAmount,
+                    subtotal: nextSubtotal,
+                    itemCount: nextItemCount,
                     notes: combinedNotes,
                     hasAddons: true,
                     hasActiveAddOns: true,
@@ -8047,6 +8088,8 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     inventoryDeductionStatus: recipeStockEnabled ? 'queued' : 'skipped',
                     inventoryDeductionVersion: recipeStockEnabled ? 'server_task_v1' : 'skipped_simple_menu',
                     lastInventoryOperationBatchKey: inventoryBatchKey,
+                    completedItems: completedItems,
+                    completedItemLineIds: completedItemLineIds,
                     ...customerOrderFields,
                     lastUpdatedAt: FieldValue.serverTimestamp(),
                     lastUpdated: FieldValue.serverTimestamp(),
@@ -8057,6 +8100,8 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 if (wasServedOrPrepared) {
                     updatePayload.orderStatus = STATUS.PENDING;
                     updatePayload.kitchenDecisionStatus = FieldValue.delete();
+                    updatePayload.servedAt = FieldValue.delete();
+                    updatePayload.completedAt = FieldValue.delete();
                 }
 
                 transaction.update(db.collection('Orders').doc(appendableOrderId), updatePayload);
@@ -8110,6 +8155,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     items: validatedNewItems,
                     totalAmount: newTotal,
                     subtotal: newTotal,
+                    itemCount: validatedNewItems.reduce((sum, item) => sum + Math.max(1, Math.floor(item.quantity || 1)), 0),
                     status: STATUS.PENDING,
                     Order_type: ORDER_TYPE.DINE_IN,
                     source: 'qr_table',
@@ -8128,6 +8174,8 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     paymentStatus: 'unpaid',
                     qrSessionId: sessionId,
                     hasQrItems: true,
+                    completedItems: [],
+                    completedItemLineIds: [],
                     inventoryDeductionStatus: recipeStockEnabled ? 'queued' : 'skipped',
                     inventoryDeductionVersion: recipeStockEnabled ? 'server_task_v1' : 'skipped_simple_menu',
                     lastInventoryOperationBatchKey: inventoryBatchKey,
@@ -8319,10 +8367,23 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
             return data.type === type && ['pending', 'acknowledged'].includes(String(data.status || '').toLowerCase());
         });
         if (existingActive) {
+            // Update the existing request to trigger a modified event in the POS
+            await existingActive.ref.update({
+                status: 'pending',
+                createdAt: FieldValue.serverTimestamp(),
+                createdAtMs: Date.now(),
+                message: (message || '').substring(0, 300) || existingActive.data().message,
+                acknowledgedAt: null,
+                acknowledgedBy: null,
+                resolvedAt: null,
+                resolvedBy: null,
+                resolution: null,
+            });
+            logger.log(`[QR] Service request ${type} updated for table ${session.tableId} (was already active)`);
             return {
                 requestId: existingActive.id,
                 alreadyPending: true,
-                status: existingActive.data()?.status || 'pending',
+                status: 'pending',
             };
         }
 
@@ -9105,3 +9166,374 @@ require("./walletFunctions").registerWalletFunctions(exports, {
     normalizeStaffRole,
     normalizeIdList,
 });
+
+// ── Aggregator Order Integration Functions ──
+const {
+    loadAggregatorConfigs,
+    pollAggregatorOrders,
+    testCredentials,
+    resolveCredentials
+} = require("./integrations/aggregatorOrderIngestion");
+const talabatClient = require("./integrations/talabatClient");
+const snoonuClient = require("./integrations/snoonuClient");
+const keetaClient = require("./integrations/keetaClient");
+
+exports.aggregatorPollOrders = onSchedule(
+    {
+        region: GCP_LOCATION,
+        schedule: "every 2 minutes",
+        timeZone: "Asia/Qatar",
+    },
+    async () => {
+        logger.info("[ScheduledPoll] Starting aggregator order sync polling");
+        try {
+            const configs = await loadAggregatorConfigs();
+            logger.info(`[ScheduledPoll] Found ${configs.length} active integrations to poll`);
+            const results = await Promise.allSettled(
+                configs.map(async (config) => {
+                    const resolved = await resolveCredentials(config);
+                    return pollAggregatorOrders(resolved);
+                })
+            );
+            const errors = results.filter((r) => r.status === "rejected");
+            if (errors.length > 0) {
+                logger.warn(`[ScheduledPoll] Polling completed with ${errors.length} error(s)`);
+            }
+        } catch (err) {
+            logger.error("[ScheduledPoll] Global polling failed:", err);
+        }
+        return null;
+    }
+);
+
+exports.aggregatorTestConnection = onCall(
+    { region: GCP_LOCATION },
+    async (request) => {
+        await assertCanManageAggregatorIntegration(request);
+        const aggregatorId = request.data?.aggregatorId;
+        if (!aggregatorId) {
+            throw new HttpsError("invalid-argument", "aggregatorId is required");
+        }
+        try {
+            const doc = await db.collection("aggregators").doc(aggregatorId).get();
+            if (!doc.exists) {
+                throw new HttpsError("not-found", "Aggregator configuration not found");
+            }
+            const config = { id: doc.id, ...doc.data() };
+            const result = await testCredentials(config);
+            return result;
+        } catch (error) {
+            logger.error(`[TestConnection] Failed for ${aggregatorId}:`, error);
+            throw new HttpsError("internal", error.message || String(error));
+        }
+    }
+);
+
+exports.aggregatorForceSync = onCall(
+    { region: GCP_LOCATION },
+    async (request) => {
+        await assertCanManageAggregatorIntegration(request);
+        const aggregatorId = request.data?.aggregatorId;
+        if (!aggregatorId) {
+            throw new HttpsError("invalid-argument", "aggregatorId is required");
+        }
+        try {
+            const doc = await db.collection("aggregators").doc(aggregatorId).get();
+            if (!doc.exists) {
+                throw new HttpsError("not-found", "Aggregator configuration not found");
+            }
+            const config = { id: doc.id, ...doc.data() };
+            const result = await pollAggregatorOrders(config);
+            return result;
+        } catch (error) {
+            logger.error(`[ForceSync] Failed for ${aggregatorId}:`, error);
+            throw new HttpsError("internal", error.message || String(error));
+        }
+    }
+);
+
+exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (req, res) => {
+    res.set("Allow", "POST, GET, HEAD, OPTIONS");
+
+    if (req.method === "OPTIONS") {
+        res.status(204).send("");
+        return;
+    }
+
+    if (req.method === "GET" || req.method === "HEAD") {
+        res.status(200).json({
+            ok: true,
+            service: "aggregator_webhook",
+            status: "ready"
+        });
+        return;
+    }
+
+    if (req.method !== "POST") {
+        res.status(405).json({ ok: false, error: "method_not_allowed" });
+        return;
+    }
+
+    try {
+        const payload = req.body || {};
+        if (typeof payload !== "object" || payload === null) {
+            res.status(400).json({ ok: false, error: "invalid_payload_format" });
+            return;
+        }
+
+        const payloadStr = JSON.stringify(payload);
+        if (payloadStr.length > 50000) {
+            res.status(400).json({ ok: false, error: "payload_too_large" });
+            return;
+        }
+
+        const source = req.query.source || payload.source;
+        
+        if (!source || !["talabat", "snoonu", "keeta"].includes(source.toLowerCase())) {
+            res.status(400).json({ ok: false, error: "invalid_or_missing_source" });
+            return;
+        }
+
+        const sourceKey = source.toLowerCase();
+        const configDoc = await db.collection("aggregators").doc(sourceKey).get();
+        if (!configDoc.exists) {
+            res.status(404).json({ ok: false, error: "aggregator_config_not_found" });
+            return;
+        }
+
+        // 1. Resolve private credentials for signature verification and mapping
+        let config = { id: configDoc.id, ...configDoc.data() };
+        config = await resolveCredentials(config);
+        const orderApi = config.orderApiConfig || {};
+
+        // Webhook HMAC signature verification
+        const webhookSecret = orderApi.webhookSecret || orderApi.apiSecret || orderApi.apiKey;
+        const signature = req.headers["x-signature"] || 
+                          req.headers["x-webhook-signature"] || 
+                          req.headers["x-talabat-signature"] ||
+                          req.headers["x-snoonu-signature"] ||
+                          req.headers["x-keeta-signature"];
+
+        if (webhookSecret) {
+            if (!signature) {
+                res.status(401).json({ ok: false, error: "missing_signature_header" });
+                return;
+            }
+            const crypto = require("crypto");
+            const rawBody = req.rawBody ? req.rawBody.toString() : JSON.stringify(req.body);
+            const expectedSigHex = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
+            const expectedSigB64 = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("base64");
+            
+            let signatureMatch = false;
+            try {
+                signatureMatch = crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigHex, "utf8")) ||
+                                 crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigB64, "utf8"));
+            } catch (e) {
+                // Ignore length mismatch errors
+            }
+
+            if (!signatureMatch) {
+                res.status(401).json({ ok: false, error: "invalid_signature" });
+                return;
+            }
+        }
+
+        // Schema validation
+        if (sourceKey === "talabat") {
+            if (!payload.orderId || !payload.restaurantId) {
+                res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
+                return;
+            }
+        } else if (sourceKey === "snoonu") {
+            if (!payload.id || !payload.merchant_id) {
+                res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
+                return;
+            }
+        } else if (sourceKey === "keeta") {
+            if (!payload.keetaOrderId || !payload.shopId) {
+                res.status(400).json({ ok: false, error: "bad_request_missing_required_fields" });
+                return;
+            }
+        }
+
+        let mapper;
+        if (sourceKey === "talabat") mapper = talabatClient.mapTalabatOrder;
+        else if (sourceKey === "snoonu") mapper = snoonuClient.mapSnoonuOrder;
+        else if (sourceKey === "keeta") mapper = keetaClient.mapKeetaOrder;
+
+        const mapped = mapper(payload, orderApi.branchStoreIds || {});
+        const extId = mapped.externalOrderId;
+
+        if (!extId) {
+            res.status(400).json({ ok: false, error: "missing_external_order_id" });
+            return;
+        }
+
+        const duplicateSnap = await db.collection("Orders")
+            .where("source", "==", sourceKey)
+            .where("externalOrderId", "==", extId)
+            .limit(1)
+            .get();
+
+        if (!duplicateSnap.empty) {
+            res.status(200).json({ ok: true, message: "duplicate_ignored" });
+            return;
+        }
+
+        const orderDoc = {
+            ...mapped,
+            createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            createdAtMs: Date.now(),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+
+        const orderRef = await db.collection("Orders").add(orderDoc);
+        logger.info(`[WebhookIngestion] Saved order ${extId} from webhook to doc ${orderRef.id}`);
+
+        res.status(200).json({ ok: true, orderId: orderRef.id });
+    } catch (error) {
+        logger.error("[WebhookIngestion] Failed to ingest order via webhook:", error);
+        res.status(500).json({ ok: false, error: "internal_server_error" });
+    }
+});
+
+exports.aggregatorSyncOrderStatus = onDocumentUpdated(
+    {
+        document: "Orders/{orderId}",
+        region: FIRESTORE_TRIGGER_REGION,
+    },
+    async (event) => {
+        const afterData = event.data?.after?.data() || {};
+        if (afterData.isAggregatorOrder !== true) {
+            return null;
+        }
+
+        const beforeData = event.data?.before?.data() || {};
+        const beforeStatus = beforeData.status || "";
+        const afterStatus = afterData.status || "";
+
+        if (beforeStatus === afterStatus) return null;
+
+        const source = (afterData.source || "").toLowerCase().trim();
+        const extId = afterData.externalOrderId;
+        if (!extId || !["talabat", "snoonu", "keeta"].includes(source)) {
+            return null;
+        }
+
+        logger.info(`[SyncOrderStatus] Order ${event.params.orderId} status changed from ${beforeStatus} to ${afterStatus}`);
+
+        try {
+            const configDoc = await db.collection("aggregators").doc(source).get();
+            if (!configDoc.exists) return null;
+            let config = { id: configDoc.id, ...configDoc.data() };
+            config = await resolveCredentials(config);
+            const orderApi = config.orderApiConfig;
+            if (!orderApi || !orderApi.enabled) return null;
+
+            let client;
+            if (source === "talabat") {
+                client = talabatClient;
+            } else if (source === "snoonu") {
+                client = snoonuClient;
+            } else if (source === "keeta") {
+                client = keetaClient;
+            }
+
+            if (!client) return null;
+
+            if (afterStatus === "preparing" && beforeStatus === "pending") {
+                await client.acceptOrder(
+                    orderApi.apiKey,
+                    orderApi.apiSecret,
+                    orderApi.storeId,
+                    extId,
+                    orderApi.environment,
+                    orderApi.baseUrl
+                );
+            } else if (afterStatus === "prepared" && beforeStatus !== "prepared") {
+                await client.markReady(
+                    orderApi.apiKey,
+                    orderApi.apiSecret,
+                    orderApi.storeId,
+                    extId,
+                    orderApi.environment,
+                    orderApi.baseUrl
+                );
+            } else if (afterStatus === "cancelled" && beforeStatus !== "cancelled") {
+                const reason = afterData.cancellationReason || "Cancelled by store";
+                await client.rejectOrder(
+                    orderApi.apiKey,
+                    orderApi.apiSecret,
+                    orderApi.storeId,
+                    extId,
+                    reason,
+                    orderApi.environment,
+                    orderApi.baseUrl
+                );
+            }
+        } catch (err) {
+            logger.error(`[SyncOrderStatus] Failed to sync status for order ${extId}:`, err);
+        }
+        return null;
+    }
+);
+
+exports.aggregatorMaskCredentials = onDocumentWritten(
+    {
+        document: "aggregators/{aggregatorId}",
+        region: FIRESTORE_TRIGGER_REGION,
+    },
+    async (event) => {
+        const afterData = event.data?.after?.data() || null;
+        if (!afterData || !afterData.orderApiConfig) return null;
+
+        const orderApi = afterData.orderApiConfig;
+        let needsUpdate = false;
+        
+        let currentApiKey = orderApi.apiKey || "";
+        let currentApiSecret = orderApi.apiSecret || "";
+        
+        const isApiKeyMasked = currentApiKey.includes("•");
+        const isApiSecretMasked = currentApiSecret.includes("•");
+        
+        let newApiKeyToWrite = null;
+        let newApiSecretToWrite = null;
+        
+        if (currentApiKey && !isApiKeyMasked) {
+            newApiKeyToWrite = currentApiKey;
+            needsUpdate = true;
+        }
+        if (currentApiSecret && !isApiSecretMasked) {
+            newApiSecretToWrite = currentApiSecret;
+            needsUpdate = true;
+        }
+        
+        if (needsUpdate) {
+            const credRef = db.collection("aggregators").doc(event.params.aggregatorId).collection("private").doc("credentials");
+            const credSnap = await credRef.get();
+            const existingCreds = credSnap.exists ? credSnap.data() : {};
+            
+            const writeCreds = {
+                apiKey: newApiKeyToWrite !== null ? newApiKeyToWrite : (existingCreds.apiKey || ""),
+                apiSecret: newApiSecretToWrite !== null ? newApiSecretToWrite : (existingCreds.apiSecret || ""),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp()
+            };
+            
+            await credRef.set(writeCreds);
+            
+            const maskedOrderApi = { ...orderApi };
+            if (currentApiKey && !isApiKeyMasked) {
+                maskedOrderApi.apiKey = "••••••••";
+            }
+            if (currentApiSecret && !isApiSecretMasked) {
+                maskedOrderApi.apiSecret = "••••••••";
+            }
+            
+            await db.collection("aggregators").doc(event.params.aggregatorId).update({
+                orderApiConfig: maskedOrderApi
+            });
+            logger.info(`[MaskCredentials] Secured and masked credentials for aggregator ${event.params.aggregatorId}`);
+        }
+        return null;
+    }
+);

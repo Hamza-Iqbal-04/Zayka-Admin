@@ -542,35 +542,47 @@ Return ONLY valid JSON without markdown.
 
 Question: "$question"
 
-Return exactly this format:
-{
-  "intent": "menu_query|revenue_analysis|unknown",
-  "search_name": null,
-  "category": "extract exact category word from question or null", 
-  "sort_by": "price|popularity|null",
-  "sort_order": "lowest|highest|null",
-  "target_date": "YYYY-MM-DD or 'yesterday' or 'today'"
-}
+    Return exactly this format:
+    {
+      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|unknown",
+      "search_name": null,
+      "category": "extract exact category word from question or null", 
+      "sort_by": "price|popularity|null",
+      "sort_order": "lowest|highest|null",
+      "target_date": "YYYY-MM-DD or 'yesterday' or 'today' or 'this_month' or 'last_month'"
+    }
 
-Classification rules:
-- search_name is ALWAYS null unless user mentions a SPECIFIC item name
-- For category: Use the EXACT word from the question, don't standardize it
-- "cheapest starter" → category="starter" (not "Appetizer")  
-- "main course prices" → category="main course"
-- "beverage options" → category="beverage"
-- "dessert menu" → category="dessert"
-- "cheapest item" → category=null (no specific category mentioned)
-- "Do you have chicken burger?" → search_name="chicken burger", category=null
-- "How did yesterday go?" → intent="revenue_analysis", target_date="yesterday"
-- "sales on 3rd April" → intent="revenue_analysis", target_date="2026-04-03"
-- If unclear → intent="unknown"
+    Classification rules:
+    - search_name is ALWAYS null unless user mentions a SPECIFIC item name
+    - For category: Use the EXACT word from the question, don't standardize it
+    - "cheapest starter" → category="starter" (not "Appetizer")  
+    - "main course prices" → category="main course"
+    - "beverage options" → category="beverage"
+    - "dessert menu" → category="dessert"
+    - "cheapest item" → category=null (no specific category mentioned)
+    - "Do you have chicken burger?" → search_name="chicken burger", category=null
+    - "How did yesterday go?" → intent="revenue_analysis", target_date="yesterday"
+    - "sales on 3rd April" → intent="revenue_analysis", target_date="2026-04-03"
+    - "what was best selling items yesterday" → intent="revenue_analysis", target_date="yesterday"
+    - "which items are close to expiry" → intent="expiry_query"
+    - "do we have expired stock" → intent="expiry_query"
+    - "what is low in stock" → intent="inventory_query"
+    - "show stock levels" → intent="inventory_query"
+    - "what are our expenses this month" → intent="expense_query", target_date="this_month"
+    - "how much did we spend last month" → intent="expense_query", target_date="last_month"
+    - If unclear → intent="unknown"
 
-Examples:
-- "cheapest starter" → {"category": "starter", "sort_by": "price", "sort_order": "lowest"}
-- "most expensive main course" → {"category": "main course", "sort_by": "price", "sort_order": "highest"}
-- "appetizer prices" → {"category": "appetizer", "sort_by": "price"}
-- "what were sales on 3rd april" → {"intent": "revenue_analysis", "target_date": "2026-04-03"}
-''';
+    Examples:
+    - "cheapest starter" → {"intent": "menu_query", "category": "starter", "sort_by": "price", "sort_order": "lowest"}
+    - "most expensive main course" → {"intent": "menu_query", "category": "main course", "sort_by": "price", "sort_order": "highest"}
+    - "what were sales on 3rd april" → {"intent": "revenue_analysis", "target_date": "2026-04-03"}
+    - "what was best selling items yesterday" → {"intent": "revenue_analysis", "target_date": "yesterday"}
+    - "which items are close to expiry" → {"intent": "expiry_query"}
+    - "do we have anything expired" → {"intent": "expiry_query"}
+    - "which items are running low" → {"intent": "inventory_query"}
+    - "how much did we spend on produce this month" → {"intent": "expense_query", "category": "produce", "target_date": "this_month"}
+    - "total expenses last month" → {"intent": "expense_query", "target_date": "last_month"}
+    ''';
 
     final aiResponse =
         await geminiService.callGemini(prompt, priority: GeminiPriority.low);
@@ -642,6 +654,60 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
 ''';
     }
 
+    if (relevantData.containsKey('expired') || relevantData.containsKey('expiringSoon')) {
+      final expired = List<Map<String, dynamic>>.from(relevantData['expired'] ?? []);
+      final expiringSoon = List<Map<String, dynamic>>.from(relevantData['expiringSoon'] ?? []);
+
+      final buffer = StringBuffer();
+      buffer.writeln('Expired Items:');
+      if (expired.isEmpty) {
+        buffer.writeln('- None');
+      } else {
+        for (var item in expired) {
+          buffer.writeln('- ${item['name']}: ${item['quantity']} ${item['unit']} (EXPIRED)');
+        }
+      }
+
+      buffer.writeln('\nExpiring Soon Items (within 7 days):');
+      if (expiringSoon.isEmpty) {
+        buffer.writeln('- None');
+      } else {
+        for (var item in expiringSoon) {
+          buffer.writeln('- ${item['name']}: ${item['quantity']} ${item['unit']} (Earliest Expiry: ${item['earliestExpiry']}, ${item['daysRemaining']} days left)');
+        }
+      }
+      return buffer.toString();
+    }
+
+    if (relevantData.containsKey('lowStock')) {
+      final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
+      if (lowStock.isEmpty) return "All ingredients are at healthy stock levels.";
+      return lowStock
+          .map((item) =>
+              "- ${item['name']}: Current Stock: ${item['currentStock']} ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']})")
+          .join('\n');
+    }
+
+    if (relevantData.containsKey('totalExpenses')) {
+      final total = relevantData['totalExpenses'];
+      final count = relevantData['expenseCount'];
+      final breakdown = relevantData['categoryBreakdown'] as Map<String, dynamic>? ?? {};
+      final period = relevantData['periodStr'] ?? 'this month';
+
+      final buffer = StringBuffer();
+      buffer.writeln('Period Context: $period');
+      buffer.writeln('Total Expenses: QAR $total ($count transactions)');
+      buffer.writeln('Category Breakdown:');
+      if (breakdown.isEmpty) {
+        buffer.writeln('- No category details available');
+      } else {
+        breakdown.forEach((cat, amt) {
+          buffer.writeln('- $cat: QAR $amt');
+        });
+      }
+      return buffer.toString();
+    }
+
     return jsonEncode(relevantData);
   }
 
@@ -710,32 +776,121 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
           'top_items': stats['topItems'],
           'date': dateStr ?? 'yesterday'
         };
+      } else if (intent == 'expiry_query') {
+        final expiringData = await dataFetcher.fetchExpiringIngredients(branchIds, days: 7);
+        relevantData = expiringData;
+      } else if (intent == 'inventory_query') {
+        final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
+        relevantData = {
+          'lowStock': lowStock,
+        };
+      } else if (intent == 'expense_query') {
+        final targetDateStr = classification['target_date']?.toString();
+        DateTime startDate;
+        DateTime endDate = DateTime.now();
+
+        if (targetDateStr == 'last_month') {
+          final now = DateTime.now();
+          startDate = DateTime(now.year, now.month - 1, 1);
+          endDate = DateTime(now.year, now.month, 0); // Last day of last month
+        } else {
+          // Default to this_month
+          final now = DateTime.now();
+          startDate = DateTime(now.year, now.month, 1);
+        }
+
+        final expenseSummary = await dataFetcher.fetchExpenseSummary(
+          branchIds,
+          startDate: startDate,
+          endDate: endDate,
+        );
+        relevantData = expenseSummary;
       } else {
-        return "I can help with menu questions and revenue analysis. Try asking about specific food categories or yesterday's performance.";
+        return "I can help with menu questions, revenue analysis, inventory, and expenses. Try asking about specific food categories, yesterday's performance, low stock, or expenses.";
       }
 
       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
-      final prompt = '''
-You are a helpful restaurant assistant. Answer the customer's question using ONLY the data provided below.
+      String prompt = '';
+      if (intent == 'menu_query') {
+        prompt = '''
+You are a helpful restaurant assistant. Answer the customer's question using ONLY the menu data provided below.
 
 Customer Question: "$question"
 
-Available Data:
+Available Menu Data:
 ${_formatDataForPrompt(relevantData)}
 
 Rules:
-1. ONLY mention items from the list above
-2. Be conversational and helpful  
-3. Always include "QAR" before prices
-4. If asking for cheapest, mention the cheapest item clearly
-5. Keep response under 2 sentences
-6. Use the exact item names and prices from the data
-
-Good response examples:
-- "Our cheapest menu item is [Name] at QAR [Price]."
-- "Our most affordable [category] is [Name] for QAR [Price]."
-- "Our best value options are [Name] at QAR [Price] and [Name] at QAR [Price]."
+1. ONLY mention items from the list above.
+2. Be conversational and helpful.
+3. Always include "QAR" before prices.
+4. If asking for the cheapest/most affordable, mention the cheapest item and its price clearly.
+5. Keep response under 2 sentences.
+6. Use the exact item names and prices from the data.
 ''';
+      } else if (intent == 'revenue_analysis') {
+        prompt = '''
+You are a helpful restaurant business assistant. Answer the customer's business question using ONLY the revenue and sales data provided below.
+
+Customer Question: "$question"
+
+Available Sales Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention items and stats from the data above. Do not guess or make up other numbers.
+2. Be conversational, direct, and professional.
+3. If the user asks about best selling items, list the top selling items from the data.
+4. Keep response under 2-3 sentences.
+''';
+      } else if (intent == 'expiry_query') {
+        prompt = '''
+You are a helpful restaurant kitchen assistant. Answer the customer's question about stock expiry using ONLY the inventory data provided below.
+
+Customer Question: "$question"
+
+Available Expiry Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
+2. Be conversational, direct, and helpful.
+3. List the expired items first (if any), then the items expiring soon (if any) along with their remaining days or expiry dates.
+4. Keep response under 3 sentences.
+5. If no items are expired or expiring soon, state that everything is fresh and well within its shelf life.
+''';
+      } else if (intent == 'inventory_query') {
+        prompt = '''
+You are a helpful restaurant inventory assistant. Answer the customer's question about stock levels using ONLY the inventory data provided below.
+
+Customer Question: "$question"
+
+Available Inventory Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
+2. Be conversational, direct, and helpful.
+3. List the low stock items along with their current levels and threshold guidelines.
+4. Keep response under 3 sentences.
+5. If no items are low stock, state that all inventory levels are healthy.
+''';
+      } else if (intent == 'expense_query') {
+        prompt = '''
+You are a helpful restaurant financial assistant. Answer the customer's question about costs and expenses using ONLY the expense data provided below.
+
+Customer Question: "$question"
+
+Available Expense Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention numbers, categories, and periods from the data above. Do not guess or make up other costs.
+2. Be conversational, direct, and professional.
+3. Report the total expenses clearly and highlight the category breakdown if requested.
+4. Keep response under 3 sentences.
+''';
+      }
 
       final aiResponse =
           await geminiService.callGemini(prompt, priority: GeminiPriority.low);
@@ -760,7 +915,7 @@ Good response examples:
         return validatedResponse;
       } else {
         // Fallback to manual response if AI fails
-        return _createFallbackResponse(question, relevantData);
+        return _createFallbackResponse(question, relevantData, intent);
       }
     } catch (e) {
       if (kDebugMode) {
@@ -772,8 +927,8 @@ Good response examples:
 
   // Fallback response creator for when AI fails
   String _createFallbackResponse(
-      String question, Map<String, dynamic> relevantData) {
-    if (relevantData['items'] is List) {
+      String question, Map<String, dynamic> relevantData, String intent) {
+    if (intent == 'menu_query' && relevantData['items'] is List) {
       final items = List<Map<String, dynamic>>.from(relevantData['items']);
       if (items.isNotEmpty) {
         final cheapest = items.first;
@@ -784,6 +939,50 @@ Good response examples:
           return "We have ${items.length} items available. The most affordable is ${cheapest['name']} at QAR ${cheapest['price']}.";
         }
       }
+    } else if (intent == 'revenue_analysis') {
+      final revenue = relevantData['revenue'];
+      final orders = relevantData['orders'];
+      final topItems = relevantData['top_items'] ?? [];
+      final topItemsStr = topItems is List ? topItems.join(', ') : topItems.toString();
+
+      if (question.toLowerCase().contains('best') ||
+          question.toLowerCase().contains('selling') ||
+          question.toLowerCase().contains('sold')) {
+        return "The top selling items for ${relevantData['date'] ?? 'yesterday'} were: $topItemsStr.";
+      }
+      return "For ${relevantData['date'] ?? 'yesterday'}, we had $orders orders generating a total revenue of QAR $revenue.";
+    } else if (intent == 'expiry_query') {
+      final expired = List<Map<String, dynamic>>.from(relevantData['expired'] ?? []);
+      final expiringSoon = List<Map<String, dynamic>>.from(relevantData['expiringSoon'] ?? []);
+
+      if (expired.isEmpty && expiringSoon.isEmpty) {
+        return "Everything is fresh! No items are expired or expiring soon.";
+      }
+
+      final expiredNames = expired.map((e) => "${e['name']} (${e['quantity']} ${e['unit']})").join(', ');
+      final soonNames = expiringSoon.map((e) => "${e['name']} (expiring in ${e['daysRemaining']} days)").join(', ');
+
+      String res = '';
+      if (expired.isNotEmpty) {
+        res += "Expired items: $expiredNames. ";
+      }
+      if (expiringSoon.isNotEmpty) {
+        res += "Expiring soon: $soonNames.";
+      }
+      return res;
+    } else if (intent == 'inventory_query') {
+      final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
+      if (lowStock.isEmpty) {
+        return "All inventory stock levels are healthy.";
+      }
+      final itemsStr = lowStock
+          .map((e) => "${e['name']} (Current: ${e['currentStock']} ${e['unit']})")
+          .join(', ');
+      return "The following ingredients are low in stock: $itemsStr.";
+    } else if (intent == 'expense_query') {
+      final total = relevantData['totalExpenses'];
+      final period = relevantData['periodStr'] ?? 'this month';
+      return "Total expenses for $period were QAR $total.";
     }
 
     return "I'm having trouble processing that request right now. Please try again.";
@@ -803,17 +1002,35 @@ Good response examples:
     if (question.contains('popular') ||
         question.contains('best') ||
         question.contains('trending')) {
-      return "I can show you our menu items and pricing. Try asking: 'What main courses do we have?' or 'What's the price of our appetizers?'";
+      return "I can check your sales performance and best sellers. Try asking: 'What was best selling items yesterday?' or 'What were our top selling items?'";
     }
 
     if (question.contains('yesterday') ||
         question.contains('revenue') ||
         question.contains('sales')) {
-      return "I can provide business insights. Try asking: 'How did we do yesterday?' or 'What were our top selling items?'";
+      return "I can provide business insights. Try asking: 'How did yesterday go?' or 'What was our total revenue yesterday?'";
     }
 
-    return "I can help with menu questions (items, prices, categories) and business data (yesterday's performance). "
-        "Try asking: 'What's our cheapest main course?' or 'How did yesterday go?'";
+    if (question.contains('expiry') ||
+        question.contains('expire') ||
+        question.contains('fresh')) {
+      return "I can check your perishable inventory. Try asking: 'Which items are close to expiry?' or 'Do we have any expired stock?'";
+    }
+
+    if (question.contains('spend') ||
+        question.contains('expense') ||
+        question.contains('cost')) {
+      return "I can analyze your business expenses. Try asking: 'What are our total expenses this month?' or 'How much did we spend last month?'";
+    }
+
+    if (question.contains('stock') ||
+        question.contains('inventory') ||
+        question.contains('low')) {
+      return "I can check your ingredient stock level. Try asking: 'What ingredients are running low?' or 'Which stock is low?'";
+    }
+
+    return "I can help with menu questions, sales (yesterday's performance, best sellers), inventory (low stock, expiry), and expenses. "
+        "Try asking: 'What was best selling items yesterday?' or 'Which items are close to expiry?'";
   }
 
   // Response validation to catch any remaining hallucinations
@@ -1484,5 +1701,52 @@ Return ONLY a single JSON object with no text outside it:
   Future<List<AnomalyAlert>> detectAnomalies(List<String> branchIds) async {
     await fetchUnifiedDailyInsights(branchIds);
     return anomalyAlerts;
+  }
+
+  /// Retrieves the persisted chat history, automatically invalidating it if it is from a prior calendar day.
+  Future<List<ChatMessage>> getChatHistory() async {
+    const key = 'qore_chat_history';
+    final cached = await cacheService.getCache(key);
+    if (cached is Map<String, dynamic>) {
+      final dateStr = cached['date']?.toString();
+      final today = DateTime.now().toIso8601String().split('T')[0];
+      if (dateStr == today) {
+        final List<dynamic> list = cached['messages'] ?? [];
+        return list.map((m) {
+          final map = Map<String, dynamic>.from(m);
+          return ChatMessage(
+            text: map['text'] ?? '',
+            role: map['role'] ?? 'ai',
+            timestamp: map['timestamp'] != null
+                ? DateTime.parse(map['timestamp'])
+                : DateTime.now(),
+          );
+        }).toList();
+      } else {
+        // Different day, clear the cache
+        await cacheService.invalidate(key);
+      }
+    }
+    return [];
+  }
+
+  /// Persists the list of chat messages for the current calendar day.
+  Future<void> saveChatHistory(List<ChatMessage> messages) async {
+    const key = 'qore_chat_history';
+    final today = DateTime.now().toIso8601String().split('T')[0];
+    final list = messages
+        .where((m) => !m.isLoading)
+        .map((m) => {
+              'text': m.text,
+              'role': m.role,
+              'timestamp': m.timestamp.toIso8601String(),
+            })
+        .toList();
+
+    await cacheService.setCache(
+      key,
+      {'date': today, 'messages': list},
+      const Duration(hours: 24),
+    );
   }
 }

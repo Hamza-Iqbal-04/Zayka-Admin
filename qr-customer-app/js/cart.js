@@ -1,13 +1,21 @@
 // js/cart.js — Cart state, UI rendering, Firestore sync
-// Robust: force-sync, offline handling, visibility sync
+// Production-grade: race-condition-safe, flicker-free, session-aware
 
-// Debounce helper (reused by menu search too)
+// ─── Debounce Helper ──────────────────────────────────────────────────────────
 function debounce(fn, ms) {
     let t;
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
 const debouncedSyncCart = debounce(_doSyncCart, 600);
+
+// ─── Local Cart Version (race condition prevention) ──────────────────────────
+// Increments on every LOCAL cart mutation. The session listener uses this to
+// avoid overwriting local changes with stale Firestore echoes.
+window._localCartVersion = 0;
+window._lastSyncedCartVersion = 0;
+window._lastRenderedCartJSON = '';
+let _pendingCartUIFrame = null;
 
 function calculateCartTotals() {
     let totalItems = 0;
@@ -22,7 +30,24 @@ function calculateCartTotals() {
     return { totalItems, totalPrice };
 }
 
+// ─── Batched UI Update (prevents flicker from rapid successive calls) ────────
 function updateCartUI() {
+    if (_pendingCartUIFrame) return; // Already scheduled
+    _pendingCartUIFrame = requestAnimationFrame(_doUpdateCartUI);
+}
+
+// Force-immediate version for critical paths (e.g., after order submission)
+function updateCartUIImmediate() {
+    if (_pendingCartUIFrame) {
+        cancelAnimationFrame(_pendingCartUIFrame);
+        _pendingCartUIFrame = null;
+    }
+    _doUpdateCartUI();
+}
+
+function _doUpdateCartUI() {
+    _pendingCartUIFrame = null;
+
     const cart     = window.AppState.cart;
     const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
     const countEl  = document.getElementById('cart-count');
@@ -30,7 +55,7 @@ function updateCartUI() {
     const ordBtn   = document.getElementById('view-orders-btn');
     const { totalItems, totalPrice } = calculateCartTotals();
 
-    // Cart badge animation
+    // Cart badge + floating bar
     if (totalItems > 0) {
         countEl.textContent = totalItems > 99 ? window.tNum('+99') : window.tNum(totalItems);
         countEl.style.display = 'flex';
@@ -55,6 +80,13 @@ function updateCartUI() {
 
     renderCartScreen(currency, totalPrice);
     renderCheckoutSummary();
+
+    // Sync menu card qty controls if on menu screen
+    if (typeof getCurrentScreen === 'function' && getCurrentScreen() === 'menu') {
+        if (typeof renderMenu === 'function') {
+            renderMenu(document.getElementById('menu-search')?.value || '', true);
+        }
+    }
 }
 
 function renderCartScreen(currency, totalPrice) {
@@ -63,16 +95,26 @@ function renderCartScreen(currency, totalPrice) {
     const footer     = document.getElementById('cart-footer');
     if (!container || !emptyState || !footer) return;
 
-    // C6/H8 fix: always reset display state cleanly
     if (window.AppState.cart.length === 0) {
         container.innerHTML  = '';
         emptyState.style.display = 'flex';
         footer.style.display     = 'none';
+        window._lastRenderedCartJSON = '[]';
         return;
     }
 
     emptyState.style.display = 'none';
-    footer.style.display     = 'flex';  // H8 fix: always flex, not block
+    footer.style.display     = 'flex';
+
+    // Only rebuild DOM when cart data actually changed (prevents flicker)
+    const cartJSON = JSON.stringify(window.AppState.cart);
+    if (cartJSON === window._lastRenderedCartJSON) {
+        // Just update the subtotal in case currency/lang changed
+        const subtotalEl = document.getElementById('cart-subtotal');
+        if (subtotalEl) subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+        return;
+    }
+    window._lastRenderedCartJSON = cartJSON;
 
     let html = '';
     window.AppState.cart.forEach((item, idx) => {
@@ -106,7 +148,7 @@ function renderCartScreen(currency, totalPrice) {
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
                             onclick="updateCartItemQty(${idx}, 1)" aria-label="Increase">+</button>
                     </div>
-                    <button class="remove-btn" onclick="removeCartItem(${idx})">Remove</button>
+                    <button class="remove-btn" onclick="removeCartItem(${idx})">${window.t('remove') || 'Remove'}</button>
                 </div>
             </div>`;
     });
@@ -154,6 +196,9 @@ function renderCheckoutSummary() {
 }
 
 function updateCartItemQty(index, change) {
+    // Session guard
+    if (_isSessionClosed()) return;
+
     const item = window.AppState.cart[index];
     if (!item) return;
     const newQty = (item.quantity || 1) + change;
@@ -162,6 +207,8 @@ function updateCartItemQty(index, change) {
     } else if (newQty <= 20) {
         item.quantity = newQty;
         syncCart();
+    } else {
+        showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
     }
 }
 
@@ -170,8 +217,22 @@ function removeCartItem(index) {
     syncCart();
 }
 
+// ─── Session Status Guard ─────────────────────────────────────────────────────
+function _isSessionClosed() {
+    const session = window.AppState.session;
+    if (!session) return false;
+    const status = String(session.status || '').toLowerCase();
+    if (status === 'closed') {
+        showToast(window.t('sessionClosed') || 'This session has been closed. Please scan the QR code again.', 'error');
+        if (typeof showScreen === 'function') showScreen('closed');
+        return true;
+    }
+    return false;
+}
+
 // Public — called immediately (e.g. after adding item)
 function syncCart() {
+    window._localCartVersion++;
     window.AppState.hasUnsavedCartChanges = true;
     updateCartUI();
     if (typeof getCurrentScreen === 'function' &&
@@ -185,8 +246,8 @@ function syncCart() {
 // Internal — debounced Firestore write (also callable directly for force-sync)
 async function _doSyncCart() {
     if (!window.AppState.session?.id) return;
+    if (_isSessionClosed()) return;
 
-    window.AppState.hasUnsavedCartChanges = true;
     const cartOperationId = `cart_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     window.AppState.pendingCartOperationId = cartOperationId;
     if (typeof rememberOwnCartOperation === 'function') rememberOwnCartOperation(cartOperationId);
@@ -194,8 +255,6 @@ async function _doSyncCart() {
         window.AppState.lastSubmittedCartOperationId = null;
     }
 
-    // Don't try to sync if offline — Firestore offline persistence will handle it
-    // but we log it for debugging
     if (!navigator.onLine) {
         console.warn('[Cart] Offline — sync will happen when reconnected');
     }
@@ -221,6 +280,7 @@ async function _doSyncCart() {
         }
         window.AppState.pendingCartOperationId = null;
         window.AppState.hasUnsavedCartChanges = false;
+        window._lastSyncedCartVersion = window._localCartVersion;
         return result;
     } catch (err) {
         console.error('Failed to sync cart to Firestore:', err);
@@ -228,12 +288,13 @@ async function _doSyncCart() {
             window.AppState.pendingCartOperationId = null;
         }
 
-        // If the session was deleted or closed, inform the user with a hard error.
         if (err.code === 'not-found' || err.code === 'permission-denied') {
             showToast(window.t('expiredQr'), 'error');
+        } else if (err.code === 'failed-precondition') {
+            // Session closed on server
+            showToast(window.t('sessionClosed') || 'Session closed. Please scan QR again.', 'error');
+            if (typeof showScreen === 'function') showScreen('closed');
         } else {
-            // Non-fatal: cart is still in local memory and will sync on next attempt.
-            // Warn subtly so the customer knows to stay connected.
             showToast('⚠️ Cart not saved yet — please stay connected.', 'warning', 3000);
         }
     }

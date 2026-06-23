@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/IngredientModel.dart';
+import '../../utils/perishable_batch_utils.dart';
 import 'dart:math' as math;
 
 class AIDataFetcher {
@@ -820,5 +821,91 @@ class AIDataFetcher {
       'items': items.take(5).toList(),
       'total_found': items.length,
     };
+  }
+
+  /// Fetches perishable ingredients that are expired or expiring soon for the given branches
+  Future<Map<String, dynamic>> fetchExpiringIngredients(List<String> branchIds,
+      {int days = 7}) async {
+    if (branchIds.isEmpty) return {'expired': [], 'expiringSoon': []};
+
+    try {
+      final snapshot =
+          await _db.collection(AppConstants.collectionIngredients).get();
+
+      final List<Map<String, dynamic>> expiredItems = [];
+      final List<Map<String, dynamic>> expiringSoonItems = [];
+
+      final now = DateTime.now();
+
+      for (final doc in snapshot.docs) {
+        if (!doc.exists) continue;
+        final ingredient = IngredientModel.fromFirestore(
+            doc as DocumentSnapshot<Map<String, dynamic>>);
+        if (!ingredient.isActive || !ingredient.isPerishable) continue;
+
+        // Check if ingredient belongs to user's branchIds
+        final validRequestedBranches = branchIds
+            .where((bId) => ingredient.branchIds.contains(bId))
+            .toList();
+        if (validRequestedBranches.isEmpty) continue;
+
+        double expiredQty = 0.0;
+        double soonQty = 0.0;
+        DateTime? earliestSoonDate;
+
+        for (final bId in validRequestedBranches) {
+          final batches = ingredient.branchExpiryBatches[bId] ?? const [];
+          final stats = PerishableBatchUtils.stats(batches,
+              now: now, expiringSoonDays: days);
+
+          expiredQty += stats.expiredQuantity;
+          soonQty += stats.expiringSoonQuantity;
+          if (stats.earliestExpiryDate != null) {
+            if (earliestSoonDate == null ||
+                stats.earliestExpiryDate!.isBefore(earliestSoonDate)) {
+              earliestSoonDate = stats.earliestExpiryDate;
+            }
+          }
+        }
+
+        if (expiredQty > 0) {
+          expiredItems.add({
+            'name': ingredient.name,
+            'unit': ingredient.unit,
+            'quantity': expiredQty,
+            'category': ingredient.category,
+          });
+        }
+
+        if (soonQty > 0) {
+          expiringSoonItems.add({
+            'name': ingredient.name,
+            'unit': ingredient.unit,
+            'quantity': soonQty,
+            'earliestExpiry':
+                earliestSoonDate?.toIso8601String().split('T')[0],
+            'daysRemaining': earliestSoonDate?.difference(now).inDays,
+            'category': ingredient.category,
+          });
+        }
+      }
+
+      // Sort expiring soon items by days remaining
+      expiringSoonItems.sort((a, b) {
+        final da = a['daysRemaining'] as int? ?? 999;
+        final db = b['daysRemaining'] as int? ?? 999;
+        return da.compareTo(db);
+      });
+
+      return {
+        'expired': expiredItems,
+        'expiringSoon': expiringSoonItems,
+      };
+    } catch (e) {
+      if (kDebugMode) {
+        print("Error fetching expiring ingredients: $e");
+      }
+      return {'expired': [], 'expiringSoon': []};
+    }
   }
 }

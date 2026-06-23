@@ -113,9 +113,28 @@ SCREEN_IDS.forEach(id => { screens[id] = document.getElementById(`${id}-screen`)
 
 function showScreen(screenId) {
     const cart = Array.isArray(window.AppState?.cart) ? window.AppState.cart : [];
-    if (screenId === 'checkout' && cart.length === 0) {
-        showToast(window.t('emptyCartWarning'), 'warning');
-        screenId = 'cart';
+    if (screenId === 'checkout') {
+        if (cart.length === 0) {
+            showToast(window.t('emptyCartWarning'), 'warning');
+            screenId = 'cart';
+        } else {
+            // Validate cart items against local menu availability
+            const menuItems = (window.AppState?.menu?.items || []);
+            let outOfStockNames = [];
+            cart.forEach(cartItem => {
+                const menuItem = menuItems.find(item => item.id === (cartItem.itemId || cartItem.id));
+                if (!menuItem || menuItem.isOutOfStock || (menuItem.availability && !menuItem.availability.isAvailable)) {
+                    const itemName = window.currentLang === 'ar' && cartItem.name_ar ? cartItem.name_ar : cartItem.name;
+                    outOfStockNames.push(itemName || 'Item');
+                }
+            });
+
+            if (outOfStockNames.length > 0) {
+                const list = outOfStockNames.join(', ');
+                showToast(`${window.t('oosItemWarning') || 'Some items in your cart are currently out of stock:'} ${list}`, 'error', 5000);
+                screenId = 'cart';
+            }
+        }
     }
     SCREEN_IDS.forEach(id => {
         const el = screens[id];
@@ -128,6 +147,13 @@ function showScreen(screenId) {
         target.scrollTop = 0;
         if (screenId === 'checkout') {
             renderCheckoutSummary();
+            if (typeof renderCheckoutContactMode === 'function') {
+                renderCheckoutContactMode();
+            }
+        } else if (screenId === 'cart' && typeof updateCartUIImmediate === 'function') {
+            updateCartUIImmediate();
+        } else if (screenId === 'tracker' && typeof renderTrackerOrders === 'function') {
+            renderTrackerOrders();
         }
     }
 }
@@ -175,16 +201,126 @@ function getDeviceId() {
     return id;
 }
 
+// ─── Menu Cache (localStorage) ────────────────────────────────────────────────
+// Caches the full menu + branchInfo in localStorage per branch.
+// On repeat scans the menu appears in <50ms before any network request fires.
+const _MENU_CACHE_VERSION = 1;
+const _MENU_CACHE_TTL_MS  = 30 * 60 * 1000; // 30 minutes
+
+function _menuCacheKey(branchId) {
+    return `qr_menu_v${_MENU_CACHE_VERSION}_${branchId}`;
+}
+
+function loadMenuFromCache(branchId) {
+    try {
+        const raw = localStorage.getItem(_menuCacheKey(branchId));
+        if (!raw) return null;
+        const cached = JSON.parse(raw);
+        if (!cached || !cached.ts || !cached.menu || !cached.branchInfo) return null;
+        if (Date.now() - cached.ts > _MENU_CACHE_TTL_MS) {
+            localStorage.removeItem(_menuCacheKey(branchId));
+            return null;
+        }
+        return cached;
+    } catch (_) {
+        return null;
+    }
+}
+
+function saveMenuToCache(branchId, menu, branchInfo) {
+    try {
+        localStorage.setItem(_menuCacheKey(branchId), JSON.stringify({
+            ts: Date.now(),
+            menu,
+            branchInfo,
+        }));
+    } catch (_) {
+        // localStorage full or unavailable — ignore, not critical
+    }
+}
+
+function _applyMenuToUI(menu, branchInfo, tableId, realTableName) {
+    window.AppState.menu       = menu;
+    window.AppState.branchInfo = branchInfo;
+    const name = branchInfo.name || 'Restaurant';
+    const displayTable = realTableName || branchInfo.tableName || tableId || '';
+    const els = {
+        'restaurant-name':      name,
+        'menu-restaurant-name': name,
+        'table-badge':          window.formatTableName(displayTable),
+        'menu-table-name':      window.formatTableName(displayTable),
+    };
+    Object.entries(els).forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+    });
+    if (typeof renderCategories === 'function') renderCategories();
+    if (typeof renderMenu      === 'function') renderMenu();
+    if (typeof updateCartUI    === 'function') updateCartUI();
+}
+
+// ─── Session Ready Promise ────────────────────────────────────────────────────
+// order.js awaits this before submitting. Set to a resolved Promise after
+// validateQrScan succeeds, or a rejecting Promise if validation fails hard.
+let _sessionReadyResolve;
+window._sessionReadyPromise = new Promise((res) => {
+    _sessionReadyResolve = res;
+});
+
 // ─── Global App State ─────────────────────────────────────────────────────────
+const previousAppState = window.AppState || {};
 window.AppState = {
-    session:    null,
-    menu:       null,
-    branchInfo: { currency: 'QAR', name: '', tableName: '' }, // safe defaults (fixes H2)
-    cart:       [],
+    ...previousAppState,
+    session:    previousAppState.session || null,
+    menu:       previousAppState.menu || null,
+    branchInfo: previousAppState.branchInfo || { currency: 'QAR', name: '', tableName: '' }, // safe defaults (fixes H2)
+    cart:       Array.isArray(previousAppState.cart) ? previousAppState.cart : [],
     params:     getUrlParams(),
-    customer:   { name: '', phone: '', email: '', marketingConsent: true },
-    recipeStockControlEnabled: false,
+    customer:   previousAppState.customer || { name: '', phone: '', email: '', marketingConsent: true },
+    recipeStockControlEnabled: previousAppState.recipeStockControlEnabled === true,
+    hydration: {
+        sessionReady: false,
+        ordersReady: false,
+        ...(previousAppState.hydration || {}),
+    },
+    contactEditMode: previousAppState.contactEditMode === true,
 };
+
+function currentQrOrderIds() {
+    const ids = window.AppState?.session?.orderIds;
+    return Array.isArray(ids) ? ids.filter(Boolean) : [];
+}
+
+function hasExistingQrOrders() {
+    return currentQrOrderIds().length > 0;
+}
+
+function isQrHydrating() {
+    const hydration = window.AppState?.hydration || {};
+    if (hydration.sessionReady !== true) return true;
+    if (hasExistingQrOrders() && hydration.ordersReady !== true) return true;
+    return false;
+}
+
+function setQrHydrationState(patch = {}) {
+    window.AppState.hydration = {
+        sessionReady: false,
+        ordersReady: false,
+        ...(window.AppState.hydration || {}),
+        ...patch,
+    };
+    if (typeof updateCartUI === 'function') updateCartUI();
+    if (typeof renderTrackerOrders === 'function' &&
+        typeof getCurrentScreen === 'function' &&
+        getCurrentScreen() === 'tracker') {
+        renderTrackerOrders();
+    }
+}
+
+window.currentQrOrderIds = currentQrOrderIds;
+window.hasExistingQrOrders = hasExistingQrOrders;
+window.isQrHydrating = isQrHydrating;
+window.setQrHydrationState = setQrHydrationState;
 
 async function updateQrSession(action, payload = {}) {
     if (!window.AppState.session?.id) {
@@ -224,18 +360,43 @@ function customerVisibleMenuItem(item) {
     return item && item.isActive !== false && item.isAvailable !== false;
 }
 
-// ─── Entry Point ──────────────────────────────────────────────────────────────
-document.addEventListener('DOMContentLoaded', async () => {
-    // C3 fix: wrap everything so errors always show the error screen, never infinite spinner
-    try {
-        await _init();
-        _appInitComplete = true; // ← activate runtime error reporting after clean boot
-    } catch (err) {
-        console.error('[QR] Fatal init error:', err);
-        _appInitComplete = true; // ← activate even on init failure so real errors surface
-        showError(err.message || 'Failed to load. Please refresh and try again.');
+// ─── Session Connecting Banner ────────────────────────────────────────────────
+// Shows a subtle non-blocking "Connecting to table…" pill at the top of the
+// menu screen while validateQrScan runs in background (cache-hit fast path).
+function _showSessionConnecting(show) {
+    let banner = document.getElementById('qr-session-connecting-banner');
+    if (show) {
+        if (!banner) {
+            banner = document.createElement('div');
+            banner.id = 'qr-session-connecting-banner';
+            banner.style.cssText = [
+                'position:fixed', 'top:calc(env(safe-area-inset-top,0px) + 10px)',
+                'left:50%', 'transform:translateX(-50%)',
+                'z-index:9990', 'display:flex', 'align-items:center', 'gap:7px',
+                'padding:7px 14px', 'border-radius:20px',
+                'background:rgba(0,0,0,0.72)', 'color:#fff', 'backdrop-filter:blur(8px)',
+                'font:500 12px/1 system-ui,-apple-system,sans-serif',
+                'pointer-events:none', 'white-space:nowrap',
+            ].join(';');
+            banner.innerHTML = '<span style="width:8px;height:8px;border-radius:50%;background:#4ADE80;display:inline-block;animation:qr-pulse 1.2s infinite"></span> Connecting to table…';
+            // Add pulse keyframes if not present
+            if (!document.getElementById('qr-pulse-style')) {
+                const s = document.createElement('style');
+                s.id = 'qr-pulse-style';
+                s.textContent = '@keyframes qr-pulse{0%,100%{opacity:1}50%{opacity:0.4}}';
+                document.head.appendChild(s);
+            }
+            document.body.appendChild(banner);
+        }
+        banner.style.display = 'flex';
+    } else {
+        if (banner) {
+            banner.style.opacity = '0';
+            banner.style.transition = 'opacity 0.4s';
+            setTimeout(() => { if (banner) banner.remove(); }, 400);
+        }
     }
-});
+}
 
 // ─── Retry reveal timer ───────────────────────────────────────────────────────
 // Show the retry button after 30s if we're still on the loading screen
@@ -245,7 +406,6 @@ let   _retryRevealTimer = null;
 function _startRetryTimer() {
     if (_retryRevealTimer) return;
     _retryRevealTimer = setTimeout(() => {
-        // Only reveal if we're still on the loading screen
         const ls = document.getElementById('loading-screen');
         if (ls && ls.style.display !== 'none') showLoadingRetry();
     }, _RETRY_REVEAL_MS);
@@ -254,19 +414,27 @@ function _cancelRetryTimer() {
     if (_retryRevealTimer) { clearTimeout(_retryRevealTimer); _retryRevealTimer = null; }
 }
 
+// ─── Entry Point ──────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+    try {
+        await _init();
+        _appInitComplete = true;
+    } catch (err) {
+        console.error('[QR] Fatal init error:', err);
+        _appInitComplete = true;
+        showError(err.message || 'Failed to load. Please refresh and try again.');
+    }
+});
 async function _init() {
-    // Start the retry-reveal safety timer immediately
     _startRetryTimer();
 
-    // 1. Init Firebase (includes waiting for auth — C4 fix)
+    // ── Step 1: Auth (required for Firestore security rules)
     setLoadingStep('auth', 'active');
     setLoadingStatusText('Authenticating…');
     await initFirebase();
     setLoadingStep('auth', 'done');
 
-    // ── Subscription check: only hard-lock on expired licenses.
-    // The customer-facing QR portal never shows renewal warnings —
-    // that is an admin concern handled in the admin dashboard.
+    // ── Step 2: Subscription check (hard-lock on expired licenses only)
     let appFeaturesDoc = null;
     try {
         appFeaturesDoc = await db.collection('config').doc('app_features').get();
@@ -276,7 +444,6 @@ async function _init() {
             if (subscriptionEndDate) {
                 const endDate = subscriptionEndDate.toDate();
                 if (endDate < new Date()) {
-                    // EXPIRED — lock out ordering portal completely
                     const titleEl = document.querySelector('#error-screen .error-title');
                     const msgEl   = document.getElementById('error-message');
                     const tryBtn  = document.querySelector('#error-screen .primary-btn');
@@ -284,29 +451,24 @@ async function _init() {
                     if (msgEl)   msgEl.textContent   = 'This restaurant\'s ordering system is temporarily unavailable. Please ask your server for assistance.';
                     if (tryBtn)  tryBtn.style.display = 'none';
                     showScreen('error');
-                    return; // stop initialisation completely
+                    return;
                 }
-                // Subscription still active — no customer-visible action needed
             }
         }
     } catch (err) {
         console.warn('[QR] Could not verify subscription:', err);
     }
 
-    // 2. Validate URL params
+    // ── Step 3: Validate URL params
     let { token, tableId } = window.AppState.params;
     let branchIds = Array.isArray(window.AppState.params.branchIds)
-        ? window.AppState.params.branchIds
-        : [];
+        ? window.AppState.params.branchIds : [];
     let branchId = branchIds[0] || '';
-    
-    // DEV MODE BYPASS: Allow loading without params if on localhost
+
     const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
     if (isLocal && (!token || !tableId || !branchId)) {
-        console.warn('🛠️ Dev Mode: No QR parameters found. Loading with mock data.');
-        token = 'dev-token';
-        tableId = 'Table 1';
-        branchId = 'dev-branch';
+        console.warn('\uD83D\uDEE0\uFE0F Dev Mode: No QR parameters found. Loading with mock data.');
+        token = 'dev-token'; tableId = 'Table 1'; branchId = 'dev-branch';
         branchIds = [branchId];
         window.AppState.params = { token, tableId, branchIds };
     } else if (!token || !tableId || !branchId) {
@@ -314,223 +476,281 @@ async function _init() {
         return;
     }
 
-    // ─── OPTIMISTIC UI LOAD ───
-    // Instantly load the menu from Firestore while the backend securely validates the session.
-    // This completely hides any Cloud Function "cold start" delay (which can take 15s).
-    let isOptimisticLoadComplete = false;
+    // ──────────────────────────────────────────────────────────────────────────
+    // FAST PATH: If we have a valid menu cache for this branch, show the menu
+    // *immediately* — skip the loading screen entirely and run session validation
+    // in the background. This is how Petpooja-style speed is achieved.
+    // ──────────────────────────────────────────────────────────────────────────
+    const cached = !isLocal ? loadMenuFromCache(branchId) : null;
     let realTableName = tableId;
 
-    setLoadingStep('menu', 'active');
-    setLoadingStatusText('Loading your menu…');
+    if (cached) {
+        // Instant render from cache — no loading screen shown at all
+        window.AppState.recipeStockControlEnabled =
+            appFeaturesDoc?.exists ? recipeStockControlEnabled(appFeaturesDoc.data() || {}) : false;
+        _applyMenuToUI(cached.menu, cached.branchInfo, tableId, cached.branchInfo.tableName || tableId);
+        realTableName = cached.branchInfo.tableName || tableId;
+        showScreen('menu');          // ← customer sees menu NOW
+        setLoadingStep('menu', 'done');
+        setLoadingStep('session', 'active');
+        // Show a subtle non-blocking status bar
+        _showSessionConnecting(true);
+    } else {
+        // SLOW PATH (first-ever scan): show loading screen while fetching
+        setLoadingStep('menu', 'active');
+        setLoadingStatusText('Loading your menu\u2026');
+    }
 
+    // ── Step 4: Load fresh menu from Firestore (always, even on cache hit)
+    // On cache hit this runs in the background and updates the UI silently.
+    let freshMenuLoaded = false;
     if (!isLocal && branchId) {
-        try {
-            window.AppState.recipeStockControlEnabled = appFeaturesDoc && appFeaturesDoc.exists &&
-                recipeStockControlEnabled(appFeaturesDoc.data() || {});
-            
-            let menuQuery = db.collection('menu_items').where('branchIds', 'array-contains', branchId);
+        const menuLoadPromise = (async () => {
+            try {
+                window.AppState.recipeStockControlEnabled = appFeaturesDoc?.exists
+                    ? recipeStockControlEnabled(appFeaturesDoc.data() || {})
+                    : false;
 
-            const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
-                db.collection('Branch').doc(branchId).get(),
-                db.collection('menu_categories').get(),
-                menuQuery.get()
-            ]);
-            
-            if (branchDoc.exists) {
+                const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
+                    db.collection('Branch').doc(branchId).get(),
+                    db.collection('menu_categories').get(),
+                    db.collection('menu_items').where('branchIds', 'array-contains', branchId).get(),
+                ]);
+
+                if (!branchDoc.exists) return;
                 const bData = branchDoc.data();
                 const tablesMap = bData.Tables || bData.tables || {};
                 if (tablesMap[tableId] && (tablesMap[tableId].name || tablesMap[tableId].tableName)) {
                     realTableName = tablesMap[tableId].name || tablesMap[tableId].tableName;
                 }
 
-                window.AppState.branchInfo = {
+                const freshBranchInfo = {
                     name: bData.BranchName || bData.name || 'Restaurant',
                     currency: bData.currency || 'QAR',
-                    tableName: realTableName
+                    tableName: realTableName,
                 };
-                
-                window.AppState.menu = {
+
+                const cleanBranchId = branchId.trim();
+                const freshMenu = {
                     categories: categoriesSnap.docs.map(d => ({ id: d.id, ...d.data() })),
-                    items: itemsSnap.docs
-                        .map(d => {
-                            const data = d.data();
-                            const cleanBranchId = branchId.trim();
-                            // Manual out-of-stock check
-                            let isManual = false;
-                            if (data.manualOutOfStockBranches && Array.isArray(data.manualOutOfStockBranches)) {
-                                isManual = data.manualOutOfStockBranches.map(id => String(id).trim()).includes(cleanBranchId);
-                            } else if ((data.outOfStockOverrideSource || '').toString().trim() === 'manual') {
-                                const legacy = data.outOfStockBranches && Array.isArray(data.outOfStockBranches)
-                                    ? data.outOfStockBranches.map(id => String(id).trim())
-                                    : [];
-                                isManual = legacy.includes(cleanBranchId);
-                            }
-                            // Ingredient-based out-of-stock check (only if tier allows it)
-                            let isIngredient = false;
-                            if (window.AppState.recipeStockControlEnabled) {
-                                const computed = data.computedIngredientOutOfStockBranches && Array.isArray(data.computedIngredientOutOfStockBranches)
-                                    ? data.computedIngredientOutOfStockBranches.map(id => String(id).trim())
-                                    : [];
-                                const dynamic = data.dynamicOutOfStockBranches && Array.isArray(data.dynamicOutOfStockBranches)
-                                    ? data.dynamicOutOfStockBranches.map(id => String(id).trim())
-                                    : [];
-                                isIngredient = computed.includes(cleanBranchId) || dynamic.includes(cleanBranchId);
-                            }
-                            const isOOS = isManual || isIngredient;
-                            return {
-                                id: d.id,
-                                ...data,
-                                isOutOfStock: isOOS,
-                                availability: {
-                                    isAvailable: !isOOS,
-                                    isIngredientOutOfStock: isIngredient,
-                                    severity: isOOS ? 'out' : 'ok',
-                                    reason: isOOS ? (isManual ? 'Manually marked out of stock' : 'Required ingredients are out of stock') : 'Available'
-                                }
-                            };
-                        })
-                        .filter(customerVisibleMenuItem)
+                    items: itemsSnap.docs.map(d => {
+                        const data = d.data();
+                        let isManual = false;
+                        if (data.manualOutOfStockBranches && Array.isArray(data.manualOutOfStockBranches)) {
+                            isManual = data.manualOutOfStockBranches.map(id => String(id).trim()).includes(cleanBranchId);
+                        } else if ((data.outOfStockOverrideSource || '').trim() === 'manual') {
+                            const legacy = Array.isArray(data.outOfStockBranches)
+                                ? data.outOfStockBranches.map(id => String(id).trim()) : [];
+                            isManual = legacy.includes(cleanBranchId);
+                        }
+                        let isIngredient = false;
+                        if (window.AppState.recipeStockControlEnabled) {
+                            const computed = Array.isArray(data.computedIngredientOutOfStockBranches)
+                                ? data.computedIngredientOutOfStockBranches.map(id => String(id).trim()) : [];
+                            const dynamic = Array.isArray(data.dynamicOutOfStockBranches)
+                                ? data.dynamicOutOfStockBranches.map(id => String(id).trim()) : [];
+                            isIngredient = computed.includes(cleanBranchId) || dynamic.includes(cleanBranchId);
+                        }
+                        const isOOS = isManual || isIngredient;
+                        return {
+                            id: d.id, ...data,
+                            isOutOfStock: isOOS,
+                            availability: {
+                                isAvailable: !isOOS,
+                                isIngredientOutOfStock: isIngredient,
+                                severity: isOOS ? 'out' : 'ok',
+                                reason: isOOS ? (isManual ? 'Manually marked out of stock' : 'Required ingredients are out of stock') : 'Available',
+                            },
+                        };
+                    }).filter(customerVisibleMenuItem),
                 };
 
-                const name = window.AppState.branchInfo.name;
-                document.getElementById('restaurant-name').textContent = name;
-                document.getElementById('menu-restaurant-name').textContent = name;
-                document.getElementById('table-badge').textContent = window.formatTableName(realTableName);
-                document.getElementById('menu-table-name').textContent = window.formatTableName(realTableName);
+                // Save to cache for next scan
+                saveMenuToCache(branchId, freshMenu, freshBranchInfo);
 
-                renderCategories();
-                renderMenu();
-                
-                if (sessionStorage.getItem('hasStartedOrdering')) {
-                    showScreen('menu');
-                } else {
-                    showScreen('landing');
+                // Update UI (silently if cache was used; visually for first-time load)
+                _applyMenuToUI(freshMenu, freshBranchInfo, tableId, realTableName);
+                freshMenuLoaded = true;
+
+                if (!cached) {
+                    showScreen('menu'); // ← first-time: show menu now
+                    setLoadingStep('menu', 'done');
+                    setLoadingStep('session', 'active');
+                    _showSessionConnecting(true);
                 }
-                isOptimisticLoadComplete = true;
-                setLoadingStep('menu', 'done');
+            } catch (err) {
+                console.warn('[QR] Fresh menu load failed:', err);
+                if (!cached && !freshMenuLoaded) {
+                    setLoadingStep('menu', 'done');
+                }
             }
-        } catch (err) {
-            console.warn("[QR] Optimistic UI load failed. Falling back to server.", err);
+        })();
+
+        if (!cached) {
+            // SLOW PATH: wait for menu before proceeding (no cache yet)
+            await menuLoadPromise;
         }
-    }
-    if (!isOptimisticLoadComplete) {
-        setLoadingStep('menu', 'done'); // still mark done even on skip
+        // FAST PATH: fire-and-forget — menu updates in background
+    } else if (isLocal) {
+        setLoadingStep('menu', 'done');
     }
 
-    // 3. Validate QR + create/join session
-    setLoadingStep('session', 'active');
-    setLoadingStatusText('Opening your table session…');
-
-    // ─── Timeout wrapper for the Cloud Function ─────────────────────────────
-    // 35 s covers cold-start + typical execution time. Without this the loading
-    // screen can hang indefinitely if the function never responds.
+    // ── Step 5: Session validation — runs in BACKGROUND
+    // The customer is already browsing the menu. We only block on order placement.
     const QR_VALIDATE_TIMEOUT_MS = 35000;
     function _callWithTimeout(promise, ms) {
         return Promise.race([
             promise,
             new Promise((_, reject) =>
-                setTimeout(() => reject(Object.assign(new Error('Request timed out'), { code: 'functions/deadline-exceeded', _isTimeout: true })), ms)
-            )
+                setTimeout(() => reject(Object.assign(
+                    new Error('Request timed out'),
+                    { code: 'functions/deadline-exceeded', _isTimeout: true }
+                )), ms)
+            ),
         ]);
     }
 
-    let data;
-    try {
+    const _doValidateSession = async () => {
+        let data;
         if (isLocal && token === 'dev-token') {
-            // Use mock data for dev mode
             data = getMockDevData(tableId, branchId);
-        } else {
-            const validateFn = functions.httpsCallable('validateQrScan', { timeout: QR_VALIDATE_TIMEOUT_MS });
-            const result = await _callWithTimeout(
-                validateFn({
-                    token,
-                    tableId,
-                    branchIds: [branchId],
-                    rotationKey: window.AppState.params.rotationKey,
-                    deviceId: getDeviceId(),
-                }),
-                QR_VALIDATE_TIMEOUT_MS
-            );
-            data = result.data;
+            // Resolve immediately for dev mode
+            _sessionReadyResolve(data);
+            _showSessionConnecting(false);
+            return data;
         }
-    } catch (err) {
-        _cancelRetryTimer();
-        const code = err.code || '';
-        if (code === 'functions/permission-denied') {
-            showError(window.t('expiredQr'));
-        } else if (code === 'functions/not-found') {
-            showError(window.t('deactivatedQr'));
-        } else if (code === 'functions/failed-precondition') {
-            showError(err.message || window.t('restaurantClosed'));
-        } else if (code === 'functions/deadline-exceeded' || err._isTimeout ||
-                   code === 'functions/unavailable' || code.includes('network')) {
-            showError('Connection timed out. Please check your network and tap Try Again.');
-        } else {
-            showError(window.t('couldNotConnect'));
-        }
-        return; // stop — error screen is already shown
-    } finally {
-        // Cancel the retry timer — we got a response (good or bad)
-        _cancelRetryTimer();
+        const validateFn = functions.httpsCallable('validateQrScan', { timeout: QR_VALIDATE_TIMEOUT_MS });
+        const result = await _callWithTimeout(
+            validateFn({
+                token, tableId,
+                branchIds: [branchId],
+                rotationKey: window.AppState.params.rotationKey,
+                deviceId: getDeviceId(),
+            }),
+            QR_VALIDATE_TIMEOUT_MS
+        );
+        data = result.data;
+        return data;
+    };
+
+    // Fire validation — don't await it here
+    const sessionValidationPromise = _doValidateSession()
+        .then(async (data) => {
+            _cancelRetryTimer();
+            setLoadingStep('session', 'done');
+
+            // Populate session state
+            window.AppState.session    = { ...data.session, id: data.sessionId };
+            window.AppState.menu       = data.menu || window.AppState.menu;
+            window.AppState.branchInfo = data.branchInfo || window.AppState.branchInfo;
+            window.AppState.recipeStockControlEnabled =
+                data.recipeStockControlEnabled === true ||
+                data.branchInfo?.recipeStockControlEnabled === true;
+
+            const initialOrderIds = Array.isArray(data.session.orderIds)
+                ? data.session.orderIds.filter(Boolean) : [];
+            setQrHydrationState({
+                sessionReady: true,
+                ordersReady: initialOrderIds.length === 0 || token === 'dev-token',
+            });
+
+            // Restore cart from session if non-empty
+            if (data.session.cart && Array.isArray(data.session.cart.items)
+                && data.session.cart.items.length > 0) {
+                window.AppState.cart = data.session.cart.items;
+                if (typeof updateCartUI === 'function') updateCartUI();
+            }
+
+            // Update UI strings from server (authoritative table name)
+            const name = data.branchInfo.name || 'Restaurant';
+            const displayTableName = data.session.tableName || realTableName || tableId;
+            ['restaurant-name', 'menu-restaurant-name'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = name;
+            });
+            ['table-badge', 'menu-table-name'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = window.formatTableName(displayTableName);
+            });
+            hydrateCustomerContactForm(data.session.customer);
+
+            // Hydrate existing orders before listeners
+            if (initialOrderIds.length > 0 && token !== 'dev-token') {
+                if (typeof hydrateInitialOrders === 'function') {
+                    await hydrateInitialOrders(initialOrderIds);
+                } else {
+                    setQrHydrationState({ ordersReady: true });
+                }
+            }
+
+            // Start real-time listeners
+            if (token !== 'dev-token') startSessionListener(data.sessionId);
+
+            // Render with authoritative server data
+            if (typeof renderCategories === 'function') renderCategories();
+            if (typeof renderMenu      === 'function') renderMenu();
+            if (typeof updateCartUI    === 'function') updateCartUI();
+
+            // ── Redirect based on session state
+            const sessionStatus = data.session.status;
+            const currentScreen = typeof getCurrentScreen === 'function' ? getCurrentScreen() : '';
+
+            if (sessionStatus === 'closed') {
+                showScreen('closed');
+            } else if (sessionStatus === 'waiting_payment') {
+                if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
+                showScreen('tracker');
+            } else if (data.session.orderIds && data.session.orderIds.length > 0) {
+                if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
+                showScreen('tracker');
+            } else {
+                // Fresh session: silently call start_ordering so status is correct
+                if (sessionStatus === 'open') {
+                    updateQrSession('start_ordering', { guestCount: 1 })
+                        .catch(e => console.warn('[QR] Silent start_ordering failed:', e));
+                }
+                // Stay on menu — customer is already browsing
+                if (currentScreen !== 'menu') showScreen('menu');
+            }
+
+            _showSessionConnecting(false);
+            // Resolve the promise so order.js can proceed
+            _sessionReadyResolve({ success: true, data });
+        })
+        .catch((err) => {
+            _cancelRetryTimer();
+            const code = err.code || '';
+            let errorMsg;
+            if (code === 'functions/permission-denied') {
+                errorMsg = window.t('expiredQr');
+            } else if (code === 'functions/not-found') {
+                errorMsg = window.t('deactivatedQr');
+            } else if (code === 'functions/failed-precondition') {
+                errorMsg = err.message || window.t('restaurantClosed');
+            } else if (code === 'functions/deadline-exceeded' || err._isTimeout ||
+                       code === 'functions/unavailable' || code.includes('network')) {
+                errorMsg = 'Connection timed out. Please check your network and tap Try Again.';
+            } else {
+                errorMsg = window.t('couldNotConnect');
+            }
+
+            // If customer hasn't placed an order yet, show the error screen.
+            // If they already placed one (trackerscreen), show a toast instead.
+            const cur = typeof getCurrentScreen === 'function' ? getCurrentScreen() : '';
+            if (cur === 'tracker') {
+                if (typeof showToast === 'function') showToast('\u26A0\uFE0F Connection issue. Pull down to retry.', 'warning', 5000);
+            } else {
+                showError(errorMsg);
+            }
+
+            _showSessionConnecting(false);
+            _sessionReadyResolve({ success: false, error: err });
+        });
+
+    // For DEV mode only: immediately fire mock flow
+    if (isLocal && token === 'dev-token') {
+        await sessionValidationPromise;
     }
-    setLoadingStep('session', 'done');
-    setLoadingStatusText('Almost ready…');
-
-    // 4. Populate state
-    window.AppState.session    = { ...data.session, id: data.sessionId };
-    window.AppState.menu       = data.menu;
-    window.AppState.branchInfo = data.branchInfo;
-    window.AppState.recipeStockControlEnabled =
-        data.recipeStockControlEnabled === true ||
-        data.branchInfo?.recipeStockControlEnabled === true;
-
-    // Restore cart from Firestore session (handles page refresh mid-order)
-    if (data.session.cart && Array.isArray(data.session.cart.items) && data.session.cart.items.length > 0) {
-        window.AppState.cart = data.session.cart.items;
-    }
-
-    // 5. Fill static UI strings
-    const name = data.branchInfo.name || 'Restaurant';
-    const displayTableName = (realTableName !== tableId) ? realTableName : (data.session.tableName || tableId);
-
-    document.getElementById('restaurant-name').textContent      = name;
-    document.getElementById('menu-restaurant-name').textContent = name;
-    document.getElementById('table-badge').textContent          = window.formatTableName(displayTableName);
-    document.getElementById('menu-table-name').textContent      = window.formatTableName(displayTableName);
-    hydrateCustomerContactForm(data.session.customer);
-
-    // 6. Start real-time listeners (skip for dev mode as Firestore won't have the dev session)
-    if (token !== 'dev-token') {
-        startSessionListener(data.sessionId);
-    }
-
-    // 7. Render menu (in case server has updated items or optimistic load failed)
-    renderCategories();
-    renderMenu();
-    updateCartUI();
-
-    // 8. Decide initial screen — handle all session states
-    const sessionStatus = data.session.status;
-    const hasStarted = sessionStorage.getItem('hasStartedOrdering');
-
-    if (sessionStatus === 'closed') {
-        showScreen('closed');
-    } else if (sessionStatus === 'waiting_payment') {
-        // Session is waiting for bill — show tracker with bill-requested indicator
-        renderTrackerOrders();
-        showScreen('tracker');
-        // Bill UI will be updated by session listener
-    } else if (data.session.orderIds && data.session.orderIds.length > 0) {
-        renderTrackerOrders();
-        showScreen('tracker');
-    } else if (sessionStatus === 'open' || !hasStarted) {
-        showScreen('landing');
-    } else {
-        showScreen('menu');
-    }
-
-    // isExpiringSoon notice intentionally omitted from the customer portal.
-    // Renewal warnings are admin-only and shown in the admin dashboard.
 }
 
 function storedCustomerContact() {
@@ -625,7 +845,7 @@ document.getElementById('start-ordering-btn')?.addEventListener('click', async (
         btn.innerHTML = originalText;
     }
 
-    const count = parseInt(document.getElementById('guest-count').textContent) || 1;
+    const count = parseInt(document.getElementById('guest-count').getAttribute('data-guests') || '1') || 1;
     try {
         await updateQrSession('start_ordering', { guestCount: count });
         window.AppState.session.coverCount = count;
@@ -672,14 +892,22 @@ document.getElementById('checkout-continue-btn')?.addEventListener('click', () =
 });
 document.getElementById('checkout-back-btn')?.addEventListener('click', () => showScreen('cart'));
 
-document.getElementById('order-more-btn').addEventListener('click', () => {
+document.getElementById('order-more-btn').addEventListener('click', async () => {
     // Don't clear cart — user may have items in it already
     // Just navigate back to menu so they can browse and add more
     const session = window.AppState.session;
 
-    // If session was waiting_payment (bill requested), warn user
+    // If session was waiting_payment (bill requested), cancel it on server
     if (session && session.status === 'waiting_payment') {
-        showToast('📋 Adding more items will cancel your bill request.', 'info', 3000);
+        showToast('📋 Bill request cancelled. You can now add more items.', 'info', 3500);
+        try {
+            await updateQrSession('cancel_bill_request');
+            if (window.AppState.session) {
+                window.AppState.session.status = 'ordering';
+            }
+        } catch (e) {
+            console.warn('Could not cancel bill request:', e);
+        }
     }
 
     showScreen('menu');

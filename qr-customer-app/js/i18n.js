@@ -67,7 +67,30 @@ window.i18n = {
         cartUpdatedTitle: "Cart Updated",
         cartUpdatedText: "Another guest updated the table cart.",
         mergeRefresh: "Merge & Refresh",
-        keepMine: "Keep Mine"
+        keepMine: "Keep Mine",
+        offlineReconnecting: "Reconnecting to kitchen...",
+        reorderPrevious: "Reorder Cancelled Items",
+        enterNameWarning: "Please enter your name before placing the order.",
+        enterPhoneWarning: "Please enter a valid phone number.",
+        enterEmailWarning: "Please enter a valid email address or leave it blank.",
+        oosItemWarning: "Some items in your cart are currently out of stock:",
+        orderSubmitting: "Order is already being submitted...",
+        offlineError: "You are offline. Please check your connection and try again.",
+        sessionClosed: "This session has been closed. Please scan the QR code again.",
+        billRequestCancelled: "📋 Bill request cancelled — new items added to your order.",
+        updatingOrder: "⏳ Updating order...",
+        placingOrder: "⏳ Placing order...",
+        itemsAddedToast: "🎉 Items added to your order!",
+        orderPlacedToast: "🎉 Order placed! The kitchen is on it.",
+        requestBillTitle: "Request Bill?",
+        requestBillMsg: "Your bill will be prepared and a waiter will bring it to your table.",
+        waiterCooldownWarning: "Please wait {secs}s before sending another request.",
+        noOrdersWarning: "You haven't placed any orders yet.",
+        cartItemsWarning: "Please place or remove the items in your cart before requesting the bill.",
+        sessionNotFound: "Session not found. Please refresh the page.",
+        pullToRefresh: "Pull down to refresh",
+        releaseToRefresh: "Release to refresh",
+        refreshing: "Refreshing..."
     },
     ar: {
         paymentReceived: "تم استلام الدفع",
@@ -135,7 +158,30 @@ window.i18n = {
         cartUpdatedTitle: "تم تحديث السلة",
         cartUpdatedText: "قام ضيف آخر بتحديث سلة الطاولة.",
         mergeRefresh: "دمج وتحديث",
-        keepMine: "الاحتفاظ بطلبي"
+        keepMine: "الاحتفاظ بطلبي",
+        offlineReconnecting: "إعادة الاتصال بالمطبخ...",
+        reorderPrevious: "إعادة طلب العناصر الملغاة",
+        enterNameWarning: "يرجى إدخال اسمك قبل تقديم الطلب.",
+        enterPhoneWarning: "يرجى إدخال رقم هاتف صالح.",
+        enterEmailWarning: "يرجى إدخال عنوان بريد إلكتروني صالح أو تركه فارغاً.",
+        oosItemWarning: "بعض العناصر في عربة التسوق الخاصة بك غير متوفرة حالياً:",
+        orderSubmitting: "جاري تقديم الطلب بالفعل...",
+        offlineError: "أنت غير متصل بالإنترنت. يرجى التحقق من اتصالك والمحاولة مرة أخرى.",
+        sessionClosed: "تم إغلاق هذه الجلسة. يرجى مسح رمز QR مرة أخرى.",
+        billRequestCancelled: "📋 تم إلغاء طلب الفاتورة - تمت إضافة عناصر جديدة إلى طلبك.",
+        updatingOrder: "⏳ جاري تحديث الطلب...",
+        placingOrder: "⏳ جاري تقديم الطلب...",
+        itemsAddedToast: "🎉 تمت إضافة العناصر إلى طلبك!",
+        orderPlacedToast: "🎉 تم تقديم الطلب! المطبخ يعمل عليه.",
+        requestBillTitle: "طلب الفاتورة؟",
+        requestBillMsg: "سيتم تحضير فاتورتك وسيحضرها النادل إلى طاولتك.",
+        waiterCooldownWarning: "يرجى الانتظار {secs} ثانية قبل إرسال طلب آخر.",
+        noOrdersWarning: "لم تقم بتقديم أي طلبات بعد.",
+        cartItemsWarning: "يرجى تقديم أو إزالة العناصر الموجودة في عربة التسوق الخاصة بك قبل طلب الفاتورة.",
+        sessionNotFound: "الجلسة غير موجودة. يرجى تحديث الصفحة.",
+        pullToRefresh: "اسحب للأسفل للتحديث",
+        releaseToRefresh: "أفلت للتحديث",
+        refreshing: "جاري التحديث..."
     }
 };
 
@@ -153,11 +199,16 @@ window.setLanguage = function(lang) {
     // Auto-update all tags with data-i18n
     window.updateUIStrings();
     
-    // Update active state of language toggle button
-    const langToggleBtn = document.getElementById('lang-toggle-btn');
-    if (langToggleBtn) {
-        langToggleBtn.querySelector('span').textContent = lang === 'en' ? 'عربي' : 'English';
-    }
+    // Update active state of all language toggle buttons
+    const toggleButtons = document.querySelectorAll('[id^="lang-toggle-btn"]');
+    toggleButtons.forEach(btn => {
+        const span = btn.querySelector('span');
+        if (span) {
+            span.textContent = lang === 'en' ? 'عربي' : 'English';
+        } else {
+            btn.textContent = lang === 'en' ? 'عربي' : 'English';
+        }
+    });
 
     // Patch menu text in-place (NO DOM wipe → NO image flashing)
     if (typeof window.patchMenuLanguage === 'function') {
@@ -199,22 +250,14 @@ window.updateUIStrings = function() {
     if (notesInput) {
         notesInput.placeholder = window.t('orderNotes');
     }
-    const searchInput = document.getElementById('menu-search');
-    if (searchInput) {
-        searchInput.placeholder = window.t('searchDishes');
-    }
-    const guestEl = document.getElementById('guest-count');
-    if (guestEl) {
-        const val = parseInt(guestEl.getAttribute('data-guests') || guestEl.textContent) || 1;
-        guestEl.setAttribute('data-guests', val);
-        guestEl.textContent = window.tNum(val);
-    }
 };
 
 window.t = function(key) {
-    return (window.i18n[window.currentLang] && window.i18n[window.currentLang][key]) || key;
+    const lang = window.currentLang || 'en';
+    return (window.i18n[lang] && window.i18n[lang][key]) || key;
 };
 
+// Translates English digits (0-9) to Arabic digits (٠-٩) if lang === 'ar'
 window.tNum = function(num) {
     if (num === null || num === undefined) return '';
     const str = String(num);
@@ -225,14 +268,14 @@ window.tNum = function(num) {
 
 window.formatTableName = function(name) {
     if (!name) return '';
-    let formatted = name;
+    const nameStr = String(name).trim();
     if (window.currentLang === 'ar') {
-        formatted = formatted.replace(/^Table\s+/i, 'طاولة ');
+        const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+        let formatted = nameStr.replace(/[0-9]/g, w => arabicDigits[+w]);
+        if (formatted.toLowerCase().startsWith('table')) {
+            formatted = formatted.replace(/table/i, 'طاولة');
+        }
+        return formatted;
     }
-    return window.tNum(formatted);
+    return nameStr;
 };
-
-// Initialize on load
-document.addEventListener('DOMContentLoaded', () => {
-    window.setLanguage(window.currentLang);
-});

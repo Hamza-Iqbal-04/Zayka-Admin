@@ -48,16 +48,16 @@ function collectCustomerContact() {
     const marketingConsent = consentEl ? consentEl.checked === true : true;
 
     if (name.length < 2) {
-        return invalidContactField('customer-name', 'Please enter your name before placing the order.');
+        return invalidContactField('customer-name', window.t('enterNameWarning') || 'Please enter your name before placing the order.');
     }
 
     const phoneDigits = phone.replace(/[^\d]/g, '');
     if (phoneDigits.length < 7 || phoneDigits.length > 15) {
-        return invalidContactField('customer-phone', 'Please enter a valid phone number.');
+        return invalidContactField('customer-phone', window.t('enterPhoneWarning') || 'Please enter a valid phone number.');
     }
 
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-        return invalidContactField('customer-email', 'Please enter a valid email address or leave it blank.');
+        return invalidContactField('customer-email', window.t('enterEmailWarning') || 'Please enter a valid email address or leave it blank.');
     }
 
     const customer = { name, phone, email, marketingConsent };
@@ -80,7 +80,7 @@ function collectCustomerContact() {
 document.getElementById('place-order-btn')?.addEventListener('click', async (e) => {
     // Guard: prevent double-tap
     if (_isSubmitting) {
-        showToast('Order is already being submitted…', 'warning');
+        showToast(window.t('orderSubmitting') || 'Order is already being submitted…', 'warning');
         return;
     }
 
@@ -92,11 +92,35 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     // Guard: check connectivity
     if (!navigator.onLine) {
-        showToast('You are offline. Please check your connection and try again.', 'error');
+        showToast(window.t('offlineError') || 'You are offline. Please check your connection and try again.', 'error');
         return;
     }
 
-    // Guard: check session is still valid
+    // Guard: check session is still valid (or wait if validating in background)
+    if (!window.AppState.session?.id) {
+        const btn = e.currentTarget || e.target;
+        const originalText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '⏳ Connecting to table…';
+        try {
+            const res = await Promise.race([
+                window._sessionReadyPromise,
+                new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 8000))
+            ]);
+            if (!res || res.success === false) {
+                throw res?.error || new Error('Failed to connect');
+            }
+        } catch (err) {
+            console.warn('[QR] Session connect failed or timed out:', err);
+            showToast('Could not connect to table. Please try again.', 'error');
+            btn.disabled = false;
+            btn.textContent = originalText;
+            return;
+        }
+        btn.disabled = false;
+        btn.textContent = originalText;
+    }
+
     if (!window.AppState.session?.id) {
         showToast(window.t('expiredQr'), 'error');
         return;
@@ -104,7 +128,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     const session = window.AppState.session;
     if (session.status === 'closed') {
-        showToast('This session has been closed. Please scan the QR code again.', 'error');
+        showToast(window.t('sessionClosed') || 'This session has been closed. Please scan the QR code again.', 'error');
         showScreen('closed');
         return;
     }
@@ -114,10 +138,12 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     // Determine if this is an addon order (existing orders on this session)
     const hasExistingOrders = (session.orderIds || []).length > 0;
-    const submitText = hasExistingOrders ? '⏳ Updating order…' : '⏳ Placing order…';
+    const submitText = hasExistingOrders 
+        ? (window.t('updatingOrder') || '⏳ Updating order…') 
+        : (window.t('placingOrder') || '⏳ Placing order…');
     const successText = hasExistingOrders
-        ? '🎉 Items added to your order!'
-        : '🎉 Order placed! The kitchen is on it.';
+        ? (window.t('itemsAddedToast') || '🎉 Items added to your order!')
+        : (window.t('orderPlacedToast') || '🎉 Order placed! The kitchen is on it.');
 
     _isSubmitting = true;
     const btn = e.currentTarget || e.target;
@@ -237,6 +263,11 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
             ? `✅ ${submittedItemCount || 'New'} item${submittedItemCount === 1 ? '' : 's'} added to Order #${result.data.orderNumber || ''}`
             : successText;
         showToast(appendedMsg, 'success', 4000);
+
+        // Haptic feedback
+        if (navigator.vibrate) {
+            navigator.vibrate(100);
+        }
 
         const overlay = document.getElementById('order-placed-overlay');
         if (overlay) {

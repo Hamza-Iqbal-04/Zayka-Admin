@@ -9,7 +9,7 @@ class GeminiService {
   static const _apiKey = 'AIzaSyCjPk23sh75JewojeKg5tkZVuEov6LmT-s';
 
   static const int _maxCallsPerHour = 120;
-  static const int _dailyTokenLimit = 2300; // Target daily budget
+  static const int _dailyTokenLimit = 500000; // Target daily budget (500k tokens)
 
   final List<DateTime> _callTimestamps = [];
   int _dailyTokensUsed = 0;

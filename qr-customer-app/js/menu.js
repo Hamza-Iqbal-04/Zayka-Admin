@@ -2,6 +2,20 @@
 // Handles menu rendering, category filtering, and item modals
 
 let activeCategory = 'all';
+
+function isSessionClosed() {
+    const session = window.AppState.session;
+    if (!session) return false;
+    const status = String(session.status || '').toLowerCase();
+    if (status === 'closed') {
+        if (typeof showToast === 'function') {
+            showToast(window.t('sessionClosed') || 'This session has been closed. Please scan the QR code again.', 'error');
+        }
+        if (typeof showScreen === 'function') showScreen('closed');
+        return true;
+    }
+    return false;
+}
 let currentModalItem = null;
 let activeTags = new Set();
 let lastRenderedCacheKey = '';
@@ -414,6 +428,8 @@ document.querySelectorAll('.tag-btn').forEach(btn => {
 
 window.updateItemQty = function(itemId, delta, event) {
     if (event) event.stopPropagation();
+    if (isSessionClosed()) return;
+
     const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
     if (!item) return;
 
@@ -429,16 +445,27 @@ window.updateItemQty = function(itemId, delta, event) {
         // Find if this exact item (no addons/notes) is in cart
         const existingIdx = window.AppState.cart.findIndex(c => c.itemId === item.id && (!c.modifiers || c.modifiers.length === 0) && !c.specialInstructions);
         if (existingIdx >= 0) {
-            window.AppState.cart[existingIdx].quantity += delta;
+            const newQty = window.AppState.cart[existingIdx].quantity + delta;
+            if (newQty > 20) {
+                showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
+                return;
+            }
+            window.AppState.cart[existingIdx].quantity = newQty;
         } else {
             window.AppState.cart.push({
                 itemId: item.id,
                 name: item.name,
+                name_ar: item.name_ar || '',
                 price: displayPrice,
                 quantity: delta,
                 modifiers: [],
                 specialInstructions: '',
             });
+        }
+        
+        // Haptic feedback
+        if (navigator.vibrate) {
+            navigator.vibrate(50);
         }
     } else {
         // Find the item in cart and decrement (last added)
@@ -451,13 +478,14 @@ window.updateItemQty = function(itemId, delta, event) {
         }
     }
     
-    // Rerender menu (qty update only) and sync cart
-    renderMenu(document.getElementById('menu-search').value, true);
+    // Sync cart (which triggers updateCartUI and handles menu card rendering)
     if (typeof syncCart === 'function') syncCart();
 };
 
 // ─── Item Detail Modal ─────────────────────────────────────────────────────────
 function openItemModal(itemId) {
+    if (isSessionClosed()) return;
+
     const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
     if (!item) return;
 
@@ -584,6 +612,7 @@ document.getElementById('modal-modifiers').addEventListener('change', updateModa
 
 document.getElementById('modal-add-btn').addEventListener('click', () => {
     if (!currentModalItem) return;
+    if (isSessionClosed()) return;
 
     const qty = parseInt(document.getElementById('modal-qty').getAttribute('data-qty')) || 1;
     const notes = document.getElementById('modal-notes').value.trim();
@@ -594,6 +623,7 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
         if (currentModalItem.addons && currentModalItem.addons[idx]) {
             selectedMods.push({
                 name: currentModalItem.addons[idx].name,
+                name_ar: currentModalItem.addons[idx].name_ar || '',
                 price: currentModalItem.addons[idx].price || 0,
             });
         }
@@ -616,6 +646,7 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
         window.AppState.cart.push({
             itemId: currentModalItem.id,
             name: currentModalItem.name,
+            name_ar: currentModalItem.name_ar || '',
             price: displayPrice,
             quantity: qty,
             modifiers: selectedMods,
@@ -623,10 +654,13 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
         });
     }
 
+    // Haptic feedback
+    if (navigator.vibrate) {
+        navigator.vibrate(50);
+    }
+
     closeModal();
     if (typeof syncCart === 'function') syncCart();
-    // Also re-render menu so the inline quantity updates!
-    renderMenu(document.getElementById('menu-search').value.trim(), true);
     const itemName = window.currentLang === 'ar' && currentModalItem.name_ar ? currentModalItem.name_ar : currentModalItem.name;
     showToast(`${itemName} ${window.t('addedToCart')}`, 'success', 2000);
 });
@@ -641,3 +675,68 @@ function escapeHtml(str) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 }
+
+window.refreshMenuAvailability = async function() {
+    const branchIds = Array.isArray(window.AppState.params?.branchIds) ? window.AppState.params.branchIds : [];
+    const branchId = branchIds[0] || '';
+    if (!branchId) return;
+
+    try {
+        console.log('[QR] Refreshing menu item availability...');
+        const menuQuery = db.collection('menu_items').where('branchIds', 'array-contains', branchId);
+        const itemsSnap = await menuQuery.get();
+        
+        if (!window.AppState.menu) window.AppState.menu = { items: [], categories: [] };
+        
+        const updatedItems = itemsSnap.docs.map(d => {
+            const data = d.data();
+            const cleanBranchId = branchId.trim();
+            // Manual out-of-stock check
+            let isManual = false;
+            if (data.manualOutOfStockBranches && Array.isArray(data.manualOutOfStockBranches)) {
+                isManual = data.manualOutOfStockBranches.map(id => String(id).trim()).includes(cleanBranchId);
+            } else if ((data.outOfStockOverrideSource || '').toString().trim() === 'manual') {
+                const legacy = data.outOfStockBranches && Array.isArray(data.outOfStockBranches)
+                    ? data.outOfStockBranches.map(id => String(id).trim())
+                    : [];
+                isManual = legacy.includes(cleanBranchId);
+            }
+            // Ingredient-based out-of-stock check (only if tier allows it)
+            let isIngredient = false;
+            if (window.AppState.recipeStockControlEnabled) {
+                const computed = data.computedIngredientOutOfStockBranches && Array.isArray(data.computedIngredientOutOfStockBranches)
+                    ? data.computedIngredientOutOfStockBranches.map(id => String(id).trim())
+                    : [];
+                const dynamic = data.dynamicOutOfStockBranches && Array.isArray(data.dynamicOutOfStockBranches)
+                    ? data.dynamicOutOfStockBranches.map(id => String(id).trim())
+                    : [];
+                isIngredient = computed.includes(cleanBranchId) || dynamic.includes(cleanBranchId);
+            }
+            const isOOS = isManual || isIngredient;
+            return {
+                id: d.id,
+                ...data,
+                isOutOfStock: isOOS,
+                availability: {
+                    isAvailable: !isOOS,
+                    isIngredientOutOfStock: isIngredient,
+                    severity: isOOS ? 'out' : 'ok',
+                    reason: isOOS ? (isManual ? 'Manually marked out of stock' : 'Required ingredients are out of stock') : 'Available'
+                }
+            };
+        }).filter(item => {
+            if (typeof customerVisibleMenuItem === 'function') {
+                return customerVisibleMenuItem(item);
+            }
+            return true;
+        });
+
+        window.AppState.menu.items = updatedItems;
+        if (typeof renderMenu === 'function') {
+            renderMenu(document.getElementById('menu-search')?.value || '', true);
+        }
+        console.log('[QR] Menu availability refreshed.');
+    } catch (err) {
+        console.warn('[QR] Failed to refresh menu items availability:', err);
+    }
+};
