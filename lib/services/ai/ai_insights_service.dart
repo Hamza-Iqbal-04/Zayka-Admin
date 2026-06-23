@@ -8,6 +8,7 @@ import 'ai_data_fetcher.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/ai_models.dart';
 import '../../constants.dart';
+import '../analytics/financial_statement_service.dart';
 
 // ---------------------------------------------------------------------------
 // Private normalized ingredient — used only inside the trending tools layer.
@@ -532,6 +533,44 @@ Rules:
     return (currentStock / avgDailyRate).floor();
   }
 
+  Map<String, DateTime> _parseDateRange(String? targetDateStr) {
+    final now = DateTime.now();
+    DateTime startDate;
+    DateTime endDate;
+
+    if (targetDateStr == 'yesterday') {
+      final yesterday = now.subtract(const Duration(days: 1));
+      startDate = DateTime(yesterday.year, yesterday.month, yesterday.day);
+      endDate = DateTime(yesterday.year, yesterday.month, yesterday.day, 23, 59, 59);
+    } else if (targetDateStr == 'today') {
+      startDate = DateTime(now.year, now.month, now.day);
+      endDate = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    } else if (targetDateStr == 'last_month') {
+      int year = now.year;
+      int month = now.month - 1;
+      if (month == 0) {
+        month = 12;
+        year = year - 1;
+      }
+      startDate = DateTime(year, month, 1);
+      endDate = DateTime(now.year, now.month, 0, 23, 59, 59);
+    } else if (targetDateStr != null && targetDateStr != 'null' && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(targetDateStr)) {
+      try {
+        final parsed = DateTime.parse(targetDateStr);
+        startDate = DateTime(parsed.year, parsed.month, parsed.day);
+        endDate = DateTime(parsed.year, parsed.month, parsed.day, 23, 59, 59);
+      } catch (_) {
+        startDate = DateTime(now.year, now.month, 1);
+        endDate = now;
+      }
+    } else {
+      startDate = DateTime(now.year, now.month, 1);
+      endDate = now;
+    }
+
+    return {'start': startDate, 'end': endDate};
+  }
+
   // FIXED: Classification method with proper prompt
   Future<Map<String, dynamic>> classifyBusinessQuestion(String question) async {
     final now = DateTime.now();
@@ -546,7 +585,7 @@ Question: "$question"
 
     Return exactly this format:
     {
-      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|unknown",
+      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|waste_query|financial_report_query|unknown",
       "search_name": null,
       "category": "extract exact category word from question or null", 
       "sort_by": "price|popularity|null",
@@ -572,6 +611,13 @@ Question: "$question"
     - "show stock levels" → intent="inventory_query"
     - "what are our expenses this month" → intent="expense_query", target_date="this_month"
     - "how much did we spend last month" → intent="expense_query", target_date="last_month"
+    - "how much did we waste yesterday?" → intent="waste_query", target_date="yesterday"
+    - "what was our waste loss this month?" → intent="waste_query", target_date="this_month"
+    - "waste entries last month" → intent="waste_query", target_date="last_month"
+    - "what is our net profit this month?" → intent="financial_report_query", target_date="this_month"
+    - "food cost percentage last month" → intent="financial_report_query", target_date="last_month"
+    - "show cash flow statement for yesterday" → intent="financial_report_query", target_date="yesterday"
+    - "balance sheet summary" → intent="financial_report_query"
     - If unclear → intent="unknown"
 
     Examples:
@@ -584,6 +630,10 @@ Question: "$question"
     - "which items are running low" → {"intent": "inventory_query"}
     - "how much did we spend on produce this month" → {"intent": "expense_query", "category": "produce", "target_date": "this_month"}
     - "total expenses last month" → {"intent": "expense_query", "target_date": "last_month"}
+    - "how much did we waste yesterday" → {"intent": "waste_query", "target_date": "yesterday"}
+    - "what is our total waste loss this month" → {"intent": "waste_query", "target_date": "this_month"}
+    - "what is our food cost percentage this month" → {"intent": "financial_report_query", "target_date": "this_month"}
+    - "what is our gross profit last month" → {"intent": "financial_report_query", "target_date": "last_month"}
     ''';
 
     final aiResponse =
@@ -695,9 +745,13 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       final count = relevantData['expenseCount'];
       final breakdown = relevantData['categoryBreakdown'] as Map<String, dynamic>? ?? {};
       final period = relevantData['periodStr'] ?? 'this month';
+      final targetCategory = relevantData['targetCategory']?.toString();
 
       final buffer = StringBuffer();
       buffer.writeln('Period Context: $period');
+      if (targetCategory != null && targetCategory != 'null') {
+        buffer.writeln('Target Expense Category: $targetCategory');
+      }
       buffer.writeln('Total Expenses: QAR $total ($count transactions)');
       buffer.writeln('Category Breakdown:');
       if (breakdown.isEmpty) {
@@ -707,6 +761,58 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
           buffer.writeln('- $cat: QAR $amt');
         });
       }
+      return buffer.toString();
+    }
+
+    if (relevantData.containsKey('totalLoss')) {
+      final totalLoss = relevantData['totalLoss'];
+      final count = relevantData['wasteCount'];
+      final items = List<Map<String, dynamic>>.from(relevantData['items'] ?? []);
+      final period = relevantData['periodStr'] ?? 'this month';
+
+      final buffer = StringBuffer();
+      buffer.writeln('Period Context: $period');
+      buffer.writeln('Total Waste Loss: QAR $totalLoss ($count entries)');
+      buffer.writeln('Top Wasted Items:');
+      if (items.isEmpty) {
+        buffer.writeln('- No wasted items recorded');
+      } else {
+        for (var item in items) {
+          buffer.writeln('- ${item['name']}: Wasted Qty: ${item['quantity']} ${item['unit']} (Financial Loss: QAR ${item['loss']})');
+        }
+      }
+      return buffer.toString();
+    }
+
+    if (relevantData.containsKey('incomeStatement')) {
+      final period = relevantData['periodStr'] ?? 'this month';
+      final income = relevantData['incomeStatement'] as Map<String, dynamic>;
+      final cf = relevantData['cashFlow'] as Map<String, dynamic>;
+      final bs = relevantData['balanceSheet'] as Map<String, dynamic>;
+
+      final buffer = StringBuffer();
+      buffer.writeln('Period: $period');
+      buffer.writeln('=== Income Statement ===');
+      buffer.writeln('- Total Revenue: QAR ${income['totalRevenue']}');
+      buffer.writeln('- Cost of Goods Sold (COGS): QAR ${income['totalCogs']} (includes QAR ${income['wasteLoss']} waste loss)');
+      buffer.writeln('- Gross Profit: QAR ${income['grossProfit']}');
+      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(1)}%');
+      buffer.writeln('- Operating Expenses: QAR ${income['totalOperatingExpenses']}');
+      buffer.writeln('- Labor Cost: QAR ${income['totalLabourCost']}');
+      buffer.writeln('- Net Profit: QAR ${income['netProfit']}');
+      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(1)}%');
+      
+      buffer.writeln('\n=== Cash Flow ===');
+      buffer.writeln('- Beginning Cash: QAR ${cf['beginningCashBalance']}');
+      buffer.writeln('- Ending Cash: QAR ${cf['endingCashBalance']}');
+      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
+      buffer.writeln('- Cash Outflow: QAR ${cf['totalOperatingCashOutflow']}');
+      buffer.writeln('- Net Operations Cash: QAR ${cf['netCashFromOperations']}');
+
+      buffer.writeln('\n=== Balance Sheet ===');
+      buffer.writeln('- Total Assets: QAR ${bs['totalAssets']} (Cash: QAR ${bs['cashAndCashEquivalents']}, AR: QAR ${bs['accountsReceivable']}, Inventory: QAR ${bs['inventoryValue']})');
+      buffer.writeln('- Total Liabilities: QAR ${bs['totalLiabilities']} (AP: QAR ${bs['accountsPayable']}, Supplier Payable: QAR ${bs['supplierPayable']}, Payroll: QAR ${bs['payrollPayable']})');
+      buffer.writeln('- Total Equity: QAR ${bs['totalEquity']}');
       return buffer.toString();
     }
 
@@ -788,27 +894,75 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
         };
       } else if (intent == 'expense_query') {
         final targetDateStr = classification['target_date']?.toString();
-        DateTime startDate;
-        DateTime endDate = DateTime.now();
-
-        if (targetDateStr == 'last_month') {
-          final now = DateTime.now();
-          startDate = DateTime(now.year, now.month - 1, 1);
-          endDate = DateTime(now.year, now.month, 0); // Last day of last month
-        } else {
-          // Default to this_month
-          final now = DateTime.now();
-          startDate = DateTime(now.year, now.month, 1);
-        }
-
+        final range = _parseDateRange(targetDateStr);
         final expenseSummary = await dataFetcher.fetchExpenseSummary(
           branchIds,
-          startDate: startDate,
-          endDate: endDate,
+          startDate: range['start'],
+          endDate: range['end'],
         );
-        relevantData = expenseSummary;
+        relevantData = {
+          ...expenseSummary,
+          'targetCategory': classification['category'],
+        };
+      } else if (intent == 'waste_query') {
+        final targetDateStr = classification['target_date']?.toString();
+        final range = _parseDateRange(targetDateStr);
+        final wasteSummary = await dataFetcher.fetchWasteSummary(
+          branchIds,
+          startDate: range['start'],
+          endDate: range['end'],
+        );
+        relevantData = wasteSummary;
+      } else if (intent == 'financial_report_query') {
+        final targetDateStr = classification['target_date']?.toString();
+        final range = _parseDateRange(targetDateStr);
+        
+        final statementService = FinancialStatementService();
+        final snapshot = await statementService.getStatementSnapshot(
+          branchIds,
+          range['start']!,
+          range['end']!,
+        );
+
+        relevantData = {
+          'periodStr': '${range['start']!.toString().substring(0, 10)} to ${range['end']!.toString().substring(0, 10)}',
+          'incomeStatement': {
+            'totalRevenue': snapshot.incomeStatement.totalRevenue,
+            'totalCogs': snapshot.incomeStatement.totalCogs,
+            'wasteLoss': snapshot.incomeStatement.wasteLoss,
+            'grossProfit': snapshot.incomeStatement.grossProfit,
+            'foodCostPct': snapshot.incomeStatement.foodCostPct,
+            'totalOperatingExpenses': snapshot.incomeStatement.totalOperatingExpenses,
+            'totalLabourCost': snapshot.incomeStatement.totalLabourCost,
+            'netProfit': snapshot.incomeStatement.netProfit,
+            'netMarginPct': snapshot.incomeStatement.netMarginPct,
+          },
+          'cashFlow': {
+            'beginningCashBalance': snapshot.cashFlow.beginningCashBalance,
+            'endingCashBalance': snapshot.cashFlow.endingCashBalance,
+            'totalOperatingCashInflow': snapshot.cashFlow.totalOperatingCashInflow,
+            'totalOperatingCashOutflow': snapshot.cashFlow.totalOperatingCashOutflow,
+            'netCashFromOperations': snapshot.cashFlow.netCashFromOperations,
+            'cashCollections': snapshot.cashFlow.cashCollections,
+            'cardCollections': snapshot.cashFlow.cardCollections,
+            'onlineCollections': snapshot.cashFlow.onlineCollections,
+            'aggregatorCollections': snapshot.cashFlow.aggregatorCollections,
+          },
+          'balanceSheet': {
+            'cashAndCashEquivalents': snapshot.balanceSheet.cashAndCashEquivalents,
+            'accountsReceivable': snapshot.balanceSheet.accountsReceivable,
+            'aggregatorReceivable': snapshot.balanceSheet.aggregatorReceivable,
+            'inventoryValue': snapshot.balanceSheet.inventoryValue,
+            'totalAssets': snapshot.balanceSheet.totalAssets,
+            'accountsPayable': snapshot.balanceSheet.accountsPayable,
+            'supplierPayable': snapshot.balanceSheet.supplierPayable,
+            'payrollPayable': snapshot.balanceSheet.payrollPayable,
+            'totalLiabilities': snapshot.balanceSheet.totalLiabilities,
+            'totalEquity': snapshot.balanceSheet.totalEquity,
+          }
+        };
       } else {
-        return "I can help with menu questions, revenue analysis, inventory, and expenses. Try asking about specific food categories, yesterday's performance, low stock, or expenses.";
+        return "I can help with menu questions, revenue analysis, inventory, expenses, waste entries, and financial statements. Try asking about specific menu items, yesterday's performance, stock expiry, low stock, expenses, waste loss, or profit summaries.";
       }
 
       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
@@ -889,8 +1043,39 @@ ${_formatDataForPrompt(relevantData)}
 Rules:
 1. ONLY mention numbers, categories, and periods from the data above. Do not guess or make up other costs.
 2. Be conversational, direct, and professional.
-3. Report the total expenses clearly and highlight the category breakdown if requested.
+3. If a "Target Expense Category" is provided in the data, focus your answer specifically on that category and its corresponding amount from the breakdown. If that category is not in the breakdown or has no amount, state that no expenses were recorded under that category.
+4. Report the total expenses clearly and highlight the category breakdown if requested.
+5. Keep response under 3 sentences.
+''';
+      } else if (intent == 'waste_query') {
+        prompt = '''
+You are a helpful restaurant operations assistant. Answer the customer's question about stock write-offs and waste loss using ONLY the waste data provided below.
+
+Customer Question: "$question"
+
+Available Waste Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention items, quantities, and loss amounts from the data above. Do not guess or make up other values.
+2. Be conversational, direct, and professional.
+3. Report the total waste loss clearly and list the top wasted items if requested.
 4. Keep response under 3 sentences.
+''';
+      } else if (intent == 'financial_report_query') {
+        prompt = '''
+You are a helpful restaurant financial assistant. Answer the customer's question about financial statements, P&L, margins, cash flow, or balance sheets using ONLY the financial data provided below.
+
+Customer Question: "$question"
+
+Available Financial Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention metrics, categories, and periods from the data above. Do not guess or make up other numbers.
+2. Be conversational, direct, and professional.
+3. Explain margins, food cost percentage, cash flows, assets, or liabilities based on the breakdown.
+4. Keep response under 4 sentences.
 ''';
       }
 
@@ -985,6 +1170,23 @@ Rules:
       final total = relevantData['totalExpenses'];
       final period = relevantData['periodStr'] ?? 'this month';
       return "Total expenses for $period were QAR $total.";
+    } else if (intent == 'waste_query') {
+      final totalLoss = relevantData['totalLoss'];
+      final count = relevantData['wasteCount'];
+      final period = relevantData['periodStr'] ?? 'this month';
+      final items = List<Map<String, dynamic>>.from(relevantData['items'] ?? []);
+
+      if (items.isEmpty) {
+        return "No waste entries were recorded for $period.";
+      }
+      final itemsStr = items
+          .map((e) => "${e['name']} (${e['quantity']} ${e['unit']}, Loss: QAR ${e['loss']})")
+          .join(', ');
+      return "For $period, we recorded $count waste entries totaling a financial loss of QAR $totalLoss. Main wasted items: $itemsStr.";
+    } else if (intent == 'financial_report_query') {
+      final income = relevantData['incomeStatement'] as Map<String, dynamic>? ?? {};
+      final period = relevantData['periodStr'] ?? 'this month';
+      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(1)}%).";
     }
 
     return "I'm having trouble processing that request right now. Please try again.";
@@ -1031,8 +1233,26 @@ Rules:
       return "I can check your ingredient stock level. Try asking: 'What ingredients are running low?' or 'Which stock is low?'";
     }
 
-    return "I can help with menu questions, sales (yesterday's performance, best sellers), inventory (low stock, expiry), and expenses. "
-        "Try asking: 'What was best selling items yesterday?' or 'Which items are close to expiry?'";
+    if (question.contains('waste') ||
+        question.contains('loss') ||
+        question.contains('wasted') ||
+        question.contains('write off') ||
+        question.contains('write-off')) {
+      return "I can retrieve details on stock write-offs and waste loss. Try asking: 'how much did we waste yesterday?' or 'what is our total waste loss this month?'";
+    }
+
+    if (question.contains('profit') ||
+        question.contains('margin') ||
+        question.contains('cash flow') ||
+        question.contains('financial') ||
+        question.contains('balance sheet') ||
+        question.contains('cogs') ||
+        question.contains('labor cost')) {
+      return "I can analyze your financial statements and profit & loss details. Try asking: 'what is our net profit this month?', 'what is our food cost percentage?', or 'show me our cash flow summary for last month.'";
+    }
+
+    return "I can help with menu questions, sales, inventory (low stock, expiry), expenses, waste entries, and financial statements. "
+        "Try asking: 'What was best selling items yesterday?', 'Which items are close to expiry?', 'How much did we waste this month?', or 'What is our net margin this month?'";
   }
 
   // Response validation to catch any remaining hallucinations

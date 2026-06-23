@@ -907,4 +907,81 @@ class AIDataFetcher {
       return {'expired': [], 'expiringSoon': []};
     }
   }
+
+  /// Fetches waste entries from the waste_entries collection for the given branchIds
+  Future<Map<String, dynamic>> fetchWasteSummary(List<String> branchIds,
+      {DateTime? startDate, DateTime? endDate}) async {
+    if (branchIds.isEmpty) {
+      return {'totalLoss': 0.0, 'wasteCount': 0, 'items': []};
+    }
+
+    try {
+      final targetStart =
+          startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
+      final targetEnd = endDate ?? DateTime.now();
+
+      Query query = _db.collection(AppConstants.collectionWasteEntries);
+      if (branchIds.isNotEmpty) {
+        if (branchIds.length <= 10) {
+          query = query.where('branchIds', arrayContainsAny: branchIds);
+        }
+      }
+
+      final snapshot = await query.get();
+
+      double totalLoss = 0.0;
+      int wasteCount = 0;
+      Map<String, double> itemLosses = {};
+      Map<String, double> itemQuantities = {};
+      Map<String, String> itemUnits = {};
+      List<Map<String, dynamic>> itemsList = [];
+
+      for (var doc in snapshot.docs) {
+        final data = doc.data() as Map<String, dynamic>;
+        final ts = data['wasteDate'];
+        if (ts is Timestamp) {
+          final d = ts.toDate();
+          if (d.isAfter(targetStart) &&
+              d.isBefore(targetEnd.add(const Duration(days: 1)))) {
+            final loss = (data['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+            final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
+            final name = (data['itemName'] ?? 'Unknown Item').toString();
+            final unit = (data['unit'] ?? '').toString();
+
+            totalLoss += loss;
+            wasteCount++;
+            itemLosses[name] = (itemLosses[name] ?? 0.0) + loss;
+            itemQuantities[name] = (itemQuantities[name] ?? 0.0) + qty;
+            itemUnits[name] = unit;
+          }
+        }
+      }
+
+      itemLosses.forEach((name, loss) {
+        itemsList.add({
+          'name': name,
+          'quantity': itemQuantities[name],
+          'unit': itemUnits[name],
+          'loss': loss,
+        });
+      });
+
+      // Sort items by loss descending
+      itemsList.sort((a, b) => (b['loss'] as double).compareTo(a['loss'] as double));
+
+      return {
+        'totalLoss': totalLoss,
+        'wasteCount': wasteCount,
+        'items': itemsList.take(5).toList(),
+        'periodStr':
+            '${targetStart.toString().substring(0, 10)} to ${targetEnd.toString().substring(0, 10)}'
+      };
+    } catch (e) {
+      if (kDebugMode) {
+        print("Error fetching waste summary: $e");
+      }
+      return {'totalLoss': 0.0, 'wasteCount': 0, 'items': []};
+    }
+  }
 }
+
