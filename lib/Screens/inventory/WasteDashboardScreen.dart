@@ -1245,6 +1245,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     );
     if (confirmed != true) return;
 
+    _showLoadingDialog(context, 'Writing off expired stock...');
+
     setState(() => _writeOffBusyKeys.add(busyKey));
     try {
       final recorder = userScope.userIdentifier.isNotEmpty
@@ -1256,19 +1258,24 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         batchId: row['batchId']?.toString() ?? '',
         recordedBy: recorder,
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            alreadyHandled
-                ? 'Expired stock was already written off.'
-                : 'Expired stock written off.',
+      if (context.mounted) {
+        Navigator.of(context).pop(); // dismiss loading dialog
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              alreadyHandled
+                  ? 'Expired stock was already written off.'
+                  : 'Expired stock written off.',
+            ),
+            backgroundColor:
+                alreadyHandled ? _WColors.info(context) : Colors.green,
           ),
-          backgroundColor:
-              alreadyHandled ? _WColors.info(context) : Colors.green,
-        ),
-      );
+        );
+      }
     } catch (e) {
+      if (context.mounted) {
+        Navigator.of(context).pop(); // dismiss loading dialog
+      }
       if (!mounted) return;
       showAppErrorDialog(
         context,
@@ -1279,6 +1286,25 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         setState(() => _writeOffBusyKeys.remove(busyKey));
       }
     }
+  }
+
+  void _showLoadingDialog(BuildContext context, String message) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(color: _WColors.primary(context)),
+              const SizedBox(width: 16),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   double _sumLoss(List<Map<String, dynamic>> entries) {

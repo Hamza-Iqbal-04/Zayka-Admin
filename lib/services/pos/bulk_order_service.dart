@@ -752,11 +752,17 @@ class BulkOrderService {
     final operationId =
         'bulk_fulfill_${branchId}_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
     final actor = PosMutationActor.current(fallbackId: bulkOrder.createdBy);
+    final isDineIn = bulkOrder.tableId != null && bulkOrder.tableId!.isNotEmpty;
+    final orderTypeValue = isDineIn ? AppConstants.orderTypeDineIn : AppConstants.orderTypeTakeaway;
     final posResult = await PosFirestoreMutationService.instance.submitOrder(
       orderData: {
         'branchIds': <String>[branchId],
-        'Order_type': AppConstants.orderTypeTakeaway,
-        'orderType': AppConstants.orderTypeTakeaway,
+        'Order_type': orderTypeValue,
+        'orderType': orderTypeValue,
+        if (isDineIn) ...{
+          'tableId': bulkOrder.tableId,
+          'tableName': bulkOrder.tableName ?? '',
+        },
         'source': AppConstants.orderSourcePos,
         'orderSource': AppConstants.orderSourcePos,
         'status': AppConstants.statusPending,

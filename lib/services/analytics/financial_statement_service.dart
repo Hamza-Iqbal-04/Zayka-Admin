@@ -1291,15 +1291,35 @@ class FinancialStatementService {
       DateTime current, ExpenseFrequency frequency) {
     switch (frequency) {
       case ExpenseFrequency.daily:
-        return current.add(const Duration(days: 1));
+        return current.isUtc
+            ? DateTime.utc(current.year, current.month, current.day + 1,
+                current.hour, current.minute, current.second)
+            : DateTime(current.year, current.month, current.day + 1,
+                current.hour, current.minute, current.second);
       case ExpenseFrequency.weekly:
-        return current.add(const Duration(days: 7));
+        return current.isUtc
+            ? DateTime.utc(current.year, current.month, current.day + 7,
+                current.hour, current.minute, current.second)
+            : DateTime(current.year, current.month, current.day + 7,
+                current.hour, current.minute, current.second);
       case ExpenseFrequency.monthly:
-        return DateTime(current.year, current.month + 1, current.day);
+        return current.isUtc
+            ? DateTime.utc(current.year, current.month + 1, current.day,
+                current.hour, current.minute, current.second)
+            : DateTime(current.year, current.month + 1, current.day,
+                current.hour, current.minute, current.second);
       case ExpenseFrequency.quarterly:
-        return DateTime(current.year, current.month + 3, current.day);
+        return current.isUtc
+            ? DateTime.utc(current.year, current.month + 3, current.day,
+                current.hour, current.minute, current.second)
+            : DateTime(current.year, current.month + 3, current.day,
+                current.hour, current.minute, current.second);
       case ExpenseFrequency.yearly:
-        return DateTime(current.year + 1, current.month, current.day);
+        return current.isUtc
+            ? DateTime.utc(current.year + 1, current.month, current.day,
+                current.hour, current.minute, current.second)
+            : DateTime(current.year + 1, current.month, current.day,
+                current.hour, current.minute, current.second);
       case ExpenseFrequency.oneTime:
         return DateTime(9999);
     }

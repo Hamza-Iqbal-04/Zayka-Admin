@@ -13,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../../../Widgets/Authorization.dart';
+import '../../../../providers/kiosk_mode_provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../../../Widgets/BranchFilterService.dart';
 import '../../../../Widgets/mobile/qore_mobile_branch_selector.dart';
@@ -26,6 +28,7 @@ import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
+import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../utils/responsive_helper.dart';
 import '../core/ConnectionUtils.dart';
@@ -92,12 +95,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   Timer? _retryTimer;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestToCookDocs = [];
   Timer? _autoAcceptTimer;
+  StreamSubscription<List<AggregatorConfig>>? _aggregatorConfigSubscription;
+  List<AggregatorConfig> _aggregatorConfigs = const [];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadSoundPreference();
+    _aggregatorConfigSubscription = AggregatorService().streamConfigs().listen((configs) {
+      if (!mounted) return;
+      setState(() => _aggregatorConfigs = configs);
+    }, onError: (error) {
+      debugPrint('⚠️ KitchenDisplayScreen aggregator config error: $error');
+    });
     _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) setState(() => _kdsNow = TimeUtils.nowQatar());
     });
@@ -279,6 +290,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     _refreshTimer?.cancel();
     _retryTimer?.cancel();
     _autoAcceptTimer?.cancel();
+    _aggregatorConfigSubscription?.cancel();
     super.dispose();
   }
 
@@ -799,6 +811,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   }) {
     final colors = context.appColors;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final kioskMode = context.watch<KioskModeProvider>();
 
     final staleCount = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(minutes: 30))).length;
 
@@ -924,6 +937,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
               onPressed: _toggleKdsSound,
               tooltip: _isAudioEnabled ? 'Mute sound' : 'Enable sound',
             ),
+            if (kioskMode.isKioskModeActive) ...[
+              const SizedBox(width: 8),
+              if (!kioskMode.isKioskUser) ...[
+                _buildKdsKioskExitButton(colors, kioskMode),
+                const SizedBox(width: 8),
+              ],
+              _buildKdsKioskLogoutButton(colors),
+            ],
             const SizedBox(width: 4),
           ];
 
@@ -1280,6 +1301,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 isDuplicate: isDuplicate,
                 isProcessing: _processingOrders[doc.id] ?? false,
                 now: _kdsNow,
+                aggregatorConfigs: _aggregatorConfigs,
                 onStatusUpdate: (newStatus) async {
                   await _updateOrderStatus(doc.id, newStatus,
                       orderData: doc.data());
@@ -1446,6 +1468,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                             now: _kdsNow,
                             isGrid:
                                 false, // Fix RenderFlex: let the card shrink-wrap its items
+                            aggregatorConfigs: _aggregatorConfigs,
                             onStatusUpdate: (s) async {
                               await _updateOrderStatus(doc.id, s,
                                   orderData: doc.data());
@@ -1534,6 +1557,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                     isDuplicate: false,
                     isProcessing: _processingOrders[doc.id] ?? false,
                     now: _kdsNow,
+                    aggregatorConfigs: _aggregatorConfigs,
                     onStatusUpdate: (newStatus) async {
                       await _updateOrderStatus(doc.id, newStatus,
                           orderData: doc.data());
@@ -1608,6 +1632,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         isDuplicate: false,
                         isProcessing: _processingOrders[doc.id] ?? false,
                         now: _kdsNow,
+                        aggregatorConfigs: _aggregatorConfigs,
                         onStatusUpdate: (newStatus) async {
                           final didUpdate = await _updateOrderStatus(
                             doc.id,
@@ -1770,6 +1795,113 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       _staleCancellingOrderIds.remove(orderId);
     }
   }
+
+  Widget _buildKdsKioskExitButton(AppThemeColors colors, KioskModeProvider kioskMode) {
+    return Tooltip(
+      message: 'Exit Fullscreen',
+      child: Container(
+        height: 32,
+        decoration: BoxDecoration(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: colors.border),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              kioskMode.setFullscreen(false);
+            },
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.fullscreen_exit_rounded, size: 16, color: colors.textSecondary),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Exit Kiosk',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.textSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKdsKioskLogoutButton(AppThemeColors colors) {
+    return Tooltip(
+      message: 'Logout',
+      child: Container(
+        height: 32,
+        decoration: BoxDecoration(
+          color: colors.danger.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: colors.danger.withValues(alpha: 0.2)),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              final authService = context.read<AuthService>();
+              _showLogoutDialog(context, authService);
+            },
+            borderRadius: BorderRadius.circular(6),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.logout_rounded, size: 16, color: colors.danger),
+                  const SizedBox(width: 5),
+                  Text(
+                    'Logout',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showLogoutDialog(BuildContext context, AuthService authService) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              authService.signOut();
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1784,6 +1916,7 @@ class OdooKdsCard extends StatefulWidget {
   final bool isRecall;
   final bool isGrid;
   final DateTime now;
+  final List<AggregatorConfig> aggregatorConfigs;
   final Future<void> Function(String status) onStatusUpdate;
   final VoidCallback onTap;
 
@@ -1797,6 +1930,7 @@ class OdooKdsCard extends StatefulWidget {
     required this.now,
     this.isRecall = false,
     this.isGrid = true,
+    this.aggregatorConfigs = const [],
   });
 
   @override
@@ -2109,6 +2243,8 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
                           source: source,
                           isQrOrder: isQrOrder,
                           guestCount: guestCount,
+                          isBulkOrder: _data['bulkOrderId'] != null &&
+                              _data['bulkOrderId'].toString().trim().isNotEmpty,
                         ),
                       ),
                     ],
@@ -2324,6 +2460,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     required String source,
     required bool isQrOrder,
     required int guestCount,
+    required bool isBulkOrder,
   }) {
     final colors = context.appColors;
     return Align(
@@ -2335,6 +2472,26 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (isBulkOrder)
+              Container(
+                margin: const EdgeInsets.only(right: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE040FB).withValues(alpha: 0.15),
+                  border:
+                      Border.all(color: const Color(0xFFE040FB), width: 1.5),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Text(
+                  'BULK ORDER',
+                  style: TextStyle(
+                    color: Color(0xFFC51162),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
             if (isNew)
               Container(
                 margin: const EdgeInsets.only(right: 6),
@@ -2817,7 +2974,21 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       return _buildCancellationRequestActions(canApproveCancellation);
     }
 
-    if (!widget.isRecall && PosService.requiresKitchenDecision(_data)) {
+    // Determine aggregator rider mode for this order.
+    // This is needed to show the correct button label when the order is ready.
+    final aggregatorCharge = AggregatorService.calculateOrderCharge(
+      _data,
+      configs: widget.aggregatorConfigs,
+    );
+    final usesAggregatorRider = aggregatorCharge.isThirdPartyRiderFlow;
+
+    // Aggregator orders in 'pending' need manual kitchen acceptance (when
+    // auto-accept is off). They use the same Reject / Accept decision UI.
+    final isAggregatorPending = _data['isAggregatorOrder'] == true &&
+        PosOrderLifecycle.stageFromData(_data) == AppConstants.statusPending;
+
+    if (!widget.isRecall &&
+        (PosService.requiresKitchenDecision(_data) || isAggregatorPending)) {
       return _buildPendingDecisionActions();
     }
 
@@ -2846,10 +3017,36 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       }
     }
 
-    final action = PosService.getKdsPrimaryAction(
+    // Resolve the primary action label/state from lifecycle.
+    Map<String, String>? action = PosService.getKdsPrimaryAction(
       _data,
       isRecall: widget.isRecall,
     );
+
+    // ── Gap 1 fix: override label for aggregator-rider delivery orders ──
+    // When the kitchen marks the food ready, the rider is handled by the
+    // aggregator — so the button should say 'HAND TO AGGREGATOR RIDER' to
+    // match the DeliveryOrdersPanel wording and reduce staff confusion.
+    if (action != null &&
+        usesAggregatorRider &&
+        action['nextStatus'] == AppConstants.statusPrepared) {
+      action = {
+        ...action,
+        'label': 'HAND TO AGGREGATOR RIDER',
+        'state': 'primary',
+      };
+    }
+    // After handoff (prepared → delivered for aggregator rider orders):
+    if (action == null &&
+        usesAggregatorRider &&
+        PosOrderLifecycle.stageFromData(_data) == AppConstants.statusPrepared) {
+      action = {
+        'label': 'MARK DELIVERED',
+        'nextStatus': AppConstants.statusDelivered,
+        'state': 'success',
+      };
+    }
+
     final canRequestCancellation =
         !widget.isRecall && PosService.canCreateCancellationRequest(_data);
     if (action == null) {
@@ -2880,7 +3077,10 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
         color = const Color(0xFF9E9E9E);
         break;
       default:
-        color = colors.primary;
+        color = usesAggregatorRider &&
+                action['nextStatus'] == AppConstants.statusPrepared
+            ? const Color(0xFF1565C0)   // Deep blue for aggregator handoff
+            : colors.primary;
         break;
     }
 

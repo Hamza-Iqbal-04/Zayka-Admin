@@ -192,6 +192,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     if ((isAdmin || userScope.role == 'branch_admin') && allowed('tables')) {
       sections.add('tables');
     }
+    
+    sections.add('terms_conditions');
 
     return sections;
   }
@@ -235,6 +237,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Table Management';
       case 'app_theme':
         return 'Theme Settings';
+      case 'terms_conditions':
+        return 'Terms & Conditions';
       default:
         return 'Settings';
     }
@@ -256,6 +260,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Adjust floor layout and dine-in table configuration.';
       case 'app_theme':
         return 'Customize visual identity and colors for all users.';
+      case 'terms_conditions':
+        return 'Review Zayka platform agreement and legal policies.';
       default:
         return 'Operational settings for the admin platform.';
     }
@@ -277,6 +283,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return '';
       case 'app_theme':
         return '';
+      case 'terms_conditions':
+        return 'LEGAL';
       default:
         return 'SYSTEM';
     }
@@ -587,6 +595,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return TableManagementScreen(key: TableManagementScreen.globalKey);
       case 'app_theme':
         return const ThemeSettingsScreen();
+      case 'terms_conditions':
+        return const _TermsConditionsDisplayWidget();
       default:
         return const Center(child: Text('Select a section'));
     }
@@ -741,6 +751,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                     isDark: isDark,
                     iconColor: const Color(0xFFD32F2F),
                     onTap: () => BugReportDialog.show(context),
+                  ),
+                  const SizedBox(height: 24),
+                  _buildSidebarSectionHeader('Legal', isDark),
+                  _buildSettingsNavItem(
+                    icon: Icons.description_outlined,
+                    label: 'Terms & Conditions',
+                    id: 'terms_conditions',
+                    isSelected: _selectedSection == 'terms_conditions',
+                    isDark: isDark,
+                    onTap: () => setState(() => _selectedSection = 'terms_conditions'),
                   ),
                 ],
               ),
@@ -1349,6 +1369,63 @@ class _NotificationSettingItem extends StatelessWidget {
             ? Colors.white10
             : Colors.grey[200],
         trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+      ),
+    );
+  }
+}
+
+class _TermsConditionsDisplayWidget extends StatelessWidget {
+  const _TermsConditionsDisplayWidget();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: Container(
+          padding: const EdgeInsets.all(32),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'ZAYKA PLATFORM AGREEMENT',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 20,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              Text(
+                'Welcome to Zayka Admin Console. By accessing or using our SaaS services, POS systems, KDS panels, and core database endpoints, you agree to be bound by these Terms of Service.\n\n'
+                '1. LICENSE GRANT & ACCESS\n'
+                'Subject to your compliance with these terms, IngridTech grants you a non-exclusive, non-transferable, revocable license to access and use the Zayka platform solely for managing restaurant operations, inventory, and sales billing. Any unauthorized reverse engineering, sharing of credentials, or scraping of system APIs is strictly prohibited.\n\n'
+                '2. DATA PRIVACY & ISOLATION\n'
+                'Zayka utilizes a hybrid tenant-isolation architecture. Each client database is sandbox-configured to enforce data security. You agree to maintain confidential access credentials. Zayka is not responsible for data leakages occurring due to credential theft on your localized POS/KDS devices.\n\n'
+                '3. ACCEPTABLE USE & LIMITATIONS\n'
+                'You agree not to bypass feature gates, inject malicious scripts into branch timing controls, or automate spam onboarding requests. Violation of this clause will lead to immediate cancellation of your SaaS subscription and suspension of project indexes.\n\n'
+                '4. INTELLECTUAL PROPERTY\n'
+                'All codebases, design systems, vector assets, and AI insights (Ask Qore) remain the exclusive intellectual property of IngridTech. Any modifications made by developers on the developer console remain subject to repository-level license constraints.\n\n'
+                '5. AMENDMENTS & NOTIFICATION\n'
+                'IngridTech reserves the right to modify these Terms at any time. Your continued use of the platform after updates have been pushed constitutes implicit acceptance of the revised conditions.',
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 14,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -1328,10 +1328,7 @@ class PosFirestoreMutationService {
     update['lastOrderOperationId'] = cleanOperationId;
     update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
 
-    // Use direct update() — safe with FieldValue.delete() on Flutter Web.
-    await ref.update(update).timeout(writeTimeout);
-
-    // Best-effort audit log — do not fail the transition if this fails.
+    // Pre-write the operation document to satisfy firestore.rules existsAfter checks
     try {
       await _operations
           .doc(cleanOperationId)
@@ -1356,8 +1353,11 @@ class PosFirestoreMutationService {
           )
           .timeout(const Duration(seconds: 10));
     } catch (auditError) {
-      debugPrint('KDS: fallback audit log failed (non-critical): $auditError');
+      debugPrint('KDS: fallback pre-write operation failed: $auditError');
     }
+
+    // Use direct update() — safe with FieldValue.delete() on Flutter Web.
+    await ref.update(update).timeout(writeTimeout);
 
     return {
       'message': _kdsMessage(action, requestCancellationOnly),
@@ -1940,6 +1940,44 @@ class PosFirestoreMutationService {
       }
       batch.update(doc.reference, update);
     }
+
+    // Fetch and close any active QR sessions for the table unconditionally
+    final qrSessions = await _fetchOpenQrSessionsForTable(
+      branchId: branchId,
+      tableId: tableId,
+    );
+    var qrSessionsClosed = 0;
+    for (final doc in qrSessions) {
+      batch.update(doc.reference, {
+        'status': 'closed',
+        'closedAt': FieldValue.serverTimestamp(),
+        'closeReason': reason,
+        'closedReason': reason,
+        'lastActivityAt': FieldValue.serverTimestamp(),
+        'lastOrderUpdateAt': FieldValue.serverTimestamp(),
+        'qrSessionRevision': FieldValue.increment(1),
+      });
+      qrSessionsClosed++;
+    }
+
+    // Fetch and resolve any open QR service requests for the table unconditionally
+    final qrRequests = await _fetchOpenQrServiceRequestsForTableRaw(
+      branchId: branchId,
+      tableId: tableId,
+    );
+    var qrRequestsResolved = 0;
+    for (final doc in qrRequests) {
+      batch.update(doc.reference, {
+        'status': 'resolved',
+        'resolvedAt': FieldValue.serverTimestamp(),
+        'resolvedBy': actor.id,
+        'resolvedByName': actor.name,
+        'resolution': reason,
+        'lastUpdatedAt': FieldValue.serverTimestamp(),
+      });
+      qrRequestsResolved++;
+    }
+
     batch.update(
       _db.collection(AppConstants.collectionBranch).doc(branchId),
       {
@@ -1983,8 +2021,8 @@ class PosFirestoreMutationService {
           'ordersClosed': paidCompleted + unpaidCancelled,
           'paidOrdersCompleted': paidCompleted,
           'unpaidOrdersCancelled': unpaidCancelled,
-          'qrSessionsClosed': 0,
-          'serviceRequestsResolved': 0,
+          'qrSessionsClosed': qrSessionsClosed,
+          'serviceRequestsResolved': qrRequestsResolved,
         },
       ),
       SetOptions(merge: true),
@@ -1994,8 +2032,8 @@ class PosFirestoreMutationService {
       'ordersClosed': paidCompleted + unpaidCancelled,
       'paidOrdersCompleted': paidCompleted,
       'unpaidOrdersCancelled': unpaidCancelled,
-      'qrSessionsClosed': 0,
-      'serviceRequestsResolved': 0,
+      'qrSessionsClosed': qrSessionsClosed,
+      'serviceRequestsResolved': qrRequestsResolved,
     };
   }
 
@@ -2773,6 +2811,11 @@ class PosFirestoreMutationService {
       };
     }
     switch (action) {
+      case 'acknowledge_cancelled':
+        return {
+          'isAcknowledged': true,
+          'lastUpdated': now,
+        };
       case 'dismiss_cancelled':
         return {
           'isKdsDismissed': true,
@@ -2879,6 +2922,8 @@ class PosFirestoreMutationService {
   static String _kdsMessage(String action, bool requestOnly) {
     if (requestOnly) return 'Cancellation request sent for manager approval.';
     switch (action) {
+      case 'acknowledge_cancelled':
+        return 'Order cancellation acknowledged.';
       case 'dismiss_cancelled':
         return 'Cancelled order dismissed.';
       case '__kds_reject_pending__':

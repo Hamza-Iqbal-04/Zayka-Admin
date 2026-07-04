@@ -3096,8 +3096,12 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     _preparationTime = (data['preparationTime'] as num?)?.toInt() ?? 15;
     _caloriesController = TextEditingController(
         text: (data['calories'] as num?)?.toString() ?? '');
+    final userScope = context.read<UserScopeService>();
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
+    if (widget.doc == null && !userScope.isSuperAdmin) {
+      _selectedBranchIds = List<String>.from(userScope.branchIds);
+    }
     _fetchWeeklySales();
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
@@ -3113,7 +3117,6 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       _tags[key] = tagsData[key] ?? false;
     });
 
-    final userScope = context.read<UserScopeService>();
     final currentBranch = _firstScopedBranch(userScope);
     _isOutOfStock = currentBranch != null &&
         OutOfStockResolver.isManualOOS(data, currentBranch);
@@ -3390,22 +3393,22 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     List<String> branchIdsToSave;
     if (userScope.isSuperAdmin) {
       branchIdsToSave = _selectedBranchIds;
-      if (branchIdsToSave.isEmpty) {
-        if (!mounted) return;
-        _showError('Please select at least one branch');
-        setState(() => _isLoading = false);
-        return;
-      }
     } else {
-      // ✅ CRITICAL FIX: Safe null handling for branchId
-      final branchId = _firstScopedBranch(userScope);
-      if (branchId == null) {
-        if (!mounted) return;
-        _showError('No branch assigned. Please contact administrator.');
-        setState(() => _isLoading = false);
-        return;
+      branchIdsToSave = _selectedBranchIds
+          .where((id) => userScope.branchIds.contains(id))
+          .toList();
+      if (branchIdsToSave.isEmpty && userScope.branchIds.isNotEmpty) {
+        branchIdsToSave = List<String>.from(userScope.branchIds);
       }
-      branchIdsToSave = [branchId];
+    }
+
+    if (branchIdsToSave.isEmpty) {
+      if (!mounted) return;
+      _showError(userScope.isSuperAdmin
+          ? 'Please select at least one branch'
+          : 'No branch assigned. Please contact administrator.');
+      setState(() => _isLoading = false);
+      return;
     }
 
     final recipeValidationMessage = _validateRecipeLinesForSave();
@@ -4288,6 +4291,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   }
 
   void _showMultiSelect() async {
+    final userScope = context.read<UserScopeService>();
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -4296,6 +4300,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
           width: double.maxFinite,
           child: MultiBranchSelector(
             selectedIds: _selectedBranchIds,
+            allowedBranchIds: userScope.isSuperAdmin ? null : userScope.branchIds,
             onChanged: (selected) {
               if (!mounted) return;
               setState(() => _selectedBranchIds = selected);
@@ -4844,7 +4849,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                     const SizedBox(height: 24),
                     _buildSectionHeader('Branch Assignment', Icons.business),
                     const SizedBox(height: 12),
-                    if (isSuperAdmin)
+                     if (isSuperAdmin || userScope.branchIds.length > 1)
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(

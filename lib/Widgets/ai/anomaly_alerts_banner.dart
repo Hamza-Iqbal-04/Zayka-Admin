@@ -5,7 +5,12 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 
 class AnomalyAlertsBanner extends StatefulWidget {
-  const AnomalyAlertsBanner({super.key});
+  final EdgeInsets? margin;
+
+  const AnomalyAlertsBanner({
+    super.key,
+    this.margin,
+  });
 
   @override
   State<AnomalyAlertsBanner> createState() => _AnomalyAlertsBannerState();
@@ -42,7 +47,8 @@ class _AnomalyAlertsBannerState extends State<AnomalyAlertsBanner> {
         }
 
         return Container(
-          margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          margin: widget.margin ??
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

@@ -583,6 +583,29 @@ class PayrollPreviewFingerprint {
   int get hashCode => value.hashCode;
 }
 
+/// Wraps the result of [PayrollService.computeForBranch] to carry both the
+/// computed summaries and diagnostic metadata needed for correct UX messaging.
+class PayrollComputeResult {
+  /// Computed payroll summaries for staff in scope who have not yet been
+  /// processed in another payroll run for this period.
+  final List<PayrollSummary> summaries;
+
+  /// Number of staff who were skipped because they already appear in another
+  /// active payroll run for this period (e.g. a per-branch run was saved
+  /// before you run All Branches, or vice versa).
+  final int alreadyProcessedCount;
+
+  const PayrollComputeResult({
+    required this.summaries,
+    this.alreadyProcessedCount = 0,
+  });
+
+  bool get isEmpty => summaries.isEmpty;
+  bool get isNotEmpty => summaries.isNotEmpty;
+  int get length => summaries.length;
+}
+
+
 class PayrollService {
   final FirebaseFirestore _db;
   PayrollService({FirebaseFirestore? firestore}) : _db = firestore ?? FirebaseFirestore.instance;
@@ -858,7 +881,7 @@ class PayrollService {
     );
   }
 
-  Future<List<PayrollSummary>> computeForBranch({
+  Future<PayrollComputeResult> computeForBranch({
     required DateTime startDate,
     required DateTime endDate,
     required PayrollConfigService config,
@@ -893,6 +916,15 @@ class PayrollService {
     final startStr = _dateStr(startDate);
     final endStr = _dateStr(endDate);
 
+    final List<String> queryBranchIds = [];
+    if (normalizedBranchIds.isNotEmpty) {
+      final allBranches = allStaffDocs.expand((doc) {
+        final data = doc.data() as Map<String, dynamic>? ?? {};
+        return _payrollBranchIdsFromValue(data['branchIds']);
+      }).toSet();
+      queryBranchIds.addAll(allBranches);
+    }
+
     // EC-5: chunk attendance query for >10 branches
     List<QueryDocumentSnapshot> allAttDocs = [];
     if (normalizedBranchIds.isEmpty) {
@@ -903,9 +935,10 @@ class PayrollService {
           .get();
       allAttDocs = snap.docs;
     } else {
-      for (var i = 0; i < normalizedBranchIds.length; i += 10) {
-        final chunk = normalizedBranchIds.sublist(
-            i, (i + 10).clamp(0, normalizedBranchIds.length));
+      final targetBranchIds = queryBranchIds.isNotEmpty ? queryBranchIds : normalizedBranchIds;
+      for (var i = 0; i < targetBranchIds.length; i += 10) {
+        final chunk = targetBranchIds.sublist(
+            i, (i + 10).clamp(0, targetBranchIds.length));
         final snap = await _db
             .collection('attendance')
             .where('date', isGreaterThanOrEqualTo: startStr)
@@ -917,12 +950,74 @@ class PayrollService {
       }
     }
 
+    final existingRunId = await findExistingPayrollRunId(
+      startDate: startDate,
+      endDate: endDate,
+      branchIds: normalizedBranchIds,
+    );
+
+    final Map<String, String> runStatuses = {};
+    final Map<String, String> alreadyProcessedStaffToBranch = {};
+    try {
+      final currentScopeKey = buildScopeKey(normalizedBranchIds);
+      final existingRunsSnap = await _db
+          .collection('payroll_runs')
+          .where('month', isEqualTo: startDate.month)
+          .where('year', isEqualTo: startDate.year)
+          .get();
+
+      for (final runDoc in existingRunsSnap.docs) {
+        final runData = runDoc.data();
+        final status = runData['status']?.toString().toLowerCase().trim() ?? '';
+        runStatuses[runDoc.id] = status;
+
+        if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
+          continue;
+        }
+        final runScopeKey = runData['scopeKey']?.toString() ??
+            buildScopeKey(_payrollBranchIdsFromValue(runData['branchIds']));
+        if (runScopeKey == currentScopeKey) {
+          continue;
+        }
+
+        final runBranches = _payrollBranchIdsFromValue(runData['branchIds']);
+        final runBranchLabel =
+            runBranches.isNotEmpty ? runBranches.join(', ') : 'Global';
+        final summariesList = _payrollMapListFromValue(runData['summaries']);
+        for (final summary in summariesList) {
+          final staffId = summary['staffId']?.toString() ?? '';
+          if (staffId.isNotEmpty) {
+            alreadyProcessedStaffToBranch[staffId] = runBranchLabel;
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Payroll] Error loading existing runs for guard check: $e');
+    }
+
     final Map<String, List<Map<String, dynamic>>> byStaff = {};
     for (final doc in allAttDocs) {
       final data = Map<String, dynamic>.from(doc.data() as Map)
         ..['__docId'] = doc.id;
       final sid = data['staffId'] as String? ?? '';
       if (sid.isEmpty) continue;
+
+      if (HrSafety.isPayrollLocked(data)) {
+        final lockRunId = data['payrollRunId']?.toString().trim() ?? '';
+        if (lockRunId.isNotEmpty && lockRunId != existingRunId) {
+          final status = runStatuses[lockRunId]?.toLowerCase().trim() ?? '';
+          if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
+            // Dynamic unlock: this run is cancelled/inactive, allow this attendance record
+            data['payrollLocked'] = false;
+            data['payrollRunId'] = null;
+          } else {
+            debugPrint(
+                '⚠️ [Payroll] Skip locked attendance record ${doc.id} (locked by another run: $lockRunId)');
+            continue;
+          }
+        }
+      }
+
       (byStaff[sid] ??= []).add(data);
     }
 
@@ -970,9 +1065,16 @@ class PayrollService {
     );
 
     final summaries = <PayrollSummary>[];
+    int alreadyProcessedCount = 0;
     for (final staffDoc in staffDocsById.values) {
       final sd = staffDoc.data() as Map<String, dynamic>? ?? {};
       final sid = staffDoc.id;
+      if (alreadyProcessedStaffToBranch.containsKey(sid)) {
+        debugPrint(
+            '⚠️ [PayrollService] Staff $sid already processed in payroll run for branch: ${alreadyProcessedStaffToBranch[sid]}. Skipping.');
+        alreadyProcessedCount++;
+        continue;
+      }
       final staffRecords = byStaff[sid] ?? const <Map<String, dynamic>>[];
       if (sd['isActive'] == false && staffRecords.isEmpty) continue;
       final staffBranchIds = _payrollBranchIdsFromValue(sd['branchIds']);
@@ -1011,7 +1113,10 @@ class PayrollService {
       ));
     }
     summaries.sort((a, b) => a.staffName.compareTo(b.staffName));
-    return summaries;
+    return PayrollComputeResult(
+      summaries: summaries,
+      alreadyProcessedCount: alreadyProcessedCount,
+    );
   }
 
   Future<String> savePayrollRun({
@@ -1093,6 +1198,67 @@ class PayrollService {
         throw Exception(
             'This payroll period is already approved and locked. Add an adjustment instead of regenerating the run.');
       }
+
+      // Check for concurrent double-payments and overlapping runs inside the transaction
+      final currentYear = startDate.year;
+      final runsQuery = await _db
+          .collection('payroll_runs')
+          .where('year', isGreaterThanOrEqualTo: currentYear - 1)
+          .where('year', isLessThanOrEqualTo: currentYear + 1)
+          .get();
+
+      for (final doc in runsQuery.docs) {
+        if (doc.id == runDocId) continue;
+        
+        final runDoc = await transaction.get(doc.reference);
+        final runData = runDoc.data();
+        if (runData == null) continue;
+
+        final status = runData['status']?.toString().toLowerCase().trim() ?? '';
+        if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
+          continue;
+        }
+
+        // 1. Double-payment check (within same month and year)
+        final runMonth = _payrollIntFromValue(runData['month']);
+        final runYear = _payrollIntFromValue(runData['year']);
+        if (runMonth == month && runYear == year) {
+          final summariesList = _payrollMapListFromValue(runData['summaries']);
+          for (final summary in summariesList) {
+            final staffId = summary['staffId']?.toString() ?? '';
+            if (staffId.isNotEmpty && summaries.any((s) => s.staffId == staffId)) {
+              throw Exception(
+                  'Staff member $staffId has already been processed in another payroll run for this period (Run ID: ${doc.id}).');
+            }
+          }
+        }
+
+        // 2. Overlap check
+        final runBranches = _normalizeBranchIds(_payrollBranchIdsFromValue(runData['branchIds']));
+        final intersection = normalizedBranchIds.toSet().intersection(runBranches.toSet());
+        if (intersection.isNotEmpty) {
+          DateTime runStart;
+          if (runData.containsKey('startDate') && runData['startDate'] != null) {
+            runStart = _payrollDateFromValue(runData['startDate']);
+          } else {
+            runStart = DateTime(runYear, runMonth, 1);
+          }
+
+          DateTime runEnd;
+          if (runData.containsKey('endDate') && runData['endDate'] != null) {
+            runEnd = _payrollDateFromValue(runData['endDate']);
+          } else {
+            runEnd = DateTime(runYear, runMonth + 1, 0, 23, 59, 59, 999);
+          }
+
+          if ((startDate.isBefore(runEnd) || startDate.isAtSameMomentAs(runEnd)) &&
+              (endDate.isAfter(runStart) || endDate.isAtSameMomentAs(runStart))) {
+            throw Exception(
+                'This payroll period overlaps with an existing payroll run (ID: ${doc.id}) for one or more of the selected branches.');
+          }
+        }
+      }
+
       final existingAdjustments =
           _parseAdjustments(existingRunData?['adjustments']);
       final adjustedTotalNetPay =
@@ -1825,7 +1991,10 @@ class PayrollService {
     required List<String> branchIds,
   }) async {
     final normalized = _normalizeBranchIds(branchIds);
-    if (normalized.isEmpty) return null;
+    // NOTE: Do NOT bail out when normalized.isEmpty (All Branches mode).
+    // An All-Branches run overlaps with ANY existing per-branch run for
+    // the same period, and vice versa — a per-branch run overlaps with an
+    // existing All-Branches run covering the same period.
 
     try {
       final snap = await _db.collection('payroll_runs').get();
@@ -1835,8 +2004,12 @@ class PayrollService {
         final status = data['status']?.toString().toLowerCase().trim() ?? '';
         if (status == 'cancelled' || status == 'voided') continue;
         final runBranches = _normalizeBranchIds(_payrollBranchIdsFromValue(data['branchIds']));
-        final intersection = normalized.toSet().intersection(runBranches.toSet());
-        if (intersection.isEmpty) continue;
+        // All-Branches (normalized.isEmpty) overlaps with any run.
+        // A per-branch run also overlaps with an existing All-Branches run (runBranches.isEmpty).
+        final hasOverlappingScope = normalized.isEmpty ||
+            runBranches.isEmpty ||
+            normalized.toSet().intersection(runBranches.toSet()).isNotEmpty;
+        if (!hasOverlappingScope) continue;
 
         DateTime runStart;
         DateTime runEnd;
@@ -1888,6 +2061,7 @@ class PayrollService {
     final normalizedReason =
         reason.trim().isEmpty ? 'Payroll run was cancelled.' : reason.trim();
     final docRef = _db.collection('payroll_runs').doc(runId);
+    List<PayrollSummary> summariesToUnlock = [];
     await _db.runTransaction((transaction) async {
       final docSnap = await transaction.get(docRef);
       if (!docSnap.exists) return;
@@ -1902,6 +2076,10 @@ class PayrollService {
       final expenseSnap = await transaction.get(expenseRef);
 
       if (!expenseSnap.exists) {
+        final runObj = PayrollRun.tryFromFirestore(docSnap);
+        if (runObj != null) {
+          summariesToUnlock = runObj.summaries;
+        }
         transaction.set(
             docRef,
             {
@@ -1954,6 +2132,10 @@ class PayrollService {
             SetOptions(merge: true));
         return;
       }
+      final runObj = PayrollRun.tryFromFirestore(docSnap);
+      if (runObj != null) {
+        summariesToUnlock = runObj.summaries;
+      }
       transaction.set(
           docRef,
           {
@@ -1979,6 +2161,10 @@ class PayrollService {
           },
           SetOptions(merge: true));
     });
+
+    if (summariesToUnlock.isNotEmpty) {
+      await _unlockAttendanceForPayrollRun(summaries: summariesToUnlock);
+    }
     await _auditPayrollEvent(
       type: 'payroll_run_cancelled',
       runId: runId,
@@ -2305,6 +2491,42 @@ class PayrollService {
     }
   }
 
+  Future<void> _unlockAttendanceForPayrollRun({
+    required List<PayrollSummary> summaries,
+  }) async {
+    final docIds = <String>{};
+    for (final summary in summaries) {
+      for (final record in summary.attendanceSnapshot) {
+        final id = record['attendanceDocId']?.toString().trim() ?? '';
+        if (id.isNotEmpty) docIds.add(id);
+      }
+    }
+    if (docIds.isEmpty) return;
+
+    final ids = docIds.toList()..sort();
+    for (var i = 0; i < ids.length; i += 450) {
+      final batch = _db.batch();
+      final chunk = ids.sublist(i, (i + 450).clamp(0, ids.length));
+      for (final id in chunk) {
+        batch.set(
+          _db.collection('attendance').doc(id),
+          {
+            'payrollLocked': false,
+            'payrollRunId': null,
+            'payrollPeriodKey': null,
+            'payrollScopeKey': null,
+            'payrollLockedAt': null,
+            'payrollLockedBy': null,
+            'lastUpdated': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+      }
+      await batch.commit();
+    }
+  }
+
+
   Future<void> _auditPayrollEvent({
     required String type,
     required String runId,
@@ -2423,13 +2645,13 @@ class PayrollService {
       // ─────────────────────────────────────────────────────────────────────
 
       if (run == null) {
-        final projectedSummaries = await computeForBranch(
+        final computeResult = await computeForBranch(
           startDate: DateTime(year, month, 1),
           endDate: DateTime(year, month + 1, 0),
           config: PayrollConfigService(),
           branchIds: normalizedBranchIds,
         );
-        final payableSummaries = projectedSummaries.where((summary) {
+        final payableSummaries = computeResult.summaries.where((summary) {
           final trackedDays = summary.presentDays +
               summary.absentDays +
               summary.partialDays +
@@ -2604,7 +2826,7 @@ class PayrollService {
     final startD = dateOnly(startDate);
     final endD = dateOnly(endDate);
 
-    for (var d = startD; !d.isAfter(endD); d = d.add(const Duration(days: 1))) {
+    for (var d = startD; !d.isAfter(endD); d = DateTime(d.year, d.month, d.day + 1)) {
       calendarDaysInPeriod++;
       if (!d.isBefore(dateOnly(employeeStartDate))) {
         activeDaysInPeriod++;
@@ -2656,7 +2878,7 @@ class PayrollService {
       final minD = dateOnly(minDate);
       final maxD = dateOnly(maxDate);
 
-      for (var d = minD; !d.isAfter(maxD); d = d.add(const Duration(days: 1))) {
+      for (var d = minD; !d.isAfter(maxD); d = DateTime(d.year, d.month, d.day + 1)) {
         final dateStr = _dateStr(d);
         if (!recordedDates.contains(dateStr)) {
           final hasShift = workShiftsByWeekday.containsKey(d.weekday);

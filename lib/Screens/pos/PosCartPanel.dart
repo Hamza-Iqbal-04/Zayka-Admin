@@ -140,6 +140,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
                   padding: const EdgeInsets.symmetric(horizontal: 3),
                   child: _OrderTypeChip(
                     label: type.displayName,
+                    icon: type == PosOrderType.dineIn
+                        ? Icons.restaurant
+                        : Icons.takeout_dining,
                     isSelected: isSelected,
                     enabled: !widget.isSubmittingOrder && !pos.isBusy,
                     onTap: () => pos.setOrderType(type),
@@ -1638,12 +1641,14 @@ class _PosCartPanelState extends State<PosCartPanel> {
 // ── Order Type Chip ───────────────────────────────────────────
 class _OrderTypeChip extends StatelessWidget {
   final String label;
+  final IconData icon;
   final bool isSelected;
   final bool enabled;
   final VoidCallback onTap;
 
   const _OrderTypeChip({
     required this.label,
+    required this.icon,
     required this.isSelected,
     this.enabled = true,
     required this.onTap,
@@ -1675,17 +1680,33 @@ class _OrderTypeChip extends StatelessWidget {
           ),
         ),
         child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: !enabled
-                  ? colors.textMuted
-                  : isSelected
-                      ? colors.onPrimary
-                      : primary,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: !enabled
+                    ? colors.textMuted
+                    : isSelected
+                        ? colors.onPrimary
+                        : primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: !enabled
+                      ? colors.textMuted
+                      : isSelected
+                          ? colors.onPrimary
+                          : primary,
+                ),
+              ),
+            ],
           ),
         ),
       ),

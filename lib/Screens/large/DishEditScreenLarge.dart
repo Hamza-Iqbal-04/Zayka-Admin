@@ -270,8 +270,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _isSpicy = data['tags']?['Spicy'] ?? false;
     _isVeg = data['isVeg'] ?? false;
     _preparationTime = (data['preparationTime'] as num?)?.toInt() ?? 15;
+    final userScope = context.read<UserScopeService>();
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
+    if (widget.doc == null && !userScope.isSuperAdmin) {
+      _selectedBranchIds = List<String>.from(userScope.branchIds);
+    }
     _linkedAllergens = List<String>.from(data['allergenWarnings'] ?? []);
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
@@ -287,7 +291,6 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       _tags[key] = tagsData[key] ?? false;
     });
 
-    final userScope = context.read<UserScopeService>();
     final filterService = context.read<BranchFilterService>();
     final currentBranch = filterService.selectedBranchId;
     final fallbackBranch = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
@@ -693,22 +696,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     List<String> branchIdsToSave;
     if (userScope.isSuperAdmin) {
       branchIdsToSave = _selectedBranchIds;
-      if (branchIdsToSave.isEmpty) {
-        if (!mounted) return;
-        _showError('Please select at least one branch');
-        setState(() => _isLoading = false);
-        return;
-      }
     } else {
-      final branchId =
-          userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '';
-      if (branchId.isEmpty) {
-        if (!mounted) return;
-        _showError('No branch assigned. Please contact administrator.');
-        setState(() => _isLoading = false);
-        return;
+      branchIdsToSave = _selectedBranchIds
+          .where((id) => userScope.branchIds.contains(id))
+          .toList();
+      if (branchIdsToSave.isEmpty && userScope.branchIds.isNotEmpty) {
+        branchIdsToSave = List<String>.from(userScope.branchIds);
       }
-      branchIdsToSave = [branchId];
+    }
+
+    if (branchIdsToSave.isEmpty) {
+      if (!mounted) return;
+      _showError(userScope.isSuperAdmin
+          ? 'Please select at least one branch'
+          : 'No branch assigned. Please contact administrator.');
+      return;
     }
 
     final recipeValidationMessage = _validateRecipeLinesForSave();
@@ -1302,6 +1304,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
   // â”€â”€ Branch select â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   void _showMultiSelect() async {
+    final userScope = context.read<UserScopeService>();
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -1310,6 +1313,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
           width: double.maxFinite,
           child: MultiBranchSelector(
             selectedIds: _selectedBranchIds,
+            allowedBranchIds: userScope.isSuperAdmin ? null : userScope.branchIds,
             onChanged: (selected) {
               if (!mounted) return;
               setState(() => _selectedBranchIds = selected);
@@ -1387,7 +1391,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                               _buildGalleryCard(),
                               const SizedBox(height: 20),
                               _buildAvailabilityCard(branchContext),
-                              if (isSuperAdmin) ...[
+                              if (isSuperAdmin || userScope.branchIds.length > 1) ...[
                                 const SizedBox(height: 20),
                                 _buildBranchAssignmentCard(),
                               ],

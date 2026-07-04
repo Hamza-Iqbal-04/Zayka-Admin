@@ -1638,7 +1638,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           value: totalValue,
         ),
       );
-      cursor = cursor.add(Duration(days: step));
+      // DST-safe calendar increment: DateTime constructor rolls over months/years
+      // automatically, unlike Duration(days:) which counts milliseconds and can
+      // stall on DST transition days (e.g., 25-hour day in some timezones).
+      cursor = cursor.isUtc
+          ? DateTime.utc(cursor.year, cursor.month, cursor.day + step)
+          : DateTime(cursor.year, cursor.month, cursor.day + step);
     }
 
     return _InventoryAnalyticsData(
@@ -2197,7 +2202,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final last = DateTime(end.year, end.month, end.day);
     while (!cursor.isAfter(last)) {
       list.add(cursor);
-      cursor = cursor.add(const Duration(days: 1));
+      cursor = cursor.isUtc
+          ? DateTime.utc(cursor.year, cursor.month, cursor.day + 1)
+          : DateTime(cursor.year, cursor.month, cursor.day + 1);
     }
     return list;
   }
@@ -4224,7 +4231,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
               while (current.isBefore(end)) {
                 allDays.add(current);
-                current = current.add(const Duration(days: 1));
+                current = current.isUtc
+                    ? DateTime.utc(current.year, current.month, current.day + 1)
+                    : DateTime(current.year, current.month, current.day + 1);
               }
 
               // Prepare chart data

@@ -427,6 +427,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (confirmed != true || !mounted) return;
 
+    _showLoadingDialog(context, 'Writing off stock...');
+
     setState(() {
       _busyKeys.add(busyKey);
       _completedKeys.add(busyKey);
@@ -458,6 +460,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               recordedByEmail: widget.userScope.userEmail,
               recordedByUid: widget.userScope.userIdentifier,
             );
+      if (context.mounted) {
+        Navigator.of(context).pop();
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -472,6 +477,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         ),
       );
     } catch (error) {
+      if (context.mounted) {
+        Navigator.of(context).pop();
+      }
       if (!mounted) return;
       setState(() {
         _completedKeys.remove(busyKey);
@@ -511,6 +519,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (selected == null || !mounted) return;
 
+    _showLoadingDialog(context, 'Assigning expiry date...');
+
     setState(() {
       _busyKeys.add(busyKey);
       _completedKeys.add(busyKey);
@@ -533,6 +543,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
+      if (context.mounted) {
+        Navigator.of(context).pop();
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -545,6 +558,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         ),
       );
     } catch (error) {
+      if (context.mounted) {
+        Navigator.of(context).pop();
+      }
       if (!mounted) return;
       setState(() {
         _completedKeys.remove(busyKey);
@@ -559,6 +575,27 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         setState(() => _busyKeys.remove(busyKey));
       }
     }
+  }
+
+  void _showLoadingDialog(BuildContext context, String message) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 16),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   String _busyKey(Map<String, dynamic> row) {

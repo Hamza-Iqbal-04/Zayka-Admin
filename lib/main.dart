@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -11,7 +12,9 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_app_check/firebase_app_check.dart'; // ✅ App Check for security
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
-import 'package:universal_html/html.dart' as html;
+import 'package:http/http.dart' as http;
+// ✅ Replaces deprecated universal_html for sessionStorage access — Safari-safe
+import 'services/core/firestore_session_guard.dart' as session_guard;
 import 'Screens/core/ConnectionUtils.dart';
 import 'Screens/core/MainScreen.dart';
 import 'Screens/core/SplashScreen.dart';
@@ -60,6 +63,7 @@ import 'services/core/workspace_bootstrap_error.dart';
 import 'services/core/branch_query_snapshot_helper.dart';
 import 'services/firestore_index_logger.dart';
 import 'services/export/report_export_queue_service.dart';
+import 'providers/kiosk_mode_provider.dart';
 import 'theme/app_theme_tokens.dart';
 import 'utils/responsive_helper.dart';
 
@@ -167,21 +171,26 @@ bool _isDropdownValueAssertion(Object exception) {
 Future<void> _configureFirestoreOfflinePersistence() async {
   try {
     if (kIsWeb) {
-      // 1. Prevent re-configuring settings on hot restart (avoids poisoning the JS SDK instance)
-      if (html.window.sessionStorage['firestoreSettingsConfigured'] == 'true') {
+      // 1. Prevent re-configuring settings on hot restart (avoids poisoning
+      //    the JS Firestore SDK instance which causes IndexedDB lock errors
+      //    and Safari assertion crashes).
+      //    Uses firestore_session_guard (package:web / dart:js_interop) instead
+      //    of the deprecated universal_html / dart:html sessionStorage APIs.
+      if (session_guard.isFirestoreAlreadyConfigured()) {
         debugPrint(
             'ℹ️ [DIAGNOSTIC] Firestore settings already configured in this session, skipping configuration.');
         return;
       }
-      // 2. Disable IndexedDB persistence in debug mode to avoid IndexedDB lock/restart conflicts.
-      // Firebase Auth session persistence is unaffected by this.
-      final bool enableWebPersistence = !kDebugMode;
+      // 2. Always disable IndexedDB persistence on the web to prevent Safari/WebKit
+      //    IndexedDB lock conflicts and query hangs (especially when running
+      //    multiple tabs or on iOS/iPadOS).
+      final bool enableWebPersistence = false;
       FirebaseFirestore.instance.settings = Settings(
         persistenceEnabled: enableWebPersistence,
         cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
         ignoreUndefinedProperties: true,
       );
-      html.window.sessionStorage['firestoreSettingsConfigured'] = 'true';
+      session_guard.markFirestoreConfigured();
       debugPrint(
           '✅ [DIAGNOSTIC] Firestore web settings applied (persistenceEnabled: $enableWebPersistence)');
       return;
@@ -198,6 +207,104 @@ Future<void> _configureFirestoreOfflinePersistence() async {
   }
 }
 
+// ---------------------------------------------------------------------------
+// ✅ DYNAMIC FIREBASE CONFIG — Loads from Firebase Hosting /__/firebase/init.json
+// ---------------------------------------------------------------------------
+/// Fetches the Firebase config served by Firebase Hosting at runtime.
+/// Returns null on any failure (local dev, network issue) — caller falls back
+/// to the compiled [DefaultFirebaseOptions.currentPlatform].
+Future<FirebaseOptions?> _fetchHostingFirebaseConfig() async {
+  // Only applicable on web. On mobile, always use the compiled options.
+  if (!kIsWeb) return null;
+  try {
+    final client = http.Client();
+    try {
+      final response = await client
+          .get(Uri.parse('/__/firebase/init.json'))
+          .timeout(const Duration(seconds: 3));
+      if (response.statusCode != 200) {
+        debugPrint(
+          'ℹ️ [Firebase] /__/firebase/init.json returned ${response.statusCode} '
+          '— using compiled fallback (local dev mode)',
+        );
+        return null;
+      }
+      final Map<String, dynamic> raw =
+          jsonDecode(response.body) as Map<String, dynamic>;
+      debugPrint(
+        '✅ [Firebase] Dynamic config loaded for project: ${raw["projectId"]}',
+      );
+      return FirebaseOptions(
+        apiKey:            raw['apiKey']            as String? ?? '',
+        appId:             raw['appId']             as String? ?? '',
+        messagingSenderId: raw['messagingSenderId'] as String? ?? '',
+        projectId:         raw['projectId']         as String? ?? '',
+        authDomain:        raw['authDomain']        as String?,
+        storageBucket:     raw['storageBucket']     as String?,
+        measurementId:     raw['measurementId']     as String?,
+      );
+    } finally {
+      client.close();
+    }
+  } catch (e) {
+    debugPrint(
+      'ℹ️ [Firebase] Could not fetch /__/firebase/init.json: $e '
+      '— using compiled fallback config (safe for local dev)',
+    );
+    return null;
+  }
+}
+
+/// Activates Firebase App Check dynamically after Firebase is initialized.
+/// Reads the reCAPTCHA site key from Firestore config/app_config so that
+/// each client's key is isolated in their own database. App Check is skipped
+/// (non-fatal) if no key is present — Firestore Security Rules remain the
+/// primary security layer.
+Future<void> _activateAppCheckDynamic() async {
+  if (!kIsWeb) {
+    // Mobile: use standard providers (unchanged)
+    try {
+      await FirebaseAppCheck.instance.activate(
+        androidProvider:
+            kDebugMode ? AndroidProvider.debug : AndroidProvider.playIntegrity,
+        appleProvider:
+            kDebugMode ? AppleProvider.debug : AppleProvider.appAttest,
+      );
+      debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized (mobile)');
+    } catch (e) {
+      debugPrint('⚠️ [DIAGNOSTIC] App Check not configured (mobile): $e');
+    }
+    return;
+  }
+
+  // Web: read reCAPTCHA key dynamically from client's own Firestore database.
+  // This means the single compiled build supports 100+ clients, each with
+  // their own key stored in their own isolated Firestore project.
+  try {
+    final doc = await FirebaseFirestore.instance
+        .collection('config')
+        .doc('app_config')
+        .get()
+        .timeout(const Duration(seconds: 5));
+    final recaptchaKey =
+        doc.data()?['recaptchaKey'] as String?;
+    if (recaptchaKey != null && recaptchaKey.trim().isNotEmpty) {
+      await FirebaseAppCheck.instance.activate(
+        webProvider: ReCaptchaV3Provider(recaptchaKey.trim()),
+      );
+      debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized (web, dynamic key)');
+    } else {
+      debugPrint(
+        'ℹ️ [DIAGNOSTIC] App Check skipped: no recaptchaKey in config/app_config. '
+        'Add one via the onboarding script --recaptcha-key flag to enable it.',
+      );
+    }
+  } catch (e) {
+    // Non-fatal — Firestore security rules remain active regardless.
+    debugPrint('⚠️ [DIAGNOSTIC] App Check dynamic init skipped: $e');
+  }
+}
+
 void main() async {
   AppErrorDialog.navigatorKey = navigatorKey;
   if (kIsWeb) {
@@ -209,39 +316,28 @@ void main() async {
       debugPrint('🚀 [DIAGNOSTIC] main() started');
       WidgetsFlutterBinding.ensureInitialized();
       debugPrint('🚀 [DIAGNOSTIC] WidgetsFlutterBinding initialized');
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
+
+      // ── Dynamic Firebase Initialization ───────────────────────────────────
+      // On web: tries to load config from Firebase Hosting /__/firebase/init.json
+      // so the same compiled build can serve 100+ client databases with zero
+      // credential mixing. Falls back to compiled options for local dev.
+      // On mobile: always uses the compiled DefaultFirebaseOptions (unchanged).
+      if (Firebase.apps.isEmpty) {
+        final FirebaseOptions? dynamicOptions =
+            await _fetchHostingFirebaseConfig();
+        await Firebase.initializeApp(
+          options: dynamicOptions ?? DefaultFirebaseOptions.currentPlatform,
+        );
+      }
       debugPrint('🚀 [DIAGNOSTIC] Firebase initialized');
       await _configureFirestoreOfflinePersistence();
-      // ✅ Initialize Firebase App Check for security
-      try {
-        debugPrint('🚀 [DIAGNOSTIC] Initializing Firebase App Check...');
-        if (kIsWeb) {
-          const webRecaptchaKey =
-              String.fromEnvironment('FIREBASE_APPCHECK_RECAPTCHA_KEY');
-          if (webRecaptchaKey.trim().isNotEmpty) {
-            await FirebaseAppCheck.instance.activate(
-              webProvider: ReCaptchaV3Provider(webRecaptchaKey.trim()),
-            );
-            debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized for Web');
-          } else {
-            debugPrint(
-                'ℹ️ [DIAGNOSTIC] App Check Web monitor skipped: pass --dart-define=FIREBASE_APPCHECK_RECAPTCHA_KEY=...');
-          }
-        } else {
-          await FirebaseAppCheck.instance.activate(
-            androidProvider: kDebugMode
-                ? AndroidProvider.debug
-                : AndroidProvider.playIntegrity,
-            appleProvider:
-                kDebugMode ? AppleProvider.debug : AppleProvider.appAttest,
-          );
-          debugPrint('✅ [DIAGNOSTIC] Firebase App Check initialized');
-        }
-      } catch (e) {
-        debugPrint('⚠️ [DIAGNOSTIC] App Check not configured: $e');
-      }
+      // ✅ App Check is intentionally NOT awaited before runApp().
+      // It performs a Firestore read that can take up to 5 s on slow connections
+      // (especially iPad/Safari). Blocking runApp() on this was causing the grey
+      // screen delay. App Check is a defence-in-depth layer — Firestore Security
+      // Rules are the primary security boundary and remain active regardless.
+      // We fire-and-forget AFTER runApp() so the first frame is never blocked.
+      debugPrint('🚀 [DIAGNOSTIC] App Check will activate in background (non-blocking).');
       // Initialize Crashlytics for error reporting
       FlutterError.onError = (errorDetails) {
         if (_isDropdownValueAssertion(errorDetails.exception)) {
@@ -288,13 +384,23 @@ void main() async {
       await dashboardThemeService.initialize();
       // ✅ Start listening for force-update signals (web only)
       final appUpdateService = AppUpdateService();
-      await appUpdateService.startListening();
-      debugPrint('🚀 [DIAGNOSTIC] AppUpdateService initialized');
+      unawaited(appUpdateService.startListening());
+      debugPrint('🚀 [DIAGNOSTIC] AppUpdateService initialized in background');
       // ✅ Register type recipes for Firestore SafeQuerySnapshot (Web RTI compiler tree-shaking workaround)
       BranchQuerySnapshotHelper.registerTypeRecipes();
       debugPrint('🚀 [DIAGNOSTIC] Calling runApp(MyApp())');
       runApp(MyApp(dashboardThemeService: dashboardThemeService));
       debugPrint('🚀 [DIAGNOSTIC] runApp() executed');
+      // ✅ Activate App Check in the background AFTER runApp() has been called.
+      // This unblocks runApp() from the 5 s Firestore timeout that was causing
+      // grey-screen / slow-load issues on iPad and Safari.
+      // Web: reads reCAPTCHA key from Firestore config/app_config.
+      // Mobile: uses PlayIntegrity / DeviceCheck / debug providers.
+      unawaited(_activateAppCheckDynamic().then((_) {
+        debugPrint('🔒 [DIAGNOSTIC] Firebase App Check activated (background).');
+      }).catchError((Object e) {
+        debugPrint('⚠️ [DIAGNOSTIC] App Check background activation failed (non-fatal): $e');
+      }));
     },
     (error, stackTrace) {
       if (_isDropdownValueAssertion(error)) {
@@ -480,6 +586,9 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<ReportExportQueueService>(
           create: (_) => ReportExportQueueService(),
+        ),
+        ChangeNotifierProvider<KioskModeProvider>(
+          create: (_) => KioskModeProvider(),
         ),
       ],
       builder: (context, child) {
@@ -1509,6 +1618,8 @@ class UserScopeService with ChangeNotifier {
   String _errorMessage = '';
   String _userEmail = '';
   String _userIdentifier = '';
+  DocumentReference? _staffRef;
+  bool _hasAcceptedTerms = false;
   String _displayName = '';
   String _phone = '';
   String _profileImageUrl = '';
@@ -1524,6 +1635,8 @@ class UserScopeService with ChangeNotifier {
   String get qid => _qid;
   String get passportNumber => _passportNumber;
   String get staffDocumentId => _staffDocumentId;
+  DocumentReference? get staffRef => _staffRef;
+  bool get hasAcceptedTerms => _hasAcceptedTerms;
   bool get isLoaded => _isLoaded;
   bool get isAccountMissing => _isAccountMissing;
   bool get isRecoverableScopeError => _isRecoverableScopeError;
@@ -1574,10 +1687,12 @@ class UserScopeService with ChangeNotifier {
     notifyListeners();
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops
+        // Prevent Web hot-restart assertion errors by delaying ALL Firestore ops.
+        // Reduced from 900ms/650ms to 300ms/200ms: the original large delays were
+        // causing loading loops on Safari's slower CanvasKit initialisation.
         if (kIsWeb) {
           await Future.delayed(
-            Duration(milliseconds: attempt == 0 ? 900 : 650),
+            Duration(milliseconds: attempt == 0 ? 300 : 200),
           );
         }
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
@@ -1601,6 +1716,7 @@ class UserScopeService with ChangeNotifier {
           return false;
         }
         _staffDocumentId = staffSnap.id;
+        _staffRef = staffSnap.reference;
         await _applyData(data, notify: false);
         if (!_isCurrentScopeLoad(loadGeneration, nextIdentifier)) return false;
         if (!isSuperAdmin && !isDevAdmin && _branchIds.isEmpty) {
@@ -1646,6 +1762,8 @@ class UserScopeService with ChangeNotifier {
         _profileImageUrl = '';
         _qid = '';
         _passportNumber = '';
+        _staffRef = null;
+        _hasAcceptedTerms = false;
         _isLoaded = false;
         _isAccountMissing = false;
         _isRecoverableScopeError = isRecoverableWorkspaceLoadError(e);
@@ -1856,6 +1974,7 @@ class UserScopeService with ChangeNotifier {
         .trim();
     _qid = (data['qid'] ?? '').toString().trim();
     _passportNumber = (data['passportNumber'] ?? '').toString().trim();
+    _hasAcceptedTerms = data['hasAcceptedTerms'] == true;
     _explicitBranchIds = _normalizeStringList(data['branchIds']);
     if (_isSuperAdminRole(_role) || _isDevAdminRole(_role)) {
       _startBranchListener();
@@ -1866,6 +1985,16 @@ class UserScopeService with ChangeNotifier {
       _branchIds = await _resolveBranchIds(_explicitBranchIds);
     }
     if (notify) notifyListeners();
+  }
+
+  Future<void> acceptTerms() async {
+    if (_staffRef == null) return;
+    await _staffRef!.update({
+      'hasAcceptedTerms': true,
+      'acceptedTermsAt': FieldValue.serverTimestamp(),
+    });
+    _hasAcceptedTerms = true;
+    notifyListeners();
   }
 
   String _normalizeRole(String? role) {

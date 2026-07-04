@@ -162,7 +162,7 @@ class TableReservation {
           ((data['partySize'] as num?)?.toInt() ?? 1).clamp(1, 500).toInt(),
       dateTime: dateTime,
       durationMinutes: ((data['durationMinutes'] as num?)?.toInt() ?? 90)
-          .clamp(15, 720)
+          .clamp(15, 1440)
           .toInt(),
       notes: data['notes']?.toString(),
       status: ReservationStatusExtension.fromString(data['status']?.toString()),

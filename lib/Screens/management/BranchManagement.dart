@@ -19,11 +19,13 @@ import '../../services/upload/image_upload_service.dart';
 class MultiBranchSelector extends StatefulWidget {
   final List<String> selectedIds;
   final ValueChanged<List<String>> onChanged;
+  final List<String>? allowedBranchIds;
 
   const MultiBranchSelector({
     super.key,
     required this.selectedIds,
     required this.onChanged,
+    this.allowedBranchIds,
   });
 
   @override
@@ -119,7 +121,10 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
           );
         }
 
-        final branches = snapshot.data!.docs;
+        final rawBranches = snapshot.data!.docs;
+        final branches = widget.allowedBranchIds != null
+            ? rawBranches.where((doc) => widget.allowedBranchIds!.contains(doc.id)).toList()
+            : rawBranches;
 
         return Container(
           padding: const EdgeInsets.all(16),

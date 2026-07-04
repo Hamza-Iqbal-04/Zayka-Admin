@@ -741,9 +741,17 @@ class ExpenseService extends ChangeNotifier {
       DateTime baseDate, ExpenseFrequency frequency) {
     switch (frequency) {
       case ExpenseFrequency.daily:
-        return baseDate.add(const Duration(days: 1));
+        return baseDate.isUtc
+            ? DateTime.utc(baseDate.year, baseDate.month, baseDate.day + 1,
+                baseDate.hour, baseDate.minute, baseDate.second)
+            : DateTime(baseDate.year, baseDate.month, baseDate.day + 1,
+                baseDate.hour, baseDate.minute, baseDate.second);
       case ExpenseFrequency.weekly:
-        return baseDate.add(const Duration(days: 7));
+        return baseDate.isUtc
+            ? DateTime.utc(baseDate.year, baseDate.month, baseDate.day + 7,
+                baseDate.hour, baseDate.minute, baseDate.second)
+            : DateTime(baseDate.year, baseDate.month, baseDate.day + 7,
+                baseDate.hour, baseDate.minute, baseDate.second);
       case ExpenseFrequency.monthly:
         return _addMonthsClamped(baseDate, 1);
       case ExpenseFrequency.quarterly:

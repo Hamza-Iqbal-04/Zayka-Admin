@@ -457,6 +457,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             addSection(
               _buildOperationsDetailPanel(
                 orderMetrics,
+                allOrders,
+                aggregatorConfigs,
                 primaryColor,
                 cardBg,
                 glassBorder,
@@ -1317,8 +1319,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
+  Color _getAggregatorColor(String sourceKey) {
+    switch (sourceKey.toLowerCase()) {
+      case 'talabat':
+        return Colors.deepOrange;
+      case 'snoonu':
+        return const Color(0xFFFF1744);
+      case 'rafeeq':
+        return const Color(0xFF00B0FF);
+      case 'keeta':
+        return const Color(0xFFFFD600);
+      case 'sendit':
+        return Colors.purple;
+      default:
+        return Colors.teal;
+    }
+  }
+
   Widget _buildOperationsDetailPanel(
     _OrderReportMetrics metrics,
+    List<QueryDocumentSnapshot> orders,
+    List<AggregatorConfig> aggregatorConfigs,
     Color primaryColor,
     Color cardBg,
     Color glassBorder,
@@ -1326,6 +1347,94 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
+    final List<_DetailMetricTile> tiles = [
+      _DetailMetricTile(
+        label: 'Dine-in Orders',
+        value: '${metrics.dineInOrders}',
+        note:
+            '${metrics.totalOrders > 0 ? (metrics.dineInOrders / metrics.totalOrders * 100).toStringAsFixed(1) : '0.0'}% of flow',
+        icon: Icons.table_restaurant_rounded,
+        color: Colors.indigo,
+      ),
+      _DetailMetricTile(
+        label: 'Dine-in Guests',
+        value: '${metrics.dineInGuests}',
+        note: 'Total guests served',
+        icon: Icons.people_outline_rounded,
+        color: Colors.deepPurple,
+      ),
+      _DetailMetricTile(
+        label: 'Avg Spend/Guest',
+        value: 'QAR ${metrics.avgSpendPerGuest.toStringAsFixed(2)}',
+        note: 'Dine-in revenue per guest',
+        icon: Icons.monetization_on_outlined,
+        color: Colors.green,
+      ),
+      _DetailMetricTile(
+        label: 'Delivery Orders',
+        value: '${metrics.deliveryOrders}',
+        note: '${metrics.deliveryShare.toStringAsFixed(1)}% of order volume',
+        icon: Icons.delivery_dining_rounded,
+        color: Colors.teal,
+      ),
+      _DetailMetricTile(
+        label: 'Takeaway Orders',
+        value: '${metrics.takeawayOrders}',
+        note: 'Pickup and takeaway combined',
+        icon: Icons.takeout_dining_rounded,
+        color: Colors.orange,
+      ),
+      _DetailMetricTile(
+        label: 'QR Table Orders',
+        value: '${metrics.qrOrders}',
+        note: 'Customer self-ordering orders',
+        icon: Icons.qr_code_2_rounded,
+        color: Colors.blue,
+      ),
+    ];
+
+    final orderMaps = orders
+        .map(
+          (doc) =>
+              Map<String, dynamic>.from(doc.data() as Map)..['docId'] = doc.id,
+        )
+        .toList();
+    final summary = AggregatorService.summarizeOrders(
+      orderMaps,
+      configs: aggregatorConfigs,
+    );
+
+    for (final config in aggregatorConfigs) {
+      if (!config.isActive) continue;
+      final sourceKey = config.sourceKey.toLowerCase();
+      final name = config.name;
+      final orderCount = summary.countBySource[sourceKey] ?? 0;
+      final gross = summary.grossBySource[sourceKey] ?? 0.0;
+      final share = metrics.totalOrders > 0
+          ? (orderCount / metrics.totalOrders * 100)
+          : 0.0;
+
+      tiles.add(
+        _DetailMetricTile(
+          label: '$name Share',
+          value: '${share.toStringAsFixed(1)}%',
+          note: '$orderCount orders (${CurrencyFormatter.format(gross)})',
+          icon: Icons.delivery_dining_rounded,
+          color: _getAggregatorColor(sourceKey),
+        ),
+      );
+    }
+
+    tiles.add(
+      _DetailMetricTile(
+        label: 'Exceptions',
+        value: '${metrics.cancelledOrders}',
+        note: '${metrics.problemRate.toStringAsFixed(1)}% problem rate',
+        icon: Icons.report_problem_rounded,
+        color: metrics.problemRate <= 3 ? Colors.green : Colors.red,
+      ),
+    );
+
     return _buildDetailMetricsPanel(
       title: 'Operations Snapshot',
       subtitle:
@@ -1337,65 +1446,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       premiumShadow: premiumShadow,
       appText: appText,
       appTextVariant: appTextVariant,
-      tiles: [
-        _DetailMetricTile(
-          label: 'Dine-in Orders',
-          value: '${metrics.dineInOrders}',
-          note:
-              '${metrics.totalOrders > 0 ? (metrics.dineInOrders / metrics.totalOrders * 100).toStringAsFixed(1) : '0.0'}% of flow',
-          icon: Icons.table_restaurant_rounded,
-          color: Colors.indigo,
-        ),
-        _DetailMetricTile(
-          label: 'Dine-in Guests',
-          value: '${metrics.dineInGuests}',
-          note: 'Total guests served',
-          icon: Icons.people_outline_rounded,
-          color: Colors.deepPurple,
-        ),
-        _DetailMetricTile(
-          label: 'Avg Spend/Guest',
-          value: 'QAR ${metrics.avgSpendPerGuest.toStringAsFixed(2)}',
-          note: 'Dine-in revenue per guest',
-          icon: Icons.monetization_on_outlined,
-          color: Colors.green,
-        ),
-        _DetailMetricTile(
-          label: 'Delivery Orders',
-          value: '${metrics.deliveryOrders}',
-          note: '${metrics.deliveryShare.toStringAsFixed(1)}% of order volume',
-          icon: Icons.delivery_dining_rounded,
-          color: Colors.teal,
-        ),
-        _DetailMetricTile(
-          label: 'Takeaway Orders',
-          value: '${metrics.takeawayOrders}',
-          note: 'Pickup and takeaway combined',
-          icon: Icons.takeout_dining_rounded,
-          color: Colors.orange,
-        ),
-        _DetailMetricTile(
-          label: 'QR Table Orders',
-          value: '${metrics.qrOrders}',
-          note: 'Customer self-ordering orders',
-          icon: Icons.qr_code_2_rounded,
-          color: Colors.blue,
-        ),
-        _DetailMetricTile(
-          label: 'Aggregator Share',
-          value: '${metrics.aggregatorShare.toStringAsFixed(1)}%',
-          note: '${metrics.aggregatorOrders} orders',
-          icon: Icons.hub_rounded,
-          color: Colors.teal,
-        ),
-        _DetailMetricTile(
-          label: 'Exceptions',
-          value: '${metrics.cancelledOrders}',
-          note: '${metrics.problemRate.toStringAsFixed(1)}% problem rate',
-          icon: Icons.report_problem_rounded,
-          color: metrics.problemRate <= 3 ? Colors.green : Colors.red,
-        ),
-      ],
+      tiles: tiles,
     );
   }
 
@@ -2999,25 +3050,34 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appTextVariant,
     Color chartLabelColor,
   ) {
+    final aggregatorCounts = <String, int>{};
+    for (final config in aggregatorConfigs) {
+      if (config.isActive) {
+        aggregatorCounts[config.sourceKey.toLowerCase()] = 0;
+      }
+    }
+
     int delivery = 0,
         takeaway = 0,
         dinein = 0,
         qrtable = 0,
-        whatsapp = 0,
-        aggregator = 0;
+        whatsapp = 0;
+
     for (var doc in orders) {
       final data = doc.data() as Map<String, dynamic>;
       final type = AppConstants.normalizeOrderType(
         data['Order_type']?.toString(),
       );
       final source = data['orderSource']?.toString();
-      final isAggregator = AggregatorService.isAggregatorOrderData(
+
+      final charge = AggregatorService.calculateOrderCharge(
         data,
         configs: aggregatorConfigs,
       );
 
-      if (isAggregator) {
-        aggregator++;
+      if (charge.isAggregator) {
+        final sourceKey = charge.sourceKey.toLowerCase();
+        aggregatorCounts[sourceKey] = (aggregatorCounts[sourceKey] ?? 0) + 1;
       } else if (source == 'qr_table') {
         qrtable++;
       } else if (type == AppConstants.orderTypeDelivery) {
@@ -3053,12 +3113,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         'raw': delivery,
       },
       {
-        'label': 'Aggregator',
-        'value': total > 0 ? (aggregator / total * 100).toDouble() : 0.0,
-        'color': Colors.teal,
-        'raw': aggregator,
-      },
-      {
         'label': 'QR Table',
         'value': total > 0 ? (qrtable / total * 100).toDouble() : 0.0,
         'color': Colors.cyan,
@@ -3071,6 +3125,24 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         'raw': whatsapp,
       },
     ];
+
+    aggregatorCounts.forEach((sourceKey, aggCount) {
+      final config = aggregatorConfigs.firstWhere(
+        (c) => c.sourceKey.toLowerCase() == sourceKey,
+        orElse: () => AggregatorConfig.fallback(
+          id: sourceKey,
+          name: sourceKey.toUpperCase(),
+          sourceKey: sourceKey,
+        ),
+      );
+      final share = total > 0 ? (aggCount / total * 100).toDouble() : 0.0;
+      channelData.add({
+        'label': config.name,
+        'value': share,
+        'color': _getAggregatorColor(sourceKey),
+        'raw': aggCount,
+      });
+    });
 
     return Container(
       height: 500, // Kept fixed to match adjacent chart
@@ -3136,35 +3208,22 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             ),
           ),
           const Spacer(), // Replaces fixed height for fluid spacing
-          _buildChannelLegend(
-            'Dine In',
-            '${(channelData[0]['value'] as num).toStringAsFixed(0)}%',
-            primaryColor,
-            appText,
-          ),
-          _buildChannelLegend(
-            'Take Away',
-            '${(channelData[1]['value'] as num).toStringAsFixed(0)}%',
-            Colors.orange,
-            appText,
-          ),
-          _buildChannelLegend(
-            'Delivery',
-            '${(channelData[2]['value'] as num).toStringAsFixed(0)}%',
-            Colors.blue,
-            appText,
-          ),
-          _buildChannelLegend(
-            'Aggregator',
-            '${(channelData[3]['value'] as num).toStringAsFixed(0)}%',
-            Colors.teal,
-            appText,
-          ),
-          _buildChannelLegend(
-            'QR Table',
-            '${(channelData[4]['value'] as num).toStringAsFixed(0)}%',
-            Colors.cyan,
-            appText,
+          Expanded(
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              child: Column(
+                children: channelData
+                    .where((d) => (d['raw'] as int) > 0 || total == 0)
+                    .map((d) {
+                  return _buildChannelLegend(
+                    d['label'] as String,
+                    '${(d['value'] as double).toStringAsFixed(1)}%',
+                    d['color'] as Color,
+                    appText,
+                  );
+                }).toList(),
+              ),
+            ),
           ),
         ],
       ),

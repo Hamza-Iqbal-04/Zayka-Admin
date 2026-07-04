@@ -294,6 +294,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   StreamSubscription<List<AggregatorConfig>>? _aggregatorConfigSubscription;
   List<AggregatorConfig> _aggregatorConfigs = const [];
   bool _isGridView = false;
+  final Set<String> _failedAssets = {};
 
   @override
   void initState() {
@@ -431,7 +432,6 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                   children: [
                     // Left side: Orders list
                     Expanded(
-                      flex: 4,
                       child: Container(
                         decoration: BoxDecoration(
                           color: cardBg,
@@ -446,8 +446,8 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                     if (!isCompactTablet) ...[
                       const SizedBox(width: 24),
                       // Right side: Order Details
-                      Expanded(
-                        flex: 6,
+                      SizedBox(
+                        width: 500,
                         child: Container(
                           decoration: BoxDecoration(
                             color: cardBg,
@@ -531,12 +531,16 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                 children: [
                   Icon(Icons.sync_rounded, color: Colors.green, size: 14),
                   const SizedBox(width: 4),
-                  Text(
-                    'Aggregator Integration Active · Last Synced: ${_formatLastSynced(syncTime)}',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: colors.textMuted,
+                  Expanded(
+                    child: Text(
+                      'Aggregator Integration Active · Last Synced: ${_formatLastSynced(syncTime)}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textMuted,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
@@ -605,53 +609,89 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     final showDot = sourceKey != null && config != null && config.orderApiConfig != null && config.orderApiConfig!.enabled;
     final dot = showDot ? _buildStatusDot(config) : null;
 
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            setState(() {
-              _selectedPlatform = platform;
-              _selectedAggregatorSourceKey = null;
-            });
-            _tabController.animateTo(platform.index);
-          },
-          borderRadius: BorderRadius.circular(12),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? platform.color.withValues(alpha: 0.12)
-                  : colors.surfaceSubtle,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isSelected ? platform.color : colors.border,
-                width: isSelected ? 1.5 : 1,
+    String? assetPath;
+    if (platform == DeliveryPlatform.snoonu) assetPath = 'assets/snoonu_logo.png';
+    if (platform == DeliveryPlatform.talabat) assetPath = 'assets/talabat_logo.png';
+    if (platform == DeliveryPlatform.rafeeq) assetPath = 'assets/rafeeq_logo.png';
+    if (platform == DeliveryPlatform.keeta) assetPath = 'assets/keeta_logo.png';
+    if (platform == DeliveryPlatform.whatsapp) assetPath = 'assets/whatsapp_logo.png';
+
+    final bool hasValidLogo = assetPath != null && !_failedAssets.contains(assetPath);
+    final String logo = assetPath ?? '';
+
+    final chipContent = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: isSelected
+            ? platform.color.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isSelected ? platform.color : colors.border,
+          width: isSelected ? 2.0 : 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasValidLogo) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: Image.asset(
+                logo,
+                width: 38,
+                height: 38,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_failedAssets.contains(logo)) {
+                      setState(() {
+                        _failedAssets.add(logo);
+                      });
+                    }
+                  });
+                  return const SizedBox.shrink();
+                },
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(platform.icon,
-                    size: 18,
-                    color: isSelected ? platform.color : colors.textMuted),
-                const SizedBox(width: 8),
-                Text(
-                  platform.label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? platform.color : colors.textSecondary,
-                  ),
+          ] else ...[
+            SizedBox(
+              width: 38,
+              height: 38,
+              child: Center(
+                child: Icon(
+                  platform.icon,
+                  size: 26,
+                  color: isSelected ? platform.color : colors.textMuted,
                 ),
-                if (dot != null) ...[
-                  const SizedBox(width: 6),
-                  dot,
-                ],
-              ],
+              ),
             ),
+          ],
+          if (dot != null) ...[
+            const SizedBox(width: 4),
+            dot,
+          ],
+        ],
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Tooltip(
+        message: platform.label,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              setState(() {
+                _selectedPlatform = platform;
+                _selectedAggregatorSourceKey = null;
+              });
+              _tabController.animateTo(platform.index);
+            },
+            borderRadius: BorderRadius.circular(12),
+            child: chipContent,
           ),
         ),
       ),
@@ -665,53 +705,100 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     final showDot = config.orderApiConfig != null && config.orderApiConfig!.enabled;
     final dot = showDot ? _buildStatusDot(config) : null;
 
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () {
-            setState(() {
-              _selectedPlatform = DeliveryPlatform.all;
-              _selectedAggregatorSourceKey = config.sourceKey;
-              _selectedOrderId = null;
-              _selectedOrderDoc = null;
-            });
-          },
-          borderRadius: BorderRadius.circular(12),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? color.withValues(alpha: 0.12)
-                  : colors.surfaceSubtle,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: isSelected ? color : colors.border,
-                width: isSelected ? 1.5 : 1,
+    final String logoUrl = config.logoUrl.trim();
+    final bool hasValidLogo = logoUrl.isNotEmpty && !_failedAssets.contains(logoUrl);
+
+    final chipContent = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: isSelected
+            ? color.withValues(alpha: 0.12)
+            : colors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isSelected ? color : colors.border,
+          width: isSelected ? 2.0 : 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasValidLogo) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(9),
+              child: logoUrl.startsWith('http')
+                  ? Image.network(
+                      logoUrl,
+                      width: 38,
+                      height: 38,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && !_failedAssets.contains(logoUrl)) {
+                            setState(() {
+                              _failedAssets.add(logoUrl);
+                            });
+                          }
+                        });
+                        return const SizedBox.shrink();
+                      },
+                    )
+                  : Image.asset(
+                      logoUrl,
+                      width: 38,
+                      height: 38,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && !_failedAssets.contains(logoUrl)) {
+                            setState(() {
+                              _failedAssets.add(logoUrl);
+                            });
+                          }
+                        });
+                        return const SizedBox.shrink();
+                      },
+                    ),
+            ),
+          ] else ...[
+            SizedBox(
+              width: 38,
+              height: 38,
+              child: Center(
+                child: Icon(
+                  Icons.hub_outlined,
+                  size: 26,
+                  color: isSelected ? color : colors.textMuted,
+                ),
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.hub_outlined,
-                    size: 18, color: isSelected ? color : colors.textMuted),
-                const SizedBox(width: 8),
-                Text(
-                  config.name,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? color : colors.textSecondary,
-                  ),
-                ),
-                if (dot != null) ...[
-                  const SizedBox(width: 6),
-                  dot,
-                ],
-              ],
-            ),
+          ],
+          if (dot != null) ...[
+            const SizedBox(width: 4),
+            dot,
+          ],
+        ],
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: Tooltip(
+        message: config.name,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              setState(() {
+                _selectedPlatform = DeliveryPlatform.all;
+                _selectedAggregatorSourceKey = config.sourceKey;
+                _selectedOrderId = null;
+                _selectedOrderDoc = null;
+              });
+            },
+            borderRadius: BorderRadius.circular(12),
+            child: chipContent,
           ),
         ),
       ),
@@ -874,7 +961,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
                 crossAxisCount: 3,
                 crossAxisSpacing: 10,
                 mainAxisSpacing: 10,
-                childAspectRatio: 0.8, // Increased height to prevent overflow
+                childAspectRatio: 1.15,
               ),
               itemCount: orders.length,
               itemBuilder: (context, index) {
@@ -1551,7 +1638,6 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
             children: [
               // Header
               _buildHeader(context, orderNum),
-              // Scrollable content
               Expanded(
                 child: Scrollbar(
                   controller: _scrollController,
@@ -1559,56 +1645,61 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                   child: SingleChildScrollView(
                     controller: _scrollController,
                     padding: const EdgeInsets.all(24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildStatusBanner(status, orderType),
-                        const SizedBox(height: 12),
-                        _buildSourceContextStrip(data, orderType),
-                        if (_isStaleOrderData(
-                          data,
-                          configs: widget.aggregatorConfigs,
-                        )) ...[
-                          const SizedBox(height: 12),
-                          _buildStaleOrderBanner(data),
-                        ],
-                        if (showStaleActions) ...[
-                          const SizedBox(height: 12),
-                          _buildStaleResolutionActions(
-                            context: context,
-                            doc: doc,
-                            data: data,
-                            canCancelUnpaid: !_isDeliveryOrderPaymentCaptured(data),
-                            canForceClear:
-                                orderType == AppConstants.orderTypeDineIn &&
-                                    hasTable,
-                          ),
-                        ],
-                        if (aggregatorCharge.isAggregator) ...[
-                          const SizedBox(height: 12),
-                          _buildAggregatorSettlementStrip(aggregatorCharge),
-                        ],
-                        if (RafeeqDeliveryService.isRafeeqOrder(
-                          data,
-                          configs: widget.aggregatorConfigs,
-                        )) ...[
-                          const SizedBox(height: 12),
-                          RafeeqDeliveryStatusCard(
-                            orderId: doc.id,
-                            orderData: data,
-                            aggregatorConfigs: widget.aggregatorConfigs,
-                          ),
-                        ],
-                        const SizedBox(height: 24),
-                        _buildSectionTitle('Items'),
-                        const SizedBox(height: 12),
-                        if (items.isEmpty)
-                          _buildEmptyItemsNotice()
-                        else
-                          ...items.map((item) => _buildItemRow(item)),
-                        const Divider(height: 40),
-                        _buildTotalRow(total),
-                      ],
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 500),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildStatusBanner(status, orderType),
+                            const SizedBox(height: 12),
+                            _buildSourceContextStrip(data, orderType),
+                            if (_isStaleOrderData(
+                              data,
+                              configs: widget.aggregatorConfigs,
+                            )) ...[
+                              const SizedBox(height: 12),
+                              _buildStaleOrderBanner(data),
+                            ],
+                            if (showStaleActions) ...[
+                              const SizedBox(height: 12),
+                              _buildStaleResolutionActions(
+                                context: context,
+                                doc: doc,
+                                data: data,
+                                canCancelUnpaid: !_isDeliveryOrderPaymentCaptured(data),
+                                canForceClear:
+                                    orderType == AppConstants.orderTypeDineIn &&
+                                        hasTable,
+                              ),
+                            ],
+                            if (aggregatorCharge.isAggregator) ...[
+                              const SizedBox(height: 12),
+                              _buildAggregatorSettlementStrip(aggregatorCharge),
+                            ],
+                            if (RafeeqDeliveryService.isRafeeqOrder(
+                              data,
+                              configs: widget.aggregatorConfigs,
+                            )) ...[
+                              const SizedBox(height: 12),
+                              RafeeqDeliveryStatusCard(
+                                orderId: doc.id,
+                                orderData: data,
+                                aggregatorConfigs: widget.aggregatorConfigs,
+                              ),
+                            ],
+                            const SizedBox(height: 24),
+                            _buildSectionTitle('Items'),
+                            const SizedBox(height: 12),
+                            if (items.isEmpty)
+                              _buildEmptyItemsNotice()
+                            else
+                              ...items.map((item) => _buildItemRow(item)),
+                            const Divider(height: 40),
+                            _buildTotalRow(total),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1677,27 +1768,32 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
   Widget _buildHeader(BuildContext context, String orderNum) {
     final colors = context.appColors;
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      child: Row(
-        children: [
-          Text(
-            'Order #$orderNum',
-            style: TextStyle(
-              color: colors.textPrimary,
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-            ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: Row(
+            children: [
+              Text(
+                'Order #$orderNum',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: widget.onClose,
+                icon: const Icon(Icons.close, size: 24),
+                color: colors.textMuted,
+              ),
+            ],
           ),
-          const Spacer(),
-          IconButton(
-            onPressed: widget.onClose,
-            icon: const Icon(Icons.close, size: 28),
-            color: colors.textMuted,
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1707,7 +1803,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     final text = StatusUtils.getDisplayText(status, orderType: orderType);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
@@ -1715,8 +1811,8 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       ),
       child: Row(
         children: [
-          Icon(Icons.info_outline, color: color, size: 32),
-          const SizedBox(width: 16),
+          Icon(Icons.info_outline, color: color, size: 22),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1725,18 +1821,18 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                   'CURRENT STATUS',
                   style: TextStyle(
                     color: color.withValues(alpha: 0.6),
-                    fontSize: 12,
+                    fontSize: 10,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 1.2,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 2),
                 Text(
                   text,
                   style: TextStyle(
                     color: color,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
                     letterSpacing: 0.5,
                   ),
                 ),
@@ -1791,15 +1887,15 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: colors.surfaceRaised,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: colors.border),
       ),
       child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
+        spacing: 6,
+        runSpacing: 6,
         children: chips,
       ),
     );
@@ -1808,7 +1904,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
   Widget _detailChip({required IconData icon, required String label}) {
     final colors = context.appColors;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: colors.primary.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(999),
@@ -1817,8 +1913,8 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: colors.primary),
-          const SizedBox(width: 6),
+          Icon(icon, size: 12, color: colors.primary),
+          const SizedBox(width: 5),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 180),
             child: Text(
@@ -1827,7 +1923,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: colors.textPrimary,
-                fontSize: 12,
+                fontSize: 11,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -2069,69 +2165,80 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     }
 
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: context.appColors.surface,
         border: Border(top: BorderSide(color: context.appColors.border)),
         boxShadow: context.appColors.panelShadow(blur: 10, y: -2),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (nextStatus != null) ...[
-            Container(
-              width: double.infinity,
-              constraints: const BoxConstraints(minHeight: 64),
-              child: ElevatedButton.icon(
-                onPressed: _isUpdating
-                    ? null
-                    : () => _updateOrderStatus(doc, nextStatus!),
-                icon: _isUpdating
-                    ? SizedBox(
-                        width: 24,
-                        height: 24,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(statusIcon, size: 28),
-                label: Text(statusLabel,
-                    style: const TextStyle(
-                        fontSize: 20, fontWeight: FontWeight.bold)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: statusColor,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16)),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-          Row(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: Row(
             children: [
-              // Load Order
-              if (showLoadOrder) ...[
+              if (nextStatus != null) ...[
                 Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: () => _handleLoadOrder(doc),
-                    icon: const Icon(Icons.open_in_new, size: 28),
-                    label: const Text('LOAD ORDER',
-                        style: TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold)),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF8AB4F8),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 20),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
+                  child: SizedBox(
+                    height: 60,
+                    child: ElevatedButton.icon(
+                      onPressed: _isUpdating
+                          ? null
+                          : () => _updateOrderStatus(doc, nextStatus!),
+                      icon: _isUpdating
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(statusIcon, size: 24),
+                      label: Text(
+                        statusLabel,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: statusColor,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 12),
               ],
-              // Print Actions
+              if (showLoadOrder) ...[
+                Expanded(
+                  child: SizedBox(
+                    height: 60,
+                    child: ElevatedButton.icon(
+                      onPressed: () => _handleLoadOrder(doc),
+                      icon: const Icon(Icons.open_in_new, size: 24),
+                      label: const Text(
+                        'LOAD ORDER',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF8AB4F8),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
               _actionIconButton(
                 icon: Icons.print,
                 tooltip: 'Print KOT',
@@ -2148,7 +2255,7 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

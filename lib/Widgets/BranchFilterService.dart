@@ -99,6 +99,9 @@ class BranchFilterService with ChangeNotifier {
         if (snap.exists) {
           final data = snap.data();
           _branchNames[snap.id] = data?['name']?.toString() ?? snap.id;
+        } else {
+          // Document does not exist: cache the ID to prevent infinite reloading loops
+          _branchNames[snap.id] = snap.id;
         }
       }
 
@@ -106,6 +109,12 @@ class BranchFilterService with ChangeNotifier {
       notifyListeners();
     } catch (e) {
       debugPrint('Error loading branch names: $e');
+      // Cache fallbacks on failure so we do not retry querying them in a loop
+      for (final id in toLoad) {
+        _branchNames[id] = id;
+      }
+      _isLoaded = true;
+      notifyListeners();
     } finally {
       _loadingIds.removeAll(toLoad);
     }

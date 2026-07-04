@@ -29,10 +29,17 @@ class _QoreLoadingScreenState extends State<QoreLoadingScreen>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
-    )..repeat();
+    );
     _pulse = Tween<double>(begin: 0.96, end: 1.04).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
     );
+    // ⚠️ Safari/CanvasKit fix: calling .repeat() synchronously in initState
+    // can silently fail when the engine hasn't fully attached a rendering surface
+    // yet (first-frame race). Deferring to addPostFrameCallback guarantees the
+    // ticker has a live vsync source before we start animating.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _controller.repeat(reverse: true);
+    });
   }
 
   @override

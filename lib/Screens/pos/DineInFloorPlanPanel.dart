@@ -1661,7 +1661,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
       ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
     final bool isReservationHold = activeReservations.any(
       (reservation) =>
-          _sharedReservationService.shouldHoldTable(reservation.dateTime),
+          _sharedReservationService.shouldHoldTable(
+            reservation.dateTime,
+            durationMinutes: reservation.durationMinutes,
+          ),
     );
     final bool isReserved = tableStatus == 'reserved' || isReservationHold;
     final bool isDirty = tableStatus == 'dirty';
@@ -2292,8 +2295,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   List<Widget> _buildReservationBadges(List<TableReservation> reservations) {
     final visible = reservations.take(2).toList();
     final badges = visible.map((reservation) {
-      final held =
-          _sharedReservationService.shouldHoldTable(reservation.dateTime);
+      final held = _sharedReservationService.shouldHoldTable(
+        reservation.dateTime,
+        durationMinutes: reservation.durationMinutes,
+      );
       final color = held ? Colors.orange.shade700 : Colors.blue.shade600;
       final label = held ? 'Hold' : reservation.timeDisplay;
       return Container(

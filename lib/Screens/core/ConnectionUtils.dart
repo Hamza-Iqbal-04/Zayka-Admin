@@ -20,8 +20,12 @@ class OfflineOperationException implements Exception {
 class ConnectionUtils {
   static final Connectivity _connectivity = Connectivity();
 
+  @visibleForTesting
+  static bool? isMockOnline;
+
   /// Checks if there is actual internet access by pinging a reliable server.
   static Future<bool> hasInternetConnection() async {
+    if (isMockOnline != null) return isMockOnline!;
     try {
       final connectivity = await _connectivity
           .checkConnectivity()

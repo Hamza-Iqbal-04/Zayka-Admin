@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -7,6 +8,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../providers/kiosk_mode_provider.dart';
 import '../../main.dart';
 import '../dashboard/DashboardScreen.dart';
 import '../../Widgets/ExportReportDialog.dart';
@@ -98,6 +100,22 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+
+  bool _isKioskUser(List<AppTab> visibleTabs) {
+    if (visibleTabs.isEmpty) return false;
+    if (visibleTabs.length == 1) {
+      final tab = visibleTabs.first;
+      return tab == AppTab.pos || tab == AppTab.kitchenDisplay;
+    }
+    return false;
+  }
+
+  bool get _currentTabIsPosOrKds {
+    if (_currentIndex < 0 || _currentIndex >= _visibleTabs.length) return false;
+    final currentTab = _visibleTabs[_currentIndex];
+    return currentTab == AppTab.pos || currentTab == AppTab.kitchenDisplay;
+  }
+
   bool _subscriptionBannerDismissed = false;
   bool _lastLicenseAlertWasExpired = false;
   int _currentIndex = 0;
@@ -193,6 +211,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _showFeatureUnavailableNotice(tab);
       return;
     }
+    final nextTabIsKiosk = tab == AppTab.pos || tab == AppTab.kitchenDisplay;
+    if (!nextTabIsKiosk) {
+      context.read<KioskModeProvider>().setFullscreen(false);
+    }
     context.read<GlobalSearchService>().clearQuery();
     setState(() {
       _currentIndex = index;
@@ -232,6 +254,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String _tabLabel(AppTab tab) {
+    if (tab == AppTab.devControlPanel) {
+      final isSales = userScope.role == 'sales' || userScope.role == 'sales_agent';
+      return isSales ? 'Client Onboarding' : 'App Control';
+    }
     final label = _allScreens[tab]?.navItem.label;
     if (label != null && label.trim().isNotEmpty) return label.trim();
     return tab.name.replaceAllMapped(
@@ -308,6 +334,8 @@ class _HomeScreenState extends State<HomeScreen> {
     bool collapseSidebarOnLarge = false,
   }) {
     if (index < 0 || index >= _screens.length) return;
+    final nextTab = index >= 0 && index < _visibleTabs.length ? _visibleTabs[index] : null;
+    final nextTabIsKiosk = nextTab == AppTab.pos || nextTab == AppTab.kitchenDisplay;
     context.read<GlobalSearchService>().clearQuery();
     setState(() {
       _currentIndex = index;
@@ -316,6 +344,9 @@ class _HomeScreenState extends State<HomeScreen> {
           !_isSidebarCollapsed &&
           !ResponsiveHelper.isMobile(context)) {
         _isSidebarCollapsed = true;
+      }
+      if (!nextTabIsKiosk) {
+        context.read<KioskModeProvider>().setFullscreen(false);
       }
     });
   }
@@ -1536,7 +1567,16 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _visibleTabs = List<AppTab>.unmodifiable(nextTabs);
         _screens = nextScreens;
-        _navItems = allowedScreens.map((s) => s.navItem).toList();
+        _navItems = allowedScreens.map((s) {
+          if (s.tab == AppTab.devControlPanel && (userScope.role == 'sales' || userScope.role == 'sales_agent')) {
+            return BottomNavigationBarItem(
+              icon: s.navItem.icon,
+              activeIcon: s.navItem.activeIcon,
+              label: 'Client Onboarding',
+            );
+          }
+          return s.navItem;
+        }).toList();
         if (_screens.isEmpty) {
           _currentIndex = 0;
           _showDashboardReturn = false;
@@ -1565,10 +1605,11 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _canAccessTab(AppTab tab, UserScopeService userScope) {
     final screenConfig = _allScreens[tab];
     if (screenConfig == null) return false;
-    if (tab == AppTab.dashboard) {
-      return true;
+    if (tab == AppTab.devControlPanel) {
+      return userScope.isDevAdmin ||
+          userScope.role == 'sales' ||
+          userScope.role == 'sales_agent';
     }
-    if (tab == AppTab.devControlPanel) return userScope.isDevAdmin;
     if (!_featureAllowsTab(tab)) return false;
 
     switch (tab) {
@@ -1581,8 +1622,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case AppTab.reportSales:
       case AppTab.reportFinance:
       case AppTab.reportOperations:
-        return userScope.isSuperAdmin ||
-            userScope.can(Permissions.canManageAnalytics) ||
+        return userScope.can(Permissions.canManageAnalytics) ||
             userScope.can(Permissions.canViewAnalytics) ||
             userScope.can(Permissions.canViewDashboard);
       default:
@@ -1998,6 +2038,10 @@ class _HomeScreenState extends State<HomeScreen> {
       return _buildWorkspaceBootstrap(featureService);
     }
 
+    if (userScope.isLoaded && !userScope.hasAcceptedTerms) {
+      return _TermsAcceptanceWidget(userScope: userScope);
+    }
+
     final isExpired = featureService.isSubscriptionExpired;
     if (_lastLicenseAlertWasExpired != isExpired) {
       _subscriptionBannerDismissed = false;
@@ -2023,7 +2067,73 @@ class _HomeScreenState extends State<HomeScreen> {
     final pageActions = _getScreenActions(appBarTitle, context);
     final bool hasBottomRow = !isMobile && pageActions.isNotEmpty;
 
+    final colors = context.appColors;
     if (_navItems.isEmpty || _screens.isEmpty) {
+      if (featureService.isReadyForUi) {
+        return Scaffold(
+          backgroundColor: colors.pageBackground,
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Container(
+                  padding: const EdgeInsets.all(28),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: colors.border),
+                    boxShadow: colors.panelShadow(),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 58,
+                        height: 58,
+                        decoration: BoxDecoration(
+                          color: colors.danger.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Icon(
+                          Icons.lock_outline_rounded,
+                          color: colors.danger,
+                          size: 30,
+                        ),
+                      ),
+                      const SizedBox(height: 22),
+                      Text(
+                        'Access Restricted',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Your account does not have permission to access any modules in this workspace. Please contact your administrator to assign role permissions.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.textSecondary,
+                          height: 1.45,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton.icon(
+                        onPressed: () => context.read<AuthService>().signOut(),
+                        icon: const Icon(Icons.logout),
+                        label: const Text('Sign out'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
       return _buildWorkspaceBootstrap(featureService);
     }
 
@@ -2031,6 +2141,31 @@ class _HomeScreenState extends State<HomeScreen> {
       _currentIndex = 0;
       _showDashboardReturn = false;
     }
+
+    final kioskMode = context.watch<KioskModeProvider>();
+    final bool isKiosk = _isKioskUser(_visibleTabs);
+    final bool showKioskMode = isKiosk || (kioskMode.isFullscreen && _currentTabIsPosOrKds);
+
+    if (kioskMode.isKioskUser != isKiosk) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          context.read<KioskModeProvider>().setKioskUser(isKiosk);
+        }
+      });
+    }
+
+    if (showKioskMode) {
+      return _wrapOperationalListeners(
+        _withLicenseNotice(
+          _buildKioskScaffold(),
+          featureService,
+          isExpired: isExpired,
+          isExpiringSoon: isExpiringSoon,
+        ),
+      );
+    }
+
+    final isSalesAgent = userScope.role.toLowerCase().contains('sales');
 
     final Widget mainBody = Column(
       children: [
@@ -2066,6 +2201,32 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ],
     );
+
+
+    
+    if (isSalesAgent) {
+      final colors = context.appColors;
+      return _wrapOperationalListeners(
+        _withLicenseNotice(
+          Scaffold(
+            backgroundColor: colors.pageBackground,
+            appBar: PreferredSize(
+              preferredSize: const Size.fromHeight(72),
+              child: _buildAppBar(
+                'Zayka Sales Portal',
+                statusService,
+                isMobile: false,
+                backgroundColor: colors.surface,
+              ),
+            ),
+            body: mainBody,
+          ),
+          featureService,
+          isExpired: isExpired,
+          isExpiringSoon: isExpiringSoon,
+        ),
+      );
+    }
 
     if (!isMobile) {
       final colors = context.appColors;
@@ -2768,6 +2929,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       actions: [
+        if (_currentTabIsPosOrKds)
+          IconButton(
+            tooltip: 'Fullscreen Mode',
+            onPressed: () {
+              context.read<KioskModeProvider>().setFullscreen(true);
+            },
+            icon: Icon(Icons.fullscreen_rounded, color: primary),
+          ),
         AppNotificationBell(onNavigate: _handleAppNotificationNavigation),
         IconButton(
           tooltip: 'Branch',
@@ -3399,6 +3568,15 @@ class _HomeScreenState extends State<HomeScreen> {
             color: Theme.of(context).dividerColor,
           ),
         ],
+        if (!isMobile && _currentTabIsPosOrKds)
+          _buildAppBarIconAction(
+            onPressed: () {
+              context.read<KioskModeProvider>().setFullscreen(true);
+            },
+            icon: Icons.fullscreen_rounded,
+            tooltip: 'Fullscreen Mode',
+            context: context,
+          ),
         if (!isMobile)
           AppNotificationBell(
             onNavigate: _handleAppNotificationNavigation,
@@ -3418,12 +3596,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 color: Theme.of(context).colorScheme.primary),
           ),
         if (canUseAttendanceClock) const MyTimeClockWidget(),
-        _buildGlobalBranchSelector(),
-        if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0),
-            child: _buildRestaurantToggle(statusService),
-          ),
+        if (userScope.role != 'sales' && userScope.role != 'sales_agent' && appBarTitle != 'App Control' && appBarTitle != 'Client Onboarding') ...[
+          _buildGlobalBranchSelector(),
+          if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8.0),
+              child: _buildRestaurantToggle(statusService),
+            ),
+        ],
         if (isMobile &&
             userScope.can(Permissions.canManageSettings) &&
             FeatureAccessMatrix.forTab(AppTab.settings).allowsOperational(
@@ -3445,6 +3625,16 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+        if (appBarTitle == 'Zayka Sales Portal') ...[
+          Padding(
+            padding: const EdgeInsets.only(right: 8.0),
+            child: _buildSidebarProfileButton(userScope, Theme.of(context).brightness == Brightness.dark),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 16.0),
+            child: _buildSidebarLogoutButton(context.read<AuthService>()),
+          ),
+        ],
       ],
       bottom: hasBottomRow
           ? PreferredSize(
@@ -3457,6 +3647,74 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             )
           : null,
+    );
+  }
+
+  Widget _buildKioskScaffold() {
+    final kioskTabs = _visibleTabs.where((tab) => tab == AppTab.pos || tab == AppTab.kitchenDisplay).toList();
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Column(
+        children: [
+          if (kioskTabs.length > 1)
+            _buildKioskTabBar(kioskTabs),
+          Expanded(
+            child: _screens[_currentIndex],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKioskTabBar(List<AppTab> kioskTabs) {
+    final colors = context.appColors;
+    return Container(
+      color: Colors.black,
+      padding: const EdgeInsets.only(top: 8, bottom: 8, left: 16),
+      child: Row(
+        children: [
+          const Icon(Icons.soup_kitchen, color: Colors.white70, size: 20),
+          const SizedBox(width: 12),
+          const Text(
+            'Zayka Kiosk',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+            ),
+          ),
+          const SizedBox(width: 32),
+          ...kioskTabs.map((tab) {
+            final int screenIndex = _indexForTab(tab);
+            final bool isSelected = _currentIndex == screenIndex;
+            final String label = tab == AppTab.pos ? 'POS' : 'Kitchen Display';
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(label),
+                selected: isSelected,
+                onSelected: (selected) {
+                  if (selected) {
+                    setState(() {
+                      _currentIndex = screenIndex;
+                    });
+                  }
+                },
+                selectedColor: colors.primary,
+                backgroundColor: Colors.white.withValues(alpha: 0.1),
+                labelStyle: TextStyle(
+                  color: isSelected ? Colors.white : Colors.white70,
+                  fontWeight: FontWeight.bold,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20),
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
     );
   }
 
@@ -3616,7 +3874,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                       Text(
-                        'Management Suite',
+                        'Operating System',
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w600,
@@ -4973,6 +5231,223 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _TermsAcceptanceWidget extends StatefulWidget {
+  final UserScopeService userScope;
+  const _TermsAcceptanceWidget({required this.userScope});
+
+  @override
+  State<_TermsAcceptanceWidget> createState() => _TermsAcceptanceWidgetState();
+}
+
+class _TermsAcceptanceWidgetState extends State<_TermsAcceptanceWidget> {
+  late ScrollController _scrollController;
+  bool _scrolledToBottom = false;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController = ScrollController()..addListener(_scrollListener);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollListener() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 40) {
+      if (!_scrolledToBottom) {
+        setState(() {
+          _scrolledToBottom = true;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+
+    return Scaffold(
+      backgroundColor: colors.pageBackground,
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 24),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 800),
+            padding: const EdgeInsets.all(36),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: colors.border),
+              boxShadow: colors.panelShadow(blur: 24),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.primary.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Icon(Icons.gavel_rounded, color: colors.primary, size: 28),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Terms & Conditions',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 26,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Please review and accept our platform Terms of Service to continue.',
+                            style: TextStyle(color: colors.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 28),
+                const Divider(),
+                const SizedBox(height: 20),
+                Container(
+                  height: 320,
+                  decoration: BoxDecoration(
+                    color: colors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: colors.border),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Scrollbar(
+                    controller: _scrollController,
+                    thumbVisibility: true,
+                    child: ListView(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.all(20),
+                      children: [
+                        Text(
+                          'ZAYKA PLATFORM AGREEMENT',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Welcome to Zayka Admin Console. By accessing or using our SaaS services, POS systems, KDS panels, and core database endpoints, you agree to be bound by these Terms of Service.\n\n'
+                          '1. LICENSE GRANT & ACCESS\n'
+                          'Subject to your compliance with these terms, IngridTech grants you a non-exclusive, non-transferable, revocable license to access and use the Zayka platform solely for managing restaurant operations, inventory, and sales billing. Any unauthorized reverse engineering, sharing of credentials, or scraping of system APIs is strictly prohibited.\n\n'
+                          '2. DATA PRIVACY & ISOLATION\n'
+                          'Zayka utilizes a hybrid tenant-isolation architecture. Each client database is sandbox-configured to enforce data security. You agree to maintain confidential access credentials. Zayka is not responsible for data leakages occurring due to credential theft on your localized POS/KDS devices.\n\n'
+                          '3. ACCEPTABLE USE & LIMITATIONS\n'
+                          'You agree not to bypass feature gates, inject malicious scripts into branch timing controls, or automate spam onboarding requests. Violation of this clause will lead to immediate cancellation of your SaaS subscription and suspension of project indexes.\n\n'
+                          '4. INTELLECTUAL PROPERTY\n'
+                          'All codebases, design systems, vector assets, and AI insights (Ask Qore) remain the exclusive intellectual property of IngridTech. Any modifications made by developers on the developer console remain subject to repository-level license constraints.\n\n'
+                          '5. AMENDMENTS & NOTIFICATION\n'
+                          'IngridTech reserves the right to modify these Terms at any time. Your continued use of the platform after updates have been pushed constitutes implicit acceptance of the revised conditions.',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 14,
+                            height: 1.6,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    Icon(
+                      _scrolledToBottom ? Icons.check_circle_outline : Icons.arrow_downward_rounded,
+                      color: _scrolledToBottom ? Colors.green : colors.warning,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _scrolledToBottom
+                            ? 'You have scrolled to the end. Ready to accept.'
+                            : 'Please scroll to the bottom of the terms to enable acceptance.',
+                        style: TextStyle(
+                          color: _scrolledToBottom ? Colors.green : colors.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 32),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                      ),
+                      onPressed: () {
+                        context.read<AuthService>().signOut();
+                      },
+                      icon: const Icon(Icons.logout_rounded),
+                      label: const Text('Decline & Sign Out'),
+                    ),
+                    const SizedBox(width: 16),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                        backgroundColor: _scrolledToBottom ? colors.primary : Colors.grey,
+                      ),
+                      onPressed: (_scrolledToBottom && !_isSaving)
+                          ? () async {
+                              setState(() => _isSaving = true);
+                              try {
+                                await widget.userScope.acceptTerms();
+                              } catch (e) {
+                                if (mounted) {
+                                  showAppErrorDialog(context, e, title: 'Error Accepting Terms');
+                                }
+                              } finally {
+                                if (mounted) setState(() => _isSaving = false);
+                              }
+                            }
+                          : null,
+                      icon: _isSaving
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            )
+                          : const Icon(Icons.check_rounded),
+                      label: const Text('I Accept the Terms'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

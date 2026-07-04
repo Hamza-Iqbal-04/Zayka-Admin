@@ -1,6 +1,8 @@
 // ignore_for_file: avoid_web_libraries_in_flutter
 import 'dart:convert';
-import 'dart:html' as html show AnchorElement, Url, Blob;
+import 'dart:js_interop';
+import 'dart:typed_data';
+import 'package:web/web.dart' as web;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:pdf/pdf.dart';
@@ -406,7 +408,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         seenKeys.add(key);
       }
 
-      date = date.add(const Duration(days: 1));
+      date = date.isUtc
+          ? DateTime.utc(date.year, date.month, date.day + 1)
+          : DateTime(date.year, date.month, date.day + 1);
     }
 
     rows.sort((a, b) {
@@ -600,12 +604,14 @@ class _FullAttendancePageState extends State<FullAttendancePage>
               (row) => row.map((c) => '"${c.replaceAll('"', '""')}"').join(','))
           .join('\n');
       final bytes = utf8.encode(csv);
-      final blob = html.Blob([bytes], 'text/csv');
-      final url = html.Url.createObjectUrlFromBlob(blob);
-      html.AnchorElement(href: url)
-        ..setAttribute('download', 'attendance_report.csv')
-        ..click();
-      html.Url.revokeObjectUrl(url);
+      final uint8 = Uint8List.fromList(bytes);
+      final blob = web.Blob([uint8.toJS].toJS, web.BlobPropertyBag(type: 'text/csv'));
+      final url = web.URL.createObjectURL(blob);
+      final anchor = web.document.createElement('a') as web.HTMLAnchorElement;
+      anchor.href = url;
+      anchor.download = 'attendance_report.csv';
+      anchor.click();
+      web.URL.revokeObjectURL(url);
     } catch (e, stack) {
       LargeScreenErrorState.logTechnical(
           'FullAttendancePage.exportCsv', e, stack);
@@ -1701,7 +1707,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     var d = _start;
     while (!d.isAfter(_end)) {
       dates.add(_dateStr(d));
-      d = d.add(const Duration(days: 1));
+      d = d.isUtc
+          ? DateTime.utc(d.year, d.month, d.day + 1)
+          : DateTime(d.year, d.month, d.day + 1);
     }
 
     final idx = <String, AttendanceRow>{};

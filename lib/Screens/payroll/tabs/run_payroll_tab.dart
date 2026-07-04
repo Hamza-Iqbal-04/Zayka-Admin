@@ -31,6 +31,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   PayrollPreviewFingerprint? _previewFingerprint;
   bool _isOverlapping = false;
   String? _overlappingRunMessage;
+  // Number of staff skipped because they're already in another run for this period.
+  int _alreadyProcessedCount = 0;
 
   @override
   bool get wantKeepAlive => true;
@@ -155,7 +157,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
             context.read<UserScopeService>().branchIds,
           );
 
-      final data = await PayrollService().computeForBranch(
+      final result = await PayrollService().computeForBranch(
         startDate: _startDate,
         endDate: _endDate,
         config: config,
@@ -166,7 +168,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
 
       if (mounted) {
         setState(() {
-          _previewData = data;
+          _previewData = result.summaries;
+          _alreadyProcessedCount = result.alreadyProcessedCount;
           _dataComputedAt = DateTime.now();
           _lastComputedBranchIds = List.from(branchIds);
           _previewFingerprint = PayrollPreviewFingerprint.fromSummaries(
@@ -175,7 +178,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
             startDate: _startDate,
             endDate: _endDate,
             branchIds: branchIds,
-            summaries: data,
+            summaries: result.summaries,
             configSnapshot: config.toConfigSnapshot(branchId),
           );
         });
@@ -247,7 +250,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           );
         }
       }
-      final latestPreview = await PayrollService().computeForBranch(
+      final latestPreviewResult = await PayrollService().computeForBranch(
         startDate: _startDate,
         endDate: _endDate,
         config: config,
@@ -259,13 +262,14 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         startDate: _startDate,
         endDate: _endDate,
         branchIds: branchIds,
-        summaries: latestPreview,
+        summaries: latestPreviewResult.summaries,
         configSnapshot: config.toConfigSnapshot(branchId),
       );
       if (_previewFingerprint == null ||
           latestFingerprint != _previewFingerprint) {
         setState(() {
-          _previewData = latestPreview;
+          _previewData = latestPreviewResult.summaries;
+          _alreadyProcessedCount = latestPreviewResult.alreadyProcessedCount;
           _dataComputedAt = DateTime.now();
           _lastComputedBranchIds = List.from(branchIds);
           _previewFingerprint = latestFingerprint;
@@ -622,13 +626,24 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                 'Select a month, confirm the branch scope, then run payroll to review staff payouts.',
           )
         : _previewData!.isEmpty
-            ? _buildScrollableEmptyPrompt(
-                colors: colors,
-                icon: Icons.event_busy_rounded,
-                title: 'No attendance found',
-                message:
-                    'There are no attendance records for this period and branch scope.',
-              )
+            ? _alreadyProcessedCount > 0
+                ? _buildScrollableEmptyPrompt(
+                    colors: colors,
+                    icon: Icons.check_circle_outline_rounded,
+                    title: 'Already covered by another payroll run',
+                    message:
+                        '$_alreadyProcessedCount employee${_alreadyProcessedCount == 1 ? '' : 's'} in this scope '
+                        '${_alreadyProcessedCount == 1 ? 'was' : 'were'} already processed in a separate payroll run for this period. '
+                        'No new processing is needed. If you want to revise, cancel the existing run first.',
+                  )
+                : _buildScrollableEmptyPrompt(
+                    colors: colors,
+                    icon: Icons.event_busy_rounded,
+                    title: 'No employees to process',
+                    message:
+                        'No active employees with attendance records were found for this period and branch scope. '
+                        'Make sure staff have attendance logged, or widen the date range.',
+                  )
             : isDesktop
                 ? _buildDesktopPayrollReview(
                     colors: colors,

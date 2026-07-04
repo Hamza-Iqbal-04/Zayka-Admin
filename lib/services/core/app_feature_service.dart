@@ -133,6 +133,7 @@ class AppFeatureService extends ChangeNotifier {
   int? _cacheWrittenAtMs;
   String _lastNotifySignature = '';
   DateTime? _subscriptionEndDate;
+  bool _cachedSubscriptionAgeExpired = false;
   final List<AppFeatureDiagnosticLog> _diagnosticLogs = [];
   final ValueNotifier<int> diagnosticRevision = ValueNotifier<int>(0);
   final SafeChangeNotifierDispatch _notifyDispatch =
@@ -211,6 +212,19 @@ class AppFeatureService extends ChangeNotifier {
         now.millisecondsSinceEpoch < _cacheWrittenAtMs!) {
       return true;
     }
+
+    if (_cachedSubscriptionAgeExpired) {
+      final isOfflineOrTimedOut = _isOffline ||
+          _bootstrapState == AppFeatureBootstrapState.errorFallback;
+      if (isOfflineOrTimedOut) {
+        return true; // Enforce expiration because we are offline/timed out and cache is too old
+      }
+      // If we are online and connecting, don't consider expired if the actual date is in the future
+      if (!_serverResolved && _subscriptionEndDate!.isAfter(now)) {
+        return false;
+      }
+    }
+
     return _subscriptionEndDate!.isBefore(now);
   }
 
@@ -328,6 +342,7 @@ class AppFeatureService extends ChangeNotifier {
       _isOffline = false;
       _bootstrapState = AppFeatureBootstrapState.notStarted;
       _cacheRestoreFuture = null;
+      _cachedSubscriptionAgeExpired = false;
     } else if (!_hasResolvedFeatureState) {
       _bootstrapState = AppFeatureBootstrapState.notStarted;
     }
@@ -427,6 +442,9 @@ class AppFeatureService extends ChangeNotifier {
     _tierTemplateRevision = _intValue(data['tierTemplateRevision']);
     _revision = _intValue(data['revision']);
     _subscriptionEndDate = _dateValue(data['subscriptionEndDate']);
+    if (!snapshot.metadata.isFromCache) {
+      _cachedSubscriptionAgeExpired = false;
+    }
     _bootstrapState = snapshot.metadata.isFromCache
         ? AppFeatureBootstrapState.readyFromCache
         : AppFeatureBootstrapState.readyFromServer;
@@ -874,16 +892,19 @@ class AppFeatureService extends ChangeNotifier {
       if (cachedAt > 0 && subscriptionEnd != null) {
         final age = DateTime.now().millisecondsSinceEpoch - cachedAt;
         if (age > 24 * 60 * 60 * 1000) {
-          _subscriptionEndDate = DateTime.fromMillisecondsSinceEpoch(0);
+          _subscriptionEndDate = subscriptionEnd;
+          _cachedSubscriptionAgeExpired = true;
           _logDiagnostic(
             'Cached subscription state expired (>24h age check)',
             level: 'warning',
           );
         } else {
           _subscriptionEndDate = subscriptionEnd;
+          _cachedSubscriptionAgeExpired = false;
         }
       } else {
         _subscriptionEndDate = subscriptionEnd;
+        _cachedSubscriptionAgeExpired = false;
       }
       _cacheWrittenAtMs = cachedAt;
       _hasCachedFeatureConfig = true;
@@ -1637,9 +1658,6 @@ class AppFeatureService extends ChangeNotifier {
         ? Map<String, dynamic>.from(raw['features'] as Map)
         : raw;
     final moduleMap = _moduleMap(featuresRoot, module);
-    final masterEnabled = _boolValue(moduleMap['enabled'], fallback: true);
-    if (!masterEnabled) return false;
-
     if (module == 'finance' && subFeature == 'wallet') {
       if (!moduleMap.containsKey(subFeature)) {
         final tier = _tierValue(
@@ -2252,13 +2270,21 @@ class AppFeatureService extends ChangeNotifier {
 
     // Mass-market Basic: operational POS, order history, delivery/Sendit,
     // expenses, sales reports, staff directory, and core restaurant settings.
-    setModule('inventory', false);
+    _set(map, 'inventory', {
+      'enabled': true,
+      'stock_management': true,
+      'waste_tracking': false,
+      'stocktake': false,
+      'central_kitchen': false,
+      'actual_vs_theoretical': false,
+      'global_stock_visibility': false,
+    });
     setModule('supply_chain', false);
     setModule('promotions', false);
     setModule('ai', false);
     _set(map, 'pos', {
-      'qr_ordering': true,
-      'floor_management': true,
+      'qr_ordering': false,
+      'floor_management': false,
       'table_reservations': false,
       'bulk_orders': false,
       'split_billing': false,

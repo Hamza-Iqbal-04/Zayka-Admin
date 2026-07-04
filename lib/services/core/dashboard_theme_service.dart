@@ -32,7 +32,7 @@ class DashboardThemeService with ChangeNotifier {
   static const double minTextScale = 0.50;
   static const double maxTextScale = 2.00;
 
-  late SharedPreferences _prefs;
+  SharedPreferences? _prefs;
   bool _isDarkMode =
       false; // Default to light mode (white background, blue text)
   Color _primaryColor = AppThemeColors.defaultPrimary;
@@ -60,25 +60,34 @@ class DashboardThemeService with ChangeNotifier {
 
   /// Initializes SharedPreferences and loads the saved theme preference.
   Future<void> initialize() async {
-    _prefs = await SharedPreferences.getInstance();
-    _isDarkMode = _prefs.getBool(_themePrefKey) ?? _isDarkMode;
-    final colorValue = _prefs.getInt(_primaryColorPrefKey);
-    if (colorValue != null) {
-      _primaryColor = AppThemeColors.normalizePrimary(Color(colorValue));
+    try {
+      _prefs = await SharedPreferences.getInstance();
+      _isDarkMode = _prefs?.getBool(_themePrefKey) ?? _isDarkMode;
+      final colorValue = _prefs?.getInt(_primaryColorPrefKey);
+      if (colorValue != null) {
+        _primaryColor = AppThemeColors.normalizePrimary(Color(colorValue));
+      }
+      _displayScaleMode = DisplayScaleMode.fromStorage(
+        _prefs?.getString(_displayScaleModePrefKey),
+      );
+      _uiScale = clampUiScale(_prefs?.getDouble(_uiScalePrefKey) ?? _uiScale);
+      _textScale =
+          clampTextScale(_prefs?.getDouble(_textScalePrefKey) ?? _textScale);
+    } catch (e) {
+      debugPrint('⚠️ [DashboardThemeService] SharedPreferences initialization failed: $e');
+    } finally {
+      notifyListeners();
     }
-    _displayScaleMode = DisplayScaleMode.fromStorage(
-      _prefs.getString(_displayScaleModePrefKey),
-    );
-    _uiScale = clampUiScale(_prefs.getDouble(_uiScalePrefKey) ?? _uiScale);
-    _textScale =
-        clampTextScale(_prefs.getDouble(_textScalePrefKey) ?? _textScale);
-    notifyListeners();
   }
 
   /// Toggles the dark mode state and saves the preference.
   Future<void> toggleDarkMode() async {
     _isDarkMode = !_isDarkMode;
-    await _prefs.setBool(_themePrefKey, _isDarkMode);
+    try {
+      await _prefs?.setBool(_themePrefKey, _isDarkMode);
+    } catch (e) {
+      debugPrint('⚠️ [DashboardThemeService] Failed to save dark mode: $e');
+    }
     notifyListeners();
   }
 
@@ -86,7 +95,11 @@ class DashboardThemeService with ChangeNotifier {
   Future<void> setDarkMode(bool isDark) async {
     if (_isDarkMode != isDark) {
       _isDarkMode = isDark;
-      await _prefs.setBool(_themePrefKey, _isDarkMode);
+      try {
+        await _prefs?.setBool(_themePrefKey, _isDarkMode);
+      } catch (e) {
+        debugPrint('⚠️ [DashboardThemeService] Failed to save dark mode: $e');
+      }
       notifyListeners();
     }
   }
@@ -96,7 +109,11 @@ class DashboardThemeService with ChangeNotifier {
     final safeColor = AppThemeColors.normalizePrimary(color);
     if (_primaryColor != safeColor) {
       _primaryColor = safeColor;
-      await _prefs.setInt(_primaryColorPrefKey, safeColor.value);
+      try {
+        await _prefs?.setInt(_primaryColorPrefKey, safeColor.toARGB32());
+      } catch (e) {
+        debugPrint('⚠️ [DashboardThemeService] Failed to save primary color: $e');
+      }
       notifyListeners();
     }
   }
@@ -104,7 +121,11 @@ class DashboardThemeService with ChangeNotifier {
   Future<void> setDisplayScaleMode(DisplayScaleMode mode) async {
     if (_displayScaleMode != mode) {
       _displayScaleMode = mode;
-      await _prefs.setString(_displayScaleModePrefKey, mode.storageValue);
+      try {
+        await _prefs?.setString(_displayScaleModePrefKey, mode.storageValue);
+      } catch (e) {
+        debugPrint('⚠️ [DashboardThemeService] Failed to save scale mode: $e');
+      }
       notifyListeners();
     }
   }
@@ -121,7 +142,11 @@ class DashboardThemeService with ChangeNotifier {
     final safeScale = clampUiScale(scale);
     if (_uiScale != safeScale) {
       _uiScale = safeScale;
-      await _prefs.setDouble(_uiScalePrefKey, _uiScale);
+      try {
+        await _prefs?.setDouble(_uiScalePrefKey, _uiScale);
+      } catch (e) {
+        debugPrint('⚠️ [DashboardThemeService] Failed to save UI scale: $e');
+      }
       notifyListeners();
     }
   }
@@ -131,30 +156,38 @@ class DashboardThemeService with ChangeNotifier {
     final safeScale = clampTextScale(scale);
     if (_textScale != safeScale) {
       _textScale = safeScale;
-      await _prefs.setDouble(_textScalePrefKey, _textScale);
+      try {
+        await _prefs?.setDouble(_textScalePrefKey, _textScale);
+      } catch (e) {
+        debugPrint('⚠️ [DashboardThemeService] Failed to save text scale: $e');
+      }
       notifyListeners();
     }
   }
 
   Future<void> resetDisplayPreferences() async {
     var changed = false;
-    if (_displayScaleMode != DisplayScaleMode.manual) {
-      _displayScaleMode = DisplayScaleMode.manual;
-      await _prefs.setString(
-        _displayScaleModePrefKey,
-        DisplayScaleMode.manual.storageValue,
-      );
-      changed = true;
-    }
-    if (_uiScale != 1.0) {
-      _uiScale = 1.0;
-      await _prefs.setDouble(_uiScalePrefKey, _uiScale);
-      changed = true;
-    }
-    if (_textScale != 1.0) {
-      _textScale = 1.0;
-      await _prefs.setDouble(_textScalePrefKey, _textScale);
-      changed = true;
+    try {
+      if (_displayScaleMode != DisplayScaleMode.manual) {
+        _displayScaleMode = DisplayScaleMode.manual;
+        await _prefs?.setString(
+          _displayScaleModePrefKey,
+          DisplayScaleMode.manual.storageValue,
+        );
+        changed = true;
+      }
+      if (_uiScale != 1.0) {
+        _uiScale = 1.0;
+        await _prefs?.setDouble(_uiScalePrefKey, _uiScale);
+        changed = true;
+      }
+      if (_textScale != 1.0) {
+        _textScale = 1.0;
+        await _prefs?.setDouble(_textScalePrefKey, _textScale);
+        changed = true;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [DashboardThemeService] Failed to reset display preferences: $e');
     }
     if (changed) notifyListeners();
   }

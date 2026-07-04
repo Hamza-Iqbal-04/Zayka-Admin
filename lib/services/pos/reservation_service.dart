@@ -18,7 +18,7 @@ class ReservationService {
   static const Duration holdAfterReservation = Duration(minutes: 15);
   static const Duration noShowGracePeriod = Duration(minutes: 15);
   static const int defaultDurationMinutes = 90;
-  static const int maxDurationMinutes = 720;
+  static const int maxDurationMinutes = 1440;
   static const int lockSlotMinutes = 15;
 
   FirebaseFirestore get _db => FirebaseFirestore.instance;
@@ -177,7 +177,7 @@ class ReservationService {
     int durationMinutes = defaultDurationMinutes,
   }) async {
     final normalizedDate = TimeUtils.getRestaurantTime(dateTime);
-    final normalizedDuration = durationMinutes.clamp(15, 720).toInt();
+    final normalizedDuration = durationMinutes.clamp(15, 1440).toInt();
     _validateReservationInput(
       branchId: branchId,
       tableId: tableId,
@@ -231,7 +231,11 @@ class ReservationService {
       }
 
       _validateTableCapacity(table, partySize);
-      final shouldHold = shouldHoldTable(normalizedDate, now: now);
+      final shouldHold = shouldHoldTable(
+        normalizedDate,
+        now: now,
+        durationMinutes: normalizedDuration,
+      );
       if (shouldHold) {
         _validateTableCanBeHeld(table);
       }
@@ -352,7 +356,10 @@ class ReservationService {
     if (!resSnap.exists) return null;
     final reservation = TableReservation.fromFirestore(resSnap);
     if (!reservation.isUpcoming) return null;
-    if (!shouldHoldTable(reservation.dateTime)) return null;
+    if (!shouldHoldTable(
+      reservation.dateTime,
+      durationMinutes: reservation.durationMinutes,
+    )) return null;
     return reservation;
   }
 
@@ -390,7 +397,11 @@ class ReservationService {
         final reservation = activeById[reservationId];
         final stillHeld = reservation != null &&
             reservation.tableId == tableId &&
-            shouldHoldTable(reservation.dateTime, now: now);
+            shouldHoldTable(
+              reservation.dateTime,
+              now: now,
+              durationMinutes: reservation.durationMinutes,
+            );
         if (!stillHeld) {
           updates['$tableRoot.$tableId.status'] =
               _statusAfterReservationRelease(table);
@@ -402,7 +413,11 @@ class ReservationService {
       }
 
       for (final reservation in reservations) {
-        if (!shouldHoldTable(reservation.dateTime, now: now)) continue;
+        if (!shouldHoldTable(
+          reservation.dateTime,
+          now: now,
+          durationMinutes: reservation.durationMinutes,
+        )) continue;
         final table = _readTable(tables[reservation.tableId]);
         if (table == null) continue;
         final status =
@@ -432,8 +447,16 @@ class ReservationService {
     }
   }
 
-  bool shouldHoldTable(DateTime reservationTime, {DateTime? now}) {
+  bool shouldHoldTable(
+    DateTime reservationTime, {
+    DateTime? now,
+    int durationMinutes = defaultDurationMinutes,
+  }) {
     final current = now ?? TimeUtils.nowQatar();
+    if (durationMinutes >= 1440) {
+      final end = reservationTime.add(Duration(minutes: durationMinutes));
+      return !current.isBefore(reservationTime) && !current.isAfter(end);
+    }
     final start = reservationTime.subtract(holdBeforeReservation);
     final end = reservationTime.add(holdAfterReservation);
     return !current.isBefore(start) && !current.isAfter(end);
@@ -656,9 +679,9 @@ class ReservationService {
     if (partySize <= 0 || partySize > 500) {
       throw ArgumentError('Party size must be between 1 and 500.');
     }
-    if (durationMinutes < 15 || durationMinutes > 720) {
+    if (durationMinutes < 15 || durationMinutes > 1440) {
       throw ArgumentError(
-          'Reservation duration must be between 15 minutes and 12 hours.');
+          'Reservation duration must be between 15 minutes and 24 hours.');
     }
     final now = TimeUtils.nowQatar();
     if (dateTime.isBefore(now.subtract(const Duration(minutes: 5)))) {
@@ -881,16 +904,16 @@ class ReservationService {
 
     // If we have a table and the reservation is upcoming, prepare new locks
     final List<DocumentReference<Map<String, dynamic>>> newLockRefs;
-    final int durationMinutes = 180; // 3 hours default for bulk order events
-    final normalizedDate = TimeUtils.getRestaurantTime(eventDate);
-    final startAtMs = normalizedDate.millisecondsSinceEpoch;
-    final endAtMs = normalizedDate.add(Duration(minutes: durationMinutes)).millisecondsSinceEpoch;
+    final int durationMinutes = 1440; // 24 hours lock for bulk order events (lock for the whole day)
+    final dayStartDate = TimeUtils.startOfRestaurantDay(eventDate);
+    final startAtMs = dayStartDate.millisecondsSinceEpoch;
+    final endAtMs = dayStartDate.add(Duration(minutes: durationMinutes)).millisecondsSinceEpoch;
 
     if (hasTable && resStatus == ReservationStatus.upcoming) {
       newLockRefs = _reservationLockRefs(
         branchId: cleanBranchId,
         tableId: cleanTableId,
-        dateTime: normalizedDate,
+        dateTime: dayStartDate,
         durationMinutes: durationMinutes,
       );
     } else {
@@ -986,9 +1009,9 @@ class ReservationService {
         customerName: customerName,
         customerPhone: customerPhone,
         partySize: partySize,
-        dateTime: normalizedDate,
+        dateTime: dayStartDate,
         durationMinutes: durationMinutes,
-        notes: 'Bulk Order reservation',
+        notes: 'Bulk Order reservation - Event Time: ${ReservationTimeSlots.formatSlot(TimeUtils.getRestaurantTime(eventDate))}',
         status: resStatus,
         createdBy: createdBy,
         createdAt: now,
@@ -1032,14 +1055,14 @@ class ReservationService {
       }
 
       // Update table status in Branch doc if we need to hold it now
-      final shouldHold = shouldHoldTable(normalizedDate, now: now);
+      final shouldHold = shouldHoldTable(dayStartDate, now: now, durationMinutes: durationMinutes);
       if (shouldHold) {
         if (resStatus == ReservationStatus.upcoming) {
           txn.update(branchRef, {
             '$tableRoot.$cleanTableId.status': 'reserved',
             '$tableRoot.$cleanTableId.reservationId': cleanBulkOrderId,
             '$tableRoot.$cleanTableId.reservationCustomer': customerName,
-            '$tableRoot.$cleanTableId.reservationTime': Timestamp.fromDate(normalizedDate),
+            '$tableRoot.$cleanTableId.reservationTime': Timestamp.fromDate(TimeUtils.getRestaurantTime(eventDate)),
           });
         } else if (resStatus == ReservationStatus.seated) {
           // Seat reservation

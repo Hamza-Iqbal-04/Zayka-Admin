@@ -4264,7 +4264,9 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
       if (!_weekendDays.contains(current.weekday)) {
         count++;
       }
-      current = current.add(const Duration(days: 1));
+      current = current.isUtc
+          ? DateTime.utc(current.year, current.month, current.day + 1)
+          : DateTime(current.year, current.month, current.day + 1);
     }
     return count;
   }

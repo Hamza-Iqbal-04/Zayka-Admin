@@ -2286,8 +2286,12 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     _preparationTime = (data['preparationTime'] as num?)?.toInt() ?? 15;
     _caloriesController = TextEditingController(
         text: (data['calories'] as num?)?.toString() ?? '');
+    final userScope = context.read<UserScopeService>();
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
+    if (widget.doc == null && !userScope.isSuperAdmin) {
+      _selectedBranchIds = List<String>.from(userScope.branchIds);
+    }
     _isGlobal = data['isGlobal'] as bool? ?? false;
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
@@ -2380,21 +2384,22 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
           : userScope.branchIds;
     } else if (userScope.isSuperAdmin) {
       branchIdsToSave = _selectedBranchIds;
-      if (branchIdsToSave.isEmpty) {
-        if (!mounted) return;
-        _showError('Please select at least one branch');
-        setState(() => _isLoading = false);
-        return;
-      }
     } else {
-      final branchId = _firstScopedBranch(userScope);
-      if (branchId == null) {
-        if (!mounted) return;
-        _showError('No branch assigned. Please contact administrator.');
-        setState(() => _isLoading = false);
-        return;
+      branchIdsToSave = _selectedBranchIds
+          .where((id) => userScope.branchIds.contains(id))
+          .toList();
+      if (branchIdsToSave.isEmpty && userScope.branchIds.isNotEmpty) {
+        branchIdsToSave = List<String>.from(userScope.branchIds);
       }
-      branchIdsToSave = [branchId];
+    }
+
+    if (branchIdsToSave.isEmpty) {
+      if (!mounted) return;
+      _showError(userScope.isSuperAdmin
+          ? 'Please select at least one branch'
+          : 'No branch assigned. Please contact administrator.');
+      setState(() => _isLoading = false);
+      return;
     }
 
     final Map<String, Map<String, dynamic>> variantsMap = {};
@@ -2587,6 +2592,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
   }
 
   void _showMultiSelect() async {
+    final userScope = context.read<UserScopeService>();
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
@@ -2595,6 +2601,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
           width: double.maxFinite,
           child: MultiBranchSelector(
             selectedIds: _selectedBranchIds,
+            allowedBranchIds: userScope.isSuperAdmin ? null : userScope.branchIds,
             onChanged: (selected) {
               if (!mounted) return;
               setState(() => _selectedBranchIds = selected);
@@ -3100,7 +3107,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                     const SizedBox(height: 24),
                     _buildSectionHeader('Branch Assignment', Icons.business),
                     const SizedBox(height: 12),
-                    if (isSuperAdmin)
+                    if (isSuperAdmin || userScope.branchIds.length > 1)
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(

@@ -9382,6 +9382,7 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
 
         const orderDoc = {
             ...mapped,
+            timestamp: admin.firestore.FieldValue.serverTimestamp(),
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
             createdAtMs: Date.now(),
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -9537,3 +9538,68 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
         return null;
     }
 );
+
+// ── Central Onboarding & Tenant Management ──
+// timeoutSeconds: 300  — seeding 12 collections + rules deploy + auth user can take 60-120s
+// memory: 512MiB       — in-memory Firebase app instances for tenant connections
+// maxInstances: 1      — prevents concurrent provisioning race conditions for same project ID
+//                        (Firestore transaction at the end also guards this, but belt + suspenders)
+const { onboardClient, updateClientSubscription } = require("./onboarding");
+const { uploadServiceAccountKey } = require("./secrets");
+const { runMigrations } = require("./migrations");
+
+exports.onboardClient = onCall(
+  { region: 'us-central1', maxInstances: 1, timeoutSeconds: 300, memory: '512MiB', invoker: 'public' },
+  onboardClient
+);
+exports.updateClientSubscription = onCall(
+  { region: 'us-central1', maxInstances: 5, timeoutSeconds: 120, memory: '256MiB', invoker: 'public' },
+  updateClientSubscription
+);
+
+exports.uploadServiceAccountKey = onCall(
+  { region: 'us-central1', maxInstances: 2, timeoutSeconds: 60, invoker: 'public' },
+  uploadServiceAccountKey
+);
+
+exports.runMigrations = onCall(
+  { region: 'us-central1', maxInstances: 1, timeoutSeconds: 540, invoker: 'public' },
+  runMigrations
+);
+
+/**
+ * Scheduled job to enforce subscription expiry.
+ * Runs daily at midnight. Finds active clients whose expiry has passed and suspends them.
+ */
+exports.enforceSubscriptionExpiry = onSchedule('every 24 hours', async (event) => {
+  const registryDb = admin.firestore();
+  const now = admin.firestore.Timestamp.now();
+
+  try {
+      const expiredQuery = await registryDb.collection('clients')
+          .where('status', '==', 'active')
+          .where('subscriptionExpires', '<', now)
+          .get();
+
+      if (expiredQuery.empty) {
+          logger.info('[SubscriptionExpiry] No expired active clients found.');
+          return null;
+      }
+
+      logger.info(`[SubscriptionExpiry] Found ${expiredQuery.size} expired clients. Suspending...`);
+      const batch = registryDb.batch();
+      
+      expiredQuery.forEach(doc => {
+          batch.update(doc.ref, {
+              status: 'suspended',
+              lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              lastUpdatedBy: 'system-scheduler',
+          });
+      });
+
+      await batch.commit();
+      logger.info('[SubscriptionExpiry] Successfully suspended expired clients.');
+  } catch (error) {
+      logger.error('[SubscriptionExpiry] Failed to enforce expiries:', error);
+  }
+});

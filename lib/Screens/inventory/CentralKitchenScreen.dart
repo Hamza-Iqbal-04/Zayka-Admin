@@ -793,330 +793,377 @@ class _TransferListViewState extends State<_TransferListView> {
           destName.contains(q);
     }).toList();
 
+    final rowCount = (filteredTransfers.length / 2).ceil();
     return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 8),
-      itemCount: filteredTransfers.length,
-      itemBuilder: (context, index) {
-        final t = filteredTransfers[index];
-        final status = _safeText(t['status']);
-        final items = _safeTransferItems(t['items']);
-        final createdAt = _safeTransferDate(t['createdAt']);
-        final transferNumber = _safeText(t['transferNumber'], 'Transfer');
-        final transferId = (t['id'] ?? '').toString();
-        final isBusy = _isProcessing(transferId);
+      itemCount: rowCount,
+      itemBuilder: (context, rowIndex) {
+        final firstIndex = rowIndex * 2;
+        final secondIndex = firstIndex + 1;
+        final hasSecond = secondIndex < filteredTransfers.length;
 
-        Color statusColor;
-        IconData statusIcon;
-        String statusLabel;
-        switch (status) {
-          case 'pending':
-            statusColor = Colors.orange;
-            statusIcon = Icons.pending_actions;
-            statusLabel = 'PENDING';
-            break;
-          case 'in_transit':
-            statusColor = Colors.blue;
-            statusIcon = Icons.local_shipping;
-            statusLabel = 'IN TRANSIT';
-            break;
-          case 'received':
-            statusColor = Colors.green;
-            statusIcon = Icons.check_circle;
-            statusLabel = 'RECEIVED';
-            break;
-          case 'cancelled':
-            statusColor = Colors.red;
-            statusIcon = Icons.cancel;
-            statusLabel = 'CANCELLED';
-            break;
-          default:
-            statusColor = Colors.grey;
-            statusIcon = Icons.help;
-            statusLabel = status.toUpperCase();
-        }
-
-        return Container(
-          margin: const EdgeInsets.only(bottom: 16),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24), // ✅ Premium radius
-            border: Border.all(color: glassBorder, width: 1),
-            boxShadow: premiumShadow, // ✅ Deep elevated shadow
-          ),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(24),
-            onTap: () => _showTransferDetails(
-              context: context,
-              transfer: t,
-              items: items,
-              statusColor: statusColor,
-              statusIcon: statusIcon,
-              statusLabel: statusLabel,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Header row
-                  Row(children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(statusIcon, color: statusColor, size: 18),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(transferNumber,
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 14,
-                                  color: theme.textTheme.bodyLarge?.color)),
-                          const SizedBox(height: 4),
-                          Row(children: [
-                            Icon(Icons.factory,
-                                size: 12,
-                                color: theme.textTheme.bodySmall?.color),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                _safeText(t['sourceBranchName'], 'Unknown'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: theme.textTheme.bodySmall?.color),
-                              ),
-                            ),
-                            Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              child: Icon(Icons.arrow_forward,
-                                  size: 12, color: primary),
-                            ),
-                            Icon(Icons.store,
-                                size: 12,
-                                color: theme.textTheme.bodySmall?.color),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                _safeText(
-                                    t['destinationBranchName'], 'Unknown'),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: theme.textTheme.bodySmall?.color),
-                              ),
-                            ),
-                          ]),
-                        ],
-                      ),
-                    ),
-                    // Status badge
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(statusLabel,
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: statusColor,
-                              letterSpacing: 0.5)),
-                    ),
-                  ]),
-                  const SizedBox(height: 16),
-
-                  // ✅ Clean Inner Summary Box
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF202124)
-                          : const Color(0xFFF9FAFB),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: glassBorder),
-                    ),
-                    child: Column(
-                      children: [
-                        ...items.take(3).map((item) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Row(children: [
-                                Expanded(
-                                  child: Text(
-                                      item['itemName'] ??
-                                          item['ingredientName'] ??
-                                          'Unknown Item',
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w500,
-                                          color: theme
-                                              .textTheme.bodyMedium?.color)),
-                                ),
-                                Text(
-                                    '${_safeTransferNumber(item['quantity']).toStringAsFixed(1)} ${_safeText(item['unit'])}',
-                                    style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color:
-                                            theme.textTheme.bodyLarge?.color)),
-                              ]),
-                            )),
-                        if (items.length > 3)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text('+${items.length - 3} more items',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontStyle: FontStyle.italic,
-                                    color: theme.textTheme.bodySmall?.color)),
-                          ),
-                      ],
-                    ),
-                  ),
-
-                  // Footer: date, cost, actions
-                  const SizedBox(height: 16),
-                  Wrap(
-                    spacing: 16,
-                    runSpacing: 12,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (createdAt != null)
-                        Text(
-                          '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: theme.textTheme.bodySmall?.color),
-                        ),
-                      Text(
-                        '${AppConstants.currencySymbol}${_safeTransferNumber(t['totalCost']).toStringAsFixed(2)}',
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color: primary),
-                      ),
-
-                      // Approve/Reject actions
-                      if (widget.showApproveActions && status == 'pending') ...[
-                        TextButton.icon(
-                          onPressed: isBusy
-                              ? null
-                              : () => _cancelTransfer(context, transferId),
-                          icon: _actionIcon(
-                            transferId: transferId,
-                            action: 'cancel',
-                            icon: Icons.close,
-                            color: Colors.red,
-                          ),
-                          label: Text(_isProcessingAction(transferId, 'cancel')
-                              ? 'Rejecting...'
-                              : 'Reject'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.red,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                            textStyle: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: isBusy
-                              ? null
-                              : () => _approveTransfer(context, transferId),
-                          icon: _actionIcon(
-                            transferId: transferId,
-                            action: 'approve',
-                            icon: Icons.check,
-                          ),
-                          label: Text(_isProcessingAction(transferId, 'approve')
-                              ? 'Dispatching...'
-                              : 'Approve & Dispatch'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.green,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 20, vertical: 12),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                            elevation: 0,
-                            textStyle: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ],
-
-                      // Receive action
-                      if (widget.showReceiveActions && status == 'in_transit')
-                        ElevatedButton.icon(
-                          onPressed: isBusy
-                              ? null
-                              : () => _receiveTransfer(context, transferId),
-                          icon: _actionIcon(
-                            transferId: transferId,
-                            action: 'receive',
-                            icon: Icons.inventory,
-                          ),
-                          label: Text(_isProcessingAction(transferId, 'receive')
-                              ? 'Receiving...'
-                              : 'Mark Received'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: primary,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 20, vertical: 12),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                            elevation: 0,
-                            textStyle: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-
-                      // Cancel action for pending/in_transit
-                      if (!widget.showApproveActions &&
-                          !widget.showReceiveActions &&
-                          (status == 'pending' || status == 'in_transit'))
-                        TextButton.icon(
-                          onPressed: isBusy
-                              ? null
-                              : () => _cancelTransfer(context, transferId),
-                          icon: _actionIcon(
-                            transferId: transferId,
-                            action: 'cancel',
-                            icon: Icons.cancel_outlined,
-                            color: Colors.red,
-                          ),
-                          label: Text(_isProcessingAction(transferId, 'cancel')
-                              ? 'Cancelling...'
-                              : 'Cancel'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.red,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                            textStyle: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _buildTransferCard(
+                  filteredTransfers[firstIndex],
+                  isDark,
+                  cardBg,
+                  glassBorder,
+                  premiumShadow,
+                  primary,
+                  theme,
+                ),
               ),
-            ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: hasSecond
+                    ? _buildTransferCard(
+                        filteredTransfers[secondIndex],
+                        isDark,
+                        cardBg,
+                        glassBorder,
+                        premiumShadow,
+                        primary,
+                        theme,
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
           ),
         );
       },
+    );
+  }
+
+  Widget _buildTransferCard(
+    Map<String, dynamic> t,
+    bool isDark,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    Color primary,
+    ThemeData theme,
+  ) {
+    final status = _safeText(t['status']);
+    final items = _safeTransferItems(t['items']);
+    final createdAt = _safeTransferDate(t['createdAt']);
+    final transferNumber = _safeText(t['transferNumber'], 'Transfer');
+    final transferId = (t['id'] ?? '').toString();
+    final isBusy = _isProcessing(transferId);
+
+    Color statusColor;
+    IconData statusIcon;
+    String statusLabel;
+    switch (status) {
+      case 'pending':
+        statusColor = Colors.orange;
+        statusIcon = Icons.pending_actions;
+        statusLabel = 'PENDING';
+        break;
+      case 'in_transit':
+        statusColor = Colors.blue;
+        statusIcon = Icons.local_shipping;
+        statusLabel = 'IN TRANSIT';
+        break;
+      case 'received':
+        statusColor = Colors.green;
+        statusIcon = Icons.check_circle;
+        statusLabel = 'RECEIVED';
+        break;
+      case 'cancelled':
+        statusColor = Colors.red;
+        statusIcon = Icons.cancel;
+        statusLabel = 'CANCELLED';
+        break;
+      default:
+        statusColor = Colors.grey;
+        statusIcon = Icons.help;
+        statusLabel = status.toUpperCase();
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24), // ✅ Premium radius
+        border: Border.all(color: glassBorder, width: 1),
+        boxShadow: premiumShadow, // ✅ Deep elevated shadow
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () => _showTransferDetails(
+          context: context,
+          transfer: t,
+          items: items,
+          statusColor: statusColor,
+          statusIcon: statusIcon,
+          statusLabel: statusLabel,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Header row
+              Row(children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: statusColor.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(statusIcon, color: statusColor, size: 18),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(transferNumber,
+                          style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                              color: theme.textTheme.bodyLarge?.color)),
+                      const SizedBox(height: 4),
+                      Row(children: [
+                        Icon(Icons.factory,
+                            size: 12,
+                            color: theme.textTheme.bodySmall?.color),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            _safeText(t['sourceBranchName'], 'Unknown'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: theme.textTheme.bodySmall?.color),
+                          ),
+                        ),
+                        Padding(
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 8),
+                          child: Icon(Icons.arrow_forward,
+                              size: 12, color: primary),
+                        ),
+                        Icon(Icons.store,
+                            size: 12,
+                            color: theme.textTheme.bodySmall?.color),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            _safeText(
+                                t['destinationBranchName'], 'Unknown'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: theme.textTheme.bodySmall?.color),
+                          ),
+                        ),
+                      ]),
+                    ],
+                  ),
+                ),
+                // Status badge
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: statusColor.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(statusLabel,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: statusColor,
+                          letterSpacing: 0.5)),
+                ),
+              ]),
+              const SizedBox(height: 16),
+
+              // ✅ Clean Inner Summary Box
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF202124)
+                      : const Color(0xFFF9FAFB),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: glassBorder),
+                ),
+                child: Column(
+                  children: [
+                    ...items.take(3).map((item) => Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(children: [
+                            Expanded(
+                              child: Text(
+                                  item['itemName'] ??
+                                      item['ingredientName'] ??
+                                      'Unknown Item',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: theme
+                                          .textTheme.bodyMedium?.color)),
+                            ),
+                            Text(
+                                '${_safeTransferNumber(item['quantity']).toStringAsFixed(1)} ${_safeText(item['unit'])}',
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color:
+                                        theme.textTheme.bodyLarge?.color)),
+                          ]),
+                        )),
+                    if (items.length > 3)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text('+${items.length - 3} more items',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontStyle: FontStyle.italic,
+                                color: theme.textTheme.bodySmall?.color)),
+                      ),
+                  ],
+                ),
+              ),
+
+              // Footer: date, cost, actions
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 16,
+                runSpacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (createdAt != null)
+                    Text(
+                      '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: theme.textTheme.bodySmall?.color),
+                    ),
+                  Text(
+                    '${AppConstants.currencySymbol}${_safeTransferNumber(t['totalCost']).toStringAsFixed(2)}',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: primary),
+                  ),
+
+                  // Approve/Reject actions
+                  if (widget.showApproveActions && status == 'pending') ...[
+                    TextButton.icon(
+                      onPressed: isBusy
+                          ? null
+                          : () => _cancelTransfer(context, transferId),
+                      icon: _actionIcon(
+                        transferId: transferId,
+                        action: 'cancel',
+                        icon: Icons.close,
+                        color: Colors.red,
+                      ),
+                      label: Text(_isProcessingAction(transferId, 'cancel')
+                          ? 'Rejecting...'
+                          : 'Reject'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                        textStyle: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    ElevatedButton.icon(
+                      onPressed: isBusy
+                          ? null
+                          : () => _approveTransfer(context, transferId),
+                      icon: _actionIcon(
+                        transferId: transferId,
+                        action: 'approve',
+                        icon: Icons.check,
+                      ),
+                      label: Text(_isProcessingAction(transferId, 'approve')
+                          ? 'Dispatching...'
+                          : 'Approve & Dispatch'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
+                        textStyle: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+
+                  // Receive action
+                  if (widget.showReceiveActions && status == 'in_transit')
+                    ElevatedButton.icon(
+                      onPressed: isBusy
+                          ? null
+                          : () => _receiveTransfer(context, transferId),
+                      icon: _actionIcon(
+                        transferId: transferId,
+                        action: 'receive',
+                        icon: Icons.inventory,
+                      ),
+                      label: Text(_isProcessingAction(transferId, 'receive')
+                          ? 'Receiving...'
+                          : 'Mark Received'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: primary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 20, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                        elevation: 0,
+                        textStyle: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+
+                  // Cancel action for pending/in_transit
+                  if (!widget.showApproveActions &&
+                      !widget.showReceiveActions &&
+                      (status == 'pending' || status == 'in_transit'))
+                    TextButton.icon(
+                      onPressed: isBusy
+                          ? null
+                          : () => _cancelTransfer(context, transferId),
+                      icon: _actionIcon(
+                        transferId: transferId,
+                        action: 'cancel',
+                        icon: Icons.cancel_outlined,
+                        color: Colors.red,
+                      ),
+                      label: Text(_isProcessingAction(transferId, 'cancel')
+                          ? 'Cancelling...'
+                          : 'Cancel'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                        textStyle: const TextStyle(
+                            fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

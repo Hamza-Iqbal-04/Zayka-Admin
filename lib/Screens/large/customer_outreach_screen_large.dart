@@ -22,6 +22,7 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../services/wallet/wallet_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/large_kpi_card.dart';
 
 class CustomerOutreachScreenLarge extends StatefulWidget {
   const CustomerOutreachScreenLarge({super.key});
@@ -892,102 +893,55 @@ class _CustomerOutreachScreenLargeState
     final email = filtered.where((c) => c.canReceiveEmail).length;
     final revenue =
         filtered.fold<double>(0, (total, c) => total + c.totalSpend);
-    final metrics = [
-      _kpi(
-        colors,
-        'Customers',
-        filtered.length.toString(),
-        '${data.orderCount} orders · ${data.customerRecordCount} profiles',
-        Icons.groups_2_outlined,
-      ),
-      _kpi(
-        colors,
-        'Reachable',
-        reachable.toString(),
-        '$whatsapp WhatsApp / $email email',
-        Icons.mark_chat_unread_outlined,
-      ),
-      _kpi(
-        colors,
-        'Customer Revenue',
-        CurrencyFormatter.format(revenue),
-        'From selected range',
-        Icons.payments_outlined,
-      ),
-      _kpi(
-        colors,
-        'Selected',
-        _selectedCustomerKeys.length.toString(),
-        'Ready for individual/bulk sends',
-        Icons.check_circle_outline,
-      ),
-    ];
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth < 760
-            ? 2
-            : (constraints.maxWidth < 1180 ? 2 : 4);
-        const spacing = 12.0;
-        final width =
-            (constraints.maxWidth - spacing * (columns - 1)) / columns;
-        return Wrap(
-          spacing: spacing,
-          runSpacing: spacing,
-          children: metrics
-              .map((metric) => SizedBox(width: width, child: metric))
-              .toList(growable: false),
-        );
-      },
-    );
-  }
 
-  Widget _kpi(AppThemeColors colors, String label, String value, String subtext,
-      IconData icon) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 92),
-      padding: const EdgeInsets.all(14),
-      decoration: _panelDecoration(colors),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: colors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(icon, color: colors.primary, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label.toUpperCase(),
-                    style: TextStyle(
-                      color: colors.textMuted,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1,
-                    )),
-                const SizedBox(height: 4),
-                Text(value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                    )),
-                Text(subtext,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colors.textMuted, fontSize: 12)),
-              ],
-            ),
-          ),
-        ],
-      ),
+    final appText =
+        Theme.of(context).textTheme.bodyLarge?.color ?? colors.textPrimary;
+    final appTextVariant = Theme.of(context).hintColor;
+
+    return LargeKpiGrid(
+      cardBg: colors.surface,
+      glassBorder: colors.border,
+      premiumShadow: colors.panelShadow(blur: 32, y: 12),
+      appTextVariant: appTextVariant,
+      appText: appText,
+      metrics: [
+        LargeKpiMetric(
+          label: 'Customers',
+          value: filtered.length.toString(),
+          trend: '${data.customerRecordCount} profiles',
+          icon: Icons.groups_2_outlined,
+          color: colors.primary,
+          progress: (filtered.length / (data.customers.isEmpty ? 1 : data.customers.length)).clamp(0.0, 1.0).toDouble(),
+          tooltip: 'Total active audience in range',
+        ),
+        LargeKpiMetric(
+          label: 'Reachable',
+          value: reachable.toString(),
+          trend: '$whatsapp WA / $email Email',
+          icon: Icons.mark_chat_unread_outlined,
+          color: Colors.blue,
+          progress: (reachable / (filtered.isEmpty ? 1 : filtered.length)).clamp(0.0, 1.0).toDouble(),
+          tooltip: 'Customers with opt-in status',
+        ),
+        LargeKpiMetric(
+          label: 'Customer Revenue',
+          value: CurrencyFormatter.format(revenue),
+          trend: 'Selected range',
+          icon: Icons.payments_outlined,
+          color: Colors.green,
+          progress: (revenue / 50000.0).clamp(0.0, 1.0).toDouble(),
+          tooltip: 'Total spend by filtered customers',
+        ),
+        LargeKpiMetric(
+          label: 'Selected',
+          value: _selectedCustomerKeys.length.toString(),
+          trend: 'Ready to send',
+          icon: Icons.check_circle_outline,
+          color: Colors.orange,
+          progress: (_selectedCustomerKeys.length / (filtered.isEmpty ? 1 : filtered.length)).clamp(0.0, 1.0).toDouble(),
+          tooltip: 'Customers selected for campaign',
+        ),
+      ],
     );
   }
 

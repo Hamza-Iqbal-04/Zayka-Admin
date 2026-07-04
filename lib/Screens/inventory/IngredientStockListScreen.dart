@@ -22,6 +22,7 @@ import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../../utils/unit_utils.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class IngredientStockListScreen extends StatefulWidget {
   const IngredientStockListScreen({super.key});
@@ -1774,11 +1775,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   Widget _buildTopControls() {
     return Container(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+      color: context.appColors.surface,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
       child: Column(
         children: [
@@ -2147,11 +2144,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     bool canRestock,
   ) {
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+      color: context.appColors.surface,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -2433,9 +2426,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       await showModalBottomSheet(
         context: context,
         isScrollControlled: true,
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : const Color(0xFFF1F5F9),
+        backgroundColor: context.appColors.surface,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
@@ -2464,7 +2455,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     const SizedBox(height: 6),
                     Text(
                       'Current stock: ${ingredient.getStockForBranches(actionBranchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${ingredient.unit}',
-                      style: TextStyle(color: Colors.grey[700]),
+                      style: TextStyle(color: context.appColors.textSecondary),
                     ),
                     const SizedBox(height: 14),
                     TextField(
@@ -2587,13 +2578,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 width: 18,
                                 height: 18,
                                 child: CircularProgressIndicator(
-                                  color: Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? Colors.white.withOpacity(0.02)
-                                      : Theme.of(context).brightness ==
-                                              Brightness.dark
-                                          ? const Color(0xFF303134)
-                                          : Colors.white,
+                                  color: Theme.of(context).colorScheme.onPrimary,
                                   strokeWidth: 2,
                                 ),
                               )
@@ -2624,9 +2609,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : const Color(0xFFF1F5F9),
+      backgroundColor: context.appColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -2807,11 +2790,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         constraints: const BoxConstraints(maxWidth: 420),
         padding: const EdgeInsets.all(24),
         decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? Colors.white.withOpacity(0.02)
-              : Theme.of(context).brightness == Brightness.dark
-                  ? const Color(0xFF303134)
-                  : Colors.white,
+          color: context.appColors.surface,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: Theme.of(context).dividerColor),
         ),

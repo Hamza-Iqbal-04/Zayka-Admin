@@ -1940,6 +1940,15 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
     );
   }
 
+  String _formatLastSync(DateTime? dt) {
+    if (dt == null) return 'Never';
+    final diff = DateTime.now().difference(dt.toLocal());
+    if (diff.inSeconds < 60) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${dt.toLocal().day}/${dt.toLocal().month} ${dt.toLocal().hour}:${dt.toLocal().minute.toString().padLeft(2, '0')}';
+  }
+
   Widget _buildStatusIndicator(ThemeData theme, AggregatorApiConfig config) {
     Color statusColor = Colors.grey;
     String statusText = 'Not Configured';
@@ -1982,7 +1991,7 @@ class _AggregatorFormDialogState extends State<_AggregatorFormDialog> {
         if (config.lastPolledAt != null) ...[
           const SizedBox(height: 4),
           Text(
-            'Last Sync: ${config.lastPolledAt!.toLocal().toString().split('.')[0]}',
+            'Last Sync: ${_formatLastSync(config.lastPolledAt)}',
             style: TextStyle(
               fontSize: 12,
               color: theme.textTheme.bodySmall?.color,

@@ -1015,6 +1015,11 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       }
     }
 
+    final payableStatusRaw =
+        expense.extraFields['payableStatus']?.toString().toLowerCase().trim() ?? '';
+    final isFullyPaid = expense.status == ExpenseStatus.completed &&
+        (payableStatusRaw == 'paid' || expense.paymentHistory.isNotEmpty);
+
     Color statusColor = colors.textMuted;
     if (isOverdue) {
       statusColor = colors.danger;
@@ -1024,7 +1029,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       statusColor = colors.warning;
     } else if (policy.isCancelledOrVoided) {
       statusColor = colors.textMuted;
-    } else if (expense.status == ExpenseStatus.completed) {
+    } else if (isFullyPaid) {
       statusColor = colors.success;
     } else if (expense.status == ExpenseStatus.active) {
       statusColor = colors.info;
@@ -1045,7 +1050,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     ? 'REVIEW'
                     : (policy.isCancelledOrVoided
                         ? 'VOIDED'
-                        : expense.status.name.toUpperCase()))),
+                        : (isFullyPaid ? 'PAID' : expense.status.name.toUpperCase())))),
         style: TextStyle(
             color: statusColor,
             fontSize: 10,

@@ -43,6 +43,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   final _costCtr = TextEditingController();
   final _stockCtr = TextEditingController();
   final _minThresholdCtr = TextEditingController();
+  final _parLevelCtr = TextEditingController();
   final _shelfLifeCtr = TextEditingController();
   final _skuCtr = TextEditingController();
   final _barcodeCtr = TextEditingController();
@@ -77,6 +78,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         : '';
     _minThresholdCtr.text = e != null && targetBranch != null
         ? e.getMinThreshold(targetBranch).toString()
+        : '';
+    _parLevelCtr.text = e != null && targetBranch != null
+        ? e.getParLevel(targetBranch).toString()
         : '';
     _shelfLifeCtr.text = e?.shelfLifeDays?.toString() ?? '';
     _skuCtr.text = e?.sku ?? '';
@@ -150,6 +154,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     _costCtr.dispose();
     _stockCtr.dispose();
     _minThresholdCtr.dispose();
+    _parLevelCtr.dispose();
     _shelfLifeCtr.dispose();
     _skuCtr.dispose();
     _barcodeCtr.dispose();
@@ -304,6 +309,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       final parsedStock = _parseNonNegativeDouble(_stockCtr.text);
       final parsedMin = _parseNonNegativeDouble(_minThresholdCtr.text);
       final parsedCost = _parseNonNegativeDouble(_costCtr.text);
+      final parsedPar = _parLevelCtr.text.trim().isEmpty ? 0.0 : _parseNonNegativeDouble(_parLevelCtr.text);
       final parsedShelfLife =
           _isPerishable ? int.tryParse(_shelfLifeCtr.text.trim()) : null;
       if (_isPerishable && (parsedShelfLife == null || parsedShelfLife <= 0)) {
@@ -317,6 +323,15 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       final existingMins =
           Map<String, double>.from(baseIngredient?.branchMinThresholds ?? {});
       existingMins[targetBranch] = parsedMin;
+
+      final existingPars =
+          Map<String, double>.from(baseIngredient?.branchParLevels ?? {});
+      existingPars[targetBranch] = parsedPar;
+
+      final existingReserved =
+          Map<String, double>.from(baseIngredient?.branchReservedStocks ?? {});
+      final existingInTransit =
+          Map<String, double>.from(baseIngredient?.branchInTransitStocks ?? {});
 
       final existingBatchSource = baseIngredient ?? widget.existing;
       var branchExpiryBatches = <String, List<Map<String, dynamic>>>{
@@ -377,9 +392,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         costPerUnit: parsedCost,
         branchStocks: existingStocks,
         branchMinThresholds: existingMins,
+        branchParLevels: existingPars,
+        branchReservedStocks: existingReserved,
+        branchInTransitStocks: existingInTransit,
         branchExpiryBatches: branchExpiryBatches,
         isPerishable: _isPerishable,
         shelfLifeDays: parsedShelfLife,
+        expiryDate: baseIngredient?.expiryDate ?? widget.existing?.expiryDate,
         allergenTags: _allergenTags,
         supplierIds: _supplierIds,
         branchIds: allBranchIds.toList(),
@@ -580,9 +599,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           top: 24,
           bottom: MediaQuery.of(context).viewInsets.bottom + 24,
         ),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        decoration: BoxDecoration(
+          color: context.appColors.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
         child: Form(
           key: _formKey,
@@ -595,8 +614,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   widget.existing == null
                       ? 'Add Ingredient'
                       : 'Edit Ingredient',
-                  style: const TextStyle(
-                      fontSize: 22, fontWeight: FontWeight.bold),
+                  style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: context.appColors.textPrimary),
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 24),
@@ -607,8 +628,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 // Active Toggle (Only on Edit)
                 if (widget.existing != null)
                   SwitchListTile(
-                    title: const Text('Active Ingredient',
-                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    title: Text('Active Ingredient',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: context.appColors.textPrimary)),
                     value: _isActive,
                     activeColor: Theme.of(context).colorScheme.primary,
                     onChanged: (v) => setState(() => _isActive = v),
@@ -695,6 +718,41 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     });
                   },
                   onSelected: _onMasterIngredientSelected,
+                  optionsViewBuilder: (context, onSelected, options) {
+                    final isDark = Theme.of(context).brightness == Brightness.dark;
+                    return Align(
+                      alignment: Alignment.topLeft,
+                      child: Material(
+                        elevation: 4.0,
+                        color: isDark ? const Color(0xFF34363A) : Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          width: MediaQuery.of(context).size.width - 48,
+                          constraints: const BoxConstraints(maxHeight: 200),
+                          child: ListView.builder(
+                            padding: EdgeInsets.zero,
+                            shrinkWrap: true,
+                            itemCount: options.length,
+                            itemBuilder: (BuildContext context, int index) {
+                              final IngredientModel option = options.elementAt(index);
+                              return InkWell(
+                                onTap: () => onSelected(option),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                                  child: Text(
+                                    option.name,
+                                    style: TextStyle(
+                                      color: isDark ? Colors.white : Colors.black87,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                   fieldViewBuilder:
                       (context, controller, focusNode, onFieldSubmitted) {
                     // Sync our controller with the autocomplete controller
@@ -704,12 +762,42 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       controller.text = _nameCtr.text;
                     }
                     controller.addListener(() {
+                      if (_isExistingFromMaster && _selectedMasterId != null) {
+                        final matched = _masterIngredients.firstWhere(
+                          (m) => m.id == _selectedMasterId,
+                          orElse: () => IngredientModel(
+                            id: '',
+                            branchIds: [],
+                            name: '',
+                            category: '',
+                            unit: '',
+                            costPerUnit: 0.0,
+                            branchStocks: {},
+                            branchMinThresholds: {},
+                            supplierIds: [],
+                            allergenTags: [],
+                            isPerishable: false,
+                            isActive: true,
+                            createdAt: DateTime.now(),
+                            updatedAt: DateTime.now(),
+                          ),
+                        );
+                        if (matched.name.isNotEmpty &&
+                            controller.text.trim().toLowerCase() !=
+                                matched.name.toLowerCase()) {
+                          setState(() {
+                            _isExistingFromMaster = false;
+                            _selectedMasterId = null;
+                          });
+                        }
+                      }
                       _nameCtr.text = controller.text;
                     });
 
                     return TextFormField(
                       controller: controller,
                       focusNode: focusNode,
+                      style: TextStyle(color: context.appColors.textPrimary),
                       decoration: InputDecoration(
                         labelText: 'Ingredient Name *',
                         hintText: 'Search or enter new name...',
@@ -752,6 +840,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                     Expanded(
                       child: TextFormField(
                         controller: _skuCtr,
+                        style: TextStyle(color: context.appColors.textPrimary),
                         decoration: InputDecoration(
                           labelText: 'SKU (Optional)',
                           prefixIcon: const Icon(Icons.code),
@@ -765,6 +854,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       child: TextFormField(
                         controller: _barcodeCtr,
                         readOnly: widget.prefilledBarcode != null,
+                        style: TextStyle(color: context.appColors.textPrimary),
                         decoration: InputDecoration(
                           labelText: 'Barcode (Optional)',
                           prefixIcon: const Icon(Icons.qr_code_2),
@@ -809,6 +899,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             categoryItems,
                             fallback: SafeDropdown.fallbackValue(categoryItems),
                           ),
+                          style: TextStyle(color: context.appColors.textPrimary),
                           decoration: InputDecoration(
                             labelText: 'Category *',
                             prefixIcon: const Icon(Icons.category_outlined),
@@ -827,6 +918,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                             unitItems,
                             fallback: SafeDropdown.fallbackValue(unitItems),
                           ),
+                          style: TextStyle(color: context.appColors.textPrimary),
                           decoration: InputDecoration(
                             labelText: 'Unit *',
                             prefixIcon: const Icon(Icons.scale_outlined),
@@ -842,7 +934,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 }),
                 const SizedBox(height: 16),
 
-                // Cost & Initial Stock & Min Threshold
+                // Cost & Initial Stock
                 Row(
                   children: [
                     Expanded(
@@ -853,16 +945,22 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
                         ],
+                        style: TextStyle(color: context.appColors.textPrimary),
                         decoration: InputDecoration(
                           labelText: 'Cost/Unit *',
                           prefixIcon: const Icon(Icons.attach_money),
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
-                        validator: (v) => v!.trim().isEmpty ? 'Required' : null,
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) return 'Required';
+                          final val = double.tryParse(v.trim());
+                          if (val == null || val < 0) return 'Invalid cost';
+                          return null;
+                        },
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 16),
                     Expanded(
                       child: TextFormField(
                         controller: _stockCtr,
@@ -871,17 +969,30 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
                         ],
+                        style: TextStyle(color: context.appColors.textPrimary),
                         decoration: InputDecoration(
                           labelText: widget.existing == null
-                              ? 'Initial Stock'
-                              : 'Current Stock',
+                              ? 'Initial Stock *'
+                              : 'Current Stock *',
+                          prefixIcon: const Icon(Icons.inventory_2_outlined),
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
-                        validator: (v) => v!.trim().isEmpty ? 'Required' : null,
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) return 'Required';
+                          final val = double.tryParse(v.trim());
+                          if (val == null || val < 0) return 'Invalid stock';
+                          return null;
+                        },
                       ),
                     ),
-                    const SizedBox(width: 12),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Min Alert & PAR Level
+                Row(
+                  children: [
                     Expanded(
                       child: TextFormField(
                         controller: _minThresholdCtr,
@@ -890,12 +1001,43 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         inputFormatters: [
                           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
                         ],
+                        style: TextStyle(color: context.appColors.textPrimary),
                         decoration: InputDecoration(
-                          labelText: 'Min Alert',
+                          labelText: 'Min Alert *',
+                          prefixIcon: const Icon(Icons.warning_amber_outlined),
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(12)),
                         ),
-                        validator: (v) => v!.trim().isEmpty ? 'Required' : null,
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) return 'Required';
+                          final val = double.tryParse(v.trim());
+                          if (val == null || val < 0) return 'Invalid threshold';
+                          return null;
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _parLevelCtr,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                        ],
+                        style: TextStyle(color: context.appColors.textPrimary),
+                        decoration: InputDecoration(
+                          labelText: 'PAR Level (Optimal)',
+                          prefixIcon: const Icon(Icons.flag_outlined),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                        validator: (v) {
+                          if (v == null || v.trim().isEmpty) return null;
+                          final val = double.tryParse(v.trim());
+                          if (val == null || val < 0) return 'Invalid PAR level';
+                          return null;
+                        },
                       ),
                     ),
                   ],
@@ -905,9 +1047,12 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 // Perishable handling
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Is Perishable?',
-                      style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Requires expiration tracking (FIFO)'),
+                  title: Text('Is Perishable?',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: context.appColors.textPrimary)),
+                  subtitle: Text('Requires expiration tracking (FIFO)',
+                      style: TextStyle(color: context.appColors.textSecondary)),
                   value: _isPerishable,
                   activeColor: Theme.of(context).colorScheme.primary,
                   onChanged: (v) {
@@ -923,6 +1068,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                   TextFormField(
                     controller: _shelfLifeCtr,
                     keyboardType: TextInputType.number,
+                    style: TextStyle(color: context.appColors.textPrimary),
                     decoration: InputDecoration(
                       labelText: 'Expected Shelf Life (Days) *',
                       prefixIcon: const Icon(Icons.timer_outlined),
@@ -930,8 +1076,13 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                           borderRadius: BorderRadius.circular(12)),
                     ),
                     validator: (v) {
-                      if (_isPerishable && v!.trim().isEmpty) {
+                      if (!_isPerishable) return null;
+                      if (v == null || v.trim().isEmpty) {
                         return 'Required for perishable';
+                      }
+                      final val = int.tryParse(v.trim());
+                      if (val == null || val <= 0) {
+                        return 'Enter a positive number of days';
                       }
                       return null;
                     },
@@ -979,9 +1130,11 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 const SizedBox(height: 24),
 
                 // Preferred Suppliers Selection
-                const Text('Preferred Suppliers',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                Text('Preferred Suppliers',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: context.appColors.textPrimary)),
                 const SizedBox(height: 8),
                 StreamBuilder<List<Supplier>>(
                   stream:
@@ -1035,9 +1188,11 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 const SizedBox(height: 24),
 
                 // Allergens Selection
-                const Text('Allergen Tags',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                Text('Allergen Tags',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: context.appColors.textPrimary)),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -1050,8 +1205,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                       onSelected: (_) => _toggleAllergen(tag),
                       selectedColor: Colors.red.shade100,
                       labelStyle: TextStyle(
-                        color:
-                            isSelected ? Colors.red.shade900 : Colors.black87,
+                        color: isSelected
+                            ? Colors.red.shade900
+                            : context.appColors.textPrimary,
                         fontWeight:
                             isSelected ? FontWeight.bold : FontWeight.normal,
                       ),

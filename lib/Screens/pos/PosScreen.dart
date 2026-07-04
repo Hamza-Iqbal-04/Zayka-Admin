@@ -10,6 +10,8 @@ import 'package:provider/provider.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/Authorization.dart';
+import '../../providers/kiosk_mode_provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/mobile/qore_mobile_branch_selector.dart';
@@ -79,6 +81,7 @@ class _PosScreenState extends State<PosScreen> {
   final Queue<_KitchenCancellationAlert> _kitchenCancellationQueue =
       Queue<_KitchenCancellationAlert>();
   final Set<String> _shownKitchenCancellationAlertIds = <String>{};
+  final Set<String> _acknowledgedKitchenCancellationOrderIds = <String>{};
   String? _kitchenCancellationBranchId;
 
   bool _isKitchenCancellationDialogOpen = false;
@@ -437,7 +440,8 @@ class _PosScreenState extends State<PosScreen> {
       return PosService.isKitchenRejected(data) &&
           data['status'] == AppConstants.statusCancelled &&
           data['cancelledAt'] is Timestamp &&
-          data['isAcknowledged'] != true;
+          data['isAcknowledged'] != true &&
+          !_acknowledgedKitchenCancellationOrderIds.contains(doc.id);
     }).toList()
       ..sort((a, b) {
         final aTs = a.data()['cancelledAt'];
@@ -518,9 +522,17 @@ class _PosScreenState extends State<PosScreen> {
                   ElevatedButton(
                     onPressed: () async {
                       setDialogState(() => isAcknowledging = true);
+                      if (mounted) {
+                        setState(() {
+                          _acknowledgedKitchenCancellationOrderIds.add(alert.orderId);
+                        });
+                      }
                       try {
-                        await OrderMutationService()
-                            .acknowledgeCancelled(orderId: alert.orderId);
+                        await context.read<PosService>().transitionKdsOrder(
+                              orderId: alert.orderId,
+                              action: 'acknowledge_cancelled',
+                              userScope: context.read<UserScopeService>(),
+                            );
                       } catch (e) {
                         debugPrint('⚠️ Failed to acknowledge order: $e');
                       } finally {
@@ -1193,6 +1205,7 @@ class _PosScreenState extends State<PosScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
     final colors = context.appColors;
+    final kioskMode = context.watch<KioskModeProvider>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final isSpecificBranchSelected = filterBranchIds.length == 1;
@@ -1202,12 +1215,28 @@ class _PosScreenState extends State<PosScreen> {
     final headerChildren = <Widget>[
       _buildViewToggle(),
       const SizedBox(width: 12),
+      if (kioskMode.isKioskModeActive && _viewMode != PosViewMode.pos) ...[
+        if (!kioskMode.isKioskUser) ...[
+          _buildPosKioskExitButton(colors, kioskMode),
+          const SizedBox(width: 8),
+        ],
+        _buildPosKioskLogoutButton(colors),
+        const SizedBox(width: 12),
+      ],
       if (_viewMode == PosViewMode.pos) ...[
         SizedBox(
           width: isPhone ? 220 : (compactLarge ? 280 : 340),
           child: _buildProductSearchBar(compact: true),
         ),
         const SizedBox(width: 12),
+        if (kioskMode.isKioskModeActive) ...[
+          if (!kioskMode.isKioskUser) ...[
+            _buildPosKioskExitButton(colors, kioskMode),
+            const SizedBox(width: 8),
+          ],
+          _buildPosKioskLogoutButton(colors),
+          const SizedBox(width: 12),
+        ],
       ],
       if (isPhone && userScope.branchIds.length > 1)
         const QoreMobileBranchSelector(
@@ -3055,6 +3084,89 @@ class _PosScreenState extends State<PosScreen> {
     } catch (e) {
       debugPrint('⚠️ Error fetching order for receipt: $e');
     }
+  }
+
+  Widget _buildPosKioskExitButton(AppThemeColors colors, KioskModeProvider kioskMode) {
+    return Tooltip(
+      message: 'Exit Fullscreen',
+      child: Container(
+        height: 38,
+        width: 38,
+        decoration: BoxDecoration(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colors.border),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              kioskMode.setFullscreen(false);
+            },
+            borderRadius: BorderRadius.circular(10),
+            child: Icon(
+              Icons.fullscreen_exit_rounded,
+              color: colors.textPrimary,
+              size: 20,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPosKioskLogoutButton(AppThemeColors colors) {
+    return Tooltip(
+      message: 'Logout',
+      child: Container(
+        height: 38,
+        width: 38,
+        decoration: BoxDecoration(
+          color: colors.danger.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colors.danger.withValues(alpha: 0.2)),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              final authService = context.read<AuthService>();
+              _showLogoutDialog(context, authService);
+            },
+            borderRadius: BorderRadius.circular(10),
+            child: Icon(
+              Icons.logout_rounded,
+              color: colors.danger,
+              size: 20,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showLogoutDialog(BuildContext context, AuthService authService) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text('Are you sure you want to sign out?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              authService.signOut();
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Sign Out'),
+          ),
+        ],
+      ),
+    );
   }
 }
 

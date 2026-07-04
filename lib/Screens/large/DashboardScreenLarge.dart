@@ -17,6 +17,7 @@ import '../../Widgets/BusinessPerformancePanel.dart';
 import '../../services/inventory/inventory_service.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Widgets/ai/morning_briefing_card.dart';
+import '../../services/ai/ai_insights_service.dart';
 import '../../Widgets/ai/anomaly_alerts_banner.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
@@ -939,27 +940,44 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           return _buildDashboardSectionStack(
             sectionGap,
             [
-              if (access.dailyBriefing)
+              if (access.dailyBriefing || access.aiInsights)
                 _buildSafeDashboardSection(
                   context: context,
-                  source: 'DashboardScreenLarge.overview.dailyBriefing',
-                  title: 'Daily briefing could not refresh',
-                  builder: () => _buildPremiumWrapper(
-                    MorningBriefingCard(branchIds: branchIds),
-                    premiumShadow,
-                    24,
-                  ),
-                ),
-              if (access.aiInsights)
-                _buildSafeDashboardSection(
-                  context: context,
-                  source: 'DashboardScreenLarge.overview.alerts',
-                  title: 'AI alerts could not refresh',
-                  builder: () => _buildPremiumWrapper(
-                    const AnomalyAlertsBanner(),
-                    premiumShadow,
-                    24,
-                  ),
+                  source: 'DashboardScreenLarge.overview.ai_insights',
+                  title: 'AI insights could not refresh',
+                  builder: () {
+                    final aiService = context.watch<AIInsightsService>();
+                    final alerts = aiService.anomalyAlerts
+                        .where((a) => !a.isResolved)
+                        .toList();
+                    final showBriefing = access.dailyBriefing;
+                    final showAlerts = access.aiInsights &&
+                        (alerts.isNotEmpty || aiService.isThrottled);
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (showBriefing)
+                          _buildPremiumWrapper(
+                            MorningBriefingCard(
+                              branchIds: branchIds,
+                              margin: EdgeInsets.zero,
+                            ),
+                            premiumShadow,
+                            24,
+                          ),
+                        if (showBriefing && showAlerts)
+                          const SizedBox(height: 16),
+                        if (showAlerts)
+                          _buildPremiumWrapper(
+                            const AnomalyAlertsBanner(
+                              margin: EdgeInsets.zero,
+                            ),
+                            premiumShadow,
+                            24,
+                          ),
+                      ],
+                    );
+                  },
                 ),
               if (access.hasKpis)
                 _buildPerformanceIndicatorsSection(
@@ -1128,7 +1146,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     // a retry button is shown instead of propagating the error upward to
     // Flutter's ErrorWidget.builder.
     return LargeScreenSafeSection(
-      source: 'DashboardScreenLarge.overview.kpis',
+      source: 'DashboardScreenLarge.kpi.layout',
       title: 'Performance Indicators could not refresh',
       message:
           'The KPI cards could not update. Tap Retry to reload.',

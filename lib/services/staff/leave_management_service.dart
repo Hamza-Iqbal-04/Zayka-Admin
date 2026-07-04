@@ -410,6 +410,24 @@ class LeaveManagementService {
         throw Exception('This leave request was already handled.');
       }
 
+      // Fetch the staff doc to get the full list of branchIds for this employee.
+      // This ensures the attendance records are queryable by all their branches
+      // (critical for multi-branch payroll runs to see leave as approved_leave
+      // rather than absent).
+      final staffDocRef = _db.collection('staff').doc(request.staffId);
+      final staffSnap = await tx.get(staffDocRef);
+      final staffBranchIds = staffSnap.exists
+          ? HrSafety.stringList(staffSnap.data()?['branchIds'])
+          : <String>[];
+      // Merge leave branchIds with staff doc branchIds (deduped, sorted).
+      final mergedBranchIds = <String>{
+        ...request.branchIds,
+        ...staffBranchIds,
+      }.where((id) => id.trim().isNotEmpty).toList()..sort();
+      // Fall back to the leave request's branchIds if the merge is empty.
+      final effectiveBranchIds =
+          mergedBranchIds.isNotEmpty ? mergedBranchIds : request.branchIds;
+
       final days = _getDaysInRange(request.startDate, request.endDate);
       final attendanceRefs = {
         for (final day in days)
@@ -473,7 +491,8 @@ class LeaveManagementService {
           'staffId': request.staffId,
           'staffEmail': request.staffEmail,
           'staffName': request.staffName,
-          'branchIds': request.branchIds,
+          // Use merged branchIds so payroll queries for any branch find this record.
+          'branchIds': effectiveBranchIds,
           'date': dateStr,
           'clockIn': null,
           'clockOut': null,
@@ -739,7 +758,9 @@ class LeaveManagementService {
         if (current.year == year && !weekendDays.contains(current.weekday)) {
           daysInYear++;
         }
-        current = current.add(const Duration(days: 1));
+        current = current.isUtc
+            ? DateTime.utc(current.year, current.month, current.day + 1)
+            : DateTime(current.year, current.month, current.day + 1);
       }
 
       if (daysInYear == 0) continue;
@@ -791,7 +812,9 @@ class LeaveManagementService {
       if (!weekendDays.contains(current.weekday)) {
         count++;
       }
-      current = current.add(const Duration(days: 1));
+      current = current.isUtc
+          ? DateTime.utc(current.year, current.month, current.day + 1)
+          : DateTime(current.year, current.month, current.day + 1);
     }
     return count;
   }
@@ -801,7 +824,9 @@ class LeaveManagementService {
     var current = start;
     while (!current.isAfter(end)) {
       days.add(current);
-      current = current.add(const Duration(days: 1));
+      current = current.isUtc
+          ? DateTime.utc(current.year, current.month, current.day + 1)
+          : DateTime(current.year, current.month, current.day + 1);
     }
     return days;
   }

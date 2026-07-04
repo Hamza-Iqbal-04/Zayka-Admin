@@ -329,7 +329,10 @@ class PosOrderLifecycle {
   }
 
   static bool requiresChefDecision(Map<String, dynamic> data) {
-    return isPosOrder(data) &&
+    final isAggregator = data['isAggregatorOrder'] == true ||
+        data['isAggregator'] == true ||
+        data['aggregatorName'] != null;
+    return (isPosOrder(data) || isAggregator) &&
         stageFromData(data) == AppConstants.statusPending;
   }
 

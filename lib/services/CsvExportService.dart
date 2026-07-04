@@ -12,7 +12,7 @@ import '../Models/IngredientModel.dart';
 import '../Models/inventory/purchase_order.dart';
 import 'core/branch_query_snapshot_helper.dart';
 import '../utils/web_download_stub.dart'
-    if (dart.library.html) '../utils/web_download_web.dart';
+    if (dart.library.js_interop) '../utils/web_download_web.dart';
 
 class CsvExportService {
   /// General wrapper to generate CSV, save it, and trigger a share dialog or mailto

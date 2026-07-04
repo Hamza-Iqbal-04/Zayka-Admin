@@ -27,6 +27,7 @@ import '../management/TableManagement.dart';
 import 'IngredientsAndRecipesScreen.dart';
 import 'AggregatorSettingsScreen.dart';
 import 'ThemeSettingsScreen.dart';
+import 'TermsAndConditionsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 
@@ -414,6 +415,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     subtitle: 'Help us fix issues faster',
                     iconColor: const Color(0xFFD32F2F),
                     onTap: () => BugReportDialog.show(context),
+                  ),
+                ]),
+                const SizedBox(height: 24),
+
+                // ✅ Legal Section
+                _buildSectionTitle('Legal', Icons.gavel_rounded),
+                const SizedBox(height: 12),
+                _buildGroupedSettingsCard([
+                  _SettingsItem(
+                    icon: Icons.description_outlined,
+                    title: 'Terms & Conditions',
+                    subtitle: 'Review Zayka platform agreement',
+                    iconColor: Colors.blueGrey,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (context) => const TermsAndConditionsScreen(),
+                      ),
+                    ),
                   ),
                 ]),
                 const SizedBox(height: 32),
@@ -1477,6 +1496,72 @@ class _SuperAdminStatusCardState extends State<_SuperAdminStatusCard> {
         ),
       ), // Close Padding
     ); // Close Card
+  }
+}
+
+class TermsConditionsScreen extends StatelessWidget {
+  const TermsConditionsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Scaffold(
+      backgroundColor: colors.pageBackground,
+      appBar: AppBar(
+        title: const Text('Terms & Conditions'),
+        backgroundColor: colors.surface,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_rounded, color: colors.primary),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'ZAYKA PLATFORM AGREEMENT',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 16),
+              Text(
+                'Welcome to Zayka Admin Console. By accessing or using our SaaS services, POS systems, KDS panels, and core database endpoints, you agree to be bound by these Terms of Service.\n\n'
+                '1. LICENSE GRANT & ACCESS\n'
+                'Subject to your compliance with these terms, IngridTech grants you a non-exclusive, non-transferable, revocable license to access and use the Zayka platform solely for managing restaurant operations, inventory, and sales billing. Any unauthorized reverse engineering, sharing of credentials, or scraping of system APIs is strictly prohibited.\n\n'
+                '2. DATA PRIVACY & ISOLATION\n'
+                'Zayka utilizes a hybrid tenant-isolation architecture. Each client database is sandbox-configured to enforce data security. You agree to maintain confidential access credentials. Zayka is not responsible for data leakages occurring due to credential theft on your localized POS/KDS devices.\n\n'
+                '3. ACCEPTABLE USE & LIMITATIONS\n'
+                'You agree not to bypass feature gates, inject malicious scripts into branch timing controls, or automate spam onboarding requests. Violation of this clause will lead to immediate cancellation of your SaaS subscription and suspension of project indexes.\n\n'
+                '4. INTELLECTUAL PROPERTY\n'
+                'All codebases, design systems, vector assets, and AI insights (Ask Qore) remain the exclusive intellectual property of IngridTech. Any modifications made by developers on the developer console remain subject to repository-level license constraints.\n\n'
+                '5. AMENDMENTS & NOTIFICATION\n'
+                'IngridTech reserves the right to modify these Terms at any time. Your continued use of the platform after updates have been pushed constitutes implicit acceptance of the revised conditions.',
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 14,
+                  height: 1.6,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -93,14 +93,14 @@ class PosProductTile extends StatelessWidget {
                                 name,
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  fontSize: dense ? 14 : 16,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: dense ? 20 : 24,
+                                  fontWeight: FontWeight.w900,
                                   color: isAvailable
                                       ? colors.textPrimary
                                       : theme.disabledColor,
-                                  height: 1.25,
+                                  height: 1.15,
                                 ),
-                                maxLines: dense ? 2 : 3,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),

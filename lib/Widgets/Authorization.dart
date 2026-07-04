@@ -296,11 +296,24 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
   bool _sessionCheckInFlight = false;
   bool _didResetSignedOutState = false;
   String? _sessionError;
+  // Safari fix: auth stream timeout — if Firebase Auth IndexedDB is throttled
+  // on Safari and authStateChanges() never emits, show login after 10 seconds
+  // instead of staying on an infinite grey loading screen.
+  bool _authStreamTimedOut = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Safari/iOS fix: if Firebase Auth stream stays in ConnectionState.waiting
+    // for more than 10 seconds (IndexedDB throttled), treat it as signed-out
+    // so the user sees the login screen instead of a blank grey screen.
+    Future.delayed(const Duration(seconds: 10), () {
+      if (mounted && _isCheckingSession && !_authStreamTimedOut) {
+        setState(() => _authStreamTimedOut = true);
+        debugPrint('⚠️ [AuthWrapper] Auth stream timed out on Safari — showing login.');
+      }
+    });
   }
 
   @override
@@ -358,6 +371,62 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
     }
   }
 
+  // ─── helpers ────────────────────────────────────────────────────────────────
+
+  static const Duration _fadeDuration = Duration(milliseconds: 240);
+
+  /// Wraps [child] in an [AnimatedSwitcher] so every state transition fades
+  /// in smoothly instead of producing a blank white frame.
+  Widget _faded({required String key, required Widget child}) {
+    return AnimatedSwitcher(
+      duration: _fadeDuration,
+      switchInCurve: Curves.easeIn,
+      switchOutCurve: Curves.easeOut,
+      child: KeyedSubtree(key: ValueKey(key), child: child),
+    );
+  }
+
+  Widget _buildLoading(String status) => _faded(
+        key: 'loading-$status',
+        child: QoreLoadingScreen(
+          title: 'Qore Admin',
+          message: 'Preparing your workspace',
+          status: status,
+        ),
+      );
+
+  Widget _buildSessionError() => _faded(
+        key: 'session-error',
+        child: Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.error_outline, color: Colors.red, size: 56),
+                  const SizedBox(height: 16),
+                  Text(
+                    _sessionError!,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _isCheckingSession = true;
+                        _sessionError = null;
+                      });
+                    },
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final authService = Provider.of<AuthService>(context, listen: false);
@@ -365,90 +434,62 @@ class _AuthWrapperState extends State<AuthWrapper> with WidgetsBindingObserver {
     return StreamBuilder<User?>(
       stream: authService.userStream,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.active) {
-          final User? user = snapshot.data;
+        // ── Stream still connecting ─────────────────────────────────────────
+        // On Safari, Firebase Auth reads from IndexedDB which can be throttled,
+        // causing the stream to stay in ConnectionState.waiting for a long time.
+        // If the timeout fires first, we fall through to the signed-out path.
+        if (snapshot.connectionState != ConnectionState.active &&
+            !_authStreamTimedOut) {
+          return _buildLoading('Connecting securely');
+        }
 
-          // ✅ FIX: User is signed out
-          if (user == null) {
-            _isCheckingSession = true;
-            _sessionError = null;
-            // We use addPostFrameCallback to ensure we don't modify the
-            // provider state (notifyListeners) while the widget tree is still building.
-            // This prevents the "Access Denied" glitch and "setState during build" errors.
-            if (!_didResetSignedOutState) {
-              _didResetSignedOutState = true;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!context.mounted) return;
-                // ✅ CRITICAL FIX: Reset all services to stop background listeners
-                // BEFORE the user is nulled out in the UI tree.
-                context.read<UserScopeService>().clearScope();
-                context.read<OrderNotificationService>().reset();
-                context.read<PosService>().reset();
-              });
-            }
+        final User? user = snapshot.data;
 
-            return const LoginScreen();
-          }
-
-          _didResetSignedOutState = false;
-
-          // ✅ Check session on first load
-          if (_isCheckingSession) {
+        // ── Signed out ──────────────────────────────────────────────────────
+        if (user == null) {
+          _isCheckingSession = true;
+          _sessionError = null;
+          // We use addPostFrameCallback to ensure we don't modify the
+          // provider state (notifyListeners) while the widget tree is still building.
+          // This prevents the "Access Denied" glitch and "setState during build" errors.
+          if (!_didResetSignedOutState) {
+            _didResetSignedOutState = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) _checkSession();
+              if (!context.mounted) return;
+              // ✅ CRITICAL FIX: Reset all services to stop background listeners
+              // BEFORE the user is nulled out in the UI tree.
+              context.read<UserScopeService>().clearScope();
+              context.read<OrderNotificationService>().reset();
+              context.read<PosService>().reset();
             });
-            return const QoreLoadingScreen(
-              title: 'Qore Admin',
-              message: 'Preparing your workspace',
-              status: 'Restoring session',
-            );
           }
+          return _faded(key: 'login', child: const LoginScreen());
+        }
 
-          if (_sessionError != null) {
-            return Scaffold(
-              body: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.error_outline,
-                          color: Colors.red, size: 56),
-                      const SizedBox(height: 16),
-                      Text(
-                        _sessionError!,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 20),
-                      FilledButton(
-                        onPressed: () {
-                          setState(() {
-                            _isCheckingSession = true;
-                            _sessionError = null;
-                          });
-                        },
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          }
+        // ── Signed in ───────────────────────────────────────────────────────
+        _didResetSignedOutState = false;
 
-          // User is signed in
-          return Listener(
+        // First-load session check
+        if (_isCheckingSession) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _checkSession();
+          });
+          return _buildLoading('Restoring session');
+        }
+
+        if (_sessionError != null) {
+          return _buildSessionError();
+        }
+
+        // All good — hand off to workspace loader
+        return _faded(
+          key: 'scope-loader',
+          child: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: (_) => authService.recordActivity(),
             onPointerSignal: (_) => authService.recordActivity(),
             child: ScopeLoader(user: user),
-          );
-        }
-
-        return const QoreLoadingScreen(
-          title: 'Qore Admin',
-          message: 'Preparing your workspace',
-          status: 'Connecting securely',
+          ),
         );
       },
     );
