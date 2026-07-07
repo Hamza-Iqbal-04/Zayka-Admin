@@ -312,6 +312,8 @@ exports.onboardClient = async (request) => {
   const branchCountry = (data.branchCountry || "QA").toString().trim();
   const currency      = (data.currency      || "QAR").toString().trim();
   const tier          = (data.tier          || "elite").toString().trim();
+  const industry      = (data.industry      || "food").toString().trim();
+  const enableRiders  = data.enableRiders !== undefined ? !!data.enableRiders : true;
   const subscriptionDays = parseInt(data.subscriptionDays, 10) || 365;
   const adminPhone    = (data.adminPhone    || "").toString().trim();
   const recaptchaKey  = (data.recaptchaKey  || "").toString().trim();
@@ -332,6 +334,9 @@ exports.onboardClient = async (request) => {
   }
   if (!['basic', 'intermediate', 'elite'].includes(tier)) {
     throw new HttpsError("invalid-argument", "Invalid subscription tier preset. Choose basic, intermediate, or elite.");
+  }
+  if (!['food', 'grocery', 'electronics', 'toy_shop', 'retail'].includes(industry)) {
+    throw new HttpsError("invalid-argument", "Invalid industry type.");
   }
   if (subscriptionDays <= 0 || subscriptionDays > 3650) {
     throw new HttpsError("invalid-argument", "Subscription length must be between 1 and 3650 days.");
@@ -465,6 +470,8 @@ exports.onboardClient = async (request) => {
       adminName,
       adminUid,
       tier,
+      industry,
+      enableRiders,
       subscriptionDays,
       // ✅ Platform identity from Firestore — not hardcoded
       devAdminUid:   platformCfg.devAdminUid,

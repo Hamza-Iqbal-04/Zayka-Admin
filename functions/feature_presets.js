@@ -11,6 +11,26 @@
  * in Dart, it MUST be reflected here.
  */
 
+// ─── Industry Overrides ─────────────────────────────────────────────────────
+const INDUSTRY_OVERRIDES = {
+  grocery: {
+    supply_chain: { enabled: false, purchase_orders: false, suppliers: false, ingredients: false, recipes: false },
+    settings: { aggregator_settings: false, ingredients_recipes: false }
+  },
+  electronics: {
+    supply_chain: { enabled: false, purchase_orders: false, suppliers: false, ingredients: false, recipes: false },
+    settings: { aggregator_settings: false, ingredients_recipes: false }
+  },
+  toy_shop: {
+    supply_chain: { enabled: false, purchase_orders: false, suppliers: false, ingredients: false, recipes: false },
+    settings: { aggregator_settings: false, ingredients_recipes: false }
+  },
+  retail: {
+    supply_chain: { enabled: false, purchase_orders: false, suppliers: false, ingredients: false, recipes: false },
+    settings: { aggregator_settings: false, ingredients_recipes: false }
+  }
+};
+
 // ─── Module & sub-feature registry ──────────────────────────────────────────
 const FEATURE_MODULES = [
   {
@@ -188,4 +208,19 @@ function validatePreset(map) {
   return errors;
 }
 
-module.exports = { TIER_PRESETS, FEATURE_MODULES, getPreset, validatePreset, buildAllEnabledMap };
+/**
+ * Applies industry-specific feature patches to a preset feature map.
+ * This is only applicable for the 'basic' tier.
+ */
+function applyIndustryOverrides(featureMap, tier, industry) {
+  if (tier !== 'basic' || !industry || industry === 'food') return featureMap;
+  
+  const overrides = INDUSTRY_OVERRIDES[industry] || {};
+  for (const [moduleKey, patches] of Object.entries(overrides)) {
+    if (!featureMap[moduleKey]) featureMap[moduleKey] = {};
+    Object.assign(featureMap[moduleKey], patches);
+  }
+  return featureMap;
+}
+
+module.exports = { TIER_PRESETS, FEATURE_MODULES, getPreset, validatePreset, buildAllEnabledMap, applyIndustryOverrides };

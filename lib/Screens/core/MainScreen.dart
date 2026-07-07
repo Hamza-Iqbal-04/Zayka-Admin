@@ -57,6 +57,7 @@ import '../../services/aggregators/aggregator_service.dart';
 import '../../Widgets/HelpCenterDialog.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/app_config_service.dart';
 
 // ── NEW: Helper class for Submenus ──
 class SidebarSection {
@@ -164,27 +165,30 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> _expandedMenuSections = {};
 
   // ── NEW: Define the hierarchical layout ──
-  final List<dynamic> _menuLayout = [
-    AppTab.dashboard,
-    AppTab.pos,
-    AppTab.orders,
-    SidebarSection('Delivery', Icons.two_wheeler,
-        [AppTab.riders, AppTab.manualAssignment]),
-    SidebarSection('Kitchen Display System', Icons.soup_kitchen,
-        [AppTab.kitchenDisplay, AppTab.centralKitchen]),
-    SidebarSection('Supply Chain', Icons.inventory_2,
-        [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
-    SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
-    SidebarSection('Promotions', Icons.campaign_outlined,
-        [AppTab.promotions, AppTab.customerOutreach]),
-    SidebarSection('Reports', Icons.query_stats_rounded, [
-      AppTab.reportSales,
-      AppTab.reportFinance,
-      AppTab.reportOperations,
-    ]),
-    SidebarSection('Human Resources', Icons.people_alt_outlined,
-        [AppTab.staffManagement, AppTab.attendance, AppTab.payroll]),
-  ];
+  List<dynamic> get _menuLayout {
+    final kdsLabel = context.read<AppConfigService>().kdsLabel;
+    return [
+      AppTab.dashboard,
+      AppTab.pos,
+      AppTab.orders,
+      SidebarSection('Delivery', Icons.two_wheeler,
+          [AppTab.riders, AppTab.manualAssignment]),
+      SidebarSection(kdsLabel, Icons.soup_kitchen,
+          [AppTab.kitchenDisplay, AppTab.centralKitchen]),
+      SidebarSection('Supply Chain', Icons.inventory_2,
+          [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
+      SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
+      SidebarSection('Promotions', Icons.campaign_outlined,
+          [AppTab.promotions, AppTab.customerOutreach]),
+      SidebarSection('Reports', Icons.query_stats_rounded, [
+        AppTab.reportSales,
+        AppTab.reportFinance,
+        AppTab.reportOperations,
+      ]),
+      SidebarSection('Human Resources', Icons.people_alt_outlined,
+          [AppTab.staffManagement, AppTab.attendance, AppTab.payroll]),
+    ];
+  }
 
   BranchFilterService get branchFilter =>
       Provider.of<BranchFilterService>(context, listen: false);
@@ -755,6 +759,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (userScope.isLoaded) {
       featureService.startListening();
+      context.read<AppConfigService>().startListening();
     }
 
     if (!userScope.isLoaded || !featureService.isReadyForUi) {
@@ -981,10 +986,10 @@ class _HomeScreenState extends State<HomeScreen> {
           tab: AppTab.kitchenDisplay,
           permissionKey: Permissions.canViewKitchenDisplay,
           screen: const KitchenDisplayScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.kitchen_outlined),
-            activeIcon: Icon(Icons.kitchen),
-            label: 'Kitchen Display System',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.kitchen_outlined),
+            activeIcon: const Icon(Icons.kitchen),
+            label: context.read<AppConfigService>().kdsLabel,
           ),
         ),
         AppTab.expenses: AppScreen(
@@ -2344,10 +2349,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   bool _screenOwnsMobileAppBar(String appBarTitle) {
-    return const {
+    final kdsLabel = context.read<AppConfigService>().kdsLabel;
+    return {
       'Dashboard',
       'POS',
-      'Kitchen Display System',
+      kdsLabel,
       'Promotions',
       'Customer Outreach',
       'Settings',
@@ -3688,7 +3694,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ...kioskTabs.map((tab) {
             final int screenIndex = _indexForTab(tab);
             final bool isSelected = _currentIndex == screenIndex;
-            final String label = tab == AppTab.pos ? 'POS' : 'Kitchen Display';
+            final String label = tab == AppTab.pos ? 'POS' : context.read<AppConfigService>().kdsLabel;
             return Padding(
               padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(

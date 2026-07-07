@@ -22,7 +22,7 @@
 
 const crypto  = require('crypto');
 const admin   = require('firebase-admin');
-const { getPreset, validatePreset } = require('./feature_presets');
+const { getPreset, validatePreset, applyIndustryOverrides } = require('./feature_presets');
 
 // Sentinel for FieldValue.serverTimestamp()
 const SERVER_TS = () => admin.firestore.FieldValue.serverTimestamp();
@@ -192,6 +192,8 @@ class FirestoreSeeder {
     adminName,
     adminUid,
     tier,
+    industry = 'food',
+    enableRiders = true,
     subscriptionDays,
     devAdminUid,
     // ✅ Platform identity is now passed from onboarding.js (read from Firestore registry_config/platform)
@@ -210,7 +212,20 @@ class FirestoreSeeder {
     const subEndTs = admin.firestore.Timestamp.fromDate(subEnd);
 
     // Build feature map for this tier
-    const featureMap = getPreset(tier);
+    let featureMap = getPreset(tier);
+    featureMap = applyIndustryOverrides(featureMap, tier, industry);
+    
+    // Apply enableRiders toggle (if explicitly set to false, disable delivery features)
+    if (!enableRiders) {
+      if (featureMap.delivery) {
+        featureMap.delivery.riders = false;
+        featureMap.delivery.sendit_integration = false;
+      }
+      if (featureMap.pos) {
+        featureMap.pos.delivery_orders = false;
+      }
+    }
+
     const presetErrors = validatePreset(featureMap);
     if (presetErrors.length > 0) {
       throw new Error(`Feature preset validation failed for tier "${tier}":\n${presetErrors.join('\n')}`);
@@ -379,6 +394,11 @@ class FirestoreSeeder {
         onboardedAt:     SERVER_TS(),
         onboardedBy:     provisionedBy,
         tier,
+        industry,
+        kdsLabel:        industry === 'grocery' ? 'Order Dispatch Board' :
+                         (industry === 'electronics' || industry === 'toy_shop' ? 'Order Pickup Display' :
+                         (industry === 'retail' ? 'Order Processing Station' : 'KDS')),
+        menuLabel:       industry !== 'food' ? 'Product Catalog' : 'Menu Management',
         schemaVersion:   1,
         // ✔ reCAPTCHA v3 site key for Firebase App Check (empty = App Check disabled)
         // Set via --recaptcha-key flag during onboarding, or update manually later.

@@ -12,6 +12,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../settings/TermsAndConditionsScreen.dart';
+import '../../Models/industry_model.dart';
 
 class AppControlPanelScreen extends StatefulWidget {
   const AppControlPanelScreen({super.key});
@@ -40,10 +41,12 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
   bool _acceptedTerms = false;
 
   String _selectedTier = 'elite';
+  IndustryType _selectedIndustry = IndustryType.food;
   int _selectedDurationDays = 365;
   String _selectedCurrency = 'QAR';
   String _branchCity = 'Doha';
   String _branchCountry = 'QA';
+  bool _enableRiders = true;
 
   bool _isProvisioning = false;
   List<String> _provisioningLogs = [];
@@ -106,6 +109,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         'adminName': _adminNameController.text.trim(),
         'adminPhone': _adminPhoneController.text.trim(),
         'tier': _selectedTier,
+        'industry': _selectedIndustry.id,
+        'enableRiders': _enableRiders,
         'subscriptionDays': _selectedDurationDays,
         'branchCity': _branchCity,
         'branchCountry': _branchCountry,
@@ -137,10 +142,12 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
       setState(() {
         _acceptedTerms        = false;
         _selectedTier         = 'elite';
+        _selectedIndustry     = IndustryType.food;
         _selectedDurationDays = 365;
         _selectedCurrency     = 'QAR';
         _branchCity           = 'Doha';
         _branchCountry        = 'QA';
+        _enableRiders         = true;
       });
     } catch (e) {
       setState(() {
@@ -1856,6 +1863,45 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               ),
             ],
           ),
+          if (_selectedTier == 'basic') ...[
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<IndustryType>(
+                    value: _selectedIndustry,
+                    decoration: const InputDecoration(
+                      labelText: 'Business Industry (Basic Tier Only)',
+                      prefixIcon: Icon(Icons.storefront_outlined),
+                      helperText: 'Determines pre-configured features and labels.',
+                    ),
+                    items: IndustryType.values.map((industry) {
+                      return DropdownMenuItem(
+                        value: industry,
+                        child: Text(industry.label),
+                      );
+                    }).toList(),
+                    onChanged: (val) => setState(() => _selectedIndustry = val ?? IndustryType.food),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              decoration: BoxDecoration(
+                color: colors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.border),
+              ),
+              child: SwitchListTile(
+                title: const Text('Enable Delivery & Riders'),
+                subtitle: const Text('Provision delivery rider management and Sendit integration for this client.'),
+                value: _enableRiders,
+                onChanged: (val) => setState(() => _enableRiders = val),
+                activeColor: colors.primary,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           Row(
             children: [

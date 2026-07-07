@@ -48,6 +48,7 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/app_config_service.dart';
 
 String? _firstInventoryBranch(Iterable<String> branchIds) {
   for (final id in branchIds) {
@@ -116,63 +117,66 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
   ScreenActionService? _screenActionService;
   static const String _inventoryChromeOwner = 'inventory_dashboard';
 
-  static const List<_InventoryTabSpec> _allTabs = [
-    _InventoryTabSpec(
-      routeKey: 'stock_overview',
-      label: 'Stock Overview',
-      icon: Icons.dashboard_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'network_stock',
-      label: 'Network Stock',
-      icon: Icons.public_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'stock_list',
-      label: 'Stock List',
-      icon: Icons.inventory_2_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'stocktake',
-      label: 'Stocktake',
-      icon: Icons.fact_check_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'waste',
-      label: 'Waste',
-      icon: Icons.delete_sweep_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'inventory_audit',
-      label: 'Audit',
-      icon: Icons.analytics_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'inventory_diagnostics',
-      label: 'Diagnostics',
-      icon: Icons.health_and_safety_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'menu_categories',
-      label: 'Categories',
-      icon: Icons.category_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'menu_items',
-      label: 'Menu Items',
-      icon: Icons.restaurant_menu_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'recipes',
-      label: 'Recipes',
-      icon: Icons.menu_book_outlined,
-    ),
-    _InventoryTabSpec(
-      routeKey: 'ai_trending',
-      label: 'Trending ✨',
-      icon: Icons.auto_awesome_outlined,
-    ),
-  ];
+  List<_InventoryTabSpec> get _allTabs {
+    final menuLabel = context.read<AppConfigService>().menuLabel;
+    return [
+      const _InventoryTabSpec(
+        routeKey: 'stock_overview',
+        label: 'Stock Overview',
+        icon: Icons.dashboard_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'network_stock',
+        label: 'Network Stock',
+        icon: Icons.public_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'stock_list',
+        label: 'Stock List',
+        icon: Icons.inventory_2_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'stocktake',
+        label: 'Stocktake',
+        icon: Icons.fact_check_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'waste',
+        label: 'Waste',
+        icon: Icons.delete_sweep_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'inventory_audit',
+        label: 'Audit',
+        icon: Icons.analytics_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'inventory_diagnostics',
+        label: 'Diagnostics',
+        icon: Icons.health_and_safety_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'menu_categories',
+        label: 'Categories',
+        icon: Icons.category_outlined,
+      ),
+      _InventoryTabSpec(
+        routeKey: 'menu_items',
+        label: menuLabel,
+        icon: Icons.restaurant_menu_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'recipes',
+        label: 'Recipes',
+        icon: Icons.menu_book_outlined,
+      ),
+      const _InventoryTabSpec(
+        routeKey: 'ai_trending',
+        label: 'Trending ✨',
+        icon: Icons.auto_awesome_outlined,
+      ),
+    ];
+  }
 
   @override
   void initState() {

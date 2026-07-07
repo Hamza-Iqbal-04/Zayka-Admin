@@ -58,6 +58,7 @@ import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
 import 'services/core/app_feature_service.dart';
+import 'services/core/app_config_service.dart';
 import 'services/core/critical_modal_service.dart';
 import 'services/core/workspace_bootstrap_error.dart';
 import 'services/core/branch_query_snapshot_helper.dart';
@@ -467,6 +468,9 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<AppFeatureService>(
           create: (_) => AppFeatureService(),
+        ),
+        ChangeNotifierProvider<AppConfigService>(
+          create: (_) => AppConfigService(),
         ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflinePosSyncService>(
@@ -1105,6 +1109,7 @@ class _ScopeLoaderState extends State<ScopeLoader> with WidgetsBindingObserver {
       }
       try {
         appFeatureService.startListening();
+        context.read<AppConfigService>().startListening();
       } catch (e) {
         debugPrint('⚠️ App feature listener initialization skipped: $e');
       }
