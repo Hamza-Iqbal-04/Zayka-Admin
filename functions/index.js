@@ -2623,7 +2623,7 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             const isAggregator = !!(afterData.isAggregatorOrder || afterData.aggregatorSource || afterData.aggregatorName);
             const hasDeliveryAddress = !!(afterData.deliveryAddress || afterData.deliveryLocation || afterData.address);
             const hasDeliveryProvider = !!afterData.deliveryProvider;
-            
+
             if (isAggregator || hasDeliveryAddress || hasDeliveryProvider) {
                 orderType = ORDER_TYPE.DELIVERY;
             }
@@ -2722,7 +2722,7 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             const appFeaturesDoc = await db.collection('config').doc('app_features').get();
             const appFeatures = appFeaturesDoc.exists ? appFeaturesDoc.data() : {};
             const senditEntitled = !!(appFeatures.delivery &&
-                                   appFeatures.delivery.sendit_integration === true);
+                appFeatures.delivery.sendit_integration === true);
 
             let useSendit = false;
 
@@ -3458,7 +3458,7 @@ function timeOnDate(date, timeStr) {
 function shiftEndOnClockInDate(clockInDate, scheduledStart, scheduledEnd) {
     let shiftEnd = timeOnDate(clockInDate, scheduledEnd);
     if (!shiftEnd) return null;
-    
+
     const shiftStart = timeOnDate(clockInDate, scheduledStart);
     if (shiftStart && shiftEnd < shiftStart) {
         shiftEnd = shiftEnd.plus({ days: 1 });
@@ -3728,10 +3728,10 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
                     holidayClosures: data.holidayClosures,
                 });
 
-                const nextTransitionAt = transition?.at?.toJSDate 
-                    ? admin.firestore.Timestamp.fromDate(transition.at.toJSDate()) 
+                const nextTransitionAt = transition?.at?.toJSDate
+                    ? admin.firestore.Timestamp.fromDate(transition.at.toJSDate())
                     : admin.firestore.Timestamp.fromDate(new Date("9999-12-31T23:59:59Z"));
-                
+
                 const nextTransitionOpen = transition?.scheduledOpen ?? null;
 
                 // Process the status transition
@@ -3745,14 +3745,14 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
 
                 if (result) {
                     Object.assign(updatePayload, result.updateData);
-                    
+
                     if (result.statusChanged) {
                         totalStatusChanges++;
                         logger.log(`[${branchId}] Status: ${result.fromStatus} → ${result.toStatus} | ` +
                             `Schedule: ${result.isScheduledOpen ? 'OPEN' : 'CLOSED'} | ` +
                             `Flags: manuallyClosed=${result.manuallyClosed}, manuallyOpened=${result.manuallyOpened} | ` +
                             `Reason: ${result.statusReason}`);
-                        
+
                         // Transactionally add to statusHistory subcollection
                         transaction.set(branchRef.collection('statusHistory').doc(), {
                             fromStatus: result.fromStatus,
@@ -4011,7 +4011,7 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                 await markOrderForManualAssignment(sanitizedOrderId, 'Sendit DB connection failed');
                 return res.status(200).json({ message: 'Sendit DB Connection Failed' });
             }
-            
+
             const assignRefSendit = dbSendit.collection('rider_assignments').doc(sanitizedOrderId);
             const assignDocSendit = await assignRefSendit.get();
 
@@ -4048,9 +4048,9 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
             }
 
             // Check if rider rejected or timed out
-            if (assignDataSendit.status === 'rejected' || assignDataSendit.status === 'timeout' || 
+            if (assignDataSendit.status === 'rejected' || assignDataSendit.status === 'timeout' ||
                 (assignDataSendit.status === 'pending' && Date.now() > timestampToMillis(assignDataSendit.expiresAt))) {
-                
+
                 logger.log(`[${sanitizedOrderId}] [Sendit] Rider ${assignDataSendit.riderId} rejected or timed out. Finding next...`);
 
                 // Unlock the timed-out rider on Sendit
@@ -4952,8 +4952,8 @@ async function triggerSenditFallback(orderId, orderData) {
         const appFeaturesDoc = await db.collection('config').doc('app_features').get();
         const appFeatures = appFeaturesDoc.exists ? appFeaturesDoc.data() : {};
         const senditEntitled = appFeatures.features &&
-                               appFeatures.features.delivery &&
-                               appFeatures.features.delivery.sendit_integration === true;
+            appFeatures.features.delivery &&
+            appFeatures.features.delivery.sendit_integration === true;
 
         if (!senditEntitled) return false;
 
@@ -5878,9 +5878,9 @@ function getBusinessDate(now, resetHour = ORDER_RESET_HOUR) {
  */
 function formatDateForOrderNumber(businessDate) {
     const parts = businessDate.split('-');
-    const year = parts[0].slice(-2); // Last 2 digits of year
-    const month = parts[1];
-    const day = parts[2];
+    const year = parts[0];
+    const month = String(parseInt(parts[1], 10));
+    const day = String(parseInt(parts[2], 10));
     return `${year}${month}${day}`;
 }
 
@@ -5893,8 +5893,8 @@ function formatDateForOrderNumber(businessDate) {
  */
 function generateFallbackOrderNumber(prefix, businessDate) {
     const dateStr = formatDateForOrderNumber(businessDate);
-    const timestamp = Date.now().toString().slice(-3);
-    return `${prefix}-${dateStr}-T${timestamp}`;
+    const timestamp = Date.now().toString().slice(-4);
+    return `${dateStr}${timestamp}`;
 }
 
 /**
@@ -5906,10 +5906,7 @@ function generateFallbackOrderNumber(prefix, businessDate) {
  */
 function formatOrderNumber(prefix, businessDate, sequenceNumber) {
     const dateStr = formatDateForOrderNumber(businessDate);
-    // Pad to 3 digits, supports up to 999 orders per branch per day
-    // If more than 999, it will show 1000, 1001, etc. (4 digits)
-    const paddedSequence = String(sequenceNumber).padStart(3, '0');
-    return `${prefix}-${dateStr}-${paddedSequence}`;
+    return `${dateStr}${sequenceNumber}`;
 }
 
 /**
@@ -5960,7 +5957,7 @@ exports.generateOrderNumber = onDocumentWritten(
         // replace that with the shared backend-generated sequence.
         const existingDailyOrderNumber = orderData.dailyOrderNumber;
         if (typeof existingDailyOrderNumber === 'string' &&
-            existingDailyOrderNumber.trim() !== '') {
+            /^\\d{4}\\d{1,2}\\d{1,2}\\d+$/.test(existingDailyOrderNumber.trim())) {
             return;
         }
 
@@ -6080,6 +6077,7 @@ exports.generateOrderNumber = onDocumentWritten(
                     // Update order with both the formatted number and raw sequence
                     t.update(event.data.after.ref, {
                         dailyOrderNumber: formattedOrderNumber,
+                        orderNumber: formattedOrderNumber,
                         orderSequence: nextCount, // Raw sequence number for sorting
                         orderNumberAssignedAt: FieldValue.serverTimestamp(),
                     });
@@ -6868,11 +6866,11 @@ async function sendWhatsAppMarketingMessage(rawPhone, text, media) {
                 image: { link: media.url, caption: text },
             }
             : {
-            messaging_product: "whatsapp",
-            to: phone,
-            type: "text",
-            text: { preview_url: false, body: text },
-        };
+                messaging_product: "whatsapp",
+                to: phone,
+                type: "text",
+                text: { preview_url: false, body: text },
+            };
 
     return postJson(url, payload, {
         Authorization: `Bearer ${process.env.WHATSAPP_ACCESS_TOKEN}`,
@@ -8057,7 +8055,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 const prevTotalAmount = numberOrZero(appendableOrderData.totalAmount || appendableOrderData.subtotal);
                 const nextSubtotal = Math.round((prevSubtotal + newTotal) * 100) / 100;
                 const nextTotalAmount = Math.round((prevTotalAmount + newTotal) * 100) / 100;
-                
+
                 leadOrderCountIncrement = customerSnap.exists ? 0 : 1;
                 leadSpendAmount = customerSnap.exists ? newTotal : nextTotalAmount;
 
@@ -9288,7 +9286,7 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
         }
 
         const source = req.query.source || payload.source;
-        
+
         if (!source || !["talabat", "snoonu", "keeta"].includes(source.toLowerCase())) {
             res.status(400).json({ ok: false, error: "invalid_or_missing_source" });
             return;
@@ -9308,11 +9306,11 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
 
         // Webhook HMAC signature verification
         const webhookSecret = orderApi.webhookSecret || orderApi.apiSecret || orderApi.apiKey;
-        const signature = req.headers["x-signature"] || 
-                          req.headers["x-webhook-signature"] || 
-                          req.headers["x-talabat-signature"] ||
-                          req.headers["x-snoonu-signature"] ||
-                          req.headers["x-keeta-signature"];
+        const signature = req.headers["x-signature"] ||
+            req.headers["x-webhook-signature"] ||
+            req.headers["x-talabat-signature"] ||
+            req.headers["x-snoonu-signature"] ||
+            req.headers["x-keeta-signature"];
 
         if (webhookSecret) {
             if (!signature) {
@@ -9323,11 +9321,11 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             const rawBody = req.rawBody ? req.rawBody.toString() : JSON.stringify(req.body);
             const expectedSigHex = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
             const expectedSigB64 = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("base64");
-            
+
             let signatureMatch = false;
             try {
                 signatureMatch = crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigHex, "utf8")) ||
-                                 crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigB64, "utf8"));
+                    crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigB64, "utf8"));
             } catch (e) {
                 // Ignore length mismatch errors
             }
@@ -9490,16 +9488,16 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
 
         const orderApi = afterData.orderApiConfig;
         let needsUpdate = false;
-        
+
         let currentApiKey = orderApi.apiKey || "";
         let currentApiSecret = orderApi.apiSecret || "";
-        
+
         const isApiKeyMasked = currentApiKey.includes("•");
         const isApiSecretMasked = currentApiSecret.includes("•");
-        
+
         let newApiKeyToWrite = null;
         let newApiSecretToWrite = null;
-        
+
         if (currentApiKey && !isApiKeyMasked) {
             newApiKeyToWrite = currentApiKey;
             needsUpdate = true;
@@ -9508,20 +9506,20 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
             newApiSecretToWrite = currentApiSecret;
             needsUpdate = true;
         }
-        
+
         if (needsUpdate) {
             const credRef = db.collection("aggregators").doc(event.params.aggregatorId).collection("private").doc("credentials");
             const credSnap = await credRef.get();
             const existingCreds = credSnap.exists ? credSnap.data() : {};
-            
+
             const writeCreds = {
                 apiKey: newApiKeyToWrite !== null ? newApiKeyToWrite : (existingCreds.apiKey || ""),
                 apiSecret: newApiSecretToWrite !== null ? newApiSecretToWrite : (existingCreds.apiSecret || ""),
                 updatedAt: admin.firestore.FieldValue.serverTimestamp()
             };
-            
+
             await credRef.set(writeCreds);
-            
+
             const maskedOrderApi = { ...orderApi };
             if (currentApiKey && !isApiKeyMasked) {
                 maskedOrderApi.apiKey = "••••••••";
@@ -9529,7 +9527,7 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
             if (currentApiSecret && !isApiSecretMasked) {
                 maskedOrderApi.apiSecret = "••••••••";
             }
-            
+
             await db.collection("aggregators").doc(event.params.aggregatorId).update({
                 orderApiConfig: maskedOrderApi
             });
@@ -9549,22 +9547,22 @@ const { uploadServiceAccountKey } = require("./secrets");
 const { runMigrations } = require("./migrations");
 
 exports.onboardClient = onCall(
-  { region: 'us-central1', maxInstances: 1, timeoutSeconds: 300, memory: '512MiB', invoker: 'public' },
-  onboardClient
+    { region: 'us-central1', maxInstances: 1, timeoutSeconds: 300, memory: '512MiB', invoker: 'public' },
+    onboardClient
 );
 exports.updateClientSubscription = onCall(
-  { region: 'us-central1', maxInstances: 5, timeoutSeconds: 120, memory: '256MiB', invoker: 'public' },
-  updateClientSubscription
+    { region: 'us-central1', maxInstances: 5, timeoutSeconds: 120, memory: '256MiB', invoker: 'public' },
+    updateClientSubscription
 );
 
 exports.uploadServiceAccountKey = onCall(
-  { region: 'us-central1', maxInstances: 2, timeoutSeconds: 60, invoker: 'public' },
-  uploadServiceAccountKey
+    { region: 'us-central1', maxInstances: 2, timeoutSeconds: 60, invoker: 'public' },
+    uploadServiceAccountKey
 );
 
 exports.runMigrations = onCall(
-  { region: 'us-central1', maxInstances: 1, timeoutSeconds: 540, invoker: 'public' },
-  runMigrations
+    { region: 'us-central1', maxInstances: 1, timeoutSeconds: 540, invoker: 'public' },
+    runMigrations
 );
 
 /**
@@ -9572,34 +9570,34 @@ exports.runMigrations = onCall(
  * Runs daily at midnight. Finds active clients whose expiry has passed and suspends them.
  */
 exports.enforceSubscriptionExpiry = onSchedule('every 24 hours', async (event) => {
-  const registryDb = admin.firestore();
-  const now = admin.firestore.Timestamp.now();
+    const registryDb = admin.firestore();
+    const now = admin.firestore.Timestamp.now();
 
-  try {
-      const expiredQuery = await registryDb.collection('clients')
-          .where('status', '==', 'active')
-          .where('subscriptionExpires', '<', now)
-          .get();
+    try {
+        const expiredQuery = await registryDb.collection('clients')
+            .where('status', '==', 'active')
+            .where('subscriptionExpires', '<', now)
+            .get();
 
-      if (expiredQuery.empty) {
-          logger.info('[SubscriptionExpiry] No expired active clients found.');
-          return null;
-      }
+        if (expiredQuery.empty) {
+            logger.info('[SubscriptionExpiry] No expired active clients found.');
+            return null;
+        }
 
-      logger.info(`[SubscriptionExpiry] Found ${expiredQuery.size} expired clients. Suspending...`);
-      const batch = registryDb.batch();
-      
-      expiredQuery.forEach(doc => {
-          batch.update(doc.ref, {
-              status: 'suspended',
-              lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
-              lastUpdatedBy: 'system-scheduler',
-          });
-      });
+        logger.info(`[SubscriptionExpiry] Found ${expiredQuery.size} expired clients. Suspending...`);
+        const batch = registryDb.batch();
 
-      await batch.commit();
-      logger.info('[SubscriptionExpiry] Successfully suspended expired clients.');
-  } catch (error) {
-      logger.error('[SubscriptionExpiry] Failed to enforce expiries:', error);
-  }
+        expiredQuery.forEach(doc => {
+            batch.update(doc.ref, {
+                status: 'suspended',
+                lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                lastUpdatedBy: 'system-scheduler',
+            });
+        });
+
+        await batch.commit();
+        logger.info('[SubscriptionExpiry] Successfully suspended expired clients.');
+    } catch (error) {
+        logger.error('[SubscriptionExpiry] Failed to enforce expiries:', error);
+    }
 });

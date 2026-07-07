@@ -387,27 +387,25 @@ class OrderNumberHelper {
   /// Get display order number from order data.
   ///
   /// Priority:
-  ///   1. `orderNumber` (int) — set client-side in the same Firestore
-  ///      transaction as order creation (per-branch atomic counter).
-  ///   2. `dailyOrderNumber` (String) — legacy Cloud Function field.
+  ///   1. `orderNumber`
+  ///   2. `dailyOrderNumber`
   ///   3. Abbreviated doc ID — fallback for very old orders.
   static String getDisplayNumber(Map<String, dynamic>? data,
       {String? orderId}) {
     if (data == null) return loadingText;
 
-    // 1. New client-side per-branch counter (integer)
+    // 1. Unified orderNumber
     final orderNum = data['orderNumber'];
-    if (orderNum != null) {
-      final n = orderNum is int ? orderNum : int.tryParse(orderNum.toString());
-      if (n != null && n > 0) return '#$n';
+    if (orderNum != null && orderNum.toString().trim().isNotEmpty) {
+      final s = orderNum.toString().trim();
+      return s.startsWith('#') ? s : '#$s';
     }
 
-    // 2. Legacy Cloud Function string
+    // 2. Legacy / fallback dailyOrderNumber
     final dailyOrderNumber = data['dailyOrderNumber'];
     if (dailyOrderNumber != null &&
         dailyOrderNumber.toString().trim().isNotEmpty) {
       final s = dailyOrderNumber.toString().trim();
-      // Already prefixed by Cloud Function or analytics screen — return as-is
       return s.startsWith('#') ? s : '#$s';
     }
 
@@ -434,11 +432,10 @@ class OrderNumberHelper {
   /// Check if the order number is still being generated.
   static bool isLoading(Map<String, dynamic>? data) {
     if (data == null) return true;
-    // New counter field
+    // Check unified orderNumber
     final orderNum = data['orderNumber'];
-    if (orderNum != null) {
-      final n = orderNum is int ? orderNum : int.tryParse(orderNum.toString());
-      if (n != null && n > 0) return false;
+    if (orderNum != null && orderNum.toString().trim().isNotEmpty) {
+      return false;
     }
     // Legacy Cloud Function field
     final dailyOrderNumber = data['dailyOrderNumber'];

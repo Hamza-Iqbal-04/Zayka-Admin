@@ -234,8 +234,11 @@ class PosFirestoreMutationService {
         newOrderId != null ? _orders.doc(newOrderId) : _orders.doc();
     final branchRef =
         _db.collection(AppConstants.collectionBranch).doc(branchId);
+    final now = TimeUtils.nowQatar();
+    final today =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final counterRef =
-        _db.collection(AppConstants.collectionOrderCounters).doc(branchId);
+        _db.collection('Counters').doc('branch_${branchId}_$today');
 
     return _db.runTransaction<PosSubmitResult>((tx) async {
       final existingRefs = existingOrderIds
@@ -395,7 +398,8 @@ class PosFirestoreMutationService {
 
     final completedSync = _syncCompletedLists(nextItems);
 
-    final String newStatus = isPreviousServed ? AppConstants.statusPending : currentStatus;
+    final String newStatus =
+        isPreviousServed ? AppConstants.statusPending : currentStatus;
 
     final updatePayload = <String, dynamic>{
       'items': nextItems,
@@ -423,10 +427,13 @@ class PosFirestoreMutationService {
     };
 
     if (isPreviousServed) {
-      updatePayload['orderStatus'] = PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
-      updatePayload['kitchenDecisionStatus'] = PosOrderLifecycle.kitchenDecisionPending;
+      updatePayload['orderStatus'] =
+          PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
+      updatePayload['kitchenDecisionStatus'] =
+          PosOrderLifecycle.kitchenDecisionPending;
       updatePayload['isAutoAccepted'] = false;
-      updatePayload['autoAcceptDeadline'] = Timestamp.fromDate(autoAcceptDeadline);
+      updatePayload['autoAcceptDeadline'] =
+          Timestamp.fromDate(autoAcceptDeadline);
       updatePayload['pendingAt'] = FieldValue.serverTimestamp();
       updatePayload['servedAt'] = FieldValue.delete();
       updatePayload['completedAt'] = FieldValue.delete();
@@ -464,22 +471,32 @@ class PosFirestoreMutationService {
     required String operationId,
     required PosMutationActor actor,
   }) {
-    final currentCounter =
-        _intValue(counterSnap.data()?['counter'], fallback: 0);
-    final nextCounter = currentCounter + 1;
+    final currentCounter = _intValue(counterSnap.data()?['count'], fallback: 0);
+    final nextSequence = currentCounter + 1;
+
+    final now = TimeUtils.nowQatar();
+    final today =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final year = now.year.toString();
+    final month = now.month.toString();
+    final day = now.day.toString();
+    final formatted = '$year$month$day$nextSequence';
+
     final payload = _canonicalOrderPayload(
       orderData,
       branchId: branchId,
       operationId: operationId,
       actor: actor,
-      orderNumber: nextCounter,
+      orderNumber: int.parse(formatted),
       offline: false,
     );
 
     tx.set(
         counterSnap.reference,
         {
-          'counter': nextCounter,
+          'count': nextSequence,
+          'branchIds': [branchId],
+          'date': today,
           'lastUpdated': FieldValue.serverTimestamp(),
           'lastUpdatedBy': actor.id,
         },
@@ -595,7 +612,8 @@ class PosFirestoreMutationService {
 
         final completedSync = _syncCompletedLists(nextItems);
 
-        final String newStatus = isPreviousServed ? AppConstants.statusPending : currentStatus;
+        final String newStatus =
+            isPreviousServed ? AppConstants.statusPending : currentStatus;
 
         final updatePayload = <String, dynamic>{
           'items': nextItems,
@@ -618,10 +636,13 @@ class PosFirestoreMutationService {
         };
 
         if (isPreviousServed) {
-          updatePayload['orderStatus'] = PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
-          updatePayload['kitchenDecisionStatus'] = PosOrderLifecycle.kitchenDecisionPending;
+          updatePayload['orderStatus'] =
+              PosOrderLifecycle.normalizeOrderStage(AppConstants.statusPending);
+          updatePayload['kitchenDecisionStatus'] =
+              PosOrderLifecycle.kitchenDecisionPending;
           updatePayload['isAutoAccepted'] = false;
-          updatePayload['autoAcceptDeadline'] = Timestamp.fromDate(autoAcceptDeadline);
+          updatePayload['autoAcceptDeadline'] =
+              Timestamp.fromDate(autoAcceptDeadline);
           updatePayload['pendingAt'] = FieldValue.serverTimestamp();
           updatePayload['servedAt'] = FieldValue.delete();
           updatePayload['completedAt'] = FieldValue.delete();
