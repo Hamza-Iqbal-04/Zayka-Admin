@@ -2399,6 +2399,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 'pickup', 'Pickup', Icons.storefront_outlined),
             _buildSalesOrderFilterChip(
                 'dine_in', 'Dine In', Icons.table_bar_outlined),
+            _buildSalesOrderFilterChip(
+                'kiosk', 'Kiosk', Icons.touch_app_outlined),
           ],
         ),
       ),
@@ -4053,19 +4055,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
   /// Formats order type for display
   String _formatOrderType(String type) {
-    switch (type.toLowerCase()) {
-      case 'delivery':
-        return 'Delivery';
-      case 'takeaway':
-      case 'take_away':
-        return 'Takeaway';
-      case 'pickup':
-        return 'Pickup';
-      case 'dine_in':
-        return 'Dine In';
-      default:
-        return type;
-    }
+    if (type.toLowerCase() == 'dine_in') return 'Dine In';
+    if (type.toLowerCase() == 'kiosk') return 'Kiosk';
+    return type.isNotEmpty
+        ? type[0].toUpperCase() + type.substring(1).toLowerCase()
+        : 'Unknown';
   }
 
   Widget _buildProfitabilityList(List<_NamedValue> items) {
@@ -4098,10 +4092,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(item.name,
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                          style: const TextStyle(fontWeight: FontWeight.bold),),
                       Text('Net Profit Contribution',
                           style:
-                              TextStyle(color: Colors.grey[500], fontSize: 11)),
+                              TextStyle(color: Colors.grey[500], fontSize: 11),),
                     ],
                   ),
                 ),
@@ -4517,6 +4511,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 'dine_in': 0,
                 'qr_table': 0,
                 'whatsapp': 0,
+                'kiosk': 0,
               };
               int totalOrders = 0;
 
@@ -4536,10 +4531,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     cleanedRaw == 'take_away') {
                   normalizedKey = 'takeaway';
                 } else if (cleanedRaw == 'pickup') {
-                  // Add check for pickup
                   normalizedKey = 'pickup';
                 } else if (cleanedRaw == 'dine_in') {
                   normalizedKey = 'dine_in';
+                } else if (cleanedRaw == 'kiosk') {
+                  normalizedKey = 'kiosk';
                 } else if (orderSource == 'whatsapp') {
                   normalizedKey = 'whatsapp';
                 } else {
@@ -4848,19 +4844,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Color _getOrderTypeColor(String orderType) {
     switch (orderType.toLowerCase()) {
       case 'delivery':
-        return Colors.blue.shade600;
+        return Colors.blue;
+      case 'pickup':
+        return Colors.green;
       case 'takeaway':
-        return Colors.orange.shade600;
-      case 'pickup': // Add color for pickup
-        return Colors.purple.shade600;
+        return Colors.orange;
       case 'dine_in':
-        return Colors.green.shade600;
-      case 'qr_table':
-        return Colors.cyan.shade600;
-      case 'whatsapp':
-        return const Color(0xFF25D366);
+        return Colors.purple;
+      case 'kiosk':
+        return Colors.teal;
       default:
-        return Colors.grey.shade400;
+        return Colors.grey;
     }
   }
 
@@ -4872,7 +4866,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         return 'Delivery';
       case 'takeaway':
         return 'Take Away';
-      case 'pickup': // Add label for pickup
+      case 'pickup':
         return 'Pick Up';
       case 'dine_in':
         return 'Dine In';
@@ -4880,6 +4874,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         return 'QR Table';
       case 'whatsapp':
         return 'WhatsApp';
+      case 'kiosk':
+        return 'Kiosk';
       default:
         return 'Other';
     }

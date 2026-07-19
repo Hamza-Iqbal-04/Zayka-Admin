@@ -8,10 +8,11 @@ class AggregatorOrderIntegrationService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   /// Call the Cloud Function to validate credentials for a specific aggregator
-  Future<Map<String, dynamic>> testConnection(String aggregatorId) async {
+  Future<Map<String, dynamic>> testConnection(String? aggregatorId, {Map<String, dynamic>? configOverride}) async {
     final callable = _functions.httpsCallable('aggregatorTestConnection');
     final response = await callable.call({
       'aggregatorId': aggregatorId,
+      'configOverride': configOverride,
     });
     return _asMap(response.data);
   }

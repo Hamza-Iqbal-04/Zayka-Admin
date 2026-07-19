@@ -6,6 +6,7 @@ class HolidayClosuresCard extends StatelessWidget {
   final VoidCallback onAddHoliday;
   final ValueChanged<int> onDeleteHoliday;
   final ValueChanged<int> onEditHoliday;
+  final VoidCallback? onViewAll;
 
   const HolidayClosuresCard({
     super.key,
@@ -13,6 +14,7 @@ class HolidayClosuresCard extends StatelessWidget {
     required this.onAddHoliday,
     required this.onDeleteHoliday,
     required this.onEditHoliday,
+    this.onViewAll,
   });
 
   @override
@@ -38,6 +40,18 @@ class HolidayClosuresCard extends StatelessWidget {
     ];
 
     final textTheme = theme.textTheme;
+
+    // Pre-sort holidays chronologically before building the widget tree
+    final sortedHolidays = List<Map<String, dynamic>>.from(holidays);
+    sortedHolidays.sort((a, b) {
+      final dateA = DateTime.tryParse(a['date']?.toString() ?? '');
+      final dateB = DateTime.tryParse(b['date']?.toString() ?? '');
+      if (dateA == null && dateB == null) return 0;
+      if (dateA == null) return 1;
+      if (dateB == null) return -1;
+      return dateA.compareTo(dateB);
+    });
+
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -66,21 +80,22 @@ class HolidayClosuresCard extends StatelessWidget {
                   ),
                 ],
               ),
-              TextButton(
-                onPressed: () {}, // View All
-                style: TextButton.styleFrom(
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                child: Text(
-                  'View All',
-                  style: textTheme.labelSmall?.copyWith(
-                    color: primary,
-                    fontWeight: FontWeight.bold,
+              if (onViewAll != null)
+                TextButton(
+                  onPressed: onViewAll,
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    'View All',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: primary,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
           const SizedBox(height: 24),
@@ -90,24 +105,26 @@ class HolidayClosuresCard extends StatelessWidget {
               child: Center(
                 child: Text(
                   'No holiday closures scheduled',
-                  style: textTheme.bodySmall
-                      ?.copyWith(color: theme.hintColor),
+                  style: textTheme.bodySmall?.copyWith(color: theme.hintColor),
                 ),
               ),
             )
           else
-            ...holidays.asMap().entries.map((entry) {
-              final index = entry.key;
-              final holiday = entry.value;
-              final date = holiday['date'] as DateTime;
-              final slotList =
-                  List<Map<String, dynamic>>.from(holiday['slots'] ?? const []);
+            ...sortedHolidays.map((holiday) {
+              final originalIndex = holidays.indexOf(holiday);
+              final dateStr = holiday['date']?.toString();
+              final date = dateStr != null
+                  ? DateTime.tryParse(dateStr) ?? DateTime.now()
+                  : DateTime.now();
+              final slotList = List<Map<String, dynamic>>.from(
+                  holiday['slots'] ?? const []);
               final hoursLabel = holiday['forceOpen'] == true ||
                       holiday['isOpenAllDay'] == true
                   ? 'OPEN ALL DAY'
                   : slotList.isNotEmpty
                       ? '${slotList.first['open']} - ${slotList.first['close']}'
                       : null;
+
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Container(
@@ -123,7 +140,9 @@ class HolidayClosuresCard extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: isDark ? Colors.white.withOpacity(0.05) : Colors.white,
+                          color: isDark
+                              ? Colors.white.withOpacity(0.05)
+                              : Colors.white,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: glassBorder),
                         ),
@@ -179,15 +198,15 @@ class HolidayClosuresCard extends StatelessWidget {
                         ),
                       ),
                       IconButton(
-                        onPressed: () => onEditHoliday(index),
-                        icon: Icon(Icons.edit,
-                            color: theme.hintColor, size: 14),
+                        onPressed: () => onEditHoliday(originalIndex),
+                        icon:
+                            Icon(Icons.edit, color: theme.hintColor, size: 14),
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                       ),
                       const SizedBox(width: 8),
                       IconButton(
-                        onPressed: () => onDeleteHoliday(index),
+                        onPressed: () => onDeleteHoliday(originalIndex),
                         icon: const Icon(Icons.delete_outline,
                             color: Color(0xFFef4444), size: 14),
                         padding: EdgeInsets.zero,
@@ -197,7 +216,7 @@ class HolidayClosuresCard extends StatelessWidget {
                   ),
                 ),
               );
-            }).toList(),
+            }),
           const SizedBox(height: 12),
           InkWell(
             onTap: onAddHoliday,
@@ -214,8 +233,7 @@ class HolidayClosuresCard extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.add_circle,
-                      color: theme.hintColor, size: 16),
+                  Icon(Icons.add_circle, color: theme.hintColor, size: 16),
                   const SizedBox(width: 8),
                   Text(
                     'ADD EXCEPTION DATE',

@@ -54,8 +54,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void initialize(String restaurantId, {String restaurantName = "Restaurant"}) {
-    if (_restaurantId == restaurantId) return;
-
     _restaurantId = restaurantId;
     _restaurantName = restaurantName;
 

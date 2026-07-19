@@ -41,6 +41,7 @@ class AppErrorDialog {
     final message = _rawMessage(error).toLowerCase();
     if (message.contains('trying to render a disposed engineflutterview') ||
         message.contains('!isdisposed') ||
+        message.contains('aborttrigger') ||
         message.contains('engineflutterview')) {
       // Bypassed debugPrint here to avoid infinite loops and flooding the console at 60fps
       return true;

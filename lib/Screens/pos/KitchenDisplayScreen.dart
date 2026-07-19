@@ -294,11 +294,20 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     super.dispose();
   }
 
-  Future<bool> _playNewOrderSound({bool force = false}) async {
+  Future<bool> _playNewOrderSound({bool force = false, bool isAggregator = false}) async {
     if (!_isAudioEnabled && !force) return false;
     try {
-      await _audioPlayer.stop();
-      await _audioPlayer.play(AssetSource('notification.mp3'));
+      if (isAggregator) {
+        for (int i = 0; i < 3; i++) {
+          if (!mounted) return false;
+          await _audioPlayer.stop();
+          await _audioPlayer.play(AssetSource('notification.mp3'));
+          if (i < 2) await Future.delayed(const Duration(milliseconds: 1500));
+        }
+      } else {
+        await _audioPlayer.stop();
+        await _audioPlayer.play(AssetSource('notification.mp3'));
+      }
       return true;
     } catch (_) {
       return false;
@@ -396,7 +405,14 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     if (_previousOrderCount >= 0) {
       final newIds = currentIds.difference(_processedOrderIds);
       if (newIds.isNotEmpty) {
-        _playNewOrderSound();
+        bool hasAggregator = false;
+        for (final doc in allDocs) {
+          if (newIds.contains(doc.id) && doc.data()['isAggregatorOrder'] == true) {
+            hasAggregator = true;
+            break;
+          }
+        }
+        _playNewOrderSound(isAggregator: hasAggregator);
       }
     }
 
@@ -596,6 +612,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       // Bucket orders
                       final toCookDocs = allDocs.where((d) {
                         final data = d.data();
+                        if (data['kioskUnpaid'] == true) return false;
                         final os = PosService.getOrderStatus(data);
                         if (os == AppConstants.statusCancelled) {
                           return _shouldShowCancelledTicket(data);
@@ -613,15 +630,17 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                       _latestToCookDocs = toCookDocs;
 
                       final readyDocs = allDocs
-                          .where((d) =>
-                              PosService.getOrderStatus(d.data()) ==
-                              AppConstants.statusPrepared)
+                          .where((d) {
+                            if (d.data()['kioskUnpaid'] == true) return false;
+                            return PosService.getOrderStatus(d.data()) == AppConstants.statusPrepared;
+                          })
                           .toList();
 
                       final servedDocs = allDocs
-                          .where((d) =>
-                              PosService.getOrderStatus(d.data()) ==
-                              AppConstants.statusServed)
+                          .where((d) {
+                            if (d.data()['kioskUnpaid'] == true) return false;
+                            return PosService.getOrderStatus(d.data()) == AppConstants.statusServed;
+                          })
                           .toList();
 
                       final duplicateTableIds = _findDuplicateTableIds(allDocs);
@@ -643,6 +662,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         case _KdsTab.all:
                           visibleDocs = allDocs.where((d) {
                             final data = d.data();
+                            if (data['kioskUnpaid'] == true) return false;
                             final os = PosService.getOrderStatus(data);
 
                             if (os == AppConstants.statusServed) return false;
@@ -1676,6 +1696,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   Future<String?> _promptKitchenCancellationReason({
     String title = 'Cancel Order?',
     String confirmText = 'Cancel Order',
+    List<String>? reasons,
   }) {
     return showDialog<String>(
       context: context,
@@ -1683,7 +1704,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         title: title,
         confirmText: confirmText,
         cancelText: 'Keep Order',
-        reasons: CancellationReasons.orderReasons,
+        reasons: reasons ?? CancellationReasons.orderReasons,
       ),
     );
   }
@@ -1740,9 +1761,22 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       } else if (effectiveStatus == _kdsRejectPendingAction ||
           effectiveStatus == _kdsCancelOrderAction) {
         final canCancelDirectly = PosService.canApproveCancellation(userScope);
+        final isAggregatorReject = effectiveStatus == _kdsRejectPendingAction &&
+            (orderData?['isAggregatorOrder'] == true);
         reason = await _promptKitchenCancellationReason(
-          title: canCancelDirectly ? 'Cancel Order?' : 'Request Cancellation?',
-          confirmText: canCancelDirectly ? 'Cancel Order' : 'Send Request',
+          title: isAggregatorReject
+              ? 'Reject Aggregator Order?'
+              : canCancelDirectly
+                  ? 'Cancel Order?'
+                  : 'Request Cancellation?',
+          confirmText: isAggregatorReject
+              ? 'Reject Order'
+              : canCancelDirectly
+                  ? 'Cancel Order'
+                  : 'Send Request',
+          reasons: isAggregatorReject
+              ? CancellationReasons.aggregatorRejectReasons
+              : CancellationReasons.orderReasons,
         );
         if (!mounted) return false;
         if (reason == null || reason.trim().isEmpty) {
@@ -3336,7 +3370,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
       case 'talabat':
         return 'Talabat';
       case 'rafeeq':
-        return 'Rafeeq';
+        return 'Qore Delivery';
       case 'keeta':
         return 'Keeta';
       case 'snoonu':

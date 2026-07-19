@@ -96,9 +96,9 @@ class RafeeqDeliveryService {
   static String statusLabel(Map<String, dynamic> data) {
     switch (externalStatus(data)) {
       case 'requesting':
-        return 'Requesting Rafeeq';
+        return 'Requesting Qore Delivery';
       case 'created':
-        return 'Sent to Rafeeq';
+        return 'Sent to Qore Delivery';
       case 'driver_assigned':
         return 'Rider assigned';
       case 'driver_arrived':
@@ -107,15 +107,15 @@ class RafeeqDeliveryService {
       case 'in_transit':
         return 'Out for delivery';
       case 'completed':
-        return 'Delivered by Rafeeq';
+        return 'Delivered by Qore Delivery';
       case 'cancel_requested':
         return 'Cancel requested';
       case 'cancelled':
-        return 'Cancelled in Rafeeq';
+        return 'Cancelled – Qore Delivery';
       case 'failed':
-        return 'Rafeeq failed';
+        return 'Qore Delivery failed';
       default:
-        return 'Not sent to Rafeeq';
+        return 'Not dispatched yet';
     }
   }
 

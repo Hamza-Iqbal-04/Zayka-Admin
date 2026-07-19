@@ -13,7 +13,6 @@ import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../settings/TermsAndConditionsScreen.dart';
 import '../../Models/industry_model.dart';
-
 class AppControlPanelScreen extends StatefulWidget {
   const AppControlPanelScreen({super.key});
 
@@ -27,30 +26,57 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
 
-  // Onboarding Wizard state
-  final _formKey = GlobalKey<FormState>();
-  final _projectIdController = TextEditingController();
+  // ─── Onboarding Wizard State (4-step) ───
+  final _formKey    = GlobalKey<FormState>();
+  final _step1Key   = GlobalKey<FormState>();
+  final _step2Key   = GlobalKey<FormState>();
+
+  // Step 0 — Firebase Project
+  String _accountMode            = 'same_account'; // same_account | editor_added | json_key
+  List<Map<String,String>> _firebaseProjectsList = [];
+  bool   _loadingProjects        = false;
+  String _selectedDropdownProjectId = '';
+  String _serviceAccountJsonText = '';
+  bool   _projectAccessVerified  = false;
+  bool   _verifyingAccess        = false;
+  String _accessVerifyError      = '';
+
+  // Step 1 — Business info
+  final _projectIdController    = TextEditingController();
   final _businessNameController = TextEditingController();
-  final _adminNameController = TextEditingController();
-  final _adminEmailController = TextEditingController();
-  final _adminPhoneController = TextEditingController();
-  final _recaptchaController = TextEditingController();
-  final _clientWebsiteController = TextEditingController();
-  final _clientAddressController = TextEditingController();
-  final _branchNameController = TextEditingController(text: 'Main Branch');
-  bool _acceptedTerms = false;
+  final _adminNameController    = TextEditingController();
+  final _adminEmailController   = TextEditingController();
+  final _adminPhoneController   = TextEditingController();
+  final _branchNameController   = TextEditingController(text: 'Main Branch');
+  final _branchCityController   = TextEditingController(text: 'Doha');
+  final _clientAddressController= TextEditingController();
+  final _clientWebsiteController= TextEditingController();
+  String _branchCountry         = 'QA';
 
-  String _selectedTier = 'elite';
+  // Step 2 — Plan & subscription
+  final _recaptchaController  = TextEditingController();
+  String _selectedTier        = 'elite';
+  int    _selectedDurationDays= 365;
+  String _selectedCurrency    = 'QAR';
   IndustryType _selectedIndustry = IndustryType.food;
-  int _selectedDurationDays = 365;
-  String _selectedCurrency = 'QAR';
-  String _branchCity = 'Doha';
-  String _branchCountry = 'QA';
-  bool _enableRiders = true;
+  bool   _enableRiders        = true;
 
-  bool _isProvisioning = false;
-  List<String> _provisioningLogs = [];
+  // Step 3 — Review & Provision
+  int  _wizardStep        = 0;
+  bool _isProvisioning    = false;
+  int  _provisioningStepIndex = 0; // 0..5  (which step we're on)
   Map<String, dynamic>? _provisioningResult;
+  String _provisioningError = '';
+  StateSetter? _modalSetState;
+
+  void _updateState(VoidCallback fn) {
+    if (mounted) {
+      setState(fn);
+    }
+    if (_modalSetState != null) {
+      _modalSetState!(fn);
+    }
+  }
 
   // Pagination for Dev Dashboard
   int _clientLimit = 50;
@@ -79,84 +105,162 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     _clientWebsiteController.dispose();
     _clientAddressController.dispose();
     _branchNameController.dispose();
+    _branchCityController.dispose();
     super.dispose();
   }
 
   // ─── SaaS Registry Cloud Call Actions ───
 
-  Future<void> _startProvisioning() async {
-    if (!_formKey.currentState!.validate()) return;
+  // ─── Wizard helpers ────────────────────────────────────────────────────────
 
-    setState(() {
+  String get _effectiveProjectId {
+    if (_accountMode == 'same_account' && _selectedDropdownProjectId.trim().isNotEmpty) {
+      return _selectedDropdownProjectId.trim().toLowerCase();
+    }
+    return _projectIdController.text.trim().toLowerCase();
+  }
+
+  Future<void> _loadFirebaseProjects() async {
+    if (_loadingProjects) return;
+    _updateState(() { _loadingProjects = true; _firebaseProjectsList = []; });
+    try {
+      final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+      final result = await fn
+          .httpsCallable('listFirebaseProjects',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 30)))
+          .call();
+      final data = Map<String, dynamic>.from(result.data as Map);
+      final projects = (data['projects'] as List? ?? [])
+          .map((p) => {
+                'projectId':   p['projectId']?.toString() ?? '',
+                'displayName': p['displayName']?.toString() ?? '',
+              })
+          .where((p) => p['projectId']!.isNotEmpty)
+          .toList();
+      _updateState(() { _firebaseProjectsList = projects; });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not load projects: $e'), backgroundColor: Colors.red.shade700),
+        );
+      }
+    } finally {
+      _updateState(() => _loadingProjects = false);
+    }
+  }
+
+  Future<void> _verifyProjectAccess() async {
+    final pid = _effectiveProjectId;
+    if (pid.isEmpty) {
+      _updateState(() => _accessVerifyError = 'Please select or enter a project ID first.');
+      return;
+    }
+    if (_accountMode == 'json_key' && _serviceAccountJsonText.trim().isEmpty) {
+      _updateState(() => _accessVerifyError = 'Please paste a service account JSON first.');
+      return;
+    }
+    _updateState(() { _verifyingAccess = true; _projectAccessVerified = false; _accessVerifyError = ''; });
+    try {
+      final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+      final payload = <String, dynamic>{
+        'projectId':   pid,
+        'accountMode': _accountMode,
+      };
+      if (_accountMode == 'json_key') payload['serviceAccountJson'] = _serviceAccountJsonText.trim();
+      await fn
+          .httpsCallable('validateProjectAccess',
+              options: HttpsCallableOptions(timeout: const Duration(seconds: 25)))
+          .call(payload);
+      _updateState(() { _projectAccessVerified = true; _accessVerifyError = ''; });
+    } on FirebaseFunctionsException catch (e) {
+      _updateState(() { _projectAccessVerified = false; _accessVerifyError = e.message ?? 'Access verification failed.'; });
+    } catch (e) {
+      _updateState(() { _projectAccessVerified = false; _accessVerifyError = e.toString(); });
+    } finally {
+      _updateState(() => _verifyingAccess = false);
+    }
+  }
+
+  Future<void> _startProvisioning() async {
+    final pid = _effectiveProjectId;
+    if (pid.isEmpty) return;
+
+    _updateState(() {
       _isProvisioning = true;
-      _provisioningLogs = ['Starting provisioning sequence...'];
+      _provisioningStepIndex = 0;
       _provisioningResult = null;
+      _provisioningError = '';
     });
 
     try {
-      final functions = FirebaseFunctions.instanceFor(region: 'us-central1');
-      final result = await functions
-          .httpsCallable(
-            'onboardClient',
-            options: HttpsCallableOptions(
-              timeout: const Duration(minutes: 8),
-            ),
-          )
-          .call({
-        'projectId': _projectIdController.text.trim().toLowerCase(),
-        'name': _businessNameController.text.trim(),
-        'adminEmail': _adminEmailController.text.trim(),
-        'adminName': _adminNameController.text.trim(),
-        'adminPhone': _adminPhoneController.text.trim(),
-        'tier': _selectedTier,
-        'industry': _selectedIndustry.id,
-        'enableRiders': _enableRiders,
+      final fn = FirebaseFunctions.instanceFor(region: 'us-central1');
+      final payload = <String, dynamic>{
+        'projectId':        pid,
+        'accountMode':      _accountMode,
+        'businessName':     _businessNameController.text.trim(),
+        'adminEmail':       _adminEmailController.text.trim().toLowerCase(),
+        'adminName':        _adminNameController.text.trim(),
+        'adminPhone':       _adminPhoneController.text.trim(),
+        'branchName':       _branchNameController.text.trim(),
+        'branchCity':       _branchCityController.text.trim(),
+        'branchCountry':    _branchCountry,
+        'currency':         _selectedCurrency,
+        'tier':             _selectedTier,
         'subscriptionDays': _selectedDurationDays,
-        'branchCity': _branchCity,
-        'branchCountry': _branchCountry,
-        'currency': _selectedCurrency,
-        'recaptchaKey': _recaptchaController.text.trim(),
-        'website': _clientWebsiteController.text.trim(),
-        'address': _clientAddressController.text.trim(),
-        'branchName': _branchNameController.text.trim(),
+        'recaptchaKey':     _recaptchaController.text.trim(),
+      };
+      if (_accountMode == 'json_key') {
+        // Try parsing to avoid sending invalid JSON string
+        try {
+          // The backend expects an object, not a string. But let's send it as parsed JSON if we can,
+          // or just pass the string. The backend does `typeof serviceAccountJson !== 'object'`.
+          // So we MUST send a parsed Map.
+          payload['serviceAccountJson'] = jsonDecode(_serviceAccountJsonText.trim());
+        } catch (e) {
+          throw Exception('Invalid Service Account JSON format. Please ensure it is valid JSON.');
+        }
+      }
+
+      // Simulate step progress while waiting
+      final steps = [
+        'Validating inputs',
+        'Checking for duplicates',
+        'Connecting to Firebase project',
+        'Seeding Firestore collections',
+        'Creating admin auth user',
+        'Registering in client registry',
+      ];
+      var stepIdx = 0;
+      final stepTimer = Stream.periodic(const Duration(seconds: 3), (i) => i);
+      final sub = stepTimer.listen((_) {
+        if (mounted && stepIdx < steps.length - 1) {
+          stepIdx++;
+          _updateState(() => _provisioningStepIndex = stepIdx);
+        }
       });
 
-      final Map<String, dynamic> responseData = Map<String, dynamic>.from(result.data);
-      setState(() {
-        _provisioningLogs.add('Client provisioned successfully!');
-        _provisioningResult = responseData;
+      final result = await fn
+          .httpsCallable('provisionClientInApp',
+              options: HttpsCallableOptions(timeout: const Duration(minutes: 5)))
+          .call(payload);
+
+      sub.cancel();
+
+      _updateState(() {
         _isProvisioning = false;
+        _provisioningStepIndex = steps.length - 1;
+        _provisioningResult = Map<String, dynamic>.from(result.data as Map);
       });
-
-      // ─── Full form reset after success ───
-      // Fix #10: reset every field so the next onboarding starts completely clean
-      _projectIdController.clear();
-      _businessNameController.clear();
-      _adminNameController.clear();
-      _adminEmailController.clear();
-      _adminPhoneController.clear();
-      _recaptchaController.clear();
-      _clientWebsiteController.clear();
-      _clientAddressController.clear();
-      _branchNameController.text = 'Main Branch';
-      setState(() {
-        _acceptedTerms        = false;
-        _selectedTier         = 'elite';
-        _selectedIndustry     = IndustryType.food;
-        _selectedDurationDays = 365;
-        _selectedCurrency     = 'QAR';
-        _branchCity           = 'Doha';
-        _branchCountry        = 'QA';
-        _enableRiders         = true;
+    } on FirebaseFunctionsException catch (e) {
+      _updateState(() {
+        _isProvisioning = false;
+        _provisioningError = e.message ?? 'Provisioning failed. Check Cloud Function logs.';
       });
     } catch (e) {
-      setState(() {
+      _updateState(() {
         _isProvisioning = false;
-        _provisioningLogs.add('Onboarding failed: $e');
+        _provisioningError = e.toString();
       });
-      if (mounted) {
-        showAppErrorDialog(context, e, title: 'Provisioning Error');
-      }
     }
   }
 
@@ -216,9 +320,11 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
       });
 
       nav.pop();
-      scaffoldMsg.showSnackBar(
-        const SnackBar(content: Text('Subscription successfully updated & database synced.')),
-      );
+      if (mounted) {
+        scaffoldMsg.showSnackBar(
+          const SnackBar(content: Text('Subscription successfully updated & database synced.')),
+        );
+      }
     } catch (e) {
       nav.pop();
       if (mounted) {
@@ -546,22 +652,24 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
 
       final snap = await query.get();
       if (snap.docs.isEmpty) {
-        setState(() => _auditEndReached = true);
+        if (mounted) setState(() => _auditEndReached = true);
       } else {
-        setState(() {
-          _auditDocs.addAll(snap.docs as Iterable<QueryDocumentSnapshot<Map<String, dynamic>>>);
-          _lastAuditDoc = snap.docs.last;
-          if (snap.docs.length < 20) {
-            _auditEndReached = true;
-          }
-        });
+        if (mounted) {
+          setState(() {
+            _auditDocs.addAll(snap.docs as Iterable<QueryDocumentSnapshot<Map<String, dynamic>>>);
+            _lastAuditDoc = snap.docs.last;
+            if (snap.docs.length < 20) {
+              _auditEndReached = true;
+            }
+          });
+        }
       }
     } catch (e) {
       if (mounted) {
         showAppErrorDialog(context, e, title: 'Logs Error');
       }
     } finally {
-      setState(() => _auditLoading = false);
+      if (mounted) setState(() => _auditLoading = false);
     }
   }
 
@@ -653,7 +761,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                 const Divider(),
                 const SizedBox(height: 20),
                 if (_isProvisioning)
-                  _buildProvisioningProgress()
+                  _buildProvisioningProgress(colors)
                 else if (_provisioningResult != null)
                   _buildOnboardingReport()
                 else
@@ -811,6 +919,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                     label: const Text('Onboard Client'),
                   ),
                 ),
+
               ],
             ),
           ),
@@ -1669,347 +1778,948 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
 
   // ─── SaaS Registry View UI Helpers ───
 
+  // ─── 4-Step Wizard ────────────────────────────────────────────────────────
+
   Widget _buildOnboardingForm() {
     final colors = context.appColors;
+    // Route to whichever step we're on
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildWizardStepIndicator(colors),
+        const SizedBox(height: 24),
+        if (_wizardStep == 0) _buildStep0FirebaseProject(colors)
+        else if (_wizardStep == 1) _buildStep1BusinessProfile(colors)
+        else if (_wizardStep == 2) _buildStep2Plan(colors)
+        else _buildStep3ReviewProvision(colors),
+      ],
+    );
+  }
 
-    return Form(
-      key: _formKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Section 1: Business Profile
-          _buildFormSectionHeader('1. Business Profile', Icons.business),
-          const SizedBox(height: 16),
-          Row(
+  Widget _buildWizardStepIndicator(dynamic colors) {
+    const steps = ['Firebase Project', 'Business Info', 'Plan', 'Provision'];
+    return Row(
+      children: List.generate(steps.length, (i) {
+        final active   = i == _wizardStep;
+        final done     = i < _wizardStep;
+        return Expanded(
+          child: Row(
             children: [
               Expanded(
-                child: TextFormField(
-                  controller: _businessNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Business Name',
-                    hintText: 'e.g. Zayka Restaurant & Cafe',
-                    prefixIcon: Icon(Icons.storefront),
-                  ),
-                  validator: (val) => val == null || val.trim().isEmpty ? 'Please enter business name' : null,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextFormField(
-                  controller: _projectIdController,
-                  decoration: const InputDecoration(
-                    labelText: 'Firebase Project ID',
-                    hintText: 'e.g. zayka-alrayyan-prod',
-                    prefixIcon: Icon(Icons.cloud_circle),
-                  ),
-                  validator: (val) {
-                    if (val == null || val.trim().isEmpty) return 'Please enter project ID';
-                    if (!RegExp(r'^[a-z0-9-]{6,30}$').hasMatch(val.trim())) {
-                      return 'Must be lowercase, 6-30 characters, and hyphens only';
-                    }
-                    return null;
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _clientWebsiteController,
-                  decoration: const InputDecoration(
-                    labelText: 'Client Website (Optional)',
-                    hintText: 'e.g. www.clientcafe.com',
-                    prefixIcon: Icon(Icons.language),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextFormField(
-                  controller: _clientAddressController,
-                  decoration: const InputDecoration(
-                    labelText: 'Physical Address (Optional)',
-                    hintText: 'e.g. Al Rayyan, Doha, Qatar',
-                    prefixIcon: Icon(Icons.location_on),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 28),
-
-          // Section 2: Owner Profile
-          _buildFormSectionHeader('2. Owner Profile', Icons.person),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _adminNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Owner Admin Name',
-                    hintText: 'e.g. Jatin Singh',
-                    prefixIcon: Icon(Icons.person_outline),
-                  ),
-                  validator: (val) => val == null || val.trim().isEmpty ? 'Please enter owner name' : null,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextFormField(
-                  controller: _adminEmailController,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Owner Admin Email',
-                    hintText: 'e.g. admin@zayka.com',
-                    prefixIcon: Icon(Icons.mail_outline),
-                  ),
-                  validator: (val) {
-                    if (val == null || val.trim().isEmpty) return 'Please enter admin email';
-                    // Fix #3: Proper email format validation
-                    final emailRegex = RegExp(
-                      r'^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$',
-                    );
-                    if (!emailRegex.hasMatch(val.trim())) {
-                      return 'Please enter a valid email address';
-                    }
-                    return null;
-                  },
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _adminPhoneController,
-                  decoration: const InputDecoration(
-                    labelText: 'Owner Phone Number (Optional)',
-                    hintText: 'e.g. +97455667788',
-                    prefixIcon: Icon(Icons.phone_iphone),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  value: _selectedCurrency,
-                  decoration: const InputDecoration(
-                    labelText: 'Local Currency',
-                    prefixIcon: Icon(Icons.payments_outlined),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'QAR', child: Text('QAR — Qatari Riyal')),
-                    DropdownMenuItem(value: 'AED', child: Text('AED — UAE Dirham')),
-                    DropdownMenuItem(value: 'SAR', child: Text('SAR — Saudi Riyal')),
-                    DropdownMenuItem(value: 'KWD', child: Text('KWD — Kuwaiti Dinar')),
-                    DropdownMenuItem(value: 'BHD', child: Text('BHD — Bahraini Dinar')),
-                    DropdownMenuItem(value: 'OMR', child: Text('OMR — Omani Rial')),
-                    DropdownMenuItem(value: 'USD', child: Text('USD — US Dollar')),
-                    DropdownMenuItem(value: 'EUR', child: Text('EUR — Euro')),
-                    DropdownMenuItem(value: 'GBP', child: Text('GBP — British Pound')),
-                    DropdownMenuItem(value: 'INR', child: Text('INR — Indian Rupee')),
-                    DropdownMenuItem(value: 'EGP', child: Text('EGP — Egyptian Pound')),
-                  ],
-                  onChanged: (val) => setState(() => _selectedCurrency = val ?? 'QAR'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 28),
-
-          // Section 3: Subscription Plan Details
-          _buildFormSectionHeader('3. Plan & Configuration', Icons.card_membership),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  value: _selectedTier,
-                  decoration: const InputDecoration(
-                    labelText: 'Subscription Tier Preset',
-                    prefixIcon: Icon(Icons.card_membership),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'basic', child: Text('Basic Tier')),
-                    DropdownMenuItem(value: 'intermediate', child: Text('Intermediate Tier')),
-                    DropdownMenuItem(value: 'elite', child: Text('Elite Tier')),
-                  ],
-                  onChanged: (val) => setState(() => _selectedTier = val ?? 'elite'),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: DropdownButtonFormField<int>(
-                  value: _selectedDurationDays,
-                  decoration: const InputDecoration(
-                    labelText: 'Subscription Duration',
-                    prefixIcon: Icon(Icons.date_range),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 30, child: Text('Trial - 30 Days')),
-                    DropdownMenuItem(value: 90, child: Text('Quarterly - 90 Days')),
-                    DropdownMenuItem(value: 180, child: Text('Semi-Annual - 180 Days')),
-                    DropdownMenuItem(value: 365, child: Text('Annual - 365 Days')),
-                    DropdownMenuItem(value: 730, child: Text('Biennial - 730 Days')),
-                  ],
-                  onChanged: (val) => setState(() => _selectedDurationDays = val ?? 365),
-                ),
-              ),
-            ],
-          ),
-          if (_selectedTier == 'basic') ...[
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<IndustryType>(
-                    value: _selectedIndustry,
-                    decoration: const InputDecoration(
-                      labelText: 'Business Industry (Basic Tier Only)',
-                      prefixIcon: Icon(Icons.storefront_outlined),
-                      helperText: 'Determines pre-configured features and labels.',
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    color: active
+                        ? colors.primary
+                        : done
+                            ? colors.success.withOpacity(0.15)
+                            : colors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: active
+                          ? colors.primary
+                          : done
+                              ? colors.success.withOpacity(0.4)
+                              : colors.border,
                     ),
-                    items: IndustryType.values.map((industry) {
-                      return DropdownMenuItem(
-                        value: industry,
-                        child: Text(industry.label),
-                      );
-                    }).toList(),
-                    onChanged: (val) => setState(() => _selectedIndustry = val ?? IndustryType.food),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        done ? Icons.check_circle : _stepIcon(i),
+                        size: 15,
+                        color: active
+                            ? Colors.white
+                            : done
+                                ? colors.success
+                                : colors.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        steps[i],
+                        style: TextStyle(
+                          color: active ? Colors.white : done ? colors.success : colors.textMuted,
+                          fontWeight: active ? FontWeight.w900 : FontWeight.w600,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Container(
-              decoration: BoxDecoration(
-                color: colors.surfaceSubtle,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: colors.border),
               ),
-              child: SwitchListTile(
-                title: const Text('Enable Delivery & Riders'),
-                subtitle: const Text('Provision delivery rider management and Sendit integration for this client.'),
-                value: _enableRiders,
-                onChanged: (val) => setState(() => _enableRiders = val),
-                activeColor: colors.primary,
+              if (i < steps.length - 1)
+                Container(width: 8, height: 2, color: colors.border),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
+  IconData _stepIcon(int i) {
+    switch (i) {
+      case 0: return Icons.cloud_circle_outlined;
+      case 1: return Icons.business_outlined;
+      case 2: return Icons.card_membership_outlined;
+      default: return Icons.rocket_launch_outlined;
+    }
+  }
+
+  // ── Step 0: Firebase Project ────────────────────────────────────────────────
+  Widget _buildStep0FirebaseProject(dynamic colors) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Account mode selector
+        _buildFormSectionHeader('Firebase Account Mode', Icons.cloud_circle),
+        const SizedBox(height: 14),
+        _buildAccountModeCard(
+          colors: colors,
+          mode: 'same_account',
+          icon: Icons.verified_user,
+          iconColor: const Color(0xFF4A90E2),
+          title: 'Same Google Account',
+          subtitle: 'Project is in your Firebase account. Pick from the dropdown below.',
+        ),
+        const SizedBox(height: 10),
+        _buildAccountModeCard(
+          colors: colors,
+          mode: 'editor_added',
+          icon: Icons.person_add,
+          iconColor: const Color(0xFFEFA827),
+          title: 'I\'m added as Editor/Owner',
+          subtitle: 'Client\'s Firebase project. Go to their Firebase Console → Project Settings → IAM → add mddprod-2954f@appspot.gserviceaccount.com as Editor.',
+        ),
+        const SizedBox(height: 10),
+        _buildAccountModeCard(
+          colors: colors,
+          mode: 'json_key',
+          icon: Icons.vpn_key,
+          iconColor: const Color(0xFFE05B5B),
+          title: 'Client provided Service Account JSON',
+          subtitle: 'Client generated a service account key from their Firebase project and shared it with you.',
+        ),
+        const SizedBox(height: 24),
+
+        // Dynamic input based on mode
+        if (_accountMode == 'same_account') ..._buildSameAccountInputs(colors),
+        if (_accountMode == 'editor_added') ..._buildEditorAddedInputs(colors),
+        if (_accountMode == 'json_key')     ..._buildJsonKeyInputs(colors),
+
+        // Verify access button
+        const SizedBox(height: 20),
+        _buildVerifyAccessRow(colors),
+
+        // Navigation
+        const SizedBox(height: 28),
+        _buildWizardNav(
+          colors,
+          onNext: () {
+            if (!_projectAccessVerified && _effectiveProjectId.isNotEmpty) {
+              // Allow them to proceed so they can use the CLI tool at the end
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('Proceeding without backend verification. You can use the CLI tool at the end.'),
+                duration: Duration(seconds: 3),
+              ));
+            }
+            _updateState(() => _wizardStep = 1);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAccountModeCard({
+    required dynamic colors,
+    required String mode,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+  }) {
+    final selected = _accountMode == mode;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _updateState(() {
+        _accountMode = mode;
+        _projectAccessVerified = false;
+        _accessVerifyError = '';
+      }),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: selected ? colors.primary.withOpacity(0.07) : colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? colors.primary : colors.border,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: iconColor.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(icon, color: iconColor, size: 20),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 3),
+                  Text(subtitle, style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.3)),
+                ],
+              ),
+            ),
+            Radio<String>(
+              value: mode,
+              groupValue: _accountMode,
+              activeColor: colors.primary,
+              onChanged: (v) => _updateState(() {
+                _accountMode = v!;
+                _projectAccessVerified = false;
+                _accessVerifyError = '';
+              }),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildSameAccountInputs(dynamic colors) {
+    return [
+      _buildFormSectionHeader('Select or Type Firebase Project', Icons.list),
+      const SizedBox(height: 12),
+      Row(
+        children: [
+          Expanded(
+            child: _firebaseProjectsList.isEmpty
+                ? Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Text(
+                      _loadingProjects
+                          ? 'Loading your Firebase projects...'
+                          : 'Click \'Load Projects\' or type your Project ID directly below.',
+                      style: TextStyle(color: colors.textMuted),
+                    ),
+                  )
+                : DropdownButtonFormField<String>(
+                    value: _selectedDropdownProjectId.isEmpty ? null : _selectedDropdownProjectId,
+                    decoration: InputDecoration(
+                      labelText: 'Select Firebase Project',
+                      prefixIcon: const Icon(Icons.cloud_circle),
+                      hintText: 'Select from dropdown',
+                      filled: true,
+                      fillColor: colors.surfaceSubtle,
+                    ),
+                    isExpanded: true,
+                    items: _firebaseProjectsList
+                        .map((p) => DropdownMenuItem(
+                              value: p['projectId'],
+                              child: Text(
+                                '${p['displayName']} (${p['projectId']})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ))
+                        .toList(),
+                    onChanged: (val) => _updateState(() {
+                      _selectedDropdownProjectId = val ?? '';
+                      _projectAccessVerified = false;
+                      _accessVerifyError = '';
+                    }),
+                  ),
+          ),
+          const SizedBox(width: 12),
+          ElevatedButton.icon(
+            onPressed: _loadingProjects ? null : _loadFirebaseProjects,
+            icon: _loadingProjects
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.refresh, size: 18),
+            label: Text(_loadingProjects ? 'Loading...' : 'Load Projects'),
+            style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      TextFormField(
+        controller: _projectIdController,
+        decoration: const InputDecoration(
+          labelText: 'Or Type Firebase Project ID Directly',
+          hintText: 'e.g. zayka-myrestaurant-prod',
+          prefixIcon: Icon(Icons.edit_note),
+        ),
+        onChanged: (_) => _updateState(() {
+          _selectedDropdownProjectId = ''; // Clear dropdown selection when typing manually
+          _projectAccessVerified = false;
+          _accessVerifyError = '';
+        }),
+      ),
+    ];
+  }
+
+  List<Widget> _buildEditorAddedInputs(dynamic colors) {
+    return [
+      _buildFormSectionHeader('Firebase Project ID', Icons.cloud_circle),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFEFA827).withOpacity(0.09),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFEFA827).withOpacity(0.35)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.info_outline, color: Color(0xFFEFA827), size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Before clicking "Verify Access", make sure you have added mddprod-2954f@appspot.gserviceaccount.com as Editor or Owner in the client\'s Firebase Console → Project Settings → IAM & Admin.',
+                style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
               ),
             ),
           ],
-          const SizedBox(height: 16),
-          Row(
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextFormField(
+        controller: _projectIdController,
+        decoration: const InputDecoration(
+          labelText: 'Firebase Project ID',
+          hintText: 'e.g. client-restaurant-prod',
+          prefixIcon: Icon(Icons.cloud_circle_outlined),
+        ),
+        onChanged: (_) => _updateState(() { _projectAccessVerified = false; _accessVerifyError = ''; }),
+      ),
+    ];
+  }
+
+  List<Widget> _buildJsonKeyInputs(dynamic colors) {
+    // Try to auto-extract project_id from pasted JSON
+    String? detectedProjectId;
+    if (_serviceAccountJsonText.trim().isNotEmpty) {
+      try {
+        final decoded = json.decode(_serviceAccountJsonText.trim());
+        detectedProjectId = decoded['project_id']?.toString();
+      } catch (_) {}
+    }
+
+    return [
+      _buildFormSectionHeader('Service Account JSON', Icons.vpn_key),
+      const SizedBox(height: 12),
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE05B5B).withOpacity(0.07),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE05B5B).withOpacity(0.3)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.security, color: Color(0xFFE05B5B), size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'In the client\'s Firebase Console → Project Settings → Service accounts → Generate new private key. Paste the downloaded JSON here.',
+                style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextField(
+        maxLines: 7,
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+        decoration: InputDecoration(
+          labelText: 'Service Account JSON',
+          hintText: '{\n  "type": "service_account",\n  "project_id": "...",\n  ...\n}',
+          hintStyle: TextStyle(color: colors.textMuted),
+          border: const OutlineInputBorder(),
+          filled: true,
+          fillColor: colors.surfaceSubtle,
+        ),
+        onChanged: (val) => _updateState(() {
+          _serviceAccountJsonText = val;
+          _projectAccessVerified = false;
+          _accessVerifyError = '';
+        }),
+      ),
+      if (detectedProjectId != null) ...[  
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: colors.success.withOpacity(0.1),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.success.withOpacity(0.35)),
+          ),
+          child: Row(
             children: [
-              Expanded(
-                child: TextFormField(
-                  controller: _recaptchaController,
-                  decoration: const InputDecoration(
-                    labelText: 'reCAPTCHA Site Key (Optional)',
-                    hintText: 'Enter site key to enable security features',
-                    prefixIcon: Icon(Icons.security),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextFormField(
-                  controller: _branchNameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Branch Name',
-                    hintText: 'e.g. Main Branch',
-                    prefixIcon: Icon(Icons.store),
-                  ),
-                  validator: (val) => val == null || val.trim().isEmpty ? 'Please enter a branch name' : null,
-                ),
-              ),
+              Icon(Icons.check_circle_outline, color: colors.success, size: 16),
+              const SizedBox(width: 8),
+              Text('Detected project: $detectedProjectId', style: TextStyle(color: colors.success, fontWeight: FontWeight.w700, fontSize: 13)),
             ],
           ),
-          const SizedBox(height: 28),
+        ),
+      ],
+    ];
+  }
 
-          // Section 4: Legal / Terms
-          _buildFormSectionHeader('4. Verification & Agreement', Icons.gavel),
-          const SizedBox(height: 12),
-          Container(
-            decoration: BoxDecoration(
-              color: colors.surfaceSubtle,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: colors.border),
-            ),
-            child: CheckboxListTile(
-              value: _acceptedTerms,
-              onChanged: (val) => setState(() => _acceptedTerms = val ?? false),
-              title: Row(
-                children: [
-                  Text(
-                    'I confirm the client accepts the ',
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14,
+  Widget _buildVerifyAccessRow(dynamic colors) {
+    return Row(
+      children: [
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            child: _projectAccessVerified
+                ? Container(
+                    key: const ValueKey('verified'),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: colors.success.withOpacity(0.10),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: colors.success.withOpacity(0.4)),
                     ),
-                  ),
-                  InkWell(
-                    onTap: () {
-                      showDialog(
-                        context: context,
-                        builder: (context) => Dialog(
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-                          clipBehavior: Clip.antiAlias,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 800, maxHeight: 800),
-                            child: const TermsAndConditionsScreen(),
-                          ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.verified, color: colors.success, size: 20),
+                        const SizedBox(width: 10),
+                        Text('Project access verified! Ready to proceed.', style: TextStyle(color: colors.success, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  )
+                : _accessVerifyError.isNotEmpty
+                    ? Container(
+                        key: const ValueKey('error'),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: colors.danger.withOpacity(0.09),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: colors.danger.withOpacity(0.4)),
                         ),
-                      );
-                    },
-                    child: Text(
-                      'Zayka Platform Agreement',
-                      style: TextStyle(
-                        color: colors.primary,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        decoration: TextDecoration.underline,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(Icons.error_outline, color: colors.danger, size: 20),
+                            const SizedBox(width: 10),
+                            Expanded(child: Text(_accessVerifyError, style: TextStyle(color: colors.danger, fontSize: 12, height: 1.35))),
+                          ],
+                        ),
+                      )
+                    : Container(
+                        key: const ValueKey('idle'),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceSubtle,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Text('Click "Verify Access" to test connection before provisioning.', style: TextStyle(color: colors.textMuted, fontSize: 12)),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-              subtitle: Text(
-                'By checking this box, you confirm that you have presented the Terms and Conditions to the client and they have formally accepted them.',
-                style: TextStyle(color: colors.textSecondary, fontSize: 12),
-              ),
-              activeColor: colors.primary,
-              controlAffinity: ListTileControlAffinity.leading,
-            ),
           ),
-          const SizedBox(height: 36),
+        ),
+        const SizedBox(width: 12),
+        ElevatedButton.icon(
+          onPressed: _verifyingAccess ? null : _verifyProjectAccess,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: _projectAccessVerified ? colors.success : colors.primary,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+          ),
+          icon: _verifyingAccess
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : Icon(_projectAccessVerified ? Icons.check : Icons.wifi_tethering, size: 18),
+          label: Text(_verifyingAccess ? 'Verifying...' : _projectAccessVerified ? 'Verified ✓' : 'Verify Access'),
+        ),
+      ],
+    );
+  }
 
-          Center(
-            child: SizedBox(
-              width: 340,
-              height: 54,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _acceptedTerms ? colors.primary : Colors.grey,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _acceptedTerms ? _startProvisioning : null,
-                icon: const Icon(Icons.rocket_launch),
-                label: const Text('Provision Client Database', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-              ),
-            ),
+  // ── Step 1: Business Profile ────────────────────────────────────────────────
+  Widget _buildStep1BusinessProfile(dynamic colors) {
+    return Form(
+      key: _step1Key,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Business
+          _buildFormSectionHeader('Business Details', Icons.business),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(child: TextFormField(
+              controller: _businessNameController,
+              decoration: const InputDecoration(labelText: 'Business Name *', hintText: 'e.g. Pizza Kings', prefixIcon: Icon(Icons.storefront)),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+            )),
+            if (_accountMode != 'same_account') ...[  
+              const SizedBox(width: 16),
+              Expanded(child: TextFormField(
+                controller: _projectIdController,
+                decoration: const InputDecoration(labelText: 'Firebase Project ID *', hintText: 'e.g. client-prod', prefixIcon: Icon(Icons.cloud_circle)),
+                validator: (v) {
+                  if (v == null || v.trim().isEmpty) return 'Required';
+                  if (!RegExp(r'^[a-z0-9-]{6,30}$').hasMatch(v.trim())) return '6-30 chars, lowercase, hyphens only';
+                  return null;
+                },
+                enabled: _accountMode != 'editor_added', // auto-filled from project ID field on step 0
+              )),
+            ],
+            if (_accountMode == 'same_account') ...[  
+              const SizedBox(width: 16),
+              Expanded(child: InputDecorator(
+                decoration: const InputDecoration(labelText: 'Firebase Project ID', prefixIcon: Icon(Icons.cloud_circle_outlined)),
+                child: Text(_selectedDropdownProjectId, style: const TextStyle(fontWeight: FontWeight.w600)),
+              )),
+            ],
+          ]),
+          const SizedBox(height: 16),
+          // Owner
+          _buildFormSectionHeader('Owner / Admin', Icons.person),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(child: TextFormField(
+              controller: _adminNameController,
+              decoration: const InputDecoration(labelText: 'Owner Full Name *', prefixIcon: Icon(Icons.person_outline)),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+            )),
+            const SizedBox(width: 16),
+            Expanded(child: TextFormField(
+              controller: _adminEmailController,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Owner Email *', prefixIcon: Icon(Icons.mail_outline)),
+              validator: (v) {
+                if (v == null || v.trim().isEmpty) return 'Required';
+                final ok = RegExp(r'^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$');
+                return ok.hasMatch(v.trim()) ? null : 'Invalid email';
+              },
+            )),
+          ]),
+          const SizedBox(height: 16),
+          TextFormField(
+            controller: _adminPhoneController,
+            decoration: const InputDecoration(labelText: 'Owner Phone (Optional)', hintText: 'e.g. +97455001122', prefixIcon: Icon(Icons.phone)),
+          ),
+          const SizedBox(height: 24),
+          // Branch
+          _buildFormSectionHeader('First Branch', Icons.store),
+          const SizedBox(height: 16),
+          Row(children: [
+            Expanded(child: TextFormField(
+              controller: _branchNameController,
+              decoration: const InputDecoration(labelText: 'Branch Name *', hintText: 'Main Branch', prefixIcon: Icon(Icons.store)),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+            )),
+            const SizedBox(width: 16),
+            Expanded(child: TextFormField(
+              controller: _branchCityController,
+              decoration: const InputDecoration(labelText: 'City', hintText: 'e.g. Doha', prefixIcon: Icon(Icons.location_city)),
+            )),
+            const SizedBox(width: 16),
+            Expanded(child: DropdownButtonFormField<String>(
+              value: _branchCountry,
+              decoration: const InputDecoration(labelText: 'Country', prefixIcon: Icon(Icons.flag)),
+              items: const [
+                DropdownMenuItem(value: 'QA', child: Text('🇶🇦 Qatar')),
+                DropdownMenuItem(value: 'AE', child: Text('🇦🇪 UAE')),
+                DropdownMenuItem(value: 'SA', child: Text('🇸🇦 Saudi Arabia')),
+                DropdownMenuItem(value: 'KW', child: Text('🇰🇼 Kuwait')),
+                DropdownMenuItem(value: 'BH', child: Text('🇧🇭 Bahrain')),
+                DropdownMenuItem(value: 'OM', child: Text('🇴🇲 Oman')),
+                DropdownMenuItem(value: 'EG', child: Text('🇪🇬 Egypt')),
+                DropdownMenuItem(value: 'IN', child: Text('🇮🇳 India')),
+                DropdownMenuItem(value: 'US', child: Text('🇺🇸 USA')),
+                DropdownMenuItem(value: 'GB', child: Text('🇬🇧 UK')),
+              ],
+              onChanged: (v) => _updateState(() => _branchCountry = v ?? 'QA'),
+            )),
+          ]),
+          const SizedBox(height: 28),
+          _buildWizardNav(colors,
+            onBack: () => _updateState(() => _wizardStep = 0),
+            onNext: () {
+              if (_step1Key.currentState!.validate()) _updateState(() => _wizardStep = 2);
+            },
           ),
         ],
       ),
     );
   }
 
+  // ── Step 2: Plan & Subscription ────────────────────────────────────────────
+  Widget _buildStep2Plan(dynamic colors) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildFormSectionHeader('Subscription Plan', Icons.card_membership),
+        const SizedBox(height: 16),
+        Row(children: [
+          Expanded(child: DropdownButtonFormField<String>(
+            value: _selectedTier,
+            decoration: const InputDecoration(labelText: 'Feature Tier', prefixIcon: Icon(Icons.layers)),
+            items: const [
+              DropdownMenuItem(value: 'basic',        child: Text('⭐ Basic')),
+              DropdownMenuItem(value: 'intermediate', child: Text('⭐⭐ Intermediate (Plus)')),
+              DropdownMenuItem(value: 'elite',        child: Text('⭐⭐⭐ Elite (All Features)')),
+            ],
+            onChanged: (v) => _updateState(() => _selectedTier = v ?? 'elite'),
+          )),
+          const SizedBox(width: 16),
+          Expanded(child: DropdownButtonFormField<int>(
+            value: _selectedDurationDays,
+            decoration: const InputDecoration(labelText: 'Subscription Duration', prefixIcon: Icon(Icons.date_range)),
+            items: const [
+              DropdownMenuItem(value: 30,  child: Text('30 Days — Trial')),
+              DropdownMenuItem(value: 90,  child: Text('90 Days — Quarterly')),
+              DropdownMenuItem(value: 180, child: Text('180 Days — Semi-Annual')),
+              DropdownMenuItem(value: 365, child: Text('365 Days — Annual')),
+              DropdownMenuItem(value: 730, child: Text('730 Days — Biennial')),
+            ],
+            onChanged: (v) => _updateState(() => _selectedDurationDays = v ?? 365),
+          )),
+          const SizedBox(width: 16),
+          Expanded(child: DropdownButtonFormField<String>(
+            value: _selectedCurrency,
+            decoration: const InputDecoration(labelText: 'Currency', prefixIcon: Icon(Icons.payments_outlined)),
+            items: const [
+              DropdownMenuItem(value: 'QAR', child: Text('QAR — Qatari Riyal')),
+              DropdownMenuItem(value: 'AED', child: Text('AED — UAE Dirham')),
+              DropdownMenuItem(value: 'SAR', child: Text('SAR — Saudi Riyal')),
+              DropdownMenuItem(value: 'KWD', child: Text('KWD — Kuwaiti Dinar')),
+              DropdownMenuItem(value: 'BHD', child: Text('BHD — Bahraini Dinar')),
+              DropdownMenuItem(value: 'OMR', child: Text('OMR — Omani Rial')),
+              DropdownMenuItem(value: 'USD', child: Text('USD — US Dollar')),
+              DropdownMenuItem(value: 'EUR', child: Text('EUR — Euro')),
+              DropdownMenuItem(value: 'GBP', child: Text('GBP — British Pound')),
+              DropdownMenuItem(value: 'INR', child: Text('INR — Indian Rupee')),
+              DropdownMenuItem(value: 'EGP', child: Text('EGP — Egyptian Pound')),
+            ],
+            onChanged: (v) => _updateState(() => _selectedCurrency = v ?? 'QAR'),
+          )),
+        ]),
+        const SizedBox(height: 16),
+        // Tier feature chips
+        _buildTierFeatureChips(colors),
+        const SizedBox(height: 16),
+        TextFormField(
+          controller: _recaptchaController,
+          decoration: const InputDecoration(
+            labelText: 'reCAPTCHA v3 Site Key (Optional)',
+            hintText: 'Enables Firebase App Check — get from Google reCAPTCHA Admin Console',
+            prefixIcon: Icon(Icons.security),
+          ),
+        ),
+        const SizedBox(height: 28),
+        _buildWizardNav(colors,
+          onBack: () => _updateState(() => _wizardStep = 1),
+          onNext: () => _updateState(() => _wizardStep = 3),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTierFeatureChips(dynamic colors) {
+    final Map<String, List<String>> tierFeatures = {
+      'basic':        ['POS Terminal', 'Kitchen Display', 'Delivery', 'Order History', 'Basic Stock', 'Sales Report', 'Staff'],
+      'intermediate': ['POS Terminal', 'QR Ordering', 'Floor Mgmt (limited)', 'Waste Tracking', 'Purchase Orders', 'Payroll', 'Wallet', 'Promotions', '+ more'],
+      'elite':        ['All Features', 'AI Insights', 'Central Kitchen', 'Operations Reports', 'Advanced Analytics', 'All Integrations', '...everything'],
+    };
+    final features = tierFeatures[_selectedTier] ?? [];
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: features.map((f) => Chip(
+        label: Text(f, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+        backgroundColor: colors.primary.withOpacity(0.08),
+        side: BorderSide(color: colors.primary.withOpacity(0.2)),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+      )).toList(),
+    );
+  }
+
+  // ── Step 3: Review & Provision ──────────────────────────────────────────────
+  Widget _buildStep3ReviewProvision(dynamic colors) {
+    if (_isProvisioning) return _buildProvisioningProgress(colors);
+    if (_provisioningResult != null) return _buildOnboardingReport();
+    if (_provisioningError.isNotEmpty) return _buildProvisioningError(colors);
+    return _buildReviewCard(colors);
+  }
+
+  Widget _buildReviewCard(dynamic colors) {
+    final pid = _effectiveProjectId;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildFormSectionHeader('Review & Confirm', Icons.fact_check),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: colors.surfaceSubtle,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            children: [
+              _buildReviewRow(colors, 'Firebase Project', pid, Colors.blue),
+              _buildReviewRow(colors, 'Account Mode',     _accountModeLabel(), Colors.purple),
+              _buildReviewRow(colors, 'Business Name',    _businessNameController.text.trim(), Colors.orange),
+              _buildReviewRow(colors, 'Owner Email',      _adminEmailController.text.trim(), Colors.teal),
+              _buildReviewRow(colors, 'Branch',           '${_branchNameController.text.trim()} — ${_branchCityController.text.trim()}, $_branchCountry', Colors.green),
+              _buildReviewRow(colors, 'Tier',             _selectedTier.toUpperCase(), Colors.indigo),
+              _buildReviewRow(colors, 'Subscription',     '$_selectedDurationDays days ($_selectedCurrency)', Colors.cyan),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.warning.withOpacity(0.09),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: colors.warning.withOpacity(0.4)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline, color: colors.warning, size: 18),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Provisioning will: seed 13 Firestore collections, create the admin Firebase Auth user, and register the client in the master registry. '  
+                  'After success, you\'ll see a one-time CLI command to deploy security rules.',
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 28),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => _updateState(() => _wizardStep = 2),
+              icon: const Icon(Icons.arrow_back, size: 16),
+              label: const Text('Back'),
+            ),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _startProvisioning,
+                icon: const Icon(Icons.rocket_launch, size: 20),
+                label: const Text('Provision Client Database', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReviewRow(dynamic colors, String label, String value, Color accent) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: [
+          Container(width: 8, height: 8, decoration: BoxDecoration(color: accent, shape: BoxShape.circle)),
+          const SizedBox(width: 12),
+          SizedBox(width: 130, child: Text(label, style: TextStyle(color: colors.textSecondary, fontSize: 13))),
+          Expanded(child: Text(value, style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w700, fontSize: 13))),
+        ],
+      ),
+    );
+  }
+
+  String _accountModeLabel() {
+    switch (_accountMode) {
+      case 'same_account': return 'Same Google Account';
+      case 'editor_added': return 'Editor/Owner Added';
+      case 'json_key':     return 'Service Account JSON Key';
+      default:             return _accountMode;
+    }
+  }
+
+  Widget _buildProvisioningProgress(dynamic colors) {
+    const steps = [
+      'Validating inputs',
+      'Checking for duplicates in registry',
+      'Connecting to Firebase project',
+      'Seeding 13 Firestore collections',
+      'Creating admin Firebase Auth user',
+      'Registering in master client registry',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            SizedBox(
+              width: 22, height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2.5, color: colors.primary),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                'Provisioning in progress — this takes 30–90 seconds...',
+                style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        LinearProgressIndicator(
+          value: (_provisioningStepIndex + 1) / steps.length,
+          backgroundColor: colors.border,
+          color: colors.primary,
+          borderRadius: BorderRadius.circular(4),
+          minHeight: 6,
+        ),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: colors.surfaceSubtle,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.border),
+          ),
+          child: Column(
+            children: List.generate(steps.length, (i) {
+              final done    = i < _provisioningStepIndex;
+              final current = i == _provisioningStepIndex;
+              final pending = i > _provisioningStepIndex;
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 250),
+                      child: done
+                          ? Icon(Icons.check_circle, color: colors.success, size: 20, key: ValueKey('done$i'))
+                          : current
+                              ? SizedBox(
+                                  key: ValueKey('spin$i'),
+                                  width: 20, height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary),
+                                )
+                              : Icon(Icons.radio_button_unchecked, color: colors.border, size: 20, key: ValueKey('pend$i')),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      steps[i],
+                      style: TextStyle(
+                        color: done ? colors.success : current ? colors.textPrimary : colors.textMuted,
+                        fontWeight: current ? FontWeight.w700 : FontWeight.normal,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildProvisioningError(dynamic colors) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: colors.danger.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.danger.withOpacity(0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.error_outline, color: colors.danger, size: 24),
+                  const SizedBox(width: 12),
+                  Text('Provisioning Failed', style: TextStyle(color: colors.danger, fontWeight: FontWeight.w900, fontSize: 17)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(_provisioningError, style: TextStyle(color: colors.textSecondary, height: 1.4)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => _updateState(() { _wizardStep = 0; _provisioningError = ''; }),
+              icon: const Icon(Icons.restart_alt),
+              label: const Text('Start Over'),
+            ),
+            const SizedBox(width: 12),
+            ElevatedButton.icon(
+              onPressed: () => _updateState(() { _provisioningError = ''; _wizardStep = 3; }),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try Again'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWizardNav(dynamic colors, { VoidCallback? onBack, VoidCallback? onNext }) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        if (onBack != null)
+          OutlinedButton.icon(
+            onPressed: onBack,
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('Back'),
+          )
+        else
+          const SizedBox(),
+        if (onNext != null)
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            ),
+            onPressed: onNext,
+            icon: const Icon(Icons.arrow_forward, size: 16),
+            label: const Text('Next', style: TextStyle(fontWeight: FontWeight.bold)),
+          )
+        else
+          const SizedBox(),
+      ],
+    );
+  }
+
+  // Onboarding wizard helpers
   Widget _buildFormSectionHeader(String title, IconData icon) {
     final colors = context.appColors;
     return Row(
@@ -2035,68 +2745,11 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     );
   }
 
-  Widget _buildProvisioningProgress() {
-    final colors = context.appColors;
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2, color: colors.primary),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  'Provisioning client database setup... This may take up to 30 seconds.',
-                  style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          const LinearProgressIndicator(),
-          const SizedBox(height: 20),
-          Text('Activity Log:', style: TextStyle(color: colors.textSecondary, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Container(
-            height: 180,
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.black,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: ListView.builder(
-              itemCount: _provisioningLogs.length,
-              itemBuilder: (context, index) {
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    _provisioningLogs[index],
-                    style: const TextStyle(fontFamily: 'monospace', color: Colors.greenAccent, fontSize: 12),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildOnboardingReport() {
     final colors = context.appColors;
     final res = _provisioningResult!;
     final String? resetLink = res['passwordResetLink']?.toString();
+    final String cliCommand = res['postProvisionCliCommand'] ?? '';
 
     return Container(
       padding: const EdgeInsets.all(24),
@@ -2124,110 +2777,146 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
           _buildReportRow('Branch ID', res['branchId'] ?? ''),
           _buildReportRow('Subscription Expiry', res['subscriptionEndDate'] ?? ''),
           const SizedBox(height: 20),
-          // ─── Password Reset Link ───────────────────────────────────────────
-          // Fix #11: Show the Firebase reset link instead of a temp password.
-          // This link lets the client admin set their own password securely.
-          if (resetLink != null && resetLink.isNotEmpty) ...
-            [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colors.warning.withOpacity(0.10),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colors.warning.withOpacity(0.5)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+          
+          if (resetLink != null && resetLink.isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: colors.warning.withOpacity(0.10),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.warning.withOpacity(0.5)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.key, color: colors.warning, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Admin Password Setup Link',
+                        style: TextStyle(
+                          color: colors.warning,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Share this link securely with the new admin. It lets them set their own password. Expires in 1 hour.',
+                    style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
                       children: [
-                        Icon(Icons.key, color: colors.warning, size: 20),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Admin Password Setup Link',
-                          style: TextStyle(
-                            color: colors.warning,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
+                        Expanded(
+                          child: Text(
+                            resetLink,
+                            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                           ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy, size: 18),
+                          tooltip: 'Copy reset link',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: resetLink));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Password setup link copied to clipboard')),
+                            );
+                          },
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Share this link securely with the new admin. It lets them set their own password. Expires in 1 hour.',
-                      style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceSubtle,
-                        borderRadius: BorderRadius.circular(8),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+          ],
+
+          if (cliCommand.isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: colors.primary.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: colors.primary.withOpacity(0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.terminal, color: colors.primary, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'One-Time Post-Provision Step',
+                        style: TextStyle(
+                          color: colors.primary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
                       ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              resetLink,
-                              style: const TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 11,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Run this command in your local terminal to deploy Firestore security rules and indexes to the client\'s project:',
+                    style: TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.4),
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.black87,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: SelectableText(
+                            cliCommand,
+                            style: const TextStyle(
+                              color: Colors.greenAccent,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              height: 1.4,
                             ),
                           ),
-                          IconButton(
-                            icon: const Icon(Icons.copy, size: 18),
-                            tooltip: 'Copy reset link',
-                            onPressed: () {
-                              Clipboard.setData(ClipboardData(text: resetLink));
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Password setup link copied to clipboard'),
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.copy, color: Colors.greenAccent, size: 18),
+                          tooltip: 'Copy command',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: cliCommand));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('CLI command copied to clipboard')),
+                            );
+                          },
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-            ]
-          else ...
-            [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: colors.warning.withOpacity(0.08),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline, color: colors.warning, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'No reset link generated. Ask the client admin to use "Forgot Password" on the login screen to set their password.',
-                        style: TextStyle(color: colors.textSecondary, fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
+            ),
+            const SizedBox(height: 20),
+          ],
+
           const Divider(),
           const SizedBox(height: 16),
-          Text(
-            'Copy and store the Client ID and reset link before closing this window.',
-            style: TextStyle(color: colors.textSecondary, fontSize: 13, height: 1.35),
-          ),
-          const SizedBox(height: 24),
           Center(
             child: Wrap(
               spacing: 16,
@@ -2245,6 +2934,9 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                     if (resetLink != null && resetLink.isNotEmpty) {
                       buffer.writeln('Password Setup Link: $resetLink');
                     }
+                    if (cliCommand.isNotEmpty) {
+                      buffer.writeln('Rules Deploy Command: $cliCommand');
+                    }
                     Clipboard.setData(ClipboardData(text: buffer.toString()));
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('All credentials copied to clipboard')),
@@ -2259,8 +2951,9 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () {
-                    setState(() {
+                    _updateState(() {
                       _provisioningResult = null;
+                      _wizardStep = 0;
                     });
                   },
                   icon: const Icon(Icons.add),
@@ -2402,59 +3095,107 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     );
   }
 
-  // Fix #4: Reset all form fields before opening the modal so stale data never carries over
+  /// Resets all wizard fields and opens the onboarding modal.
   void _showOnboardingModal() {
+    // Reset all Step 0 state
+    _accountMode              = 'same_account';
+    _firebaseProjectsList     = [];
+    _selectedDropdownProjectId= '';
+    _serviceAccountJsonText   = '';
+    _projectAccessVerified    = false;
+    _accessVerifyError        = '';
+    // Reset Step 1
     _projectIdController.clear();
     _businessNameController.clear();
     _adminNameController.clear();
     _adminEmailController.clear();
     _adminPhoneController.clear();
-    _recaptchaController.clear();
-    _clientWebsiteController.clear();
-    _clientAddressController.clear();
     _branchNameController.text = 'Main Branch';
-    setState(() {
-      _acceptedTerms        = false;
-      _selectedTier         = 'elite';
-      _selectedDurationDays = 365;
-      _selectedCurrency     = 'QAR';
-      _branchCity           = 'Doha';
-      _branchCountry        = 'QA';
-      _provisioningResult   = null;
-      _provisioningLogs     = [];
-    });
+    _branchCityController.text = 'Doha';
+    _clientAddressController.clear();
+    _clientWebsiteController.clear();
+    _branchCountry = 'QA';
+    // Reset Step 2
+    _recaptchaController.clear();
+    _selectedTier         = 'elite';
+    _selectedDurationDays = 365;
+    _selectedCurrency     = 'QAR';
+    // Reset Step 3
+    _wizardStep           = 0;
+    _isProvisioning       = false;
+    _provisioningStepIndex= 0;
+    _provisioningResult   = null;
+    _provisioningError    = '';
+
     showDialog(
       context: context,
+      barrierDismissible: false,
       builder: (dialogContext) {
         final colors = context.appColors;
         return Dialog(
           backgroundColor: colors.surfaceRaised,
-          insetPadding: const EdgeInsets.all(40),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 820),
-            child: Padding(
-              padding: const EdgeInsets.all(32),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+            constraints: const BoxConstraints(maxWidth: 900, maxHeight: 780),
+            child: StatefulBuilder(
+              builder: (ctx, setModalState) {
+                _modalSetState = setModalState;
+                return Column(
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Provision New Client', style: TextStyle(color: colors.textPrimary, fontSize: 24, fontWeight: FontWeight.bold)),
-                        IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(dialogContext)),
-                      ],
+                    // Header
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(28, 22, 16, 16),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: colors.border)),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(Icons.rocket_launch, color: colors.primary, size: 22),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('Provision New Client', style: TextStyle(color: colors.textPrimary, fontSize: 20, fontWeight: FontWeight.w900)),
+                                Text('Industry-grade in-app database provisioning', style: TextStyle(color: colors.textSecondary, fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                          if (!_isProvisioning)
+                            IconButton(
+                              icon: Icon(Icons.close, color: colors.textSecondary),
+                              onPressed: () {
+                                _modalSetState = null;
+                                Navigator.pop(dialogContext);
+                              },
+                            ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 20),
-                    _buildOnboardingForm(),
+                    // Body
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(28),
+                        child: _buildOnboardingForm(),
+                      ),
+                    ),
                   ],
-                ),
-              ),
+                );
+              },
             ),
           ),
         );
       },
-    );
+    ).then((_) {
+      _modalSetState = null;
+    });
   }
 
   // ─── Utility String Label Mappers (Original) ───

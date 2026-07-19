@@ -135,6 +135,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _lastCkScopeKey = '';
   String _lastAutoAbsentScopeKey = '';
   String _lastHrConfigScopeKey = '';
+  String _lastStatusScopeKey = '';
   String _lastLayoutMode = '';
   bool _operationalListenerSyncScheduled = false;
   List<AppTab> _visibleTabs = const [];
@@ -785,6 +786,18 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
+    if (_lastStatusScopeKey != branchScopeKey) {
+      _lastStatusScopeKey = branchScopeKey;
+      final effectiveBranchId = branchFilter.effectiveSelectedBranchId(userScope.branchIds) ?? 
+                                (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null);
+      if (effectiveBranchId != null) {
+        (_restaurantStatusService ?? context.read<RestaurantStatusService>()).initialize(
+          effectiveBranchId, 
+          restaurantName: branchFilter.getBranchName(effectiveBranchId),
+        );
+      }
+    }
+
     final canUseCentralKitchen =
         FeatureAccessMatrix.forTab(AppTab.centralKitchen)
                 .allows(featureService, isDevAdmin: false) &&
@@ -851,6 +864,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastCkScopeKey = '';
     _lastAutoAbsentScopeKey = '';
     _lastHrConfigScopeKey = '';
+    _lastStatusScopeKey = '';
     final ckAlertService = _ckAlertService ??
         (useContextFallback && mounted ? context.read<CKAlertService>() : null);
     final autoAbsentService = _attendanceAutoAbsentService ??

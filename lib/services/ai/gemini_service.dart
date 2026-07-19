@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 enum GeminiPriority { high, medium, low }
 
 class GeminiService {
-  // TODO: TEMPORARY HARDCODE FOR TESTING. REMOVE BEFORE PRODUCTION!
-  static const _apiKey = 'AIzaSyCjPk23sh75JewojeKg5tkZVuEov6LmT-s';
+  static String? _cachedApiKey;
 
   static const int _maxCallsPerHour = 120;
   static const int _dailyTokenLimit = 500000; // Target daily budget (500k tokens)
@@ -15,13 +15,22 @@ class GeminiService {
   int _dailyTokensUsed = 0;
   DateTime _lastTokenReset = DateTime.now();
 
-  final GenerativeModel _model;
+  GeminiService();
 
-  GeminiService()
-      : _model = GenerativeModel(
-          model: 'gemini-2.5-flash-lite',
-          apiKey: _apiKey.isNotEmpty ? _apiKey : 'MISSING_API_KEY',
-        );
+  Future<String> _getApiKey() async {
+    if (_cachedApiKey != null && _cachedApiKey!.isNotEmpty) {
+      return _cachedApiKey!;
+    }
+    try {
+      final doc = await FirebaseFirestore.instance.collection('config').doc('secrets').get();
+      if (doc.exists) {
+        _cachedApiKey = doc.data()?['geminiApiKey']?.toString() ?? '';
+      }
+    } catch (e) {
+      debugPrint('⚠️ Error fetching Gemini API key: $e');
+    }
+    return _cachedApiKey ?? '';
+  }
 
   void _resetDailyBudgetIfNeeded() {
     final now = DateTime.now();
@@ -58,7 +67,8 @@ class GeminiService {
   /// Main method to interact with Gemini with backoff and priority
   Future<String> callGemini(String prompt,
       {GeminiPriority priority = GeminiPriority.medium}) async {
-    if (_apiKey.isEmpty || _apiKey == 'MISSING_API_KEY') return "";
+    final apiKey = await _getApiKey();
+    if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return "";
 
     if (_isRateLimited(priority)) {
       debugPrint("⚠️ Gemini Throttled: Budget exceeded or rate limited.");
@@ -73,11 +83,16 @@ class GeminiService {
     const maxRetries = 3;
     final baseDelay = Duration(seconds: 2);
 
+    final model = GenerativeModel(
+      model: 'gemini-2.5-flash-lite',
+      apiKey: apiKey,
+    );
+
     while (retryCount <= maxRetries) {
       try {
         _recordCall(estimatedTokens);
         final content = [Content.text(prompt)];
-        final response = await _model
+        final response = await model
             .generateContent(content)
             .timeout(const Duration(seconds: 30));
 
@@ -113,7 +128,8 @@ class GeminiService {
     ) onFunctionCall,
     GeminiPriority priority = GeminiPriority.medium,
   }) async {
-    if (_apiKey.isEmpty || _apiKey == 'MISSING_API_KEY') return '';
+    final apiKey = await _getApiKey();
+    if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return '';
 
     if (_isRateLimited(priority)) {
       debugPrint('⚠️ Gemini Throttled (tools): Budget exceeded or rate limited.');
@@ -146,7 +162,7 @@ class GeminiService {
         // Instantiate a temporary model with tool declarations
         final toolModel = GenerativeModel(
           model: modelName,
-          apiKey: _apiKey,
+          apiKey: apiKey,
           tools: tools,
         );
 

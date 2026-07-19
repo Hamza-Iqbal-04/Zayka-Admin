@@ -262,22 +262,36 @@ class WeeklyScheduleGrid extends StatelessWidget {
             flex: 10,
             child: Padding(
               padding: const EdgeInsets.only(left: 16),
-              child: !isOpen
-                  ? _buildClosedMessage(context)
-                  : Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ...shifts
-                            .asMap()
-                            .entries
-                            .map((entry) => _buildShiftBadge(
-                                context, day, entry.key, entry.value, primary, isDark))
-                            .toList(),
-                        _buildAddButton(context, day, primary, isDark),
-                      ],
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!isOpen)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _buildClosedMessage(context),
                     ),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ...shifts
+                          .asMap()
+                          .entries
+                          .map((entry) => Opacity(
+                                opacity: isOpen ? 1.0 : 0.5,
+                                child: _buildShiftBadge(context, day,
+                                    entry.key, entry.value, primary, isDark),
+                              ))
+                          .toList(),
+                      Opacity(
+                        opacity: isOpen ? 1.0 : 0.5,
+                        child: _buildAddButton(context, day, primary, isDark),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           Expanded(

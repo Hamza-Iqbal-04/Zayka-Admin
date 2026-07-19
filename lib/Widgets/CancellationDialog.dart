@@ -55,6 +55,16 @@ class CancellationReasons {
     'Restaurant Closed',
     'Other',
   ];
+
+  /// Reasons used when rejecting a pending aggregator order (Keeta, Snoonu, Talabat)
+  static const List<String> aggregatorRejectReasons = [
+    'Item Out of Stock',
+    'Restaurant Too Busy',
+    'Kitchen Closed',
+    'Item Price Changed',
+    'Cannot Deliver to Area',
+    'Other',
+  ];
 }
 
 /// A dialog for selecting a cancellation (or refund) reason

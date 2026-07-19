@@ -11,6 +11,7 @@ import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/TimeUtils.dart';
+import '../../Widgets/large_kpi_card.dart';
 import '../analytics/AnalyticsScreen.dart';
 import 'analytics_screen_large.dart';
 import 'package:provider/provider.dart';
@@ -109,134 +110,65 @@ class _BranchManagementScreenLargeState
               .where((doc) => _branchDocData(doc.data())['isOpen'] == true)
               .length;
 
-          return GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 4,
-            crossAxisSpacing: 20,
-            mainAxisSpacing: 20,
-            childAspectRatio: 2.2,
-            physics: const NeverScrollableScrollPhysics(),
-            children: [
-              _buildKPICard(
-                  'Total Branches',
-                  totalBranches.toString(),
-                  '',
-                  Icons.business_center,
-                  primary,
-                  isDark,
-                  cardBg,
-                  glassBorder,
-                  premiumShadow),
-              _buildKPICard(
-                  'Active Hubs',
-                  activeBranches.toString(),
-                  '',
-                  Icons.sensors,
-                  Colors.green,
-                  isDark,
-                  cardBg,
-                  glassBorder,
-                  premiumShadow),
-              StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance
-                    .collection('Orders')
-                    .where('status', isEqualTo: 'pending')
-                    .snapshots(),
-                builder: (context, s) => _buildKPICard(
-                    'Pending Orders',
-                    (s.data?.docs.length ?? 0).toString(),
-                    '',
-                    Icons.pending_actions,
-                    Colors.orange,
-                    isDark,
-                    cardBg,
-                    glassBorder,
-                    premiumShadow),
-              ),
-              StreamBuilder<QuerySnapshot>(
-                stream:
-                    FirebaseFirestore.instance.collection('Riders').snapshots(),
-                builder: (context, s) => _buildKPICard(
-                    'Fleet Size',
-                    (s.data?.docs.length ?? 0).toString(),
-                    '',
-                    Icons.motorcycle,
-                    primary,
-                    isDark,
-                    cardBg,
-                    glassBorder,
-                    premiumShadow),
-              ),
-            ],
+          return StreamBuilder<QuerySnapshot>(
+            stream: FirebaseFirestore.instance
+                .collection('Orders')
+                .where('status', isEqualTo: 'pending')
+                .snapshots(),
+            builder: (context, ordersSnap) {
+              final pendingOrders = ordersSnap.data?.docs.length ?? 0;
+
+              return StreamBuilder<QuerySnapshot>(
+                stream: FirebaseFirestore.instance.collection('Riders').snapshots(),
+                builder: (context, ridersSnap) {
+                  final fleetSize = ridersSnap.data?.docs.length ?? 0;
+
+                  return LargeKpiGrid(
+                    cardBg: cardBg,
+                    glassBorder: glassBorder,
+                    premiumShadow: premiumShadow,
+                    appTextVariant: Theme.of(context).hintColor,
+                    appText: Theme.of(context).textTheme.bodyLarge?.color ?? Colors.black,
+                    metrics: [
+                      LargeKpiMetric(
+                        label: 'Total Branches',
+                        value: totalBranches.toString(),
+                        trend: '',
+                        progress: 1.0,
+                        color: primary,
+                        icon: Icons.business_center,
+                      ),
+                      LargeKpiMetric(
+                        label: 'Active Hubs',
+                        value: activeBranches.toString(),
+                        trend: '',
+                        progress: totalBranches > 0 ? (activeBranches / totalBranches) : 0.0,
+                        color: Colors.green,
+                        icon: Icons.sensors,
+                      ),
+                      LargeKpiMetric(
+                        label: 'Pending Orders',
+                        value: pendingOrders.toString(),
+                        trend: '',
+                        progress: pendingOrders > 0 ? 1.0 : 0.0,
+                        color: Colors.orange,
+                        icon: Icons.pending_actions,
+                      ),
+                      LargeKpiMetric(
+                        label: 'Fleet Size',
+                        value: fleetSize.toString(),
+                        trend: '',
+                        progress: 1.0,
+                        color: primary,
+                        icon: Icons.motorcycle,
+                      ),
+                    ],
+                  );
+                }
+              );
+            }
           );
         });
-  }
-
-  Widget _buildKPICard(
-      String label,
-      String value,
-      String trend,
-      IconData icon,
-      Color accent,
-      bool isDark,
-      Color cardBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
-    final theme = Theme.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: glassBorder),
-        boxShadow: premiumShadow,
-      ),
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(label.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      color: theme.hintColor,
-                      letterSpacing: 1.2)),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: accent.withOpacity(isDark ? 0.2 : 0.1),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: accent, size: 18),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(value,
-                  style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w900,
-                      color: theme.textTheme.bodyLarge?.color)),
-              if (trend.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Text(trend,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        color: accent)),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildFilterBar(Color primary, bool isDark, Color cardBg,
@@ -442,9 +374,8 @@ class _BranchManagementScreenLargeState
         final branches = snapshot.data!.docs.where((doc) {
           final data = _branchDocData(doc.data());
           final name = data['name']?.toString().toLowerCase() ?? '';
-          final city =
-              (data['address'] as Map?)?['city']?.toString().toLowerCase() ??
-                  '';
+          final addressMap = data['address'] is Map ? data['address'] as Map : null;
+          final city = addressMap?['city']?.toString().toLowerCase() ?? '';
           final id = doc.id.toLowerCase();
           final status = (data['isOpen'] ?? false) ? 'Open' : 'Closed';
 
@@ -559,7 +490,8 @@ class _BranchManagementScreenLargeState
     final data = _branchDocData(doc.data());
     final name = data['name'] ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
-    final city = (data['address'] as Map?)?['city'] ?? 'Unknown';
+    final addressMap = data['address'] is Map ? data['address'] as Map : null;
+    final city = addressMap?['city'] ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
     final logoUrl = data['logoUrl'] as String? ?? '';
 
@@ -754,9 +686,8 @@ class _BranchManagementScreenLargeState
         final branches = snapshot.data!.docs.where((doc) {
           final data = _branchDocData(doc.data());
           final name = data['name']?.toString().toLowerCase() ?? '';
-          final city =
-              (data['address'] as Map?)?['city']?.toString().toLowerCase() ??
-                  '';
+          final addressMap = data['address'] is Map ? data['address'] as Map : null;
+          final city = addressMap?['city']?.toString().toLowerCase() ?? '';
           final id = doc.id.toLowerCase();
           final status = (data['isOpen'] ?? false) ? 'Open' : 'Closed';
 
@@ -811,7 +742,8 @@ class _BranchManagementScreenLargeState
     final data = _branchDocData(doc.data());
     final name = data['name'] ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
-    final city = (data['address'] as Map?)?['city'] ?? 'Unknown';
+    final addressMap = data['address'] is Map ? data['address'] as Map : null;
+    final city = addressMap?['city'] ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
     final logoUrl = data['logoUrl'] as String? ?? '';
 
@@ -1335,8 +1267,9 @@ class _BranchManagementScreenLargeState
                       final markers = branches
                           .map((doc) {
                             final data = _branchDocData(doc.data());
-                            final geo = (data['address']
-                                as Map?)?['geolocation'] as GeoPoint?;
+                            final addressMap = data['address'] is Map ? data['address'] as Map : null;
+                            final geoRaw = addressMap?['geolocation'];
+                            final geo = geoRaw is GeoPoint ? geoRaw : null;
                             if (geo == null) return null;
                             return Marker(
                               width: 40,
@@ -1376,6 +1309,10 @@ class _BranchManagementScreenLargeState
                                 urlTemplate:
                                     'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
                                 subdomains: const ['a', 'b', 'c'],
+                                tileProvider: NetworkTileProvider(),
+                                errorTileCallback: (tile, error, stackTrace) {
+                                  // Silently catch tile load exceptions so they don't break the app
+                                },
                               ),
                               MarkerLayer(markers: markers),
                             ],

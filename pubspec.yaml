@@ -27,6 +27,7 @@ dependencies:
   firebase_storage: ^12.4.9
   image_picker: ^1.2.0
   flutter_image_compress: ^2.4.0
+  image: ^4.3.0
   flutter_map: ^6.1.0
   geolocator: ^11.0.0
   http: ^1.2.1
@@ -47,6 +48,7 @@ dependencies:
   package_info_plus: ^9.0.0 # Added for dynamic app version
   excel: ^4.0.6
   universal_html: ^2.3.0
+  web: ^1.1.1
   share_plus: ^12.0.1
   file_saver: ^0.3.1
   open_file: ^3.5.11
@@ -59,10 +61,11 @@ dependencies:
   google_fonts: ^6.3.2
   google_generative_ai: ^0.4.7
   fl_chart: ^0.68.0
-  myfatoorah_flutter: ^3.2.5
   qr_flutter: ^4.1.0
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1 # ✅ Explicit dep for KioskImageCacheManager
   mobile_scanner: ^7.2.0
+  webview_flutter: ^4.13.1
 
 dev_dependencies:
   flutter_test:
@@ -89,6 +92,11 @@ flutter:
     - assets/notification.mp3
     - assets/placeholder_avatar.png
     - assets/mitranlogo.jpg # Added for receipt printing
+    - assets/snoonu_logo.png
+    - assets/talabat_logo.png
+    - assets/rafeeq_logo.png
+    - assets/keeta_logo.png
+    - assets/whatsapp_logo.png
     - assets/fonts/NotoSansArabic-Regular.ttf
 
   fonts:

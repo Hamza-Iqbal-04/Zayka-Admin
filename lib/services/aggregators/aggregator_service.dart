@@ -11,6 +11,7 @@ class AggregatorBranchRate {
   final double commissionPerOrder;
   final double riderRatePerDelivery;
   final String riderMode;
+  final String storeId;
 
   const AggregatorBranchRate({
     required this.branchId,
@@ -19,6 +20,7 @@ class AggregatorBranchRate {
     required this.commissionPerOrder,
     required this.riderRatePerDelivery,
     required this.riderMode,
+    this.storeId = '',
   });
 
   factory AggregatorBranchRate.fromMap(String branchId, dynamic value) {
@@ -30,13 +32,15 @@ class AggregatorBranchRate {
       commissionPerOrder: _clampMoney(data['commissionPerOrder']),
       riderRatePerDelivery: _clampMoney(data['riderRatePerDelivery']),
       riderMode: AggregatorService.normalizeRiderMode(data['riderMode']),
+      storeId: _string(data['storeId']),
     );
   }
 
   bool get hasAnyRate =>
       commissionPercent > 0 ||
       commissionPerOrder > 0 ||
-      riderRatePerDelivery > 0;
+      riderRatePerDelivery > 0 ||
+      storeId.isNotEmpty;
 
   Map<String, dynamic> toFirestore() {
     return {
@@ -46,6 +50,7 @@ class AggregatorBranchRate {
       'riderRatePerDelivery':
           riderRatePerDelivery < 0 ? 0 : riderRatePerDelivery,
       'riderMode': AggregatorService.normalizeRiderMode(riderMode),
+      'storeId': storeId.trim(),
     };
   }
 }
@@ -65,6 +70,8 @@ class RafeeqApiIntegrationConfig {
   final Map<String, String> branchLocationIds;
   final String dispatchMode; // manual | on_prepared
   final int vehicleChoice;
+  final bool walletBillingEnabled;
+  final double lowBalanceThreshold;
 
   const RafeeqApiIntegrationConfig({
     required this.enabled,
@@ -75,6 +82,8 @@ class RafeeqApiIntegrationConfig {
     required this.branchLocationIds,
     required this.dispatchMode,
     required this.vehicleChoice,
+    this.walletBillingEnabled = true,
+    this.lowBalanceThreshold = 50.0,
   });
 
   factory RafeeqApiIntegrationConfig.disabled() {
@@ -87,6 +96,8 @@ class RafeeqApiIntegrationConfig {
       branchLocationIds: {},
       dispatchMode: 'manual',
       vehicleChoice: 1,
+      walletBillingEnabled: true,
+      lowBalanceThreshold: 50.0,
     );
   }
 
@@ -114,6 +125,10 @@ class RafeeqApiIntegrationConfig {
       branchLocationIds: _stringMap(data['branchLocationIds']),
       dispatchMode: _normalizeRafeeqDispatchMode(data['dispatchMode']),
       vehicleChoice: vehicleChoice <= 0 ? 1 : vehicleChoice,
+      walletBillingEnabled: data['walletBillingEnabled'] != false,
+      lowBalanceThreshold: data['lowBalanceThreshold'] is num 
+          ? (data['lowBalanceThreshold'] as num).toDouble() 
+          : 50.0,
     );
   }
 
@@ -134,6 +149,8 @@ class RafeeqApiIntegrationConfig {
       )..removeWhere((_, locationId) => locationId.isEmpty),
       'dispatchMode': _normalizeRafeeqDispatchMode(dispatchMode),
       'vehicleChoice': vehicleChoice <= 0 ? 1 : vehicleChoice,
+      'walletBillingEnabled': walletBillingEnabled,
+      'lowBalanceThreshold': lowBalanceThreshold,
       'credentialsStorage': 'firebase_functions_secrets',
       'seedSafety': 'qa_only_never_production',
     };
@@ -148,6 +165,8 @@ class RafeeqApiIntegrationConfig {
     Map<String, String>? branchLocationIds,
     String? dispatchMode,
     int? vehicleChoice,
+    bool? walletBillingEnabled,
+    double? lowBalanceThreshold,
   }) {
     return RafeeqApiIntegrationConfig(
       enabled: enabled ?? this.enabled,
@@ -158,6 +177,8 @@ class RafeeqApiIntegrationConfig {
       branchLocationIds: branchLocationIds ?? this.branchLocationIds,
       dispatchMode: dispatchMode ?? this.dispatchMode,
       vehicleChoice: vehicleChoice ?? this.vehicleChoice,
+      walletBillingEnabled: walletBillingEnabled ?? this.walletBillingEnabled,
+      lowBalanceThreshold: lowBalanceThreshold ?? this.lowBalanceThreshold,
     );
   }
 }
@@ -239,6 +260,8 @@ class AggregatorApiConfig {
   final String? lastError;
   final String connectionStatus;
   final Map<String, String> branchStoreIds;
+  final String webhookSecret;
+  final String webhookUrl;
 
   const AggregatorApiConfig({
     required this.enabled,
@@ -253,6 +276,8 @@ class AggregatorApiConfig {
     this.lastError,
     required this.connectionStatus,
     this.branchStoreIds = const {},
+    this.webhookSecret = '',
+    this.webhookUrl = '',
   });
 
   factory AggregatorApiConfig.disabled() {
@@ -266,6 +291,8 @@ class AggregatorApiConfig {
       pollingIntervalMinutes: 2,
       autoAcceptOrders: false,
       connectionStatus: statusNotConfigured,
+      webhookSecret: '',
+      webhookUrl: '',
     );
   }
 
@@ -287,6 +314,8 @@ class AggregatorApiConfig {
       lastError: data['lastError']?.toString(),
       connectionStatus: _normalizeConnectionStatus(data['connectionStatus']),
       branchStoreIds: _stringMap(data['branchStoreIds']),
+      webhookSecret: _string(data['webhookSecret']),
+      webhookUrl: _string(data['webhookUrl']),
     );
   }
 
@@ -311,6 +340,8 @@ class AggregatorApiConfig {
       'branchStoreIds': branchStoreIds.map(
         (branchId, storeId) => MapEntry(branchId, storeId.trim()),
       )..removeWhere((_, storeId) => storeId.isEmpty),
+      'webhookSecret': webhookSecret.trim(),
+      'webhookUrl': webhookUrl.trim(),
       // lastPolledAt and lastError are written by Cloud Functions, not the client
     };
   }
@@ -328,6 +359,8 @@ class AggregatorApiConfig {
     String? lastError,
     String? connectionStatus,
     Map<String, String>? branchStoreIds,
+    String? webhookSecret,
+    String? webhookUrl,
   }) {
     return AggregatorApiConfig(
       enabled: enabled ?? this.enabled,
@@ -343,6 +376,8 @@ class AggregatorApiConfig {
       lastError: lastError ?? this.lastError,
       connectionStatus: connectionStatus ?? this.connectionStatus,
       branchStoreIds: branchStoreIds ?? this.branchStoreIds,
+      webhookSecret: webhookSecret ?? this.webhookSecret,
+      webhookUrl: webhookUrl ?? this.webhookUrl,
     );
   }
 }

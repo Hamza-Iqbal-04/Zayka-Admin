@@ -1620,6 +1620,15 @@ class _BranchDialogState extends State<BranchDialog> {
         final createBranchData = {
           ...branchData,
           'Tables': {},
+          'id': newDocId,
+          'isActive': true,
+          'timezone': 'Asia/Qatar',
+          'workingHours': {},
+          'manuallyClosed': false,
+          'manuallyOpened': false,
+          'isScheduledOpen': false,
+          'statusReason': 'New Branch Created',
+          'lastStatusUpdate': FieldValue.serverTimestamp(),
         };
 
         // Show progress dialog
@@ -2139,6 +2148,10 @@ class _BranchDialogState extends State<BranchDialog> {
                                                       'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                                                   userAgentPackageName:
                                                       'com.example.mdd',
+                                                  tileProvider: NetworkTileProvider(),
+                                                  errorTileCallback: (tile, error, stackTrace) {
+                                                    // Silently catch exceptions to prevent UI crashes
+                                                  },
                                                 ),
                                                 if (selectedGeoPoint != null)
                                                   MarkerLayer(

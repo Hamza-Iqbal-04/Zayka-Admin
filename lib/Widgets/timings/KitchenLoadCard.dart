@@ -247,13 +247,33 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'AUTO-THROTTLE RULES',
-                      style: textTheme.labelSmall?.copyWith(
-                        color: theme.hintColor,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.2,
-                      ),
+                    Row(
+                      children: [
+                        Text(
+                          'AUTO-THROTTLE RULES',
+                          style: textTheme.labelSmall?.copyWith(
+                            color: theme.hintColor,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                        if (widget.throttleRules.isNotEmpty)
+                          Container(
+                            margin: const EdgeInsets.only(left: 8),
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: primary.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${widget.throttleRules.length}',
+                              style: textTheme.labelSmall?.copyWith(
+                                color: primary,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                     TextButton(
                       onPressed: widget.onAddRule,
@@ -273,7 +293,16 @@ class _KitchenLoadCardState extends State<KitchenLoadCard> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                ...widget.throttleRules.asMap().entries.map((entry) {
+                if (widget.throttleRules.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'No auto-throttle rules set. Add your first rule.',
+                      style: textTheme.bodySmall?.copyWith(color: theme.hintColor),
+                    ),
+                  )
+                else
+                  ...widget.throttleRules.asMap().entries.map((entry) {
                   final index = entry.key;
                   final rule = entry.value;
                   return Padding(

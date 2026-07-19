@@ -14,16 +14,23 @@ import '../../Widgets/timings/KitchenLoadCard.dart';
 import '../../Widgets/timings/HolidayClosuresCard.dart';
 import '../../Widgets/timings/WeeklyScheduleGrid.dart';
 import '../../Widgets/timings/working_hours_utils.dart';
+import '../../Widgets/timings/ShiftEditDialog.dart';
 import '../../Models/timing_template.dart';
 import '../../services/templates/timing_template_service.dart';
 import '../operations/TimingTemplatesManagement.dart';
 import '../../constants.dart';
 import '../../Widgets/SafeDropdown.dart';
+import '../../Widgets/BranchFilterSelector.dart';
 
 class RestaurantTimingScreenLarge extends StatefulWidget {
   final String branchId;
+  final VoidCallback? onChangeBranch;
 
-  const RestaurantTimingScreenLarge({super.key, required this.branchId});
+  const RestaurantTimingScreenLarge({
+    super.key, 
+    required this.branchId,
+    this.onChangeBranch,
+  });
 
   @override
   State<RestaurantTimingScreenLarge> createState() =>
@@ -52,6 +59,18 @@ class _RestaurantTimingScreenLargeState
       debugPrint('Timing template seed skipped: $error');
     }));
     _startSubscription();
+  }
+
+  @override
+  void didUpdateWidget(RestaurantTimingScreenLarge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.branchId != oldWidget.branchId) {
+      setState(() {
+        _currentBranchId = widget.branchId;
+        _isLoading = true;
+      });
+      _startSubscription();
+    }
   }
 
   @override
@@ -145,14 +164,7 @@ class _RestaurantTimingScreenLargeState
       return;
     }
 
-    var loadingOpen = true;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => Center(
-          child: CircularProgressIndicator(
-              color: Theme.of(context).colorScheme.primary)),
-    );
+    setState(() => _isSaving = true);
 
     try {
       await _updateFirestore({
@@ -161,20 +173,14 @@ class _RestaurantTimingScreenLargeState
       }, 'Applied template: ${template.name}');
 
       if (mounted) {
-        if (loadingOpen) {
-          loadingOpen = false;
-          Navigator.of(context, rootNavigator: true).pop();
-        }
+        setState(() => _isSaving = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Applied "${template.name}" template')),
         );
       }
     } catch (e) {
       if (mounted) {
-        if (loadingOpen) {
-          loadingOpen = false;
-          Navigator.of(context, rootNavigator: true).pop();
-        }
+        setState(() => _isSaving = false);
         showAppErrorDialog(
           context,
           Exception(RestaurantStatusService.displayError(e)),
@@ -266,65 +272,90 @@ class _RestaurantTimingScreenLargeState
           WorkingHoursUtils.createDefaultSlot(includeStaffingDefaults: true),
     );
 
-    while (mounted) {
-      final result = await showDialog<Map<String, dynamic>>(
-        context: context,
-        builder: (context) => _ShiftEditDialog(initialData: draft),
-      );
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (context) => ShiftEditDialog(
+        initialData: draft,
+        onValidate: (candidateDraft) async {
+          final dayKey = day.toLowerCase();
+          final workingHours = WorkingHoursUtils.cloneWorkingHours(
+            Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+            includeStaffingDefaults: true,
+          );
+          final dayData = Map<String, dynamic>.from(
+            workingHours[dayKey] ??
+                <String, dynamic>{
+                  'isOpen': true,
+                  'slots': <Map<String, dynamic>>[]
+                },
+          );
+          final slots =
+              List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
 
-      if (result == null) {
-        return;
-      }
+          if (index != null && index >= 0 && index < slots.length) {
+            slots[index] = candidateDraft;
+          } else {
+            slots.add(candidateDraft);
+          }
 
-      draft = Map<String, dynamic>.from(result);
+          dayData['isOpen'] = true;
+          dayData['slots'] = slots;
+          workingHours[dayKey] = dayData;
 
-      final dayKey = day.toLowerCase();
-      final workingHours = WorkingHoursUtils.cloneWorkingHours(
-        Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
-        includeStaffingDefaults: true,
-      );
-      final dayData = Map<String, dynamic>.from(
-        workingHours[dayKey] ??
-            <String, dynamic>{
-              'isOpen': true,
-              'slots': <Map<String, dynamic>>[]
-            },
-      );
-      final slots =
-          List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+          final validation = WorkingHoursUtils.validateWorkingHours(
+            workingHours,
+            includeStaffingDefaults: true,
+          );
 
-      if (index != null && index >= 0 && index < slots.length) {
-        slots[index] = draft;
-      } else {
-        slots.add(draft);
-      }
+          if (!validation.isValid) {
+            return validation.firstErrorMessage ??
+                'This shift overlaps with another shift.';
+          }
+          return null;
+        },
+      ),
+    );
 
-      dayData['isOpen'] = true;
-      dayData['slots'] = slots;
-      workingHours[dayKey] = dayData;
-
-      final validation = WorkingHoursUtils.validateWorkingHours(
-        workingHours,
-        includeStaffingDefaults: true,
-      );
-
-      if (!validation.isValid) {
-        _showSnackBar(
-          validation.firstErrorMessage ??
-              'This shift overlaps with another shift.',
-          backgroundColor: Colors.red,
-        );
-        continue;
-      }
-
-      final action = index == null ? 'Added' : 'Updated';
-      await _saveWorkingHours(
-        validation.normalizedWorkingHours,
-        description: '$action shift on $day',
-        successMessage: '$action shift on $day',
-      );
+    if (result == null) {
       return;
     }
+
+    final dayKey = day.toLowerCase();
+    final workingHours = WorkingHoursUtils.cloneWorkingHours(
+      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      includeStaffingDefaults: true,
+    );
+    final dayData = Map<String, dynamic>.from(
+      workingHours[dayKey] ??
+          <String, dynamic>{
+            'isOpen': true,
+            'slots': <Map<String, dynamic>>[]
+          },
+    );
+    final slots =
+        List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+
+    if (index != null && index >= 0 && index < slots.length) {
+      slots[index] = result;
+    } else {
+      slots.add(result);
+    }
+
+    dayData['isOpen'] = true;
+    dayData['slots'] = slots;
+    workingHours[dayKey] = dayData;
+
+    final validation = WorkingHoursUtils.validateWorkingHours(
+      workingHours,
+      includeStaffingDefaults: true,
+    );
+
+    final action = index == null ? 'Added' : 'Updated';
+    await _saveWorkingHours(
+      validation.normalizedWorkingHours,
+      description: '$action shift on $day',
+      successMessage: '$action shift on $day',
+    );
   }
 
   Future<void> _saveHolidayList(
@@ -355,15 +386,18 @@ class _RestaurantTimingScreenLargeState
   Future<void> _showHolidayEditor({int? index}) async {
     final holidays =
         List<Map<String, dynamic>>.from(_branchData['holidayClosures'] ?? []);
-    final initialData = index != null && index >= 0 && index < holidays.length
-        ? holidays[index]
-        : <String, dynamic>{
-            'name': '',
-            'date': Timestamp.fromDate(
-              TimeUtils.nowQatar().add(const Duration(days: 7)),
-            ),
-            'type': 'Fully Closed',
-          };
+    Map<String, dynamic> initialData;
+    if (index != null && index >= 0 && index < holidays.length) {
+      initialData = Map<String, dynamic>.from(holidays[index]);
+      final date = _safeDate(initialData['date']) ?? TimeUtils.nowQatar();
+      initialData['date'] = date.toIso8601String();
+    } else {
+      initialData = <String, dynamic>{
+        'name': '',
+        'date': TimeUtils.nowQatar().add(const Duration(days: 7)).toIso8601String(),
+        'type': 'Fully Closed',
+      };
+    }
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
@@ -474,17 +508,33 @@ class _RestaurantTimingScreenLargeState
   // --- Actions ---
 
   Future<void> _updatePrepTime(int value) async {
+    if (_isSaving) return;
     setState(() => _isSaving = true);
-    await _updateFirestore({
-      'estimatedTime': value,
-      'estimatedTimeUpdatedAt': FieldValue.serverTimestamp(),
-    }, 'Updated estimated prep time to $value mins');
-    setState(() => _isSaving = false);
+    try {
+      await _updateFirestore({
+        'estimatedTime': value,
+        'estimatedTimeUpdatedAt': DateTime.now().toIso8601String(),
+      }, 'Updated estimated prep time to $value mins');
+    } catch (e) {
+      if (mounted) {
+        _showSnackBar(RestaurantStatusService.displayError(e), backgroundColor: Colors.red);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
   }
 
   Future<void> _showThrottleRuleDialog([int? index]) async {
     final rules =
         List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
+        
+    if (index != null && (index < 0 || index >= rules.length)) {
+      _showSnackBar('Invalid rule selected.', backgroundColor: Colors.red);
+      return;
+    }
+
     int orderCount = index != null
         ? (rules[index]['orderCount'] as num?)?.toInt() ?? 10
         : 10;
@@ -584,6 +634,13 @@ class _RestaurantTimingScreenLargeState
                     parsedExtraTime > 240) {
                   return;
                 }
+                if (rules.any((r) =>
+                    r['orderCount'] == parsedOrderCount &&
+                    (index == null || rules.indexOf(r) != index))) {
+                  _showSnackBar('A rule for $parsedOrderCount orders already exists.',
+                      backgroundColor: Colors.red);
+                  return;
+                }
                 Navigator.pop(context, {
                   'orderCount': parsedOrderCount,
                   'extraTime': parsedExtraTime,
@@ -628,6 +685,10 @@ class _RestaurantTimingScreenLargeState
   Future<void> _deleteThrottleRule(int index) async {
     final rules =
         List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
+    if (index < 0 || index >= rules.length) {
+      _showSnackBar('Invalid rule selected.', backgroundColor: Colors.red);
+      return;
+    }
     rules.removeAt(index);
     try {
       await _updateFirestore(
@@ -655,6 +716,28 @@ class _RestaurantTimingScreenLargeState
       return Center(child: CircularProgressIndicator(color: primary));
     }
 
+    if (_branchData.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.store_mall_directory_outlined, size: 64, color: theme.hintColor),
+            const SizedBox(height: 16),
+            Text(
+              'No Branch Selected',
+              style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Please select a branch from the dropdown above to manage timings.',
+              style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      );
+    }
+
     final prepTime = (_branchData['estimatedTime'] as num?)?.toInt() ?? 20;
 
     // ✅ Premium Layout Box Config (Google Palette Support)
@@ -679,7 +762,7 @@ class _RestaurantTimingScreenLargeState
     final pagePadding = compactLarge ? 20.0 : 32.0;
     final sectionGap = compactLarge ? 20.0 : 32.0;
 
-    return Scaffold(
+    final body = Scaffold(
       backgroundColor: scaffoldBg,
       body: SingleChildScrollView(
         padding: EdgeInsets.all(pagePadding),
@@ -756,6 +839,22 @@ class _RestaurantTimingScreenLargeState
         ),
       ),
     );
+    
+    if (_isSaving) {
+      return Stack(
+        children: [
+          body,
+          Container(
+            color: Colors.black.withOpacity(0.3),
+            child: Center(
+              child: CircularProgressIndicator(color: primary),
+            ),
+          ),
+        ],
+      );
+    }
+    
+    return body;
   }
 
   Widget _buildMasterHeaderCard(
@@ -906,6 +1005,10 @@ class _RestaurantTimingScreenLargeState
                   );
                 },
               ),
+              if (widget.onChangeBranch != null) ...[
+                SizedBox(width: compactLarge ? 8 : 12),
+                const BranchFilterSelector(),
+              ],
               SizedBox(width: compactLarge ? 8 : 12),
               IconButton(
                 constraints: BoxConstraints.tightFor(
@@ -1085,7 +1188,8 @@ class _RestaurantTimingScreenLargeState
     final raw = _branchData['holidayClosures'] as List? ?? [];
     return raw.map((h) {
       final map = Map<String, dynamic>.from(h);
-      map['date'] = _safeDate(map['date']) ?? TimeUtils.nowQatar();
+      final date = _safeDate(map['date']) ?? TimeUtils.nowQatar();
+      map['date'] = date.toIso8601String();
       return map;
     }).toList();
   }
@@ -1203,6 +1307,7 @@ class _RestaurantTimingScreenLargeState
       _isTogglingRushMode = true;
       _branchData['rushModeEnabled'] = value;
     });
+
     try {
       await _updateFirestore(
           {'rushModeEnabled': value}, 'Toggled Rush Mode: $value');
@@ -1342,222 +1447,6 @@ class _RestaurantTimingScreenLargeState
   }
 }
 
-class _ShiftEditDialog extends StatefulWidget {
-  final Map<String, dynamic> initialData;
-
-  const _ShiftEditDialog({required this.initialData});
-
-  @override
-  State<_ShiftEditDialog> createState() => _ShiftEditDialogState();
-}
-
-class _ShiftEditDialogState extends State<_ShiftEditDialog> {
-  late String _open;
-  late String _close;
-  late int _staff;
-  late int _required;
-
-  @override
-  void initState() {
-    super.initState();
-    _open = widget.initialData['open'] ??
-        widget.initialData['startTime'] ??
-        '09:00';
-    _close =
-        widget.initialData['close'] ?? widget.initialData['endTime'] ?? '22:00';
-    _staff = widget.initialData['staffCount'] ?? 4;
-    _required = widget.initialData['requiredStaff'] ?? 4;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color innerBoxBg =
-        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
-    final primary = theme.colorScheme.primary;
-
-    return Dialog(
-      backgroundColor: cardBg,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Container(
-        width: 400,
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'EDIT SHIFT',
-              style: TextStyle(
-                  color: theme.textTheme.bodyLarge?.color,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 1.5),
-            ),
-            const SizedBox(height: 24),
-            _buildTimePicker(
-                'START TIME',
-                _open,
-                (v) => setState(() => _open = v),
-                innerBoxBg,
-                glassBorder,
-                primary,
-                theme),
-            const SizedBox(height: 16),
-            _buildTimePicker(
-                'END TIME',
-                _close,
-                (v) => setState(() => _close = v),
-                innerBoxBg,
-                glassBorder,
-                primary,
-                theme),
-            const SizedBox(height: 24),
-            _buildCounter('STAFF ON DUTY', _staff,
-                (v) => setState(() => _staff = v), primary, theme, isDark),
-            const SizedBox(height: 16),
-            _buildCounter('REQUIRED STAFF', _required,
-                (v) => setState(() => _required = v), primary, theme, isDark),
-            const SizedBox(height: 32),
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: Text('CANCEL',
-                        style: TextStyle(
-                            color: theme.hintColor,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(context, {
-                      'open': _open,
-                      'close': _close,
-                      'staffCount': _staff,
-                      'requiredStaff': _required,
-                    }),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primary,
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                    child: const Text('SAVE CHANGES',
-                        style: TextStyle(fontWeight: FontWeight.w900)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTimePicker(
-      String label,
-      String value,
-      ValueChanged<String> onChanged,
-      Color innerBoxBg,
-      Color glassBorder,
-      Color primary,
-      ThemeData theme) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label,
-            style: TextStyle(
-                color: theme.hintColor,
-                fontSize: 10,
-                fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        InkWell(
-          onTap: () async {
-            final time = TimeOfDay(
-                hour: int.parse(value.split(':')[0]),
-                minute: int.parse(value.split(':')[1]));
-            final picked =
-                await showTimePicker(context: context, initialTime: time);
-            if (picked != null) {
-              onChanged(
-                  '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}');
-            }
-          },
-          child: Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: innerBoxBg,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: glassBorder),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(value,
-                    style: TextStyle(
-                        color: theme.textTheme.bodyLarge?.color,
-                        fontWeight: FontWeight.bold)),
-                Icon(Icons.access_time, color: primary, size: 18),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCounter(String label, int value, ValueChanged<int> onChanged,
-      Color primary, ThemeData theme, bool isDark) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(label,
-            style: TextStyle(
-                color: theme.hintColor,
-                fontSize: 10,
-                fontWeight: FontWeight.bold)),
-        Row(
-          children: [
-            _counterButton(Icons.remove,
-                () => onChanged(value > 0 ? value - 1 : 0), primary, isDark),
-            const SizedBox(width: 16),
-            Text(value.toString().padLeft(2, '0'),
-                style: TextStyle(
-                    color: theme.textTheme.bodyLarge?.color,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16)),
-            const SizedBox(width: 16),
-            _counterButton(
-                Icons.add, () => onChanged(value + 1), primary, isDark),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _counterButton(
-      IconData icon, VoidCallback onTap, Color primary, bool isDark) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          color: primary.withOpacity(isDark ? 0.2 : 0.1),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Icon(icon, color: primary, size: 16),
-      ),
-    );
-  }
-}
 
 class _HolidayEditDialog extends StatefulWidget {
   final Map<String, dynamic> initialData;
@@ -1709,7 +1598,7 @@ class _HolidayEditDialogState extends State<_HolidayEditDialog> {
                         }
                         final payload = <String, dynamic>{
                           'name': _name.trim(),
-                          'date': Timestamp.fromDate(_date),
+                          'date': _date.toIso8601String(),
                           'type': _type,
                         };
 

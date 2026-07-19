@@ -1691,9 +1691,10 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final isCombo = item['isCombo'] == true;
     final hasDiscount = discountedPrice != null && discountedPrice < price;
     final subItems = <Map<String, dynamic>>[];
-    if (isCombo && item['comboSubItems'] is List) {
-      for (final s in item['comboSubItems'] as List) {
-        if (s is Map<String, dynamic>) subItems.add(s);
+    if (isCombo && item['comboSubItems'] is Iterable) {
+      for (final s in item['comboSubItems'] as Iterable) {
+        final safeS = _orderDataMap(s);
+        if (safeS.isNotEmpty) subItems.add(safeS);
       }
     }
 
@@ -1792,7 +1793,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             child: Column(
                 children: subItems.map((s) {
               final sName = s['name']?.toString() ?? 'Item';
-              final sQty = (s['quantity'] as num? ?? 1).toInt();
+              final sQty = SafeFirestoreValue.number(s['quantity'], fallback: 1).toInt();
               return Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Row(children: [

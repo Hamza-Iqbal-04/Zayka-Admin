@@ -26,6 +26,7 @@ import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
 import '../settings/AggregatorSettingsScreen.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -730,6 +731,24 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () => _showForceUpdateDialog(context),
                     ),
                   const SizedBox(height: 24),
+                  // ✅ Customer Kiosk section (superadmin only)
+                  if (userScope.isSuperAdmin || userScope.isDevAdmin) ...[
+                    _buildSidebarSectionHeader('Kiosk', isDark),
+                    _buildSettingsNavItem(
+                      icon: Icons.tablet_android_rounded,
+                      label: 'Customer Kiosk',
+                      id: 'customer_kiosk',
+                      isSelected: false,
+                      isDark: isDark,
+                      iconColor: const Color(0xFF4F8EF7),
+                      onTap: () => showDialog(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (_) => const KioskLaunchDialog(),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
                   _buildSidebarSectionHeader('Preferences', isDark),
                   _buildDarkModeToggle(isDark),
                   _buildSettingsNavItem(

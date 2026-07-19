@@ -153,15 +153,41 @@ class KDSGridTile extends StatelessWidget {
 
                     const SizedBox(height: 2),
 
-                    // Order type
-                    Text(
-                      orderTypeLabel,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: isDark ? Colors.white30 : Colors.grey,
-                        fontWeight: FontWeight.w500,
+                    // Order type / Aggregator Badge
+                    if (aggregatorCharge.isAggregator)
+                      Container(
+                        margin: const EdgeInsets.only(top: 2),
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.purple.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: Colors.purple.withValues(alpha: 0.3)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.hub_rounded, size: 10, color: Colors.purple),
+                            const SizedBox(width: 4),
+                            Text(
+                              aggregatorCharge.displayName.toUpperCase(),
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.purple,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      Text(
+                        orderType.toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: isDark ? Colors.white30 : Colors.grey,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
 
                     if (orderNotes.isNotEmpty) ...[
                       const SizedBox(height: 4),

@@ -207,7 +207,7 @@ extension DeliveryPlatformExt on DeliveryPlatform {
       case DeliveryPlatform.talabat:
         return 'Talabat';
       case DeliveryPlatform.rafeeq:
-        return 'Rafeeq';
+        return 'Qore Delivery';
       case DeliveryPlatform.keeta:
         return 'Keeta';
       case DeliveryPlatform.website:

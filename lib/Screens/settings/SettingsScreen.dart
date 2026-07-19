@@ -30,6 +30,7 @@ import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
+import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -336,6 +337,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         iconColor: Colors.cyan,
                         onTap: () => _showForceUpdateDialog(context),
                       ),
+                  ]),
+                  const SizedBox(height: 24),
+                ],
+
+                // ✅ Customer Kiosk Section (superadmin / devadmin only)
+                if (isAdmin) ...[
+                  _buildSectionTitle('Customer Kiosk', Icons.tablet_android_rounded),
+                  const SizedBox(height: 12),
+                  _buildGroupedSettingsCard([
+                    _SettingsItem(
+                      icon: Icons.tablet_android_rounded,
+                      title: 'Self-Service Kiosk',
+                      subtitle: 'Launch customer ordering kiosk',
+                      iconColor: const Color(0xFF4F8EF7),
+                      onTap: () => showDialog(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (_) => const KioskLaunchDialog(),
+                      ),
+                    ),
                   ]),
                   const SizedBox(height: 24),
                 ],

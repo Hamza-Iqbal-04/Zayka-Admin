@@ -78,7 +78,7 @@ class KDSConfig {
       case 'talabat':
         return 'TALABAT';
       case 'rafeeq':
-        return 'RAFEEQ';
+        return 'QORE DELIVERY';
       case 'keeta':
         return 'KEETA';
       case 'pos':

@@ -15,6 +15,7 @@ import '../core/ConnectionUtils.dart';
 import '../large/RestaurantTimingScreenLarge.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/timings/ShiftEditDialog.dart';
 
 class RestaurantTimingScreen extends StatefulWidget {
   const RestaurantTimingScreen({super.key});
@@ -341,6 +342,13 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       return;
     }
 
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('No internet connection. Please check your network and try again.'));
+      }
+      return;
+    }
+
     // Validate all slots before saving
     if (!_validateAllSlots()) return;
 
@@ -364,7 +372,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       ).timeout(const Duration(seconds: 15));
 
       if (mounted) {
-        final branchName = _selectedBranchId;
+        final branchName = context.read<BranchFilterService>().getBranchName(_selectedBranchId!) ?? 'Branch';
 
         // Update original to match saved state
         _workingHours = validation.normalizedWorkingHours;
@@ -936,38 +944,23 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   // --- Time Management ---
 
-  Future<void> _pickTime(
-      String day, int index, String key, String currentTime) async {
-    TimeOfDay initial = _parseTime(currentTime);
-    final TimeOfDay? picked = await showTimePicker(
+  Future<void> _editSlot(String day, int index, Map slot) async {
+    final draft = Map<String, dynamic>.from(slot);
+    final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      initialTime: initial,
-      builder: (context, child) {
-        return Theme(
-          data: Theme.of(context).copyWith(
-            timePickerTheme: const TimePickerThemeData(
-              dayPeriodBorderSide: BorderSide(color: Color(0xFF8AB4F8)),
-              dialHandColor: Color(0xFF8AB4F8),
-            ),
-          ),
-          child: child!,
-        );
-      },
+      builder: (context) => ShiftEditDialog(initialData: draft),
     );
 
-    if (picked != null) {
-      final String formattedPicked = _formatTimeForStorage(picked);
-
-      final currentSlot = _workingHours[day]['slots'][index];
-      String openTime = key == 'open' ? formattedPicked : currentSlot['open'];
-      String closeTime =
-          key == 'close' ? formattedPicked : currentSlot['close'];
-
+    if (result != null) {
+      final slots = _workingHours[day]?['slots'] as List?;
+      if (slots == null || index < 0 || index >= slots.length) return;
+      
       setState(() {
-        _workingHours[day]['slots'][index][key] = formattedPicked;
+        slots[index] = result;
       });
-
-      // Show info message for overnight slots
+      
+      final openTime = result['open'];
+      final closeTime = result['close'];
       if (!_isTimeAfter(openTime, closeTime) && openTime != closeTime) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -999,11 +992,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     }
   }
 
-  String _formatTimeForStorage(TimeOfDay time) {
-    final hour = time.hour.toString().padLeft(2, '0');
-    final minute = time.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
-  }
+
 
   String _formatTimeForDisplay(BuildContext context, String timeStr) {
     final time = _parseTime(timeStr);
@@ -1012,9 +1001,21 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   void _addSlot(String day) {
     setState(() {
+      _workingHours[day] = _workingHours[day] ?? {};
       List slots = List.from(_workingHours[day]['slots'] ?? []);
-      slots.add({'open': '09:00', 'close': '17:00'});
+      slots.add({'open': '09:00', 'close': '17:00', 'staffCount': 4, 'requiredStaff': 4});
       _workingHours[day]['slots'] = slots;
+      
+      if (_workingHours[day]['isOpen'] != true) {
+        _workingHours[day]['isOpen'] = true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('${day.toUpperCase()} opened and shift added.'),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
     });
   }
 
@@ -1041,6 +1042,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final branchFilter = context.watch<BranchFilterService>();
+    final userScope = context.watch<UserScopeService>();
+    String? desktopBranchId = branchFilter.selectedBranchId;
+    if (desktopBranchId == null || !userScope.branchIds.contains(desktopBranchId)) {
+      desktopBranchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    }
     if (_isLoading) {
       return const QoreMobileScaffold(
         child: QoreMobileAsyncState(
@@ -1062,11 +1069,24 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       );
     }
 
-    return ResponsiveLayout(
-      mobile: _buildMobileLayout(),
-      desktop: _selectedBranchId != null
-          ? RestaurantTimingScreenLarge(branchId: _selectedBranchId!)
-          : _buildMobileLayout(),
+    return PopScope(
+      canPop: !_hasUnsavedChanges,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        final shouldPop = await _onWillPop();
+        if (shouldPop && context.mounted) {
+          Navigator.pop(context, result);
+        }
+      },
+      child: ResponsiveLayout(
+        mobile: _buildMobileLayout(),
+        desktop: desktopBranchId != null
+            ? RestaurantTimingScreenLarge(
+                branchId: desktopBranchId,
+                onChangeBranch: _changeBranch,
+              )
+            : _buildMobileLayout(),
+      ),
     );
   }
 
@@ -1195,6 +1215,33 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     );
   }
 
+  Future<void> _changeBranch() async {
+    final result = await showDialog<List<String>>(
+      context: context,
+      builder: (context) => BranchSelectorDialog(
+        initialSelectedBranchIds:
+            _selectedBranchId != null ? [_selectedBranchId!] : [],
+        isMultiSelect: false,
+      ),
+    );
+
+    if (result != null &&
+        result.isNotEmpty &&
+        result.first != _selectedBranchId) {
+      // Check for unsaved changes before switching
+      if (_hasUnsavedChanges) {
+        final shouldDiscard = await _onWillPop();
+        if (!shouldDiscard) return;
+      }
+
+      setState(() {
+        _selectedBranchId = result.first;
+        _isLoading = true;
+      });
+      _loadTimings();
+    }
+  }
+
   Widget _buildBranchHeader(
       UserScopeService userScope, BranchFilterService branchFilter) {
     return Container(
@@ -1225,32 +1272,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
           ),
           const SizedBox(height: 8),
           InkWell(
-            onTap: () async {
-              final result = await showDialog<List<String>>(
-                context: context,
-                builder: (context) => BranchSelectorDialog(
-                  initialSelectedBranchIds:
-                      _selectedBranchId != null ? [_selectedBranchId!] : [],
-                  isMultiSelect: false,
-                ),
-              );
-
-              if (result != null &&
-                  result.isNotEmpty &&
-                  result.first != _selectedBranchId) {
-                // Check for unsaved changes before switching
-                if (_hasUnsavedChanges) {
-                  final shouldDiscard = await _onWillPop();
-                  if (!shouldDiscard) return;
-                }
-
-                setState(() {
-                  _selectedBranchId = result.first;
-                  _isLoading = true;
-                });
-                _loadTimings();
-              }
-            },
+            onTap: _changeBranch,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               decoration: BoxDecoration(
@@ -1381,71 +1403,82 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                     (_workingHours[day]['slots'] == null ||
                         (_workingHours[day]['slots'] as List).isEmpty)) {
                   _workingHours[day]['slots'] = [
-                    {'open': '09:00', 'close': '22:00'}
+                    {'open': '09:00', 'close': '22:00', 'staffCount': 4, 'requiredStaff': 4}
                   ];
                 }
               });
             },
           ),
           children: [
-            if (isOpen) ...[
-              const Divider(height: 1),
-              if (validationError != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(8),
-                  color: Colors.orange.shade50,
-                  child: Row(
-                    children: [
-                      Icon(Icons.warning, size: 16, color: Colors.orange[700]),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          validationError,
-                          style: TextStyle(
-                              color: Colors.orange[700], fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 8),
-              if (slots.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(16.0),
-                  child: Text('No shifts added. Store appears offline.',
-                      style: TextStyle(color: Colors.orange)),
-                ),
-              ...slots.asMap().entries.map((entry) {
-                final index = entry.key;
-                final slot = entry.value;
-                return _buildSlotRow(day, index, slot, slots.length);
-              }),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: OutlinedButton.icon(
-                  onPressed: () => _addSlot(day),
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Add Shift'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFF8AB4F8),
-                    side: const BorderSide(color: Color(0xFF8AB4F8)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-              ),
-            ] else
+            if (!isOpen)
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                color: Colors.grey.shade50,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                color: Colors.grey.withOpacity(
+                    Theme.of(context).brightness == Brightness.dark
+                        ? 0.1
+                        : 0.05),
                 child: const Center(
-                    child: Text('Closed all day',
-                        style: TextStyle(
-                            color: Colors.grey, fontStyle: FontStyle.italic))),
+                  child: Text('Closed all day. Add a shift to open.',
+                      style: TextStyle(
+                          color: Colors.grey, fontStyle: FontStyle.italic)),
+                ),
               ),
+            Opacity(
+              opacity: isOpen ? 1.0 : 0.5,
+              child: Column(
+                children: [
+                  const Divider(height: 1),
+                  if (validationError != null)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      color: Colors.orange.shade50,
+                      child: Row(
+                        children: [
+                          Icon(Icons.warning,
+                              size: 16, color: Colors.orange[700]),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              validationError,
+                              style: TextStyle(
+                                  color: Colors.orange[700], fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  if (slots.isEmpty && isOpen)
+                    const Padding(
+                      padding: EdgeInsets.all(16.0),
+                      child: Text('No shifts added. Store appears offline.',
+                          style: TextStyle(color: Colors.orange)),
+                    ),
+                  ...slots.asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final slot = entry.value;
+                    return _buildSlotRow(day, index, slot, slots.length);
+                  }),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: OutlinedButton.icon(
+                      onPressed: () => _addSlot(day),
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Add Shift'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF8AB4F8),
+                        side: const BorderSide(color: Color(0xFF8AB4F8)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -1454,101 +1487,81 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   Widget _buildSlotRow(String day, int index, Map slot, int totalSlots) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          Container(
-            width: 24,
-            height: 24,
-            decoration: BoxDecoration(
-              color: Colors.deepPurple.shade50,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Center(
-              child: Text(
-                '${index + 1}',
-                style: const TextStyle(
-                  color: Color(0xFF8AB4F8),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: InkWell(
+        onTap: () => _editSlot(day, index, slot),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(color: Colors.grey.shade200),
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.02),
+                blurRadius: 4,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: Colors.deepPurple.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Center(
+                  child: Text(
+                    '${index + 1}',
+                    style: const TextStyle(
+                      color: Color(0xFF8AB4F8),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13,
+                    ),
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${_formatTimeForDisplay(context, slot['open'] ?? '09:00')} - ${_formatTimeForDisplay(context, slot['close'] ?? '22:00')}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Colors.black87,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Staff: ${slot['staffCount'] ?? 4} / Required: ${slot['requiredStaff'] ?? 4}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, color: Color(0xFF8AB4F8), size: 20),
+                onPressed: () => _editSlot(day, index, slot),
+                tooltip: "Edit Shift",
+              ),
+              if (totalSlots > 1)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                  onPressed: () => _removeSlot(day, index),
+                  tooltip: "Remove Shift",
+                ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: _TimeChip(
-              label: "Open",
-              time: _formatTimeForDisplay(context, slot['open'] ?? '09:00'),
-              onTap: () =>
-                  _pickTime(day, index, 'open', slot['open'] ?? '09:00'),
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8),
-            child: Icon(Icons.arrow_forward, size: 16, color: Colors.grey),
-          ),
-          Expanded(
-            child: _TimeChip(
-              label: "Close",
-              time: _formatTimeForDisplay(context, slot['close'] ?? '22:00'),
-              onTap: () =>
-                  _pickTime(day, index, 'close', slot['close'] ?? '22:00'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          IconButton(
-            icon: Icon(
-              Icons.delete_outline,
-              color: totalSlots > 1 ? Colors.redAccent : Colors.grey,
-            ),
-            onPressed: totalSlots > 1 ? () => _removeSlot(day, index) : null,
-            tooltip:
-                totalSlots > 1 ? "Remove Shift" : "At least one slot required",
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TimeChip extends StatelessWidget {
-  final String label;
-  final String time;
-  final VoidCallback onTap;
-
-  const _TimeChip(
-      {required this.label, required this.time, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: Colors.grey.shade300),
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.grey.withOpacity(0.05),
-              blurRadius: 2,
-              offset: const Offset(0, 2),
-            )
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label,
-                style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
-            const SizedBox(height: 2),
-            Text(time,
-                style:
-                    const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
-          ],
         ),
       ),
     );

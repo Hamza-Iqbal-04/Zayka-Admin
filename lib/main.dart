@@ -65,6 +65,7 @@ import 'services/core/branch_query_snapshot_helper.dart';
 import 'services/firestore_index_logger.dart';
 import 'services/export/report_export_queue_service.dart';
 import 'providers/kiosk_mode_provider.dart';
+import 'providers/customer_kiosk_provider.dart'; // ✅ Customer Kiosk (isolated)
 import 'theme/app_theme_tokens.dart';
 import 'utils/responsive_helper.dart';
 
@@ -593,6 +594,9 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<KioskModeProvider>(
           create: (_) => KioskModeProvider(),
+        ),
+        ChangeNotifierProvider<CustomerKioskProvider>(
+          create: (_) => CustomerKioskProvider(), // ✅ Customer self-service kiosk
         ),
       ],
       builder: (context, child) {

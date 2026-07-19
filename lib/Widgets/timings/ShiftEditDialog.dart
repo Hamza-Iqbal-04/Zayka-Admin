@@ -1,0 +1,282 @@
+import 'package:flutter/material.dart';
+
+class ShiftEditDialog extends StatefulWidget {
+  final Map<String, dynamic> initialData;
+  final Future<String?> Function(Map<String, dynamic>)? onValidate;
+
+  const ShiftEditDialog({
+    super.key, 
+    required this.initialData,
+    this.onValidate,
+  });
+
+  @override
+  State<ShiftEditDialog> createState() => _ShiftEditDialogState();
+}
+
+class _ShiftEditDialogState extends State<ShiftEditDialog> {
+  late String _open;
+  late String _close;
+  late int _staff;
+  late int _required;
+  bool _isValidating = false;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    _open = widget.initialData['open'] ??
+        widget.initialData['startTime'] ??
+        '09:00';
+    _close =
+        widget.initialData['close'] ?? widget.initialData['endTime'] ?? '22:00';
+    _staff = widget.initialData['staffCount'] ?? 4;
+    _required = widget.initialData['requiredStaff'] ?? 4;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+    final primary = theme.colorScheme.primary;
+
+    return Dialog(
+      backgroundColor: cardBg,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: Container(
+        width: 400,
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'EDIT SHIFT',
+              style: TextStyle(
+                  color: theme.textTheme.bodyLarge?.color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.5),
+            ),
+            const SizedBox(height: 24),
+            _buildTimePicker(
+                'START TIME',
+                _open,
+                (v) => setState(() => _open = v),
+                innerBoxBg,
+                glassBorder,
+                primary,
+                theme),
+            const SizedBox(height: 16),
+            _buildTimePicker(
+                'END TIME',
+                _close,
+                (v) => setState(() => _close = v),
+                innerBoxBg,
+                glassBorder,
+                primary,
+                theme),
+            if (_errorMsg != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.red, size: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _errorMsg!,
+                        style: const TextStyle(color: Colors.red, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 24),
+            _buildCounter('STAFF ON DUTY', _staff,
+                (v) => setState(() => _staff = v), primary, theme, isDark),
+            const SizedBox(height: 16),
+            _buildCounter('REQUIRED STAFF', _required,
+                (v) => setState(() => _required = v), primary, theme, isDark),
+            const SizedBox(height: 32),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text('CANCEL',
+                        style: TextStyle(
+                            color: theme.hintColor,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: ElevatedButton(
+                    onPressed: _isValidating
+                        ? null
+                        : () async {
+                            final draft = {
+                              'open': _open,
+                              'close': _close,
+                              'staffCount': _staff,
+                              'requiredStaff': _required,
+                            };
+                            
+                            if (widget.onValidate != null) {
+                              setState(() {
+                                _isValidating = true;
+                                _errorMsg = null;
+                              });
+                              final error = await widget.onValidate!(draft);
+                              if (!mounted) return;
+                              if (error != null) {
+                                setState(() {
+                                  _isValidating = false;
+                                  _errorMsg = error;
+                                });
+                                return;
+                              }
+                            }
+                            
+                            Navigator.pop(context, draft);
+                          },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: primary,
+                      foregroundColor: theme.colorScheme.onPrimary,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                      elevation: 0,
+                    ),
+                    child: _isValidating 
+                        ? const SizedBox(
+                            width: 16, height: 16, 
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)
+                          )
+                        : const Text('SAVE',
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, letterSpacing: 1)),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimePicker(String label, String value, Function(String) onChanged,
+      Color bg, Color border, Color primary, ThemeData theme) {
+    return InkWell(
+      onTap: () async {
+        final parts = value.split(':');
+        final time = await showTimePicker(
+          context: context,
+          initialTime: TimeOfDay(
+              hour: int.parse(parts[0]), minute: int.parse(parts[1])),
+          builder: (context, child) {
+            return Theme(
+              data: Theme.of(context).copyWith(
+                timePickerTheme: TimePickerThemeData(
+                  dayPeriodBorderSide: BorderSide(color: primary),
+                  dialHandColor: primary,
+                ),
+              ),
+              child: child!,
+            );
+          },
+        );
+        if (time != null) {
+          final h = time.hour.toString().padLeft(2, '0');
+          final m = time.minute.toString().padLeft(2, '0');
+          onChanged('$h:$m');
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: bg,
+          border: Border.all(color: border),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label,
+                style: TextStyle(
+                    color: theme.hintColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold)),
+            Row(
+              children: [
+                Text(value,
+                    style: TextStyle(
+                        color: theme.textTheme.bodyLarge?.color,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600)),
+                const SizedBox(width: 8),
+                Icon(Icons.access_time, size: 16, color: primary),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCounter(String label, int value, Function(int) onChanged,
+      Color primary, ThemeData theme, bool isDark) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label,
+            style: TextStyle(
+                color: theme.hintColor,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
+        Row(
+          children: [
+            _buildRoundBtn(Icons.remove, () {
+              if (value > 0) onChanged(value - 1);
+            }, theme, isDark),
+            SizedBox(
+              width: 48,
+              child: Text(
+                value.toString(),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    color: theme.textTheme.bodyLarge?.color,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600),
+              ),
+            ),
+            _buildRoundBtn(Icons.add, () => onChanged(value + 1), theme, isDark),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRoundBtn(
+      IconData icon, VoidCallback onTap, ThemeData theme, bool isDark) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF404145) : const Color(0xFFF3F4F6),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, size: 16, color: theme.textTheme.bodyLarge?.color),
+      ),
+    );
+  }
+}

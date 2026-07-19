@@ -65,14 +65,14 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
           if (canCreate)
             _smallAction(
               icon: Icons.local_shipping_outlined,
-              tooltip: 'Send to Rafeeq',
+              tooltip: 'Send to Qore Delivery',
               action: 'create',
               onPressed: () => _createDelivery(),
             ),
           if (canRefresh)
             _smallAction(
               icon: Icons.sync_rounded,
-              tooltip: 'Refresh Rafeeq status',
+              tooltip: 'Refresh Qore Delivery status',
               action: 'sync',
               onPressed: () => _syncDelivery(),
             ),
@@ -109,7 +109,7 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
                     ),
                     if (externalId.isNotEmpty)
                       Text(
-                        'Rafeeq order $externalId',
+                        'Qore Delivery #$externalId',
                         style: TextStyle(
                           color: theme.textTheme.bodySmall?.color,
                           fontSize: 12,
@@ -150,7 +150,7 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
             children: [
               if (canCreate)
                 _actionButton(
-                  label: 'Send to Rafeeq',
+                  label: 'Send to Qore Delivery',
                   icon: Icons.local_shipping_outlined,
                   action: 'create',
                   color: theme.colorScheme.primary,
@@ -253,21 +253,21 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
 
   Future<void> _createDelivery() async {
     await _run('create', () => _service.createDelivery(widget.orderId),
-        success: 'Rafeeq delivery created');
+        success: 'Qore Delivery dispatch created');
   }
 
   Future<void> _syncDelivery() async {
     await _run('sync', () => _service.syncDeliveryStatus(widget.orderId),
-        success: 'Rafeeq status refreshed');
+        success: 'Qore Delivery status refreshed');
   }
 
   Future<void> _confirmCancelDelivery() async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Cancel Rafeeq delivery?'),
+        title: const Text('Cancel Qore Delivery dispatch?'),
         content: const Text(
-          'This sends a cancellation request to Rafeeq. The local order remains visible so the team can decide the next step.',
+          'This sends a cancellation request to Qore Delivery. The local order remains visible so the team can decide the next step.',
         ),
         actions: [
           TextButton(
@@ -292,7 +292,7 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
         widget.orderId,
         comment: 'Cancelled from Zayka',
       ),
-      success: 'Rafeeq cancellation requested',
+      success: 'Qore Delivery cancellation requested',
     );
   }
 
@@ -325,7 +325,7 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
     if (error is FirebaseFunctionsException) {
       return error.message?.trim().isNotEmpty == true
           ? error.message!
-          : 'Rafeeq request failed (${error.code})';
+          : 'Qore Delivery request failed (${error.code})';
     }
     return error.toString();
   }

@@ -2759,6 +2759,11 @@ class PosFirestoreMutationService {
         'completedAt': FieldValue.serverTimestamp(),
         'timestamps.$terminal': FieldValue.serverTimestamp(),
       });
+    } else {
+      // If it was a kiosk order waiting for payment, remove the flag so it appears on KDS
+      if (data['kioskUnpaid'] == true) {
+        update['kioskUnpaid'] = FieldValue.delete();
+      }
     }
     return update;
   }

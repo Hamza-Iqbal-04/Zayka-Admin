@@ -5,7 +5,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:flutter_map_cancellable_tile_provider/flutter_map_cancellable_tile_provider.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
@@ -1213,7 +1212,7 @@ class _RiderLiveMap extends StatefulWidget {
 
 class _RiderLiveMapState extends State<_RiderLiveMap> {
   final MapController _controller = MapController();
-  CancellableNetworkTileProvider? _tileProvider;
+  NetworkTileProvider? _tileProvider;
   Timer? _moveDebounce;
   bool _mapReady = false;
   bool _centeredInitialMarkers = false;
@@ -1221,8 +1220,8 @@ class _RiderLiveMapState extends State<_RiderLiveMap> {
   List<_RiderMapMarkerData> _latestMarkers = const [];
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _latestDocs = const [];
 
-  CancellableNetworkTileProvider get _stableTileProvider =>
-      _tileProvider ??= CancellableNetworkTileProvider(silenceExceptions: true);
+  NetworkTileProvider get _stableTileProvider =>
+      _tileProvider ??= NetworkTileProvider();
 
   @override
   void initState() {
@@ -1525,8 +1524,8 @@ class _RiderLiveMapState extends State<_RiderLiveMap> {
                       children: [
                         TileLayer(
                           urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.example.app',
+                              'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          subdomains: const ['a', 'b', 'c'],
                           tileProvider: _stableTileProvider,
                           errorTileCallback: (tile, error, stackTrace) {
                             debugPrint('Rider live map tile failed: $error');
@@ -1623,14 +1622,14 @@ class _RiderTrackingMap extends StatefulWidget {
 
 class _RiderTrackingMapState extends State<_RiderTrackingMap> {
   final MapController _controller = MapController();
-  CancellableNetworkTileProvider? _tileProvider;
+  NetworkTileProvider? _tileProvider;
   Timer? _moveDebounce;
   bool _mapReady = false;
   String? _lastFollowedPositionKey;
   LatLng? _latestPosition;
 
-  CancellableNetworkTileProvider get _stableTileProvider =>
-      _tileProvider ??= CancellableNetworkTileProvider(silenceExceptions: true);
+  NetworkTileProvider get _stableTileProvider =>
+      _tileProvider ??= NetworkTileProvider();
 
   @override
   void dispose() {
@@ -1715,8 +1714,8 @@ class _RiderTrackingMapState extends State<_RiderTrackingMap> {
           ),
           children: [
             TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-              userAgentPackageName: 'com.example.app',
+              urlTemplate: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+              subdomains: const ['a', 'b', 'c'],
               tileProvider: _stableTileProvider,
               errorTileCallback: (tile, error, stackTrace) {
                 debugPrint('Rider tracking map tile failed: $error');
