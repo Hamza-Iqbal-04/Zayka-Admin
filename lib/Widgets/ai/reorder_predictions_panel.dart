@@ -206,7 +206,7 @@ class _ReorderPredictionsPanelState extends State<ReorderPredictionsPanel> {
           ),
           const SizedBox(height: 20),
           Text(
-            'Analyzing inventory levels...',
+            'Checking live stock & PAR levels...',
             style: GoogleFonts.outfit(
               fontSize: 14,
               fontWeight: FontWeight.w500,
@@ -533,7 +533,7 @@ class _ReorderCard extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.auto_awesome_outlined,
+                    Icon(Icons.analytics_rounded,
                         size: 18, color: theme.colorScheme.primary),
                     const SizedBox(width: 12),
                     Expanded(

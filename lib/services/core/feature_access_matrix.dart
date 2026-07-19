@@ -566,7 +566,7 @@ class FeatureAccessMatrix {
     }
     if (normalized == 'ai_reorder') {
       return const FeatureAccessRequirement(
-        label: 'AI Smart Reorder',
+        label: 'Smart Stock Analyzer',
         anyOf: [FeatureKey('ai', 'ai_reorder')],
       );
     }

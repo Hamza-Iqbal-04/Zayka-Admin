@@ -9,6 +9,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/ai_models.dart';
 import '../../constants.dart';
 import '../analytics/financial_statement_service.dart';
+import 'qore_executive_fetcher.dart';
 
 // ---------------------------------------------------------------------------
 // Private normalized ingredient — used only inside the trending tools layer.
@@ -47,6 +48,7 @@ class AIInsightsService extends ChangeNotifier {
   final GeminiService geminiService;
   final AICacheService cacheService;
   final AIDataFetcher dataFetcher;
+  final QoreExecutiveFetcher _executiveFetcher = QoreExecutiveFetcher();
 
   AIInsightsService({
     required this.geminiService,
@@ -300,7 +302,7 @@ Rules:
       // 3. Cache miss or Force Refresh — Fetch actual low stock data
       final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
 
-      // If truly no low stock, clear and return empty
+      // If truly no low stock or PAR deficits across branches, clear and return empty
       if (lowStock.isEmpty) {
         await cacheService.clearReorder(cacheKey);
         reorderPredictions = [];
@@ -310,93 +312,103 @@ Rules:
       }
 
       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
-
-      final promptBuf = StringBuffer();
-      promptBuf.writeln(
-          'You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
-      promptBuf.writeln(
-          'For each item below, calculate the reorder quantity using this logic:');
-      promptBuf.writeln(
-          '  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2× minStock.');
-      promptBuf.writeln(
-          '  - If daily usage is unknown: order 3× minStock (safety buffer).');
-      promptBuf.writeln('  - Always round up to a sensible whole number.');
-      promptBuf.writeln(
-          '  - Consider cost per unit — avoid over-ordering expensive items.');
-      promptBuf.writeln(
-          'Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
-
-      for (var item in lowStock) {
-        final id = item['ingredientId'];
-        final rate = rates[item['name']] ?? 0.0;
-        final current = item['currentStock'] as double;
-        final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
-        final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
-        final daysLeft = rate > 0 ? (current / rate).floor() : 999;
-        final usageStr = rate > 0 ? rate.toStringAsFixed(2) : 'unknown';
-
-        promptBuf.writeln(
-            '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
-      }
-
-      promptBuf.writeln('\nOutput format (one line per item, no extra text):');
-      promptBuf.writeln(
-          '- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
-
-      final responseText = await geminiService.callGemini(promptBuf.toString(),
-          priority: GeminiPriority.medium);
-
       List<ReorderPrediction> parsed = [];
 
-      if (responseText != "THROTTLED" && responseText.isNotEmpty) {
-        parsed = _parseReorderNatural(responseText, lowStock, rates);
-      } else if (responseText == "THROTTLED") {
-        isThrottled = true;
-      }
-
-      // ROBUST FALLBACK: Ensure ALL low stock items are represented,
-      // even if the AI didn't mention them or was throttled.
-      final coveredIds = parsed.map((p) => p.ingredientId).toSet();
       for (var item in lowStock) {
         final id = item['ingredientId']?.toString() ?? '';
-        if (id.isNotEmpty && !coveredIds.contains(id)) {
-          final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
-          final rate = rates[item['name']] ?? 0.0;
-          final rawBreakdown = item['branchStockBreakdown'];
-          final Map<String, double> breakdown = rawBreakdown is Map
-              ? rawBreakdown
-                  .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
-              : {};
-          final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
-          final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        if (id.isEmpty) continue;
 
-          final suggestedQty =
-              _smartFallbackQty(current, rate, minStock, costPerUnit);
+        final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+        final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
+        final parLevel = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
+        final rate = rates[item['name']] ?? 0.0;
+        final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+        final unit = item['unit']?.toString() ?? 'pcs';
 
-          parsed.add(ReorderPrediction(
-            ingredientId: id,
-            ingredientName: item['name']?.toString() ?? 'Unknown',
-            ingredientUnit: item['unit']?.toString() ?? 'pcs',
-            costPerUnit: costPerUnit,
-            supplierName:
-                item['defaultSupplierName']?.toString() ?? 'No Supplier',
-            supplierId: item['defaultSupplierId']?.toString() ?? '',
-            currentStock: current,
-            avgDailyConsumption: rate,
-            suggestedOrderQty: suggestedQty,
-            daysUntilStockout: _calculateStockout(current, rate),
-            urgency: current <= 0 ? 'critical' : 'urgent',
-            aiRecommendation: _buildFallbackReason(current, rate, minStock,
-                costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
-            branchStockBreakdown: breakdown,
-          ));
+        final rawBreakdown = item['branchStockBreakdown'];
+        final Map<String, double> breakdown = rawBreakdown is Map
+            ? rawBreakdown
+                .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+            : {};
+
+        final daysLeft = _calculateStockout(current, rate);
+
+        // Deterministic, precision reorder math
+        double suggestedQty = 0.0;
+        if (parLevel > 0 && current < parLevel) {
+          suggestedQty = (parLevel - current).ceilToDouble();
+        } else if (rate > 0) {
+          final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
+          suggestedQty = needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
+        } else if (minStock > 0) {
+          suggestedQty = (minStock * 3 - current).ceilToDouble();
+        } else if (costPerUnit > 0) {
+          suggestedQty = (500 / costPerUnit).ceilToDouble().clamp(10, 100).toDouble();
+        } else {
+          suggestedQty = 10.0;
         }
+        if (suggestedQty < 1.0) suggestedQty = 1.0;
+
+        // Precision Urgency calculation
+        String urgency = 'low';
+        if (current <= 0) {
+          urgency = 'critical';
+        } else if (daysLeft <= 2 || (minStock > 0 && current <= minStock * 0.5)) {
+          urgency = 'critical';
+        } else if (daysLeft <= 5 || (minStock > 0 && current <= minStock) || (parLevel > 0 && current < parLevel)) {
+          urgency = 'urgent';
+        }
+
+        // Actionable, data-driven recommendation
+        String recommendation;
+        if (current <= 0) {
+          recommendation =
+              'Out of stock (0.0 $unit available). Order ${suggestedQty.toInt()} $unit immediately to cover demand and restore safety buffer.';
+        } else if (parLevel > 0 && current < parLevel) {
+          recommendation =
+              'Stock (${current.toStringAsFixed(1)} $unit) is below target PAR level (${parLevel.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
+        } else if (minStock > 0 && current <= minStock) {
+          recommendation =
+              'Stock (${current.toStringAsFixed(1)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
+        } else if (rate > 0) {
+          recommendation =
+              'At current daily consumption (${rate.toStringAsFixed(1)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
+        } else {
+          recommendation =
+              'Stock is running low. Order ${suggestedQty.toInt()} $unit to maintain operating inventory buffer.';
+        }
+
+        parsed.add(ReorderPrediction(
+          ingredientId: id,
+          ingredientName: item['name']?.toString() ?? 'Unknown',
+          ingredientUnit: unit,
+          costPerUnit: costPerUnit,
+          supplierName:
+              item['defaultSupplierName']?.toString() ?? 'No Supplier',
+          supplierId: item['defaultSupplierId']?.toString() ?? '',
+          currentStock: current,
+          avgDailyConsumption: rate,
+          suggestedOrderQty: suggestedQty,
+          daysUntilStockout: daysLeft,
+          urgency: urgency,
+          aiRecommendation: recommendation,
+          branchStockBreakdown: breakdown,
+        ));
       }
 
-      // Sort: out-of-stock first, then by days until stockout
+      // Sort: out-of-stock first, then critical/urgent, then by days until stockout
       parsed.sort((a, b) {
         if (a.currentStock <= 0 && b.currentStock > 0) return -1;
         if (b.currentStock <= 0 && a.currentStock > 0) return 1;
+        
+        int urgencyWeight(String u) {
+          if (u == 'critical') return 0;
+          if (u == 'urgent') return 1;
+          return 2;
+        }
+        final uDiff = urgencyWeight(a.urgency) - urgencyWeight(b.urgency);
+        if (uDiff != 0) return uDiff;
+
         return a.daysUntilStockout.compareTo(b.daysUntilStockout);
       });
 
@@ -415,115 +427,6 @@ Rules:
       reorderLastUpdated = DateTime.now();
       isReorderLoading = false;
       Future.microtask(() => notifyListeners());
-    }
-  }
-
-  List<ReorderPrediction> _parseReorderNatural(String response,
-      List<Map<String, dynamic>> lowStock, Map<String, double> rates) {
-    try {
-      final lines =
-          response.split('\n').where((l) => l.trim().startsWith('-')).toList();
-      final List<ReorderPrediction> parsed = [];
-
-      for (var line in lines) {
-        final content = line.replaceFirst('-', '').trim();
-        final seg = content.split('|').map((s) => s.trim()).toList();
-        if (seg.length >= 4) {
-          final id = seg[0];
-          final lowStockItem = lowStock.firstWhere(
-              (e) => e['ingredientId'] == id,
-              orElse: () => <String, dynamic>{});
-
-          if (lowStockItem.isNotEmpty) {
-            final rawBreakdown = lowStockItem['branchStockBreakdown'];
-            final Map<String, double> breakdown = rawBreakdown is Map
-                ? rawBreakdown.map(
-                    (k, v) => MapEntry(k.toString(), (v as num).toDouble()))
-                : {};
-
-            final current =
-                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
-            final rate = rates[lowStockItem['name']] ?? 0.0;
-            final minStock =
-                (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
-            final costPerUnit =
-                (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
-
-            final aiQty =
-                double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
-                    0.0;
-            final suggestedQty = aiQty > 0
-                ? aiQty
-                : _smartFallbackQty(current, rate, minStock, costPerUnit);
-            final aiReason = seg[3].isNotEmpty
-                ? seg[3]
-                : _buildFallbackReason(current, rate, minStock, costPerUnit,
-                    suggestedQty, lowStockItem['unit']?.toString() ?? '');
-
-            parsed.add(ReorderPrediction(
-              ingredientId: id,
-              ingredientName: lowStockItem['name'] ?? 'Unknown',
-              ingredientUnit: lowStockItem['unit'] ?? 'pcs',
-              costPerUnit: costPerUnit,
-              supplierName: lowStockItem['defaultSupplierName']?.toString() ??
-                  'No Supplier',
-              supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
-              currentStock: current,
-              avgDailyConsumption: rate,
-              suggestedOrderQty: suggestedQty,
-              daysUntilStockout: _calculateStockout(current, rate),
-              urgency: seg[2],
-              aiRecommendation: aiReason,
-              branchStockBreakdown: breakdown,
-            ));
-          }
-        }
-      }
-      return parsed;
-    } catch (e) {
-      return [];
-    }
-  }
-
-  /// Smart fallback quantity: rate-based → minStock-based → cost-based → 5.
-  double _smartFallbackQty(double current, double rate, double minStock,
-      [double costPerUnit = 0.0]) {
-    if (rate > 0) {
-      // Cover 14 days of usage, minus what's already in stock, plus 2× minStock buffer
-      final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
-      return needed > 0
-          ? needed.ceilToDouble()
-          : math.max(rate * 7, 1).ceilToDouble();
-    } else if (minStock > 0) {
-      // No usage history — order 3× the configured minimum threshold
-      return (minStock * 3).ceilToDouble();
-    } else if (costPerUnit > 0) {
-      // No rate or threshold — suggest ~500 QAR worth, clamped between 5 and 100
-      final byValue = (500 / costPerUnit).ceilToDouble();
-      return byValue.clamp(5, 100).toDouble();
-    } else {
-      return 5.0;
-    }
-  }
-
-  /// Human-readable explanation for why a specific quantity was suggested.
-  String _buildFallbackReason(double current, double rate, double minStock,
-      double costPerUnit, double qty, String unit) {
-    if (rate > 0) {
-      final days = (qty / rate).round();
-      return 'Avg usage: ${rate.toStringAsFixed(1)} $unit/day. '
-          'Ordering ${qty.toInt()} $unit covers ~$days days + safety buffer.';
-    } else if (minStock > 0) {
-      return 'No usage history recorded. '
-          '${qty.toInt()} $unit = 3× your minimum threshold (${minStock.toInt()} $unit).';
-    } else if (costPerUnit > 0) {
-      final totalCost = (qty * costPerUnit).toStringAsFixed(0);
-      return 'No usage data or threshold set. '
-          'Suggesting ~QAR $totalCost worth (${qty.toInt()} × QAR ${costPerUnit.toStringAsFixed(2)}) as a starter order.';
-    } else {
-      return current <= 0
-          ? 'Out of stock — immediate restocking required.'
-          : 'No usage data available. Conservative starting order — set a minimum threshold for smarter suggestions.';
     }
   }
 
@@ -618,6 +521,12 @@ Question: "$question"
     - "food cost percentage last month" → intent="financial_report_query", target_date="last_month"
     - "show cash flow statement for yesterday" → intent="financial_report_query", target_date="yesterday"
     - "balance sheet summary" → intent="financial_report_query"
+    - "why is food cost high" or "are we losing cheese" or "actual vs theoretical variance" or "theft" or "leakage" → intent="leakage_detective"
+    - "which menu items are dead weight" or "boston matrix" or "star items" or "dog items" or "menu profitability" → intent="menu_engineering"
+    - "what's happening on the floor" or "where is the kitchen bottleneck" or "kds delay" or "active tables" → intent="live_operations"
+    - "which branch made the most net profit" or "are talabat commissions eating my margin" or "compare west bay vs lusail" or "aggregator fees" → intent="aggregator_comparison"
+    - "suggest a profitable combo" or "combo meal using surplus stock" or "what if i raise burger price" → intent="combo_simulator"
+    - "are we overstaffed today" or "what is our labor cost percentage right now" or "who cooks fastest on kds" or "staff efficiency" → intent="labor_efficiency"
     - If unclear → intent="unknown"
 
     Examples:
@@ -634,6 +543,13 @@ Question: "$question"
     - "what is our total waste loss this month" → {"intent": "waste_query", "target_date": "this_month"}
     - "what is our food cost percentage this month" → {"intent": "financial_report_query", "target_date": "this_month"}
     - "what is our gross profit last month" → {"intent": "financial_report_query", "target_date": "last_month"}
+    - "why is food cost high this week" → {"intent": "leakage_detective"}
+    - "are we losing mozzarella to portioning" → {"intent": "leakage_detective"}
+    - "which menu items are our star items and which are dogs" → {"intent": "menu_engineering"}
+    - "what is happening on the floor right now" → {"intent": "live_operations"}
+    - "are talabat commissions hurting net profit" → {"intent": "aggregator_comparison"}
+    - "suggest a weekend combo meal" → {"intent": "combo_simulator"}
+    - "are we overstaffed right now" → {"intent": "labor_efficiency"}
     ''';
 
     final aiResponse =
@@ -735,8 +651,13 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
       if (lowStock.isEmpty) return "All ingredients are at healthy stock levels.";
       return lowStock
-          .map((item) =>
-              "- ${item['name']}: Current Stock: ${item['currentStock']} ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']})")
+          .map((item) {
+            final par = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
+            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(1)} ${item['unit']}" : "";
+            final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+            final status = current <= 0 ? " [OUT OF STOCK]" : "";
+            return "- ${item['name']}$status: Current Stock: $current ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']}$parStr)";
+          })
           .join('\n');
     }
 
@@ -961,8 +882,20 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
             'totalEquity': snapshot.balanceSheet.totalEquity,
           }
         };
+      } else if (intent == 'leakage_detective') {
+        relevantData = await _executiveFetcher.fetchAvTLeakageDiagnostic(branchIds);
+      } else if (intent == 'menu_engineering') {
+        relevantData = await _executiveFetcher.fetchMenuEngineeringMatrix(branchIds);
+      } else if (intent == 'live_operations') {
+        relevantData = await _executiveFetcher.fetchLiveOperationalPulse(branchIds);
+      } else if (intent == 'aggregator_comparison') {
+        relevantData = await _executiveFetcher.fetchAggregatorAndBranchComparison(branchIds);
+      } else if (intent == 'combo_simulator') {
+        relevantData = await _executiveFetcher.fetchComboSimulatorAndSurplus(branchIds);
+      } else if (intent == 'labor_efficiency') {
+        relevantData = await _executiveFetcher.fetchStaffLaborDiagnostic(branchIds);
       } else {
-        return "I can help with menu questions, revenue analysis, inventory, expenses, waste entries, and financial statements. Try asking about specific menu items, yesterday's performance, stock expiry, low stock, expenses, waste loss, or profit summaries.";
+        return "I can help with live floor & KDS bottlenecks, actual vs theoretical theft detection, menu profitability (stars & dogs), aggregator commission comparisons, combo meal simulations, staff efficiency, plus menu prices, stock levels, expenses, and financial statements!";
       }
 
       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
@@ -1076,6 +1009,92 @@ Rules:
 2. Be conversational, direct, and professional.
 3. Explain margins, food cost percentage, cash flows, assets, or liabilities based on the breakdown.
 4. Keep response under 4 sentences.
+''';
+      } else if (intent == 'leakage_detective') {
+        prompt = '''
+You are an executive restaurant COO & loss prevention expert. Answer the owner's question about Actual vs Theoretical (AvT) variance, food cost leakage, or theft using ONLY the diagnostic data provided below.
+
+Customer Question: "$question"
+
+Available Diagnostic Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention items, loss quantities, and loss percentages from the data provided. Do not invent items.
+2. Be professional, analytical, and direct. Highlight the top 1-2 items with unexplained variance (where actual closing < theoretical closing).
+3. If loss exists, recommend checking portion scales or unrecorded kitchen waste.
+4. Keep response under 4 sentences.
+''';
+      } else if (intent == 'menu_engineering') {
+        prompt = '''
+You are an expert restaurant menu engineer using the Boston Matrix. Answer the owner's question about item profitability, star items, or dogs using ONLY the engineering matrix data provided below.
+
+Customer Question: "$question"
+
+Available Menu Matrix Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY mention items, categories, and volume/margin classifications (Stars, Plowhorses, Puzzles, Dogs) from the data provided.
+2. Be direct and strategic. Highlight top Stars (high profit & volume) and top Dogs (low profit & volume).
+3. Suggest practical actions (e.g. promoting Stars, repricing or replacing Dogs).
+4. Keep response under 4 sentences.
+''';
+      } else if (intent == 'live_operations') {
+        prompt = '''
+You are a real-time restaurant COO monitoring floor and kitchen KDS operations. Answer the manager's question about current floor status, ticket times, or bottlenecks using ONLY the live operational pulse provided below.
+
+Customer Question: "$question"
+
+Available Live Operational Pulse:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY use exact numbers from the data (active orders preparing, KDS avg prep time vs SLA, delayed orders).
+2. Give a fast, executive situational report. Highlight if average prep time exceeds the 15-min SLA or if orders are delayed > 18 mins.
+3. Keep response under 4 sentences.
+''';
+      } else if (intent == 'aggregator_comparison') {
+        prompt = '''
+You are a restaurant CFO analyzing branch net profitability and aggregator delivery commissions (Talabat, Rafeeq, Snoonu). Answer the owner's question using ONLY the branch comparison data provided below.
+
+Customer Question: "$question"
+
+Available Branch & Aggregator Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY cite exact revenue, estimated commissions, and estimated net profit figures from the data.
+2. Compare branches clearly, noting when high aggregator volume erodes net margin compared to dine-in heavy branches.
+3. Keep response under 4 sentences.
+''';
+      } else if (intent == 'combo_simulator') {
+        prompt = '''
+You are a master restaurant menu strategist and culinary innovator. Answer the owner's question about combo creation or surplus stock utilization using ONLY the combo simulator data provided below.
+
+Customer Question: "$question"
+
+Available Simulator Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY reference the surplus ingredients and suggested pairings from the data.
+2. Present a creative, high-margin combo recommendation that moves surplus stock while maintaining strong gross margin (~80%).
+3. Keep response under 4 sentences.
+''';
+      } else if (intent == 'labor_efficiency') {
+        prompt = '''
+You are a restaurant COO analyzing real-time labor efficiency and staff KDS speed. Answer the manager's question using ONLY the labor diagnostic data provided below.
+
+Customer Question: "$question"
+
+Available Staff & Labor Data:
+${_formatDataForPrompt(relevantData)}
+
+Rules:
+1. ONLY cite active staff count, today's revenue, real-time labor cost percentage, and chef completion notes from the data.
+2. Assess whether current labor cost percentage is healthy (target ~28-30%) based on today's revenue so far.
+3. Keep response under 4 sentences.
 ''';
       }
 
@@ -1297,46 +1316,61 @@ Rules:
   // Public entry point
   // -------------------------------------------------------------------------
   Future<List<TrendingSuggestion>> getTrendingFoodSuggestions(
-      List<String> branchIds) async {
+      List<String> branchIds, {bool forceRefresh = false, bool bypassQuota = false}) async {
     // 1. Normalize branch IDs
     final normalizedIds = branchIds.toSet().toList()..sort();
     final cacheKey = 'trending_v3|trend_first|${normalizedIds.join(",")}';
 
-    // 2. FAST in-memory guard — if we already have data for this branch scope
-    //    and it hasn't expired, return immediately without any async work.
-    //    This prevents re-fetching every time the Trending tab remounts.
-    if (_trendingLoadedForBranchKey == cacheKey &&
-        trendingSuggestions.isNotEmpty &&
-        !isTrendingLoading) {
-      final expiry = trendingCacheExpiry;
-      if (expiry == null || DateTime.now().isBefore(expiry)) {
-        // Already loaded and still valid — nothing to do.
-        return trendingSuggestions;
-      }
-    }
-
-    // 3. Check persistent SharedPreferences cache (cold start / after restart)
-    final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
-    final cachedData = cacheEntry?['data'];
-    final cachedExpiry = cacheEntry?['expiry'];
-
-    if (cachedData is List && cachedData.isNotEmpty) {
-      try {
-        final parsed = cachedData
-            .whereType<Map<String, dynamic>>()
-            .map(TrendingSuggestion.fromJson)
-            .toList();
-        if (parsed.isNotEmpty) {
-          trendingSuggestions = parsed;
-          trendingCacheExpiry = cachedExpiry;
-          _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
-          isFromCache = true;
-          trendingError = null;
-          isTrendingLoading = false;
+    if (forceRefresh) {
+      if (!bypassQuota) {
+        final lastGen = await cacheService.getLastTrendingGenerationTime(cacheKey);
+        if (lastGen != null && DateTime.now().difference(lastGen) < const Duration(days: 7)) {
+          final remaining = const Duration(days: 7) - DateTime.now().difference(lastGen);
+          final days = remaining.inDays;
+          final hours = remaining.inHours % 24;
+          final timeStr = days > 0 ? '$days days and $hours hrs' : '$hours hrs';
+          trendingError = 'Weekly Limit Reached: New trends can only be generated once every 7 days (next available in $timeStr).';
           notifyListeners();
           return trendingSuggestions;
         }
-      } catch (_) {}
+      }
+      _trendingLoadedForBranchKey = null;
+      await cacheService.invalidate(cacheKey);
+    } else {
+      // 2. FAST in-memory guard — if we already have data for this branch scope
+      //    and it hasn't expired, return immediately without any async work.
+      if (_trendingLoadedForBranchKey == cacheKey &&
+          trendingSuggestions.isNotEmpty &&
+          !isTrendingLoading) {
+        final expiry = trendingCacheExpiry;
+        if (expiry == null || DateTime.now().isBefore(expiry)) {
+          return trendingSuggestions;
+        }
+      }
+
+      // 3. Check persistent SharedPreferences cache (cold start / after restart)
+      final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
+      final cachedData = cacheEntry?['data'];
+      final cachedExpiry = cacheEntry?['expiry'];
+
+      if (cachedData is List && cachedData.isNotEmpty) {
+        try {
+          final parsed = cachedData
+              .whereType<Map<String, dynamic>>()
+              .map(TrendingSuggestion.fromJson)
+              .toList();
+          if (parsed.isNotEmpty) {
+            trendingSuggestions = parsed;
+            trendingCacheExpiry = cachedExpiry;
+            _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+            isFromCache = true;
+            trendingError = null;
+            isTrendingLoading = false;
+            notifyListeners();
+            return trendingSuggestions;
+          }
+        } catch (_) {}
+      }
     }
 
     // Cache miss - proceed with background load/loading state
@@ -1357,7 +1391,7 @@ Rules:
       // 4. Build compact prompt (no inventory list — saves ~500-1500 tokens)
       final prompt = _buildTrendPrompt();
 
-      // 5. Call Gemini with tool-calling loop
+      // 5. Call Gemini with tool-calling loop and variety temperature
       final tools = _getTrendingTools();
       final response = await geminiService.callGeminiWithTools(
         prompt: prompt,
@@ -1365,6 +1399,7 @@ Rules:
         onFunctionCall: (name, params) => _handleIngredientFunctions(
             name, params, normalizedIds, allInventory),
         priority: GeminiPriority.low,
+        temperature: 0.75,
       );
 
       if (kDebugMode) {
@@ -1388,14 +1423,8 @@ Rules:
       final parsed = _parseTrendingStructured(response);
       if (kDebugMode) print('Trending: parsed ${parsed.length} suggestions');
 
-      // 8. Validate — each suggestion must have at minimum name, recipe ingredients, steps
-      final valid = parsed
-          .where((s) =>
-              s.name.isNotEmpty &&
-              s.description.isNotEmpty &&
-              s.recipeIngredients.isNotEmpty &&
-              s.recipeSteps.isNotEmpty)
-          .toList();
+      // 8. Validate — run strict programmatic anti-hallucination and completeness checks
+      final valid = _validateTrendingSuggestions(parsed, allInventory);
 
       if (valid.isEmpty) {
         trendingError =
@@ -1413,6 +1442,7 @@ Rules:
       _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
       await cacheService.setCache(cacheKey,
           valid.map((e) => e.toJson()).toList(), AICacheService.trendingTtl);
+      await cacheService.setLastTrendingGenerationTime(cacheKey);
 
       return valid;
     } catch (e) {
@@ -1430,20 +1460,69 @@ Rules:
   // -------------------------------------------------------------------------
   String _buildTrendPrompt() {
     final today = DateTime.now().toIso8601String().split('T')[0];
+    final rotatingAngles = [
+      'Modern Khaleeji fusion & street-food updates',
+      'Seasonal refreshing beverages, craft mocktails & signature cooling desserts',
+      'High-margin specialty grilled, smoked & savory main dish innovations',
+      'Trending artisanal bakery, specialty coffee shop & premium cafe bites',
+      'Healthy protein bowls, vibrant salads & modern Levantine twists',
+      'Creative appetizer sharing plates & late-night dining sensations',
+    ];
+    final todayAngle = rotatingAngles[DateTime.now().microsecondsSinceEpoch % rotatingAngles.length];
+
     return '''
 You are a Qatar culinary trend analyst for a restaurant management system.
 Today: $today.
+Focus Theme/Angle: "$todayAngle".
 
 Task (3 steps):
-1. Choose 3 dishes currently trending in Qatar/GCC/Middle East RIGHT NOW.
-   Rules: halal-only, restaurant-menu realistic, chosen for trend relevance NOT inventory.
-2. For each dish write a practical recipe: ingredient list with measurements + concise numbered steps.
+1. Choose exactly 3 distinctive dishes currently trending or gaining exciting momentum in Qatar/GCC/Middle East RIGHT NOW that align with our focus theme.
+   Rules:
+   - Must be halal-only and realistic for a modern restaurant menu.
+   - VARIETY AND CREATIVITY REQUIREMENT: Do NOT suggest repetitive/cliché defaults (like basic Karak Chai, standard Majboos, or basic Chicken Shawarma) unless introducing a unique, high-value culinary twist. Provide fresh, engaging, and highly marketable ideas every time.
+2. For each dish write a practical recipe: ingredient list with realistic measurements + concise numbered steps.
 3. Call check_recipe_ingredients ONCE with all 3 dishes batched (use dishName to group them).
    Then call search_similar_ingredients for any missing ingredients if needed.
+
+CRITICAL ANTI-HALLUCINATION & RECIPE VALIDATION RULES:
+1. REAL TRENDS ONLY: Every suggested dish MUST be an actual, documented food item with established demand across Qatar/GCC restaurants or food delivery platforms (Snoonu, Talabat). Do NOT invent fantasy food names or imaginary fusion combinations.
+2. VERIFIED RECIPES ONLY: Recipe ingredients and measurements must be precisely what a professional kitchen uses for a standard yield (4-6 servings). Do NOT include vague measurements ("some", "a pinch") or fake/hallucinated ingredients.
+3. CULINARY CONSISTENCY: The recipe steps must strictly correspond to the ingredients listed in `recipeIngredients`. Every ingredient in `recipeIngredients` must be used in `recipeSteps`.
 
 Return ONLY a single JSON object with no text outside it:
 {"suggestions":[{"name":"...","description":"...","whyTrending":"...","difficulty":"Easy|Medium|Hard","isHalalConfirmed":true,"marketingAngle":"...","recipeIngredients":[{"name":"...","measurement":"..."}],"availableIngredients":[{"recipeName":"...","matchedInventoryName":"...","measurement":"...","matchType":"exact|fuzzy","stock":0,"unit":"...","category":"...","matchedBranches":[]}],"missingIngredients":[{"name":"...","measurement":"..."}],"substituteIngredients":[{"missingIngredient":"...","substituteName":"...","reason":"...","category":"...","stock":0,"unit":"..."}],"recipeSteps":["Step 1...","Step 2..."]}]}
 ''';
+  }
+
+  // Strict programmatic anti-hallucination validation before caching
+  List<TrendingSuggestion> _validateTrendingSuggestions(
+      List<TrendingSuggestion> suggestions, List<_NormalizedIngredient> inventory) {
+    final valid = <TrendingSuggestion>[];
+    for (final s in suggestions) {
+      if (s.name.trim().isEmpty || s.name.contains('...') || s.description.trim().isEmpty) continue;
+      if (s.recipeIngredients.length < 2 || s.recipeSteps.length < 2) continue;
+
+      bool hasInvalidIngredient = false;
+      for (final ing in s.recipeIngredients) {
+        if (ing.name.trim().isEmpty || ing.name.contains('...') || ing.measurement.trim().isEmpty) {
+          hasInvalidIngredient = true;
+          break;
+        }
+      }
+      if (hasInvalidIngredient) continue;
+
+      bool hasInvalidStep = false;
+      for (final step in s.recipeSteps) {
+        if (step.trim().length < 8 || step.contains('Step 1...') || step.contains('...')) {
+          hasInvalidStep = true;
+          break;
+        }
+      }
+      if (hasInvalidStep) continue;
+
+      valid.add(s);
+    }
+    return valid;
   }
 
   // -------------------------------------------------------------------------

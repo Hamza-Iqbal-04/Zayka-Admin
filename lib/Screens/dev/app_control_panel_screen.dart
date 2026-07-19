@@ -206,6 +206,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         'branchCountry':    _branchCountry,
         'currency':         _selectedCurrency,
         'tier':             _selectedTier,
+        'industry':         _selectedIndustry.id,
+        'enableRiders':     _enableRiders,
         'subscriptionDays': _selectedDurationDays,
         'recaptchaKey':     _recaptchaController.text.trim(),
       };
@@ -2416,6 +2418,45 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         const SizedBox(height: 16),
         // Tier feature chips
         _buildTierFeatureChips(colors),
+        if (_selectedTier == 'basic') ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<IndustryType>(
+                  value: _selectedIndustry,
+                  decoration: const InputDecoration(
+                    labelText: 'Business Industry (Basic Tier Only)',
+                    prefixIcon: Icon(Icons.storefront_outlined),
+                    helperText: 'Determines pre-configured features and labels.',
+                  ),
+                  items: IndustryType.values.map((industry) {
+                    return DropdownMenuItem(
+                      value: industry,
+                      child: Text(industry.label),
+                    );
+                  }).toList(),
+                  onChanged: (val) => _updateState(() => _selectedIndustry = val ?? IndustryType.food),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Container(
+            decoration: BoxDecoration(
+              color: colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: colors.border),
+            ),
+            child: SwitchListTile(
+              title: const Text('Enable Delivery & Riders'),
+              subtitle: const Text('Provision delivery rider management and Sendit integration for this client.'),
+              value: _enableRiders,
+              onChanged: (val) => _updateState(() => _enableRiders = val),
+              activeColor: colors.primary,
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         TextFormField(
           controller: _recaptchaController,
@@ -3118,6 +3159,8 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     // Reset Step 2
     _recaptchaController.clear();
     _selectedTier         = 'elite';
+    _selectedIndustry     = IndustryType.food;
+    _enableRiders         = true;
     _selectedDurationDays = 365;
     _selectedCurrency     = 'QAR';
     // Reset Step 3

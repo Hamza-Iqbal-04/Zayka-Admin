@@ -24,13 +24,13 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
     });
   }
 
-  void _fetchTrending() {
+  void _fetchTrending({bool forceRefresh = false}) {
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     final branchFilter =
         Provider.of<BranchFilterService>(context, listen: false);
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     Provider.of<AIInsightsService>(context, listen: false)
-        .getTrendingFoodSuggestions(branchIds);
+        .getTrendingFoodSuggestions(branchIds, forceRefresh: forceRefresh);
   }
 
   @override
@@ -82,8 +82,13 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
 
         return Column(
           children: [
+            if (error != null && error.contains('Weekly Limit Reached'))
+              _QuotaLimitBanner(message: error),
             if (aiService.trendingCacheExpiry != null)
-              _CacheBanner(expiry: aiService.trendingCacheExpiry!),
+              _CacheBanner(
+                expiry: aiService.trendingCacheExpiry!,
+                onRefresh: () => _fetchTrending(forceRefresh: true),
+              ),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
@@ -116,20 +121,57 @@ class _TrendingSuggestionsPanelState extends State<TrendingSuggestionsPanel> {
   }
 
   String _messageForError(String error) {
-    if (error.contains('busy'))
+    if (error.contains('busy')) {
       return 'Service is currently busy. Please try again.';
+    }
     return error;
+  }
+}
+
+class _QuotaLimitBanner extends StatelessWidget {
+  final String message;
+  const _QuotaLimitBanner({required this.message});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        color: colors.warning.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.warning.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.lock_clock_rounded, size: 20, color: colors.warning),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              message,
+              style: GoogleFonts.outfit(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
 class _CacheBanner extends StatelessWidget {
   final DateTime expiry;
-  const _CacheBanner({required this.expiry});
+  final VoidCallback onRefresh;
+  const _CacheBanner({required this.expiry, required this.onRefresh});
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    // Calculate days remaining roughly or just fixed message
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(20, 12, 20, 8),
@@ -141,15 +183,30 @@ class _CacheBanner extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Icon(Icons.info_outline_rounded, size: 18, color: colors.primary),
+          Icon(Icons.auto_awesome_rounded, size: 18, color: colors.primary),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              'Trending suggestions are updated every 2 weeks. Come back later for new ideas!',
+              'AI Trending ideas tailored for your inventory & Qatar culinary trends.',
               style: GoogleFonts.outfit(
                 fontSize: 13,
                 fontWeight: FontWeight.w500,
                 color: colors.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          ElevatedButton.icon(
+            onPressed: onRefresh,
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: const Text('Generate New Trends'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.primary,
+              foregroundColor: colors.onPrimary,
+              elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
               ),
             ),
           ),

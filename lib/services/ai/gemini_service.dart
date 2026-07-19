@@ -66,7 +66,8 @@ class GeminiService {
 
   /// Main method to interact with Gemini with backoff and priority
   Future<String> callGemini(String prompt,
-      {GeminiPriority priority = GeminiPriority.medium}) async {
+      {GeminiPriority priority = GeminiPriority.medium,
+      double? temperature}) async {
     final apiKey = await _getApiKey();
     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return "";
 
@@ -86,6 +87,9 @@ class GeminiService {
     final model = GenerativeModel(
       model: 'gemini-2.5-flash-lite',
       apiKey: apiKey,
+      generationConfig: temperature != null
+          ? GenerationConfig(temperature: temperature)
+          : null,
     );
 
     while (retryCount <= maxRetries) {
@@ -127,6 +131,7 @@ class GeminiService {
       Map<String, dynamic> parameters,
     ) onFunctionCall,
     GeminiPriority priority = GeminiPriority.medium,
+    double? temperature,
   }) async {
     final apiKey = await _getApiKey();
     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return '';
@@ -164,6 +169,9 @@ class GeminiService {
           model: modelName,
           apiKey: apiKey,
           tools: tools,
+          generationConfig: temperature != null
+              ? GenerationConfig(temperature: temperature)
+              : null,
         );
 
         const maxTurns = 10;

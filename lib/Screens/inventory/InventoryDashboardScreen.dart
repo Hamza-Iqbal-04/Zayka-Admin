@@ -1200,12 +1200,12 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                 child: _safeStockSection(
                                   source:
                                       'InventoryDashboardScreen.stockOverview.aiReorder',
-                                  title: 'AI reorder could not refresh',
+                                  title: 'Stock analyzer could not refresh',
                                   childBuilder: () => ConstrainedBox(
                                     constraints:
                                         const BoxConstraints(maxHeight: 580),
                                     child: _card(
-                                      title: 'AI Smart Reorder',
+                                      title: 'Smart Stock & Reorder Analyzer',
                                       fillContent: true,
                                       trailing: Container(
                                         padding: const EdgeInsets.symmetric(
@@ -1228,10 +1228,10 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                         child: Row(
                                           mainAxisSize: MainAxisSize.min,
                                           children: const [
-                                            Icon(Icons.auto_awesome,
+                                            Icon(Icons.speed_rounded,
                                                 color: Colors.white, size: 12),
                                             SizedBox(width: 4),
-                                            Text('AI Powered',
+                                            Text('Live Stock Monitor',
                                                 style: TextStyle(
                                                     color: Colors.white,
                                                     fontSize: 11,

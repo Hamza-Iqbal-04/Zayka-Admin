@@ -107,6 +107,17 @@ class AICacheService {
     return data is String ? data : null;
   }
       
+  Future<void> setLastTrendingGenerationTime(String cacheKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('${cacheKey}_last_gen', DateTime.now().toIso8601String());
+  }
+
+  Future<DateTime?> getLastTrendingGenerationTime(String cacheKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    final str = prefs.getString('${cacheKey}_last_gen');
+    return str != null ? DateTime.tryParse(str) : null;
+  }
+
   Future<void> invalidateReorder(String branchId) => invalidate(getReorderKey(branchId));
   Future<void> clearReorder(String branchId) => invalidate(getReorderKey(branchId));
 }

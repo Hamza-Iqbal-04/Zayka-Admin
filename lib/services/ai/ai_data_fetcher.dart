@@ -188,7 +188,7 @@ class AIDataFetcher {
     };
   }
 
-  // Phase 3: Smart Reorder
+  // Phase 3: Smart Reorder & Stock Analyzer
   Future<List<Map<String, dynamic>>> fetchLowStockIngredients(
       List<String> branchIds) async {
     if (branchIds.isEmpty) return [];
@@ -205,22 +205,30 @@ class AIDataFetcher {
 
       if (!ingredient.isActive) continue;
 
-      // Ensure we only process requested branches that are explicitly assigned to this ingredient
-      final validRequestedBranches =
-          branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
+      // Ensure we process requested branches where this ingredient exists
+      final effectiveBranches = branchIds.where((bId) =>
+          ingredient.branchIds.contains(bId) ||
+          ingredient.branchStocks.containsKey(bId) ||
+          ingredient.branchMinThresholds.containsKey(bId) ||
+          ingredient.branchParLevels.containsKey(bId)).toList();
 
-      if (validRequestedBranches.isEmpty) continue;
+      if (effectiveBranches.isEmpty) continue;
 
-      // Determine low stock or out of stock based on valid branch scope
-      final isOut = ingredient.isOutOfStockInAnyBranch(validRequestedBranches);
-      final isLow = ingredient.isLowStockInAnyBranch(validRequestedBranches);
+      // Determine available stock, min threshold, and par level across effective branches
+      final currentStock = ingredient.getAvailableForBranches(effectiveBranches);
+      final minStock = ingredient.getMinThresholdForBranches(effectiveBranches);
+      final parLevel = effectiveBranches.fold(0.0, (acc, bId) => acc + ingredient.getParLevel(bId));
 
-      final bool triggersReorder = isOut || isLow;
+      final isOut = currentStock <= 0 || ingredient.isOutOfStockInAnyBranch(effectiveBranches);
+      final isLow = (minStock > 0 && currentStock <= minStock) || ingredient.isLowStockInAnyBranch(effectiveBranches);
+      final isBelowPar = parLevel > 0 && currentStock < parLevel;
+
+      final bool triggersReorder = isOut || isLow || isBelowPar;
 
       if (triggersReorder) {
         final Map<String, double> perBranchStock = {};
-        for (final bId in validRequestedBranches) {
-          perBranchStock[bId] = ingredient.getStock(bId);
+        for (final bId in effectiveBranches) {
+          perBranchStock[bId] = ingredient.getAvailable(bId);
         }
 
         lowStock.add({
@@ -229,15 +237,14 @@ class AIDataFetcher {
           'category': ingredient.category,
           'unit': ingredient.unit,
           'costPerUnit': ingredient.costPerUnit,
-          'currentStock':
-              ingredient.getStockForBranches(validRequestedBranches),
-          'minStock':
-              ingredient.getMinThresholdForBranches(validRequestedBranches),
+          'currentStock': currentStock,
+          'minStock': minStock,
+          'parLevel': parLevel,
           'defaultSupplierId': ingredient.supplierIds.isNotEmpty
               ? ingredient.supplierIds.first
               : data['defaultSupplierId'],
           'defaultSupplierName':
-              data['defaultSupplierName'], // Preserved from legacy structure
+              data['defaultSupplierName'] ?? (ingredient.supplierIds.isNotEmpty ? 'Assigned Supplier' : 'No Supplier'),
           'branchStockBreakdown': perBranchStock,
         });
       }
