@@ -104,11 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _isKioskUser(List<AppTab> visibleTabs) {
     if (visibleTabs.isEmpty) return false;
-    if (visibleTabs.length == 1) {
-      final tab = visibleTabs.first;
-      return tab == AppTab.pos || tab == AppTab.kitchenDisplay;
-    }
-    return false;
+    return visibleTabs.every((tab) => tab == AppTab.pos || tab == AppTab.kitchenDisplay);
   }
 
   bool get _currentTabIsPosOrKds {
@@ -3588,6 +3584,11 @@ class _HomeScreenState extends State<HomeScreen> {
             color: Theme.of(context).dividerColor,
           ),
         ],
+        if (_hasPosAndKdsAccess)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: _buildPosKdsSwitchButton(context, colors),
+          ),
         if (!isMobile && _currentTabIsPosOrKds)
           _buildAppBarIconAction(
             onPressed: () {
@@ -3689,51 +3690,190 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildKioskTabBar(List<AppTab> kioskTabs) {
     final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
-      color: Colors.black,
-      padding: const EdgeInsets.only(top: 8, bottom: 8, left: 16),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF18181B) : const Color(0xFF0F172A),
+        border: Border(
+          bottom: BorderSide(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.15)
+                : Colors.white.withValues(alpha: 0.1),
+            width: 1,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
         children: [
-          const Icon(Icons.soup_kitchen, color: Colors.white70, size: 20),
-          const SizedBox(width: 12),
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: colors.primary.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: colors.primary.withValues(alpha: 0.4)),
+            ),
+            child: Icon(Icons.soup_kitchen_rounded, color: colors.primary, size: 20),
+          ),
+          const SizedBox(width: 10),
           const Text(
             'Zayka Kiosk',
             style: TextStyle(
               color: Colors.white,
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w900,
               fontSize: 16,
+              letterSpacing: 0.3,
             ),
           ),
-          const SizedBox(width: 32),
-          ...kioskTabs.map((tab) {
-            final int screenIndex = _indexForTab(tab);
-            final bool isSelected = _currentIndex == screenIndex;
-            final String label = tab == AppTab.pos ? 'POS' : context.read<AppConfigService>().kdsLabel;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                label: Text(label),
-                selected: isSelected,
-                onSelected: (selected) {
-                  if (selected) {
-                    setState(() {
-                      _currentIndex = screenIndex;
-                    });
-                  }
-                },
-                selectedColor: colors.primary,
-                backgroundColor: Colors.white.withValues(alpha: 0.1),
-                labelStyle: TextStyle(
-                  color: isSelected ? Colors.white : Colors.white70,
-                  fontWeight: FontWeight.bold,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20),
+          const SizedBox(width: 24),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: kioskTabs.map((tab) {
+                  final int screenIndex = _indexForTab(tab);
+                  final bool isSelected = _currentIndex == screenIndex;
+                  final String label = tab == AppTab.pos
+                      ? 'POS Terminal'
+                      : context.read<AppConfigService>().kdsLabel;
+                  final IconData icon = tab == AppTab.pos
+                      ? Icons.point_of_sale_rounded
+                      : Icons.kitchen_rounded;
+
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _currentIndex = screenIndex;
+                          });
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? colors.primary
+                                : Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? colors.primary
+                                  : Colors.white.withValues(alpha: 0.35),
+                              width: 1.5,
+                            ),
+                            boxShadow: isSelected
+                                ? [
+                                    BoxShadow(
+                                      color: colors.primary.withValues(alpha: 0.4),
+                                      blurRadius: 10,
+                                      offset: const Offset(0, 3),
+                                    )
+                                  ]
+                                : [],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                icon,
+                                size: 16,
+                                color: isSelected
+                                    ? Colors.white
+                                    : Colors.white.withValues(alpha: 0.9),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                label,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Exit Fullscreen Kiosk',
+            icon: const Icon(Icons.fullscreen_exit_rounded, color: Colors.white70),
+            onPressed: () {
+              context.read<KioskModeProvider>().setFullscreen(false);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool get _hasPosAndKdsAccess =>
+      _visibleTabs.contains(AppTab.pos) &&
+      _visibleTabs.contains(AppTab.kitchenDisplay);
+
+  Widget _buildPosKdsSwitchButton(
+      BuildContext context, dynamic colors) {
+    if (!_hasPosAndKdsAccess) return const SizedBox.shrink();
+
+    final currentTab = _currentIndex >= 0 && _currentIndex < _visibleTabs.length
+        ? _visibleTabs[_currentIndex]
+        : AppTab.pos;
+    final targetTab =
+        currentTab == AppTab.pos ? AppTab.kitchenDisplay : AppTab.pos;
+    final targetIndex = _indexForTab(targetTab);
+    final kdsLabel = context.read<AppConfigService>().kdsLabel;
+    final targetLabel = targetTab == AppTab.pos ? 'POS' : kdsLabel;
+    final targetIcon = targetTab == AppTab.pos
+        ? Icons.point_of_sale_rounded
+        : Icons.soup_kitchen_rounded;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          setState(() {
+            _currentIndex = targetIndex;
+          });
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: isDark ? 0.2 : 0.12),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: colors.primary.withValues(alpha: isDark ? 0.5 : 0.35),
+              width: 1.5,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(targetIcon, size: 16, color: colors.primary),
+              const SizedBox(width: 6),
+              Text(
+                'Switch to $targetLabel',
+                style: TextStyle(
+                  color: colors.primary,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12.5,
                 ),
               ),
-            );
-          }),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }

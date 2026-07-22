@@ -301,8 +301,7 @@ class ExportReportService {
         .collection(AppConstants.collectionOrders)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(safeRange.start))
-        .where('timestamp', isLessThan: Timestamp.fromDate(endExclusive))
-        .orderBy('timestamp', descending: true);
+        .where('timestamp', isLessThan: Timestamp.fromDate(endExclusive));
 
     final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
     if (!userScope.isSuperAdmin && normalizedBranchIds.isEmpty) {
@@ -1465,9 +1464,14 @@ class ExportReportService {
     final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
 
     for (final order in orders) {
-      final amount = _safeDouble(
-        order['totalAmount'] ?? order['grandTotal'] ?? order['amount'],
-      );
+      final amount = _firstPositiveDouble([
+        order['totalAmount'],
+        order['grandTotal'],
+        order['finalTotal'],
+        order['netTotal'],
+        order['amount'],
+        order['total'],
+      ]);
       final isBillable = _isBillableOrder(order);
       final isProblem = _isProblemOrder(order);
       final source = _sourceLabel(order, aggregatorConfigs);

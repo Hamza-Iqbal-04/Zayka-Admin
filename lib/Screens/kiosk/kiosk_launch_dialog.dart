@@ -9,8 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../main.dart'; // UserScopeService
 import '../../providers/customer_kiosk_provider.dart';
+import '../../services/kiosk/customer_kiosk_service.dart';
 import 'customer_kiosk_screen.dart';
 
 class KioskLaunchDialog extends StatefulWidget {
@@ -24,6 +26,9 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
   static const int _maxAttempts = 3;
   static const int _lockoutSeconds = 30;
 
+  static int _globalFailedAttempts = 0;
+  static DateTime? _globalLockoutUntil;
+
   // Form state
   String? _selectedBranchId;
   KioskOrderType _orderType = KioskOrderType.takeaway;
@@ -33,7 +38,6 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
   // Auth state
   bool _isLoading = false;
   String? _errorMessage;
-  int _failedAttempts = 0;
   int _lockoutSecondsRemaining = 0;
   Timer? _lockoutTimer;
 
@@ -49,6 +53,16 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
         setState(() => _selectedBranchId = scope.branchIds.first);
       }
     });
+
+    if (_globalLockoutUntil != null) {
+      final now = DateTime.now();
+      if (_globalLockoutUntil!.isAfter(now)) {
+        _startLockout();
+      } else {
+        _globalFailedAttempts = 0;
+        _globalLockoutUntil = null;
+      }
+    }
   }
 
   @override
@@ -91,10 +105,16 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
 
       if (!mounted) return;
 
+      final userScope = context.read<UserScopeService>();
+      if (!userScope.can(Permissions.canManageSettings)) {
+        throw Exception('Access denied. Manager permissions required.');
+      }
+
       // ── Activate provider ──
       context.read<CustomerKioskProvider>().activate(
             branchId: _selectedBranchId!,
             orderType: _orderType,
+            settings: await CustomerKioskService.instance.getSettings(),
           );
 
       // ── Close dialog ──
@@ -116,14 +136,14 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
       );
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
-      _failedAttempts++;
+      _globalFailedAttempts++;
 
       String msg;
       switch (e.code) {
         case 'wrong-password':
         case 'invalid-credential':
           msg = 'Incorrect password. '
-              '${_maxAttempts - _failedAttempts} attempt(s) remaining.';
+              '${_maxAttempts - _globalFailedAttempts} attempt(s) remaining.';
           break;
         case 'too-many-requests':
           msg = 'Too many attempts. Please try again later.';
@@ -132,7 +152,7 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
           msg = 'Authentication failed. Try again.';
       }
 
-      if (_failedAttempts >= _maxAttempts) {
+      if (_globalFailedAttempts >= _maxAttempts) {
         _startLockout();
         msg = 'Too many failed attempts. Locked for $_lockoutSeconds seconds.';
       }
@@ -152,18 +172,28 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
   }
 
   void _startLockout() {
-    _lockoutSecondsRemaining = _lockoutSeconds;
+    _globalLockoutUntil ??= DateTime.now().add(const Duration(seconds: _lockoutSeconds));
+    _lockoutSecondsRemaining = _globalLockoutUntil!.difference(DateTime.now()).inSeconds;
+    if (_lockoutSecondsRemaining <= 0) {
+       _globalFailedAttempts = 0;
+       _globalLockoutUntil = null;
+       return;
+    }
+    
     _lockoutTimer?.cancel();
     _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
-      setState(() => _lockoutSecondsRemaining--);
+      setState(() {
+        _lockoutSecondsRemaining = _globalLockoutUntil!.difference(DateTime.now()).inSeconds;
+      });
       if (_lockoutSecondsRemaining <= 0) {
         timer.cancel();
         setState(() {
-          _failedAttempts = 0;
+          _globalFailedAttempts = 0;
+          _globalLockoutUntil = null;
           _errorMessage = null;
         });
       }

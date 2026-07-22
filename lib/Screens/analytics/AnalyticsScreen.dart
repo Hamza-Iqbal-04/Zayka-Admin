@@ -432,7 +432,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       primaryYAxis: NumericAxis(
                         axisLine: const AxisLine(width: 0),
                         numberFormat:
-                            NumberFormat.compactCurrency(symbol: 'QAR '),
+                            NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                         majorGridLines: const MajorGridLines(
                           width: 0.5,
                           color: Colors.grey,
@@ -727,7 +728,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                         majorGridLines: const MajorGridLines(
                             width: 0.5, color: Colors.grey),
                         numberFormat:
-                            NumberFormat.compactCurrency(symbol: 'QAR '),
+                            NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                       ),
                       tooltipBehavior: TooltipBehavior(enable: true),
                       series: <CartesianSeries<_NamedValue, String>>[
@@ -789,7 +791,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                             primaryYAxis: NumericAxis(
                               axisLine: const AxisLine(width: 0),
                               numberFormat:
-                                  NumberFormat.compactCurrency(symbol: 'QAR '),
+                                  NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                               majorGridLines: const MajorGridLines(
                                 width: 0.5,
                                 color: Colors.grey,
@@ -846,7 +849,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                   primaryYAxis: NumericAxis(
                                     axisLine: const AxisLine(width: 0),
                                     numberFormat: NumberFormat.currency(
-                                      symbol: 'QAR ',
+                                      symbol: AppConstants.currencySymbol,
                                       decimalDigits: 2,
                                     ),
                                   ),
@@ -960,7 +963,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       primaryYAxis: NumericAxis(
                         axisLine: const AxisLine(width: 0),
                         numberFormat:
-                            NumberFormat.compactCurrency(symbol: 'QAR '),
+                            NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                         majorGridLines: const MajorGridLines(
                             width: 0.5, color: Colors.grey),
                       ),
@@ -1085,7 +1089,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       primaryYAxis: NumericAxis(
                         axisLine: const AxisLine(width: 0),
                         numberFormat:
-                            NumberFormat.compactCurrency(symbol: 'QAR '),
+                            NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                       ),
                       legend: const Legend(
                         isVisible: true,
@@ -1247,7 +1252,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       primaryYAxis: NumericAxis(
                         axisLine: const AxisLine(width: 0),
                         numberFormat:
-                            NumberFormat.compactCurrency(symbol: 'QAR '),
+                            NumberFormat.compactCurrency(
+                                symbol: AppConstants.currencySymbol),
                       ),
                       tooltipBehavior: TooltipBehavior(enable: true),
                       series: <CartesianSeries<_NamedValue, String>>[
@@ -1362,7 +1368,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                   primaryYAxis: NumericAxis(
                                     axisLine: const AxisLine(width: 0),
                                     numberFormat: NumberFormat.currency(
-                                      symbol: 'QAR ',
+                                      symbol: AppConstants.currencySymbol,
                                       decimalDigits: 2,
                                     ),
                                   ),

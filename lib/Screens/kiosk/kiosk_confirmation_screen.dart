@@ -95,20 +95,22 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
     final isAr = kiosk.isArabic;
     final orderId = kiosk.lastOrderId ?? '';
 
-    return Container(
-      width: double.infinity,
-      height: double.infinity,
-      decoration: const BoxDecoration(
-        color: Color(0xFFF9FAFB),
-      ),
-      child: Directionality(
-        textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: FadeTransition(
-              opacity: _fadeAnim,
-              child: Column(
+    return Listener(
+      onPointerDown: (_) => setState(() => _countdown = 15),
+      child: Container(
+        width: double.infinity,
+        height: double.infinity,
+        decoration: const BoxDecoration(
+          color: Color(0xFFF9FAFB),
+        ),
+        child: Directionality(
+          textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: FadeTransition(
+                opacity: _fadeAnim,
+                child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   // ── Animated check ──
@@ -303,6 +305,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
                 ],
               ),
             ),
+           ),
           ),
         ),
       ),

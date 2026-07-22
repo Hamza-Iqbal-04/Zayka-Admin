@@ -41,15 +41,14 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   bool _isSavingDraft = false;
   bool _isConfirming = false;
   bool _blindCountMode = false;
-  // FIX M1: updated every time the stream emits new data
   DateTime _lastSync = DateTime.now();
   String? _lastLoadedDraftKey;
   Stream<List<IngredientModel>>? _ingredientsStream;
   String? _lastStreamBranchKey;
   int _selectedTab = 0; // 0: Count, 1: Approvals
   final ScrollController _scrollController = ScrollController();
-  // FIX H2: tracks whether the approval/rejection loading overlay was pushed
   bool _approvalDialogPushed = false;
+  final ValueNotifier<int> _tableUpdateNotifier = ValueNotifier<int>(0);
 
   @override
   void didChangeDependencies() {
@@ -62,6 +61,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   @override
   void dispose() {
+    _tableUpdateNotifier.dispose();
     for (final c in _actualControllers.values) {
       c.dispose();
     }
@@ -73,6 +73,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   String _stocktakeBranchId(List<String> branchIds) {
+    assert(branchIds.length <= 1,
+        'Stocktake requires at most one branch; got ${branchIds.length}');
     for (final id in BranchQuerySnapshotHelper.normalizeBranchIds(branchIds)) {
       if (id.isNotEmpty) return id;
     }
@@ -82,7 +84,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
-    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+    final canApprove = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        userScope.role == 'manager';
     if (!canApprove && _selectedTab == 1) {
       _selectedTab = 0;
     }
@@ -111,8 +115,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         : "${branchIds.join(',')}_${userScope.isSuperAdmin}";
 
     if (_ingredientsStream == null || _lastStreamBranchKey != branchKey) {
-      // FIX C2: dispose & clear all controllers on branch switch to prevent
-      // stale counts from Branch A leaking into Branch B submissions.
       if (_lastStreamBranchKey != null && _lastStreamBranchKey != branchKey) {
         for (final c in _actualControllers.values) {
           c.dispose();
@@ -123,7 +125,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         _actualControllers.clear();
         _noteControllers.clear();
         _reasons.clear();
-        // Reset draft-load key so the new branch's draft is loaded fresh.
         _lastLoadedDraftKey = null;
       }
       _lastStreamBranchKey = branchKey;
@@ -151,75 +152,68 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 children: [
                   _buildHeaderAndControls(branchFilter, userScope, branchIds),
                   _buildTabs(),
-                  IndexedStack(
-                    index: _selectedTab,
-                    children: [
-                      StreamBuilder<List<IngredientModel>>(
-                        stream: _ingredientsStream,
-                        builder: (context, snapshot) {
-                          if (snapshot.connectionState ==
-                              ConnectionState.waiting) {
-                            return const Center(
-                                child: Padding(
-                              padding: EdgeInsets.all(64.0),
-                              child: CircularProgressIndicator(),
-                            ));
-                          }
-                          if (snapshot.hasError) {
-                            return _buildLoadErrorState(
-                              'Stocktake could not load right now. Refresh the screen and try again.',
-                            );
-                          }
-
-                          final allItems = snapshot.data ?? [];
-
-                          // FIX M1: update lastSync whenever the stream emits
-                          if (snapshot.hasData) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted)
-                                setState(() => _lastSync = DateTime.now());
-                            });
-                          }
-
-                          if (isAllBranches) {
-                            return _buildSelectBranchPrompt();
-                          }
-
-                          // FIX C3: null-safe draftKey guard
-                          final safeDraftKey = draftKey ?? _draftKey(branchIds);
-
-                          // FIX H5: load draft via postFrameCallback, not inside build
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) _loadDraftOnce(safeDraftKey);
-                          });
-
-                          return Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              allItems.isEmpty
-                                  ? const Center(
-                                      child: Padding(
-                                      padding: EdgeInsets.all(64.0),
-                                      child: Text(
-                                          'No active ingredients for stocktake.'),
-                                    ))
-                                  : _buildMainContent(
-                                      allItems, safeDraftKey, branchIds),
-                              _buildActionBar(
-                                  allItems, userScope, safeDraftKey, branchIds),
-                            ],
+                  if (_selectedTab == 0)
+                    StreamBuilder<List<IngredientModel>>(
+                      stream: _ingredientsStream,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState ==
+                            ConnectionState.waiting) {
+                          return const Center(
+                              child: Padding(
+                            padding: EdgeInsets.all(64.0),
+                            child: CircularProgressIndicator(),
+                          ));
+                        }
+                        if (snapshot.hasError) {
+                          return _buildLoadErrorState(
+                            'Stocktake could not load right now. Refresh the screen and try again.',
                           );
-                        },
-                      ),
-                      _buildApprovalsTab(branchIds, userScope),
-                    ],
-                  ),
+                        }
+
+                        final allItems = snapshot.data ?? [];
+
+                        if (snapshot.hasData) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted)
+                              setState(() => _lastSync = DateTime.now());
+                          });
+                        }
+
+                        if (isAllBranches) {
+                          return _buildSelectBranchPrompt();
+                        }
+
+                        final safeDraftKey = draftKey ?? _draftKey(branchIds);
+
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) _loadDraftOnce(safeDraftKey);
+                        });
+
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            allItems.isEmpty
+                                ? const Center(
+                                    child: Padding(
+                                    padding: EdgeInsets.all(64.0),
+                                    child: Text(
+                                        'No active ingredients for stocktake.'),
+                                  ))
+                                : _buildMainContent(
+                                    allItems, safeDraftKey, branchIds),
+                            _buildActionBar(
+                                allItems, userScope, safeDraftKey, branchIds),
+                          ],
+                        );
+                      },
+                    )
+                  else
+                    _buildApprovalsTab(branchIds, userScope),
                 ],
               ),
             ),
           ),
         ),
-        // ── Full-screen loading overlay during stocktake submission ──
         if (_isConfirming)
           Positioned.fill(
             child: Container(
@@ -286,8 +280,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildMainContent(
       List<IngredientModel> allItems, String draftKey, List<String> branchIds) {
-    // FIX H5: draft loading is triggered via postFrameCallback in the StreamBuilder;
-    // only _ensureState (synchronous, idempotent) is called here.
     _ensureState(allItems, branchIds);
 
     final filteredItems = allItems.where((item) {
@@ -295,7 +287,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           item.name.toLowerCase().contains(_searchQuery.toLowerCase()) ||
               (item.sku?.toLowerCase().contains(_searchQuery.toLowerCase()) ??
                   false);
-      // FIX H4: compare raw category key OR label (supports dynamic categories)
       final matchesCategory = _selectedCategory == 'All' ||
           item.category == _selectedCategory ||
           IngredientModel.categoryLabel(item.category) == _selectedCategory;
@@ -318,7 +309,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildTabs() {
     final userScope = context.read<UserScopeService>();
-    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+    final canApprove = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        userScope.role == 'manager';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 32),
@@ -388,7 +381,9 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildApprovalsTab(
       List<String> branchIds, UserScopeService userScope) {
-    final canApprove = userScope.isSuperAdmin || userScope.isDevAdmin || userScope.role == 'manager';
+    final canApprove = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        userScope.role == 'manager';
     if (!canApprove) {
       return const Center(child: Text('Access Denied'));
     }
@@ -594,14 +589,15 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Future<void> _handleApproval(
       String stocktakeId, UserScopeService userScope) async {
-    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
+    if (!userScope.isSuperAdmin &&
+        !userScope.isDevAdmin &&
+        userScope.role != 'manager') {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('You do not have permission to approve stocktakes.')),
+        const SnackBar(
+            content: Text('You do not have permission to approve stocktakes.')),
       );
       return;
     }
-    // FIX H2: track whether the loading dialog was actually pushed before
-    // calling Navigator.pop so we don't accidentally pop the wrong route.
     _approvalDialogPushed = false;
     try {
       final confirm = await showDialog<bool>(
@@ -634,7 +630,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           barrierColor: Colors.black54,
           builder: (context) => Center(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
               decoration: BoxDecoration(
                 color: Theme.of(context).brightness == Brightness.dark
                     ? const Color(0xFF303134)
@@ -665,7 +662,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
         if (!mounted) return;
         if (_approvalDialogPushed) {
-          Navigator.pop(context); // Close loading
+          Navigator.pop(context);
           _approvalDialogPushed = false;
         }
 
@@ -703,7 +700,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     } catch (e) {
       if (mounted) {
         if (_approvalDialogPushed) {
-          Navigator.pop(context); // Close loading only if it was opened
+          Navigator.pop(context);
           _approvalDialogPushed = false;
         }
         showAppErrorDialog(
@@ -717,9 +714,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Future<void> _handleRejection(
       String stocktakeId, UserScopeService userScope) async {
-    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
+    if (!userScope.isSuperAdmin &&
+        !userScope.isDevAdmin &&
+        userScope.role != 'manager') {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('You do not have permission to reject stocktakes.')),
+        const SnackBar(
+            content: Text('You do not have permission to reject stocktakes.')),
       );
       return;
     }
@@ -833,142 +833,215 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
               : Colors.black.withOpacity(0.06),
         )),
       ),
-      child: Column(
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 16,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 800;
+          return Column(
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('Physical Stocktake',
-                      style:
-                          TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                  const SizedBox(width: 16),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text('Active Session',
+              if (isNarrow) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Physical Stocktake',
                         style: TextStyle(
-                            color: Theme.of(context).colorScheme.primary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold)),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  SizedBox(
-                    width: 256,
-                    height: 40,
-                    child: TextField(
-                      onChanged: (v) => setState(() => _searchQuery = v),
-                      decoration: InputDecoration(
-                        hintText: 'Search ingredients...',
-                        hintStyle: TextStyle(
-                            fontSize: 13,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.6)),
-                        prefixIcon: Icon(Icons.search,
-                            size: 18,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.6)),
-                        filled: true,
-                        fillColor:
-                            (Theme.of(context).brightness == Brightness.dark
-                                ? Colors.white.withOpacity(0.05)
-                                : const Color(0xFFF1F5F9)),
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide.none),
-                        contentPadding: EdgeInsets.zero,
+                            fontSize: 20, fontWeight: FontWeight.bold)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text('Active Session',
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 40,
+                        child: TextField(
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                          decoration: InputDecoration(
+                            hintText: 'Search ingredients...',
+                            hintStyle: TextStyle(
+                                fontSize: 13,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.6)),
+                            prefixIcon: Icon(Icons.search,
+                                size: 18,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.6)),
+                            filled: true,
+                            fillColor:
+                                (Theme.of(context).brightness == Brightness.dark
+                                    ? Colors.white.withOpacity(0.05)
+                                    : const Color(0xFFF1F5F9)),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide.none),
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
-                  _blindCountToggle(),
-                  const SizedBox(width: 8),
-                  _iconButton(Icons.history, onTap: () {
-                    final branchId = _stocktakeBranchId(branchIds);
-                    if (branchId.isNotEmpty) {
-                      _showHistoryDialog(branchId);
-                    } else {
-                      showAppErrorDialog(
-                        context,
-                        Exception('Select one branch before viewing history.'),
-                        title: 'Notice',
-                      );
-                    }
-                  }),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
+                    const SizedBox(width: 12),
+                    _blindCountToggle(),
+                    const SizedBox(width: 8),
+                    _iconButton(Icons.history, onTap: () {
+                      final branchId = _stocktakeBranchId(branchIds);
+                      if (branchId.isNotEmpty) {
+                        _showHistoryDialog(branchId);
+                      } else {
+                        showAppErrorDialog(
+                          context,
+                          Exception(
+                              'Select one branch before viewing history.'),
+                          title: 'Notice',
+                        );
+                      }
+                    }),
+                  ],
+                ),
+              ] else ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('Physical Stocktake',
+                            style: TextStyle(
+                                fontSize: 20, fontWeight: FontWeight.bold)),
+                        const SizedBox(width: 16),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text('Active Session',
+                              style: TextStyle(
+                                  color: Theme.of(context).colorScheme.primary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 256,
+                          height: 40,
+                          child: TextField(
+                            onChanged: (v) => setState(() => _searchQuery = v),
+                            decoration: InputDecoration(
+                              hintText: 'Search ingredients...',
+                              hintStyle: TextStyle(
+                                  fontSize: 13,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.color
+                                      ?.withOpacity(0.6)),
+                              prefixIcon: Icon(Icons.search,
+                                  size: 18,
+                                  color: Theme.of(context)
+                                      .textTheme
+                                      .bodyMedium
+                                      ?.color
+                                      ?.withOpacity(0.6)),
+                              filled: true,
+                              fillColor: (Theme.of(context).brightness ==
+                                      Brightness.dark
+                                  ? Colors.white.withOpacity(0.05)
+                                  : const Color(0xFFF1F5F9)),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: BorderSide.none),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        _blindCountToggle(),
+                        const SizedBox(width: 8),
+                        _iconButton(Icons.history, onTap: () {
+                          final branchId = _stocktakeBranchId(branchIds);
+                          if (branchId.isNotEmpty) {
+                            _showHistoryDialog(branchId);
+                          } else {
+                            showAppErrorDialog(
+                              context,
+                              Exception(
+                                  'Select one branch before viewing history.'),
+                              title: 'Notice',
+                            );
+                          }
+                        }),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 24),
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('CATEGORY',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.color
-                                  ?.withOpacity(0.6),
-                              letterSpacing: 1)),
-                      const SizedBox(height: 4),
-                      // FIX H4: derive categories dynamically from the model
-                      // so any new categories are automatically included.
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children:
-                              ['All', ...IngredientModel.categories].map((cat) {
-                            final label = cat == 'All'
-                                ? 'All'
-                                : IngredientModel.categoryLabel(cat);
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: InkWell(
-                                onTap: () =>
-                                    setState(() => _selectedCategory = cat),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: _selectedCategory == cat
-                                        ? Theme.of(context).colorScheme.primary
-                                        : Theme.of(context)
-                                            .colorScheme
-                                            .primary
-                                            .withOpacity(0.2),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('CATEGORY',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.6),
+                                letterSpacing: 1)),
+                        const SizedBox(height: 4),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              'All',
+                              ...IngredientModel.categories
+                            ].map((cat) {
+                              final label = cat == 'All'
+                                  ? 'All'
+                                  : IngredientModel.categoryLabel(cat);
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: InkWell(
+                                  onTap: () =>
+                                      setState(() => _selectedCategory = cat),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 12, vertical: 8),
+                                    decoration: BoxDecoration(
                                       color: _selectedCategory == cat
                                           ? Theme.of(context)
                                               .colorScheme
@@ -976,49 +1049,61 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                           : Theme.of(context)
                                               .colorScheme
                                               .primary
-                                              .withOpacity(0.4),
-                                    ),
-                                  ),
-                                  child: Text(label,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
+                                              .withOpacity(0.2),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
                                         color: _selectedCategory == cat
-                                            ? Colors.white
+                                            ? Theme.of(context)
+                                                .colorScheme
+                                                .primary
                                             : Theme.of(context)
                                                 .colorScheme
-                                                .primary,
-                                      )),
+                                                .primary
+                                                .withOpacity(0.4),
+                                      ),
+                                    ),
+                                    child: Text(label,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: _selectedCategory == cat
+                                              ? Colors.white
+                                              : Theme.of(context)
+                                                  .colorScheme
+                                                  .primary,
+                                        )),
+                                  ),
                                 ),
-                              ),
-                            );
-                          }).toList(),
+                              );
+                            }).toList(),
+                          ),
                         ),
-                      ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text('Last sync',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.color
+                                  ?.withOpacity(0.6))),
+                      Text(DateFormat('MMM d, yyyy - h:mm a').format(_lastSync),
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.bold)),
                     ],
                   ),
                 ],
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text('Last sync',
-                      style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.color
-                              ?.withOpacity(0.6))),
-                  Text(DateFormat('MMM d, yyyy - h:mm a').format(_lastSync),
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.bold)),
-                ],
-              ),
             ],
-          ),
-        ],
+          );
+        },
       ),
     );
   }
@@ -1206,7 +1291,24 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     );
   }
 
-  Widget _buildItemsTable(List<IngredientModel> items, List<String> branchIds) {
+  Widget _buildItemsTable(
+      List<IngredientModel> items, List<String> branchIds) {
+    final Map<int, TableColumnWidth> columnWidths = _blindCountMode
+        ? const {
+            0: FlexColumnWidth(2.5),
+            1: FlexColumnWidth(0.8),
+            2: FlexColumnWidth(1),
+            3: FlexColumnWidth(2),
+          }
+        : const {
+            0: FlexColumnWidth(2.5),
+            1: FlexColumnWidth(0.8),
+            2: FlexColumnWidth(1),
+            3: FlexColumnWidth(1),
+            4: FlexColumnWidth(0.8),
+            5: FlexColumnWidth(2),
+          };
+
     return Container(
       margin: const EdgeInsets.only(top: 24),
       decoration: BoxDecoration(
@@ -1231,16 +1333,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 1000),
             child: Table(
-              columnWidths: {
-                0: const FlexColumnWidth(2.5),
-                1: const FlexColumnWidth(0.8),
-                if (!_blindCountMode) 2: const FlexColumnWidth(1),
-                3: const FlexColumnWidth(1),
-                if (!_blindCountMode) 4: const FlexColumnWidth(0.8),
-                5: const FlexColumnWidth(2),
-              },
+              columnWidths: columnWidths,
               children: [
-                // Header Row
                 TableRow(
                   decoration: BoxDecoration(
                       color: Theme.of(context)
@@ -1256,13 +1350,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     _th('Reason / Notes'),
                   ],
                 ),
-                // Data Rows
                 ...items.map((item) {
-                  final controller = _actualControllers[item.id] ??= TextEditingController(text: '');
-                  final actual = double.tryParse(controller.text.trim()) ?? 0.0;
+                  final controller = _actualControllers[item.id] ??=
+                      TextEditingController(text: '');
                   final branchId = _stocktakeBranchId(branchIds);
                   final systemStock = item.getStock(branchId);
-                  final diff = actual - systemStock;
 
                   return TableRow(
                     decoration: BoxDecoration(
@@ -1303,7 +1395,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                             height: 36,
                             child: TextField(
                               controller: controller,
-                              onChanged: (_) => setState(() {}),
+                              onChanged: (_) => _tableUpdateNotifier.value++,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                       decimal: true),
@@ -1336,21 +1428,30 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           verticalAlignment: TableCellVerticalAlignment.middle,
                           child: Padding(
                             padding: const EdgeInsets.only(left: 24),
-                            child: Text(
-                              (diff == 0
-                                  ? '0.00'
-                                  : '${diff > 0 ? '+' : ''}${diff.toStringAsFixed(2)}'),
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: diff == 0
-                                    ? Theme.of(context).colorScheme.primary
-                                    : (diff < 0
-                                        ? Colors.red
-                                        : Theme.of(context)
-                                            .colorScheme
-                                            .primary),
-                              ),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _tableUpdateNotifier,
+                              builder: (context, _, __) {
+                                final actual =
+                                    double.tryParse(controller.text.trim()) ??
+                                        0.0;
+                                final diff = actual - systemStock;
+                                return Text(
+                                  (diff == 0
+                                      ? '0.00'
+                                      : '${diff > 0 ? '+' : ''}${diff.toStringAsFixed(2)}'),
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: diff == 0
+                                        ? Theme.of(context).colorScheme.primary
+                                        : (diff < 0
+                                            ? Colors.red
+                                            : Theme.of(context)
+                                                .colorScheme
+                                                .primary),
+                                  ),
+                                );
+                              },
                             ),
                           ),
                         ),
@@ -1391,9 +1492,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                             .bodyLarge
                                             ?.color),
                                     items: reasonItems,
-                                    onChanged: (v) => setState(() =>
-                                        _reasons[item.id] =
-                                            v ?? 'Select reason...'),
+                                    onChanged: (v) {
+                                      _reasons[item.id] =
+                                          v ?? 'Select reason...';
+                                      _tableUpdateNotifier.value++;
+                                    },
                                   ),
                                 ),
                               );
@@ -1434,144 +1537,155 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   Widget _buildSummaryArea(
       List<IngredientModel> allItems, List<String> branchIds) {
-    double totalVarianceValue = 0;
-    int itemsWithVariance = 0;
-    int completedCount = 0;
+    return ValueListenableBuilder<int>(
+      valueListenable: _tableUpdateNotifier,
+      builder: (context, _, __) {
+        double totalVarianceValue = 0;
+        int itemsWithVariance = 0;
+        int completedCount = 0;
 
-    for (final item in allItems) {
-      final controller = _actualControllers[item.id] ??= TextEditingController(text: '');
-      final actualStr = controller.text;
-      if (actualStr.isNotEmpty) completedCount++;
+        for (final item in allItems) {
+          final controller = _actualControllers[item.id];
+          final actualStr = controller?.text ?? '';
+          if (actualStr.isNotEmpty) completedCount++;
 
-      final actual = double.tryParse(actualStr) ??
-          item.getStock(_stocktakeBranchId(branchIds));
-      final diff = actual - item.getStock(_stocktakeBranchId(branchIds));
-      if (diff.abs() > 0.001) {
-        itemsWithVariance++;
-        totalVarianceValue += diff * item.costPerUnit;
-      }
-    }
+          if (_blindCountMode && actualStr.isEmpty) {
+            continue; // Skip variance for uncounted items in blind mode
+          }
 
-    final progress = allItems.isEmpty ? 0.0 : completedCount / allItems.length;
+          final actual = double.tryParse(actualStr) ??
+              item.getStock(_stocktakeBranchId(branchIds));
+          final diff = actual - item.getStock(_stocktakeBranchId(branchIds));
+          if (diff.abs() > 0.001) {
+            itemsWithVariance++;
+            totalVarianceValue += diff * item.costPerUnit;
+          }
+        }
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          flex: 2,
-          child: _summaryCard(
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .primary
-                          .withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(999)),
-                  child: Icon(Icons.info_outline,
-                      color: Theme.of(context).colorScheme.primary),
+        final progress =
+            allItems.isEmpty ? 0.0 : completedCount / allItems.length;
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 2,
+              child: _summaryCard(
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(999)),
+                      child: Icon(Icons.info_outline,
+                          color: Theme.of(context).colorScheme.primary),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Discrepancy Policy',
+                              style: TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.bold)),
+                          SizedBox(height: 4),
+                          Text(
+                            'Any variance exceeding 5% of system stock or QAR 50 in value requires manager approval and a secondary recount. Please ensure all waste logs from the previous shift have been entered before submitting.',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.6),
+                                height: 1.4),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+              ),
+            ),
+            if (!_blindCountMode) ...[
+              const SizedBox(width: 24),
+              Expanded(
+                child: _summaryCard(
+                  Column(
                     children: [
-                      Text('Discrepancy Policy',
-                          style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.bold)),
-                      SizedBox(height: 4),
-                      Text(
-                        'Any variance exceeding 5% of system stock or QAR 50 in value requires manager approval and a secondary recount. Please ensure all waste logs from the previous shift have been entered before submitting.',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.6),
-                            height: 1.4),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          _actionBtn('Sync All', Icons.sync, onTap: () {
+                            final branchId = _stocktakeBranchId(branchIds);
+                            for (var item in allItems) {
+                              (_actualControllers[item.id] ??=
+                                      TextEditingController(text: ''))
+                                  .text =
+                                  item.getStock(branchId).toStringAsFixed(2);
+                            }
+                            _tableUpdateNotifier.value++;
+                          }),
+                          _actionBtn('Clear All', Icons.clear_all, onTap: () {
+                            for (var c in _actualControllers.values) {
+                              c.clear();
+                            }
+                            _tableUpdateNotifier.value++;
+                          }),
+                        ],
+                      ),
+                      const Divider(height: 32),
+                      _summaryRow('Total Variance Value',
+                          CurrencyFormatter.format(totalVarianceValue),
+                          color: totalVarianceValue < 0
+                              ? Colors.red
+                              : (totalVarianceValue > 0
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Theme.of(context)
+                                      .textTheme
+                                      .bodyLarge
+                                      ?.color),
+                          isBold: true),
+                      const SizedBox(height: 12),
+                      _summaryRow(
+                          'Items with Variance', '$itemsWithVariance Items'),
+                      const SizedBox(height: 12),
+                      _summaryRow('Total Recount Progress',
+                          '${(progress * 100).toInt()}% Complete'),
+                      const SizedBox(height: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          backgroundColor:
+                              (Theme.of(context).brightness == Brightness.dark
+                                  ? Colors.white.withOpacity(0.05)
+                                  : const Color(0xFFF1F5F9)),
+                          valueColor: AlwaysStoppedAnimation(
+                              Theme.of(context).colorScheme.primary),
+                          minHeight: 6,
+                        ),
                       ),
                     ],
                   ),
+                  padding: const EdgeInsets.all(24),
+                  borderColor:
+                      Theme.of(context).colorScheme.primary.withOpacity(0.2),
+                  bgColor:
+                      Theme.of(context).colorScheme.primary.withOpacity(0.05),
                 ),
-              ],
-            ),
-          ),
-        ),
-        if (!_blindCountMode) ...[
-          const SizedBox(width: 24),
-          Expanded(
-            child: _summaryCard(
-              Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      _actionBtn('Sync All', Icons.sync, onTap: () {
-                        setState(() {
-                          final branchId = _stocktakeBranchId(branchIds);
-                          for (var item in allItems) {
-                            (_actualControllers[item.id] ??= TextEditingController(text: ''))
-                                .text = item.getStock(branchId).toStringAsFixed(2);
-                          }
-                        });
-                      }),
-                      _actionBtn('Clear All', Icons.clear_all, onTap: () {
-                        setState(() {
-                          for (var c in _actualControllers.values) {
-                            c.clear();
-                          }
-                        });
-                      }),
-                    ],
-                  ),
-                  const Divider(height: 32),
-                  _summaryRow('Total Variance Value',
-                      CurrencyFormatter.format(totalVarianceValue),
-                      color: totalVarianceValue < 0
-                          ? Colors.red
-                          : (totalVarianceValue > 0
-                              ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context).textTheme.bodyLarge?.color),
-                      isBold: true),
-                  const SizedBox(height: 12),
-                  _summaryRow(
-                      'Items with Variance', '$itemsWithVariance Items'),
-                  const SizedBox(height: 12),
-                  _summaryRow('Total Recount Progress',
-                      '${(progress * 100).toInt()}% Complete'),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      backgroundColor:
-                          (Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white.withOpacity(0.05)
-                              : const Color(0xFFF1F5F9)),
-                      valueColor: AlwaysStoppedAnimation(
-                          Theme.of(context).colorScheme.primary),
-                      minHeight: 6,
-                    ),
-                  ),
-                ],
               ),
-              padding: const EdgeInsets.all(24),
-              borderColor:
-                  Theme.of(context).colorScheme.primary.withOpacity(0.2),
-              bgColor: Theme.of(context).colorScheme.primary.withOpacity(0.05),
-            ),
-          ),
-        ],
-      ],
+            ],
+          ],
+        );
+      },
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // PRINT SHEET — generates a PDF stocktake sheet with blank actual-count column
-  // ---------------------------------------------------------------------------
   Future<void> _printStocktakeSheet(List<IngredientModel> items,
       List<String> branchIds, UserScopeService userScope) async {
     final branchFilter = context.read<BranchFilterService>();
@@ -1584,7 +1698,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final font = await PdfGoogleFonts.nunitoSansRegular();
     final fontBold = await PdfGoogleFonts.nunitoSansBold();
 
-    // Split items into pages of ~30 rows
     const rowsPerPage = 30;
     for (int page = 0; page < (items.length / rowsPerPage).ceil(); page++) {
       final pageItems =
@@ -1597,7 +1710,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
             return pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                // Header
                 pw.Row(
                   mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                   children: [
@@ -1616,7 +1728,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                   children: [
                     pw.Text('Branch: $branchName',
                         style: pw.TextStyle(font: font, fontSize: 12)),
-                    // FIX M2: use displayName with email fallback — not raw UID
                     pw.Text(
                         'Recorder: ${userScope.displayName.isNotEmpty ? userScope.displayName : (userScope.userEmail.isNotEmpty ? userScope.userEmail : userScope.userIdentifier)}',
                         style: pw.TextStyle(font: font, fontSize: 12)),
@@ -1625,8 +1736,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                 pw.SizedBox(height: 12),
                 pw.Divider(thickness: 0.5),
                 pw.SizedBox(height: 8),
-
-                // Table
                 pw.TableHelper.fromTextArray(
                   context: ctx,
                   headerStyle: pw.TextStyle(font: fontBold, fontSize: 12),
@@ -1662,10 +1771,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     ];
                   }).toList(),
                 ),
-
                 pw.Spacer(),
-
-                // Footer
                 pw.Divider(thickness: 0.5),
                 pw.SizedBox(height: 8),
                 pw.Row(
@@ -1694,9 +1800,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // EXPORT CSV — stocktake-specific export with actual counts & variances
-  // ---------------------------------------------------------------------------
   void _exportStocktakeCsv(BuildContext context, List<IngredientModel> items,
       List<String> branchIds) {
     final rows = <List<dynamic>>[
@@ -1715,13 +1818,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
     for (final item in items) {
       final systemStock = item.getStock(_stocktakeBranchId(branchIds));
-      final actualText = (_actualControllers[item.id] ??= TextEditingController(text: '')).text.trim();
+      final actualText = (_actualControllers[item.id]?.text ?? '').trim();
       final actual = double.tryParse(actualText) ?? systemStock;
       final variance = actual - systemStock;
       final variancePct =
           systemStock > 0 ? ((variance / systemStock) * 100) : 0.0;
-      final reason = _reasons[item.id] ??= 'Select reason...';
-      final notes = (_noteControllers[item.id] ??= TextEditingController()).text.trim();
+      final reason = _reasons[item.id] ?? 'Select reason...';
+      final notes = (_noteControllers[item.id]?.text ?? '').trim();
 
       rows.add([
         item.name,
@@ -1746,10 +1849,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 32),
       decoration: BoxDecoration(
         color: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withOpacity(0.02)
-            : Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF303134)
-                : Colors.white,
+            ? const Color(0xFF303134)
+            : Colors.white,
         border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
       ),
       child: Row(
@@ -2280,9 +2381,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   void _ensureState(List<IngredientModel> items, List<String> branchIds) {
-    // FIX C1: Do NOT pre-fill with system stock. Controllers start empty so
-    // that blind count mode truly hides the number from the user. System stock
-    // is shown read-only in a separate column, not in the editable field.
     for (final i in items) {
       _actualControllers.putIfAbsent(
           i.id, () => TextEditingController(text: ''));
@@ -2295,30 +2393,35 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       'stocktake_draft_v2_${branchIds.join("_")}';
 
   Future<void> _loadDraftOnce(String key) async {
-    // FIX H5: this is called from a postFrameCallback so it never runs
-    // during a build() call, preventing the "setState during build" assertion.
     if (_lastLoadedDraftKey == key) return;
     _lastLoadedDraftKey = key;
 
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(key);
-    if (raw == null || raw.isEmpty) return;
+    if (raw == null || raw.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _actualControllers.clear();
+          _noteControllers.clear();
+          _reasons.clear();
+        });
+      }
+      return;
+    }
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
       final counts = map['counts'] as Map<String, dynamic>? ?? {};
       final reasons = map['reasons'] as Map<String, dynamic>? ?? {};
       final notes = map['notes'] as Map<String, dynamic>? ?? {};
-      // FIX M3: check whether this draft is stale (a stocktake has been
-      // submitted AFTER this draft was saved, possibly from another device).
+
       final savedAtRaw = map['savedAt'] as String?;
       final savedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
       if (savedAt != null) {
         try {
-          // Pull the most-recent completed stocktake for this branch key so we
-          // know if it was submitted after this draft was written.
           final snap = await FirebaseFirestore.instance
               .collection(AppConstants.collectionStocktakes)
-              .where('status', whereIn: ['completed', 'approved'])
+              .where('status',
+                  whereIn: ['completed', 'approved', 'pending_approval'])
               .orderBy('createdAt', descending: true)
               .limit(1)
               .get();
@@ -2327,14 +2430,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
               snap.docs.first.data()['createdAt'],
             );
             if (lastSubmittedAt != null && lastSubmittedAt.isAfter(savedAt)) {
-              // Draft pre-dates the last submission — discard it silently.
               await prefs.remove(key);
               return;
             }
           }
-        } catch (_) {
-          // Network error: fall through and load the draft anyway.
-        }
+        } catch (_) {}
       }
 
       if (!mounted) return;
@@ -2351,7 +2451,21 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           }
         });
       });
-    } catch (_) {}
+    } catch (_) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(key);
+      } catch (_) {}
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Your previous draft could not be restored and has been cleared.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _saveDraft(BuildContext context, String key) async {
@@ -2367,16 +2481,12 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           counts[id] = double.tryParse(text) ?? 0.0;
         }
         reasons[id] = _reasons[id] ?? '';
-        // FIX H3: use ?. instead of ! to avoid null-bang crash on noteControllers
         notes[id] = _noteControllers[id]?.text.trim() ?? '';
       }
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
           key,
-          // FIX M3: store when this draft was saved so _loadDraftOnce can
-          // compare against the last stocktake submission timestamp and
-          // discard a stale draft created before a submission on another device.
           jsonEncode({
             'counts': counts,
             'reasons': reasons,
@@ -2400,30 +2510,44 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     required String draftKey,
     required List<String> branchIds,
   }) async {
+    if (branchIds.length > 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Multi-branch stocktake is currently unsupported. Please select a single branch.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    _ensureState(items, branchIds);
+
     final Map<String, double> actualCountsMap = {};
     final Map<String, String> reasonsMap = {};
     final Map<String, String> notesMap = {};
     int matched = 0;
     int mismatched = 0;
-    // FIX H1: track items where the user left the field blank
     final List<String> skippedItems = [];
 
     for (final i in items) {
-      final rawText = (_actualControllers[i.id] ??= TextEditingController(text: '')).text.trim();
-      // FIX H1: blank field = not counted. Do NOT fall back to system stock
-      // as that would mask genuine shortages. Skip the item entirely instead.
+      final rawText =
+          (_actualControllers[i.id] ??= TextEditingController(text: ''))
+              .text
+              .trim();
       if (rawText.isEmpty) {
         skippedItems.add(i.name);
         continue;
       }
       final actual = double.tryParse(rawText);
-      if (actual == null) {
+      if (actual == null || actual < 0) {
         skippedItems.add(i.name);
         continue;
       }
       actualCountsMap[i.id] = actual;
-      reasonsMap[i.id] = _reasons[i.id] ??= 'Select reason...';
-      notesMap[i.id] = (_noteControllers[i.id] ??= TextEditingController()).text.trim();
+      final reason = _reasons[i.id];
+      reasonsMap[i.id] = (reason == null || reason == 'Select reason...') ? '' : reason;
+      notesMap[i.id] =
+          (_noteControllers[i.id] ??= TextEditingController()).text.trim();
 
       if ((actual - i.getStock(_stocktakeBranchId(branchIds))).abs() < 0.001) {
         matched++;
@@ -2432,7 +2556,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       }
     }
 
-    // FIX H1: if items are skipped, warn the user and offer to cancel
     if (skippedItems.isNotEmpty) {
       final continueAnyway = await showDialog<bool>(
         context: context,
@@ -2484,6 +2607,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         ? 'Submit physical counts for ${items.length} items?'
         : '$matched items matched.\n$mismatched items have discrepancies.\n\nProceed with updates?';
 
+    if (!mounted) return;
     final proceed = await showDialog<bool>(
           context: context,
           builder: (_) => AlertDialog(
@@ -2506,9 +2630,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     if (!proceed) return;
     setState(() => _isConfirming = true);
     try {
-      // ✅ INDUSTRY GRADE: Transactional, Delta-based adjustment with threshold checking
-      // FIX C5: build the ingredientNames map so offline-queued stocktakes
-      // show human-readable names instead of raw ingredient IDs.
       final ingredientNamesMap = <String, String>{
         for (final i in items) i.id: i.name,
       };
@@ -2527,7 +2648,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(draftKey);
 
-      // Re-fetch the stocktake record to see if it's pending approval
       final stDoc = await FirebaseFirestore.instance
           .collection(AppConstants.collectionStocktakes)
           .doc(stocktakeId)
@@ -2567,7 +2687,6 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                     ? Colors.blueGrey
                     : Theme.of(context).colorScheme.primary));
 
-        // ✅ Clear form state after successful submit
         for (final c in _actualControllers.values) {
           c.clear();
         }

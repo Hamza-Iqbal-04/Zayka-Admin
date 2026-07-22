@@ -2,6 +2,7 @@
 // Cart review screen with order type selection, item qty control, and order submission.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/customer_kiosk_provider.dart';
@@ -43,6 +44,7 @@ class _KioskCartScreenState extends State<KioskCartScreen> {
         customerName: kiosk.customerName,
         customerPhone: kiosk.customerPhone,
         settings: widget.settings,
+        isBranchOpen: kiosk.isBranchOpen,
       );
       if (!mounted) return;
       kiosk.onOrderPlaced(orderId);
@@ -497,7 +499,9 @@ class _TableNumberFieldState extends State<_TableNumberField> {
     return TextField(
       controller: _ctrl,
       onChanged: widget.onChanged,
-      keyboardType: TextInputType.number,
+      maxLength: 10,
+      keyboardType: TextInputType.text,
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9a-zA-Z-]'))],
       textAlign: widget.isAr ? TextAlign.right : TextAlign.left,
       style: const TextStyle(color: Color(0xFF111827), fontSize: 15),
       decoration: InputDecoration(
@@ -570,6 +574,7 @@ class _CustomerInfoFieldState extends State<_CustomerInfoField> {
     return TextField(
       controller: _ctrl,
       onChanged: widget.onChanged,
+      maxLength: widget.isPhone ? 20 : 100,
       keyboardType: widget.isPhone ? TextInputType.phone : TextInputType.text,
       textAlign: widget.isAr ? TextAlign.right : TextAlign.left,
       style: const TextStyle(color: Color(0xFF111827), fontSize: 15),

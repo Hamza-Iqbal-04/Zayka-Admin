@@ -6,6 +6,10 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../Widgets/Permissions.dart';
+import '../../main.dart'; // UserScopeService
 
 class KioskManagerExitDialog extends StatefulWidget {
   const KioskManagerExitDialog({super.key});
@@ -19,15 +23,31 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
   static const int _maxAttempts = 3;
   static const int _lockoutSeconds = 30;
 
+  static int _globalFailedAttempts = 0;
+  static DateTime? _globalLockoutUntil;
+
   final TextEditingController _passwordController = TextEditingController();
   bool _obscurePassword = true;
   bool _isLoading = false;
   String? _errorMessage;
-  int _failedAttempts = 0;
   int _lockoutSecondsRemaining = 0;
   Timer? _lockoutTimer;
 
   bool get _isLocked => _lockoutSecondsRemaining > 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_globalLockoutUntil != null) {
+      final now = DateTime.now();
+      if (_globalLockoutUntil!.isAfter(now)) {
+        _startLockout();
+      } else {
+        _globalFailedAttempts = 0;
+        _globalLockoutUntil = null;
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -64,17 +84,23 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
       await user.reauthenticateWithCredential(cred);
 
       if (!mounted) return;
+
+      final userScope = context.read<UserScopeService>();
+      if (!userScope.can(Permissions.canManageSettings)) {
+        throw Exception('Access denied. Manager permissions required.');
+      }
+
       Navigator.of(context).pop(true); // success
     } on FirebaseAuthException catch (e) {
       if (!mounted) return;
-      _failedAttempts++;
+      _globalFailedAttempts++;
 
       String msg;
       switch (e.code) {
         case 'wrong-password':
         case 'invalid-credential':
           msg = 'Incorrect password. '
-              '${_maxAttempts - _failedAttempts} attempt(s) remaining.';
+              '${_maxAttempts - _globalFailedAttempts} attempt(s) remaining.';
           break;
         case 'too-many-requests':
           msg = 'Too many requests. Please try again later.';
@@ -83,7 +109,7 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
           msg = 'Authentication failed. Try again.';
       }
 
-      if (_failedAttempts >= _maxAttempts) {
+      if (_globalFailedAttempts >= _maxAttempts) {
         _startLockout();
         msg = 'Too many failed attempts. Locked for $_lockoutSeconds seconds.';
       }
@@ -103,18 +129,28 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
   }
 
   void _startLockout() {
-    _lockoutSecondsRemaining = _lockoutSeconds;
+    _globalLockoutUntil ??= DateTime.now().add(const Duration(seconds: _lockoutSeconds));
+    _lockoutSecondsRemaining = _globalLockoutUntil!.difference(DateTime.now()).inSeconds;
+    if (_lockoutSecondsRemaining <= 0) {
+       _globalFailedAttempts = 0;
+       _globalLockoutUntil = null;
+       return;
+    }
+    
     _lockoutTimer?.cancel();
     _lockoutTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) {
         timer.cancel();
         return;
       }
-      setState(() => _lockoutSecondsRemaining--);
+      setState(() {
+        _lockoutSecondsRemaining = _globalLockoutUntil!.difference(DateTime.now()).inSeconds;
+      });
       if (_lockoutSecondsRemaining <= 0) {
         timer.cancel();
         setState(() {
-          _failedAttempts = 0;
+          _globalFailedAttempts = 0;
+          _globalLockoutUntil = null;
           _errorMessage = null;
         });
       }

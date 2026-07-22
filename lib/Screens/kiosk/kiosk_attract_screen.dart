@@ -227,7 +227,9 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
                   top: 24,
                   left: 24,
                   child: GestureDetector(
-                    onTap: widget.onManagerLongPress,
+                    onTapDown: _onManagerTapDown,
+                    onTapUp: _onManagerTapUp,
+                    onTapCancel: _onManagerTapCancel,
                     child: Container(
                       padding: const EdgeInsets.all(12),
                       decoration: const BoxDecoration(

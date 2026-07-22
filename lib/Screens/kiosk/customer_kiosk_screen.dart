@@ -60,6 +60,16 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     ]);
   }
 
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    // Re-enforce immersive mode when keyboard is dismissed (bottom inset returns to 0)
+    final bottomInset = WidgetsBinding.instance.window.viewInsets.bottom;
+    if (bottomInset == 0) {
+      _enterImmersiveMode();
+    }
+  }
+
   void _exitImmersiveMode() {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
@@ -102,6 +112,7 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
 
   void _handleInactivity() {
     if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst); // Dismiss open modals
     final kioskProvider = context.read<CustomerKioskProvider>();
     kioskProvider.clearCart();
     kioskProvider.goToPage(KioskPage.attract);

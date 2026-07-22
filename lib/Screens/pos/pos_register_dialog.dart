@@ -8,6 +8,7 @@ import '../../../../services/pos/pos_register_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../utils/currency_formatter.dart';
+import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../theme/app_theme_tokens.dart';
 
@@ -208,7 +209,7 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
                 decoration: AppFormStyles.inputDecoration(
                   context,
                   label: 'Opening Cash Balance',
-                  prefixText: 'QAR ',
+                  prefixText: AppConstants.currencySymbol,
                 ),
                 validator: (v) {
                   if (v == null || v.isEmpty) return 'Enter opening balance';
@@ -742,7 +743,7 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                   decoration: AppFormStyles.inputDecoration(
                     context,
                     label: 'Actual Closing Balance',
-                    prefixText: 'QAR ',
+                    prefixText: AppConstants.currencySymbol,
                   ),
                   validator: (v) {
                     if (v == null || v.isEmpty) return 'Enter closing balance';

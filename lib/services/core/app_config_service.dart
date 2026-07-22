@@ -3,7 +3,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import '../../Models/industry_model.dart';
-import 'safe_change_notifier.dart';
+import '../../utils/currency_formatter.dart';
+import '../../Widgets/TimeUtils.dart';
 
 class AppConfigService extends ChangeNotifier {
   AppConfigService({
@@ -34,12 +35,20 @@ class AppConfigService extends ChangeNotifier {
   IndustryType _industry = IndustryType.food;
   String _kdsLabel = 'KDS';
   String _menuLabel = 'Menu Management';
+  String _currencySymbol = 'QAR ';
+  String _currencyCode = 'QAR';
+  String _timeZoneLocation = 'Asia/Qatar';
+  int _timeZoneOffsetHours = 3;
 
   bool get isLoaded => _isLoaded;
   IndustryType get industry => _industry;
   bool get isFood => _industry.isFood;
   String get kdsLabel => _kdsLabel;
   String get menuLabel => _menuLabel;
+  String get currencySymbol => _currencySymbol;
+  String get currencyCode => _currencyCode;
+  String get timeZoneLocation => _timeZoneLocation;
+  int get timeZoneOffsetHours => _timeZoneOffsetHours;
 
   void startListening() {
     if (_disposed) return;
@@ -55,6 +64,18 @@ class AppConfigService extends ChangeNotifier {
         _industry = IndustryTypeExtension.fromId(data['industry']?.toString() ?? 'food');
         _kdsLabel = data['kdsLabel']?.toString() ?? 'KDS';
         _menuLabel = data['menuLabel']?.toString() ?? 'Menu Management';
+
+        final rawSymbol = (data['currencySymbol'] ?? data['currency'] ?? 'QAR').toString();
+        _currencySymbol = rawSymbol.endsWith(' ') || rawSymbol.length > 3
+            ? rawSymbol
+            : '$rawSymbol ';
+        _currencyCode = (data['currencyCode'] ?? data['currency'] ?? 'QAR').toString().trim();
+        _timeZoneLocation = (data['timeZoneLocation'] ?? data['timezone'] ?? 'Asia/Qatar').toString().trim();
+        _timeZoneOffsetHours = (data['timeZoneOffsetHours'] as num?)?.toInt() ?? 3;
+
+        CurrencyFormatter.setCurrencySymbol(_currencySymbol);
+        TimeUtils.setTimeZoneLocation(_timeZoneLocation);
+
         _isLoaded = true;
         
         notifyListeners();

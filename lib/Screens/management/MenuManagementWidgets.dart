@@ -17,6 +17,7 @@ import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
+import '../../constants.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -2706,7 +2707,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                 border: OutlineInputBorder(),
                 filled: true,
                 fillColor: context.appColors.surfaceSubtle,
-                prefixText: 'QAR ',
+                prefixText: AppConstants.currencySymbol,
               ),
               keyboardType: TextInputType.numberWithOptions(decimal: true),
               validator: (value) {
@@ -2889,7 +2890,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                               border: OutlineInputBorder(),
                               filled: true,
                               fillColor: context.appColors.surfaceSubtle,
-                              prefixText: 'QAR ',
+                              prefixText: AppConstants.currencySymbol,
                             ),
                             keyboardType:
                                 TextInputType.numberWithOptions(decimal: true),
@@ -2906,7 +2907,7 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
                               border: OutlineInputBorder(),
                               filled: true,
                               fillColor: context.appColors.surfaceSubtle,
-                              prefixText: 'QAR ',
+                              prefixText: AppConstants.currencySymbol,
                               helperText: 'Optional',
                             ),
                             keyboardType:

@@ -5,6 +5,7 @@
 
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -431,6 +432,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     List<QueryDocumentSnapshot<Map<String, dynamic>>> allDocs,
     List<QueryDocumentSnapshot<Map<String, dynamic>>> toCookDocs,
   ) {
+    if (allDocs.any((doc) => doc.metadata.hasPendingWrites)) {
+      return;
+    }
     final signature = allDocs.map((doc) {
       final data = doc.data();
       final status = data['status']?.toString() ?? '';
@@ -1989,20 +1993,15 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     super.didUpdateWidget(old);
     final previousData = _data;
     _data = widget.orderDoc.data() ?? <String, dynamic>{};
-    final itemsChanged =
-        previousData['items'].toString() != _data['items'].toString() ||
-            previousData['orderItems'].toString() !=
-                _data['orderItems'].toString() ||
-            previousData['addOnRound'].toString() !=
-                _data['addOnRound'].toString() ||
-            previousData['addOnRevision'].toString() !=
-                _data['addOnRevision'].toString() ||
-            previousData['hasActiveAddOns'].toString() !=
-                _data['hasActiveAddOns'].toString();
-    final completedChanged = previousData['completedItems'].toString() !=
-            _data['completedItems'].toString() ||
-        previousData['completedItemLineIds'].toString() !=
-            _data['completedItemLineIds'].toString();
+    final prevItems = previousData['items'] as List? ?? previousData['orderItems'] as List?;
+    final newItems = _data['items'] as List? ?? _data['orderItems'] as List?;
+    final itemsChanged = !listEquals(prevItems, newItems) ||
+        previousData['addOnRound'] != _data['addOnRound'] ||
+        previousData['addOnRevision'] != _data['addOnRevision'] ||
+        previousData['hasActiveAddOns'] != _data['hasActiveAddOns'];
+    final completedChanged =
+        !listEquals(previousData['completedItems'] as List?, _data['completedItems'] as List?) ||
+        !listEquals(previousData['completedItemLineIds'] as List?, _data['completedItemLineIds'] as List?);
     if (widget.orderDoc.id != old.orderDoc.id ||
         completedChanged ||
         itemsChanged) {

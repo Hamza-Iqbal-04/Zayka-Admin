@@ -4,25 +4,45 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:timezone/data/latest.dart' as tz_data;
 
 class TimeUtils {
-  static const String _qatarLocation = 'Asia/Qatar';
+  static const String _defaultQatarLocation = 'Asia/Qatar';
+  static String _activeTimeZoneLocation = _defaultQatarLocation;
   static bool _isInitialized = false;
 
   /// Ensures timezones are loaded. Call this in main.dart
-  static void initialize() {
+  static void initialize([String? initialLocation]) {
+    if (initialLocation != null && initialLocation.trim().isNotEmpty) {
+      _activeTimeZoneLocation = initialLocation.trim();
+    }
     if (!_isInitialized) {
       tz_data.initializeTimeZones();
       _isInitialized = true;
     }
   }
 
-  /// Gets the current time in Qatar (Professional Standard)
-  static tz.TZDateTime nowQatar() {
-    if (!_isInitialized) initialize();
-    final qatar = tz.getLocation(_qatarLocation);
-    return tz.TZDateTime.now(qatar);
+  /// Sets the dynamic timezone location (e.g., 'Asia/Qatar', 'Asia/Riyadh').
+  static void setTimeZoneLocation(String location) {
+    if (location.trim().isEmpty) return;
+    _activeTimeZoneLocation = location.trim();
   }
 
-  /// Calculates the start of the "Business Day" (6:00 AM Qatar Time)
+  /// Gets the currently configured timezone location string.
+  static String get timeZoneLocation => _activeTimeZoneLocation;
+
+  static tz.Location _getEffectiveLocation() {
+    if (!_isInitialized) initialize();
+    try {
+      return tz.getLocation(_activeTimeZoneLocation);
+    } catch (_) {
+      return tz.getLocation(_defaultQatarLocation);
+    }
+  }
+
+  /// Gets current time in configured restaurant timezone
+  static tz.TZDateTime nowQatar() {
+    return tz.TZDateTime.now(_getEffectiveLocation());
+  }
+
+  /// Calculates the start of the "Business Day" (6:00 AM Restaurant Time)
   /// If now is 2 AM, it returns 6 AM of the *previous* day.
   static DateTime getBusinessStartDateTime() {
     final now = nowQatar();
@@ -53,7 +73,7 @@ class TimeUtils {
     return Timestamp.fromDate(getBusinessEndDateTime());
   }
 
-  /// Start of the restaurant calendar day in Qatar time.
+  /// Start of the restaurant calendar day in configured timezone.
   static DateTime restaurantDateTime(
     int year, [
     int month = 1,
@@ -63,10 +83,9 @@ class TimeUtils {
     int second = 0,
     int millisecond = 0,
   ]) {
-    if (!_isInitialized) initialize();
-    final qatar = tz.getLocation(_qatarLocation);
+    final location = _getEffectiveLocation();
     return tz.TZDateTime(
-      qatar,
+      location,
       year,
       month,
       day,
@@ -77,32 +96,29 @@ class TimeUtils {
     );
   }
 
-  /// Start of the restaurant calendar day in Qatar time.
+  /// Start of the restaurant calendar day in configured timezone.
   static DateTime startOfRestaurantDay([DateTime? date]) {
-    if (!_isInitialized) initialize();
-    final qatar = tz.getLocation(_qatarLocation);
-    final qatarDate = date == null
-        ? tz.TZDateTime.now(qatar)
-        : tz.TZDateTime.from(date, qatar);
+    final location = _getEffectiveLocation();
+    final tzDate = date == null
+        ? tz.TZDateTime.now(location)
+        : tz.TZDateTime.from(date, location);
     return tz.TZDateTime(
-      qatar,
-      qatarDate.year,
-      qatarDate.month,
-      qatarDate.day,
+      location,
+      tzDate.year,
+      tzDate.month,
+      tzDate.day,
     );
   }
 
-  /// End of the restaurant calendar day in Qatar time.
+  /// End of the restaurant calendar day in configured timezone.
   static DateTime endOfRestaurantDay([DateTime? date]) {
     return startOfRestaurantDay(date)
         .add(const Duration(days: 1))
         .subtract(const Duration(milliseconds: 1));
   }
 
-  /// Converts any Date (Server/Device) to Qatar Time for Display
+  /// Converts any Date (Server/Device) to configured restaurant time for display
   static DateTime getRestaurantTime(DateTime date) {
-    if (!_isInitialized) initialize();
-    final qatar = tz.getLocation(_qatarLocation);
-    return tz.TZDateTime.from(date, qatar);
+    return tz.TZDateTime.from(date, _getEffectiveLocation());
   }
 }

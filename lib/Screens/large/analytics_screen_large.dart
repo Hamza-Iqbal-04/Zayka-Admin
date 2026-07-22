@@ -98,22 +98,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final Color chartGridColor = glassBorder;
     final Color appText = colors.textPrimary;
     final Color appTextVariant = colors.textMuted;
-    final queryStart = DateTime(
-      _dateRange.start.year,
-      _dateRange.start.month,
-      _dateRange.start.day,
-    );
-    final queryEndExclusive = DateTime(
-      _dateRange.end.year,
-      _dateRange.end.month,
-      _dateRange.end.day,
-    ).add(const Duration(days: 1));
+    final queryStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
+    final queryEndExclusive = TimeUtils.startOfRestaurantDay(_dateRange.end)
+        .add(const Duration(days: 1));
     Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
         .collection('Orders')
         .where('timestamp', isGreaterThanOrEqualTo: queryStart)
         .where('timestamp', isLessThan: queryEndExclusive);
-    // Keep the Firestore query date-bounded, then apply branch scope locally
-    // against the canonical branchIds array.
+    if (!userScope.isSuperAdmin &&
+        effectiveBranchIds.isNotEmpty &&
+        effectiveBranchIds.length <= 10) {
+      ordersQuery = ordersQuery.where(
+        'branchIds',
+        arrayContainsAny: effectiveBranchIds,
+      );
+    }
 
     return Scaffold(
       backgroundColor: scaffoldBg,
@@ -149,8 +148,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
                 // 2. Order Type Filter
                 if (_orderTypeFilter != 'All') {
+                  final rawDocType = (data['Order_type'] ??
+                          data['orderType'] ??
+                          data['type'] ??
+                          data['fulfillmentType'])
+                      ?.toString();
                   final normalizedDocType = AppConstants.normalizeOrderType(
-                    data['Order_type']?.toString(),
+                    rawDocType,
                   );
                   final normalizedFilter = AppConstants.normalizeOrderType(
                     _orderTypeFilter,
@@ -4487,13 +4491,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color chartLabelColor,
     Color chartGridColor,
   ) {
-    // Last 7 days using Qatar Time to prevent timezone offset mismatches
-    final now = TimeUtils.nowQatar();
-    final sevenDaysAgo = now.subtract(const Duration(days: 6));
+    final rangeStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
+    final rangeEnd = TimeUtils.startOfRestaurantDay(_dateRange.end);
     final startStr =
-        '${sevenDaysAgo.year}-${sevenDaysAgo.month.toString().padLeft(2, '0')}-${sevenDaysAgo.day.toString().padLeft(2, '0')}';
+        '${rangeStart.year}-${rangeStart.month.toString().padLeft(2, '0')}-${rangeStart.day.toString().padLeft(2, '0')}';
     final endStr =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+        '${rangeEnd.year}-${rangeEnd.month.toString().padLeft(2, '0')}-${rangeEnd.day.toString().padLeft(2, '0')}';
 
     Query query = FirebaseFirestore.instance
         .collection('attendance')
@@ -4602,10 +4605,11 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         );
         double avgHours = totalRecords > 0 ? totalHours / totalRecords : 0.0;
 
-        // ── 7-day trend data ─────────────────────────────────────────────────
+        // ── Range trend data ─────────────────────────────────────────────────
         final Map<String, Map<String, int>> dayData = {};
-        for (int i = 6; i >= 0; i--) {
-          final d = now.subtract(Duration(days: i));
+        final totalDays = rangeEnd.difference(rangeStart).inDays + 1;
+        for (int i = 0; i < totalDays; i++) {
+          final d = rangeStart.add(Duration(days: i));
           final label = '${d.month}/${d.day}';
           dayData[label] = {'present': 0, 'late': 0, 'absent': 0};
         }
@@ -4864,7 +4868,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
             ),
             Text(
-              'Last 7 days · Shift-based tracking',
+              'Selected Period · Shift-based tracking',
               style: TextStyle(
                 color: appTextVariant.withOpacity(0.6),
                 fontSize: 13,
@@ -5836,7 +5840,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       'preparing',
       'ready',
       'prepared',
-      'served',
       'out_for_delivery',
     };
     return openStatuses.contains(status) && !_isPaidOrderData(data);

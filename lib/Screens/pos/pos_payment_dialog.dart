@@ -346,7 +346,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _dialogRoute ??= ModalRoute.of(context);
     _primeWalletCustomerFields();
     _ensureWalletSettingsLoaded();
-    if (!widget.returnPaymentOnly && _criticalLease == null) {
+    if (_criticalLease == null) {
       try {
         _criticalLease =
             context.read<CriticalModalService>().acquire('pos_payment');

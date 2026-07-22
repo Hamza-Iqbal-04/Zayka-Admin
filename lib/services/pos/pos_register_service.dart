@@ -375,7 +375,7 @@ class PosRegisterService {
       final sessionSnap = await _db
           .collection(AppConstants.collectionOrders)
           .where('registerSessionId', isEqualTo: sessionId)
-          .limit(2000)
+          .limit(5000)
           .get();
       for (final doc in sessionSnap.docs) {
         docsById[doc.id] = doc;
@@ -387,7 +387,7 @@ class PosRegisterService {
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
-        .limit(2000)
+        .limit(5000)
         .get();
     for (final doc in fallbackSnap.docs) {
       final data = doc.data();
@@ -451,7 +451,9 @@ class PosRegisterService {
         // Fallback: use paymentMethod field + totalAmount
         final method = (data['paymentMethod'] ?? '').toString().toLowerCase();
         final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-        final isPaid = ['paid', 'delivered', 'collected'].contains(status);
+        final isPaid = ['paid', 'delivered', 'collected', 'served', 'completed'].contains(status) ||
+            data['isPaid'] == true ||
+            data['paymentStatus'] == 'paid';
         if (isPaid) {
           _addToMethod(method, amount,
               cashRef: (v) => totalCash += v,
@@ -546,7 +548,7 @@ class PosRegisterService {
       final sessionSnap = await _db
           .collection(AppConstants.collectionOrders)
           .where('registerSessionId', isEqualTo: sessionId)
-          .limit(2000)
+          .limit(5000)
           .get();
       for (final doc in sessionSnap.docs) {
         docsById[doc.id] = doc;
@@ -558,7 +560,7 @@ class PosRegisterService {
         .where('branchIds', arrayContains: branchId)
         .where('timestamp',
             isGreaterThanOrEqualTo: Timestamp.fromDate(openedAt))
-        .where('status', whereIn: ['paid', 'delivered', 'collected']).get();
+        .where('status', whereIn: ['paid', 'delivered', 'collected', 'served', 'completed']).get();
     for (final doc in fallbackSnap.docs) {
       final data = doc.data();
       final orderSessionId = data['registerSessionId']?.toString();
@@ -575,7 +577,10 @@ class PosRegisterService {
     for (final doc in docsById.values) {
       final data = doc.data();
       final status = (data['status'] ?? '').toString().toLowerCase();
-      if (!['paid', 'delivered', 'collected'].contains(status)) continue;
+      final isPaid = ['paid', 'delivered', 'collected', 'served', 'completed'].contains(status) ||
+          data['isPaid'] == true ||
+          data['paymentStatus'] == 'paid';
+      if (!isPaid) continue;
       total += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
     }
     return double.parse(total.toStringAsFixed(2));

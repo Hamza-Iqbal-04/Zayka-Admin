@@ -56,7 +56,9 @@ class InventoryService {
 
       // Merge real-time ingredient reservations from Branch docs
       final reservationStreams = targetBranchIds
-          .map((bid) => _bulkOrderService.streamIngredientReservationMap(bid))
+          .map((bid) => _bulkOrderService
+              .streamIngredientReservationMap(bid)
+              .startWith(const <String, double>{}))
           .toList();
 
       return Rx.combineLatest2(
@@ -175,7 +177,9 @@ class InventoryService {
     bool isSuperAdmin = false,
   }) {
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
-    final q = _movementsCol;
+    final q = _movementsCol
+        .orderBy('createdAt', descending: true)
+        .limit(limit * (branchIds.isEmpty ? 1 : branchIds.length) + 20);
 
     // Fetch and sort on client to avoid composite index requirement
     return InventoryBranchQueryHelper.streamBranchDocs(
@@ -208,8 +212,9 @@ class InventoryService {
     // high-volume ingredients; callers can override when needed.
     int limit = 100,
   }) {
-    if (branchIds.isEmpty && !isSuperAdmin || ingredientId.isEmpty)
+    if ((branchIds.isEmpty && !isSuperAdmin) || ingredientId.isEmpty) {
       return const Stream.empty();
+    }
     final q = _movementsCol
         .where('ingredientId', isEqualTo: ingredientId)
         .orderBy('createdAt', descending: true)
@@ -417,6 +422,11 @@ class InventoryService {
         final actual = actualCounts[ingredientId]!;
         final ingData = snap.data()!;
 
+        if (actual < 0) {
+          throw ArgumentError(
+              'Actual count for ${ingData['name'] ?? ingredientId} cannot be negative.');
+        }
+
         final branchStocks = ingData['branchStocks'] as Map? ?? {};
         final current = _safeDouble(branchStocks[targetBranch]);
         final delta = actual - current;
@@ -589,8 +599,16 @@ class InventoryService {
 
     await _db.runTransaction((transaction) async {
       final stSnap = await transaction.get(stRef);
-      if (!stSnap.exists || stSnap.data()?['status'] != 'pending_approval') {
-        throw Exception('Stocktake not found or not pending approval');
+      if (!stSnap.exists) {
+        throw Exception('Stocktake not found.');
+      }
+      final currentStatus = stSnap.data()?['status'];
+      if (currentStatus == 'completed') {
+        // Already approved and applied — idempotent no-op
+        return;
+      }
+      if (currentStatus != 'pending_approval') {
+        throw Exception('Stocktake is not pending approval.');
       }
 
       final data = stSnap.data()!;

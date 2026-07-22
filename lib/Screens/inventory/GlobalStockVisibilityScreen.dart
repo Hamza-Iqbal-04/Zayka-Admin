@@ -338,33 +338,6 @@ class _GlobalStockVisibilityScreenState
               ),
               // Pending tasks button
               _buildPendingTasksButton(theme, primary, userScope),
-              // TEST: Sync Repair Button
-              if (userScope.isSuperAdmin)
-                Tooltip(
-                  message: 'Run Inventory Branch Sync (Migration)',
-                  child: IconButton(
-                    icon: Icon(Icons.sync_problem, color: Colors.amber[700]),
-                    onPressed: () async {
-                      try {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                                content:
-                                    Text('Starting branch sync migration...')));
-                        await IngredientService().repairIngredientBranchSync();
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                              content: Text(
-                                  'Migration complete! All ingredients synced.'),
-                              backgroundColor: Colors.green));
-                        }
-                      } catch (e) {
-                        if (context.mounted) {
-                          showAppErrorDialog(context, e);
-                        }
-                      }
-                    },
-                  ),
-                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -504,8 +477,7 @@ class _GlobalStockVisibilityScreenState
                       ),
                       const SizedBox(width: 12),
                       // Name & category
-                      SizedBox(
-                        width: 150,
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -735,6 +707,11 @@ class _GlobalStockVisibilityScreenState
         .where((i) => i.ingredientId == _selectedIngredientId)
         .firstOrNull;
     if (item == null) {
+      if (_selectedIngredientId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _selectedIngredientId = null);
+        });
+      }
       return Center(
           child: Text('Select an ingredient',
               style: TextStyle(color: theme.textTheme.bodySmall?.color)));

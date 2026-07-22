@@ -933,61 +933,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     );
   }
 
-  Widget _headerButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    bool filled = false,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: filled
-                ? const Color(0xFF4A148C)
-                : (Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white.withOpacity(0.02)
-                    : const Color(0xFFF1F5F9)),
-            borderRadius: BorderRadius.circular(10),
-            border: filled
-                ? null
-                : Border.all(color: Colors.black.withOpacity(0.4)),
-            boxShadow: filled
-                ? [
-                    BoxShadow(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withOpacity(0.25),
-                        blurRadius: 12)
-                  ]
-                : null,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon,
-                  size: 18,
-                  color: filled ? Colors.white : const Color(0xFF4A148C)),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: filled ? Colors.white : const Color(0xFF4A148C),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1720,6 +1666,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
         Theme.of(context).textTheme.bodyLarge?.color ?? colors.textPrimary;
     final appTextVariant = Theme.of(context).hintColor;
 
+    final maxItems = totalItems > 0 ? (totalItems * 1.25) : 100.0;
+    final maxValue = totalValue > 0 ? (totalValue * 1.5) : 10000.0;
+    final totalItemsDenom = maxItems > 0 ? maxItems : 1.0;
+    final totalValueDenom = maxValue > 0 ? maxValue : 1.0;
+    final outDenom = totalItems > 0 ? totalItems.toDouble() : 1.0;
+    final lowDenom = totalItems > 0 ? totalItems.toDouble() : 1.0;
+    final expiringDenom = totalItems > 0 ? totalItems.toDouble() : 1.0;
+
     return LargeKpiGrid(
       cardBg: colors.surface,
       glassBorder: colors.border,
@@ -1733,7 +1687,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           icon: Icons.category_outlined,
           color: Theme.of(context).colorScheme.primary,
           trend: 'Tracked',
-          progress: (totalItems / 500).clamp(0.0, 1.0).toDouble(),
+          progress: (totalItems / totalItemsDenom).clamp(0.0, 1.0),
         ),
         LargeKpiMetric(
           label: 'Inventory Value',
@@ -1741,7 +1695,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           icon: Icons.account_balance_wallet_outlined,
           color: Colors.blue,
           trend: 'Stock value',
-          progress: (totalValue / 50000).clamp(0.0, 1.0).toDouble(),
+          progress: (totalValue / totalValueDenom).clamp(0.0, 1.0),
         ),
         LargeKpiMetric(
           label: 'Out of Stock',
@@ -1751,7 +1705,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           onTap: onTapOut,
           tooltip: 'View out-of-stock items',
           trend: outCount > 0 ? 'Action needed' : 'Clear',
-          progress: (outCount / 20).clamp(0.0, 1.0).toDouble(),
+          progress: (outCount / outDenom).clamp(0.0, 1.0),
         ),
         LargeKpiMetric(
           label: 'Low Stock',
@@ -1761,7 +1715,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           onTap: onTapLow,
           tooltip: 'View low-stock items',
           trend: lowCount > 0 ? 'Refill soon' : 'Healthy',
-          progress: (lowCount / 30).clamp(0.0, 1.0).toDouble(),
+          progress: (lowCount / lowDenom).clamp(0.0, 1.0),
         ),
         LargeKpiMetric(
           label: 'Expiring Soon',
@@ -1771,7 +1725,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
           onTap: onTapExpiring,
           tooltip: 'Review expiring stock',
           trend: expiringCount > 0 ? 'Review' : 'Clear',
-          progress: (expiringCount / 30).clamp(0.0, 1.0).toDouble(),
+          progress: (expiringCount / expiringDenom).clamp(0.0, 1.0),
         ),
       ],
     );
@@ -1909,60 +1863,63 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                                       .bodyMedium
                                       ?.color
                                       ?.withOpacity(0.6))))
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(24),
-                          itemCount: movements.length,
-                          separatorBuilder: (_, __) => Divider(
-                              color: Theme.of(context).dividerColor,
-                              height: 24),
-                          itemBuilder: (context, index) {
-                            final m = movements[index];
-                            final qty =
-                                (m['quantity'] as num?)?.toDouble() ?? 0.0;
-                            final isPositive = qty >= 0;
-                            final name = (m['ingredientName'] ?? '').toString();
-                            final unit = _movementUnit(m);
-                            final type = (m['movementType'] ?? '')
-                                .toString()
-                                .replaceAll('_', ' ');
-                            final user =
-                                (m['userEmail'] ?? m['userName'] ?? 'System')
-                                    .toString();
-                            final dt =
-                                SafeFirestoreValue.timestamp(m['createdAt']);
-                            final notes =
-                                (m['notes'] ?? m['reason'] ?? '').toString();
-                            final poNumber = m['poNumber']?.toString();
+                      : Builder(builder: (context) {
+                          final branchFilter =
+                              context.read<BranchFilterService>();
+                          return ListView.separated(
+                            padding: const EdgeInsets.all(24),
+                            itemCount: movements.length,
+                            separatorBuilder: (_, __) => Divider(
+                                color: Theme.of(context).dividerColor,
+                                height: 24),
+                            itemBuilder: (context, index) {
+                              final m = movements[index];
+                              final qty =
+                                  (m['quantity'] as num?)?.toDouble() ?? 0.0;
+                              final isPositive = qty >= 0;
+                              final name =
+                                  (m['ingredientName'] ?? '').toString();
+                              final unit = _movementUnit(m);
+                              final type = (m['movementType'] ?? '')
+                                  .toString()
+                                  .replaceAll('_', ' ');
+                              final user =
+                                  (m['userEmail'] ?? m['userName'] ?? 'System')
+                                      .toString();
+                              final dt = SafeFirestoreValue.timestamp(
+                                  m['createdAt']);
+                              final notes =
+                                  (m['notes'] ?? m['reason'] ?? '').toString();
+                              final poNumber = m['poNumber']?.toString();
 
-                            final bBefore =
-                                (m['balanceBefore'] as num?)?.toDouble();
-                            final bAfter =
-                                (m['balanceAfter'] as num?)?.toDouble();
-                            final warning = (m['warning'] ?? '').toString();
-                            final refId = m['referenceId']?.toString();
-                            final displayRef = poNumber ?? refId;
+                              final bBefore =
+                                  (m['balanceBefore'] as num?)?.toDouble();
+                              final bAfter =
+                                  (m['balanceAfter'] as num?)?.toDouble();
+                              final warning = (m['warning'] ?? '').toString();
+                              final refId = m['referenceId']?.toString();
+                              final displayRef = poNumber ?? refId;
 
-                            final branchFilter =
-                                context.read<BranchFilterService>();
-                            final branchIdsRaw =
-                                m['branchIds'] as List<dynamic>? ?? [];
-                            final memBranchIds =
-                                branchIdsRaw.map((e) => e.toString()).toList();
-                            String branchLabel = '';
-                            if (memBranchIds.isNotEmpty) {
-                              branchLabel = branchFilter
-                                  .getBranchName(memBranchIds.first);
-                              if (memBranchIds.length > 1) {
-                                branchLabel +=
-                                    ' (+${memBranchIds.length - 1} more)';
+                              final branchIdsRaw =
+                                  m['branchIds'] as List<dynamic>? ?? [];
+                              final memBranchIds = branchIdsRaw
+                                  .map((e) => e.toString())
+                                  .toList();
+                              String branchLabel = '';
+                              if (memBranchIds.isNotEmpty) {
+                                branchLabel = branchFilter
+                                    .getBranchName(memBranchIds.first);
+                                if (memBranchIds.length > 1) {
+                                  branchLabel +=
+                                      ' (+${memBranchIds.length - 1} more)';
+                                }
                               }
-                            }
 
-                            final isDarkRow =
-                                Theme.of(context).brightness == Brightness.dark;
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(16),
+                              final isDarkRow =
+                                  Theme.of(context).brightness == Brightness.dark;
+                              return Container(
+                                margin: const EdgeInsets.only(bottom: 12),
+                                padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
                                 color: isDarkRow
                                     ? const Color(0xFF202124)
@@ -2331,7 +2288,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                               ),
                             );
                           },
-                        ),
+                        );
+                      }),
                 ),
               ],
             ),
@@ -2380,14 +2338,29 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
             style: TextStyle(fontWeight: FontWeight.bold)),
         elevation: 4,
       ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: db.collection('menu_categories').snapshots(),
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: BranchQuerySnapshotHelper.streamByBranches(
+          baseQuery: db.collection('menu_categories'),
+          branchIds: filterBranchIds,
+          isSuperAdmin: userScope.isSuperAdmin && filterBranchIds.isEmpty,
+          operation: 'Inventory categories map',
+        ),
         builder: (context, catSnap) {
+          if (catSnap.hasError) {
+            return LargeScreenErrorState(
+              title: 'Categories could not load',
+              message:
+                  'Refresh Inventory. If categories still do not load, contact an admin.',
+              source: 'InventoryDashboardScreen.menuCategoriesMap',
+              error: catSnap.error,
+              compact: true,
+            );
+          }
           final catMap = <String, String>{};
           if (catSnap.hasData) {
             for (var doc in catSnap.data!.docs) {
               catMap[doc.id] =
-                  (doc.data() as Map<String, dynamic>)['name'] ?? 'Unnamed';
+                  (doc.data())['name'] ?? 'Unnamed';
             }
           }
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(

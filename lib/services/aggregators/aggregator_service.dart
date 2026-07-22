@@ -761,11 +761,13 @@ class AggregatorService {
       throw ArgumentError('This source key is reserved by the system.');
     }
     final docId = config.id.trim().isNotEmpty ? config.id : sourceKey;
-    final existingSnapshot = await _collection.get();
-    for (final doc in existingSnapshot.docs) {
-      if (doc.id == docId) continue;
-      final existing = AggregatorConfig.fromFirestore(doc);
-      if (normalizeSource(existing.sourceKey) == sourceKey) {
+    final docSnap = await _collection.doc(docId).get();
+    final existingData = docSnap.exists ? docSnap.data() : null;
+    final existingSourceKey = existingData != null ? normalizeSource(existingData['sourceKey']) : null;
+
+    if (existingSourceKey != sourceKey) {
+      final duplicateCheck = await _collection.where('sourceKey', isEqualTo: sourceKey).limit(1).get();
+      if (duplicateCheck.docs.isNotEmpty && duplicateCheck.docs.first.id != docId) {
         throw ArgumentError(
           'Another aggregator already uses the source key "$sourceKey".',
         );

@@ -248,71 +248,75 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               elevation: 4,
             )
           : null,
-      body: Column(
-        children: [
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(32.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildSummaryStatsRow(all, branchIds),
-                  if (canWriteOffExpired)
-                    ExpiredStockReviewPanel(
-                      branchIds: branchIds,
-                      userScope: userScope,
-                      maxRows: 5,
-                      margin: const EdgeInsets.only(top: 22),
-                    ),
-                  const SizedBox(height: 28),
-                  _buildFiltersBarPC(),
-                  const SizedBox(height: 28),
-                  if (filtered.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 64.0),
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.inventory_2_outlined,
-                                size: 56, color: Colors.grey[300]),
-                            const SizedBox(height: 16),
-                            Text(
-                              _search.isNotEmpty
-                                  ? 'No ingredients match "$_search"'
-                                  : _filter != 'all'
-                                      ? 'No ingredients in this category.'
-                                      : 'No ingredients available in inventory.',
-                              style: TextStyle(
-                                  color: Colors.grey[500], fontSize: 16),
-                            ),
-                            if (_search.isNotEmpty || _filter != 'all') ...[
-                              const SizedBox(height: 12),
-                              TextButton.icon(
-                                onPressed: () => setState(() {
-                                  _search = '';
-                                  _searchController.clear();
-                                  _filter = 'all';
-                                  _selectedCategory = 'all';
-                                }),
-                                icon: const Icon(Icons.clear),
-                                label: const Text('Clear Filters'),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    )
-                  else
-                    _isGridView
-                        ? _buildInventoryGridPC(
-                            filtered, recipes, userScope, branchIds)
-                        : _buildInventoryTable(filtered, recipes, userScope,
-                            branchIds, canRestock),
-                ],
-              ),
+      body: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.all(32.0),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
+                _buildSummaryStatsRow(all, branchIds),
+                if (canWriteOffExpired)
+                  ExpiredStockReviewPanel(
+                    branchIds: branchIds,
+                    userScope: userScope,
+                    maxRows: 5,
+                    margin: const EdgeInsets.only(top: 22),
+                  ),
+                const SizedBox(height: 28),
+                _buildFiltersBarPC(),
+                const SizedBox(height: 28),
+              ]),
             ),
           ),
+          if (filtered.isEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.only(top: 32.0),
+              sliver: SliverToBoxAdapter(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.inventory_2_outlined,
+                          size: 56, color: Colors.grey[300]),
+                      const SizedBox(height: 16),
+                      Text(
+                        _search.isNotEmpty
+                            ? 'No ingredients match "$_search"'
+                            : _filter != 'all'
+                                ? 'No ingredients in this category.'
+                                : 'No ingredients available in inventory.',
+                        style: TextStyle(
+                            color: Colors.grey[500], fontSize: 16),
+                      ),
+                      if (_search.isNotEmpty || _filter != 'all') ...[
+                        const SizedBox(height: 12),
+                        TextButton.icon(
+                          onPressed: () => setState(() {
+                            _search = '';
+                            _searchController.clear();
+                            _filter = 'all';
+                            _selectedCategory = 'all';
+                          }),
+                          icon: const Icon(Icons.clear),
+                          label: const Text('Clear Filters'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 32.0).copyWith(bottom: 32.0),
+              sliver: _isGridView
+                  ? _buildInventoryGridPC(
+                      filtered, recipes, userScope, branchIds)
+                  : SliverToBoxAdapter(
+                      child: _buildInventoryTable(filtered, recipes, userScope,
+                          branchIds, canRestock),
+                    ),
+            ),
         ],
       ),
     );
@@ -1140,7 +1144,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       child: Row(
                         children: [
                           Expanded(
-                              flex: (stockPercent * 100).toInt(),
+                              flex: (stockPercent * 100).toInt().clamp(1, 100),
                               child: Container(
                                   decoration: BoxDecoration(
                                       color: stockColor,
@@ -1333,15 +1337,15 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                        color: Colors.blue.shade50,
+                                        color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4),
                                         borderRadius: BorderRadius.circular(4),
                                         border: Border.all(
-                                            color: Colors.blue.shade200)),
+                                            color: Theme.of(context).colorScheme.primary.withOpacity(0.3))),
                                     child: Text(
                                         IngredientModel.allergenLabel(a)
                                             .toUpperCase(),
                                         style: TextStyle(
-                                            color: Colors.blue.shade800,
+                                            color: Theme.of(context).colorScheme.primary,
                                             fontSize: 12,
                                             fontWeight: FontWeight.bold)),
                                   ))
@@ -1506,25 +1510,25 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) {
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: ingredients.length,
+    return SliverGrid(
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 350,
         mainAxisSpacing: 24,
         crossAxisSpacing: 24,
         childAspectRatio: 0.95,
       ),
-      itemBuilder: (context, index) {
-        return _buildGridCardPC(
-          context: context,
-          ingredient: ingredients[index],
-          recipes: recipes,
-          userScope: userScope,
-          branchIds: branchIds,
-        );
-      },
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
+          return _buildGridCardPC(
+            context: context,
+            ingredient: ingredients[index],
+            recipes: recipes,
+            userScope: userScope,
+            branchIds: branchIds,
+          );
+        },
+        childCount: ingredients.length,
+      ),
     );
   }
 
@@ -1713,7 +1717,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                 child: Row(
                   children: [
                     Expanded(
-                        flex: (stockPercent * 100).toInt(),
+                        flex: (stockPercent * 100).toInt().clamp(1, 100),
                         child: Container(
                             decoration: BoxDecoration(
                                 color: stockColor,
@@ -1786,7 +1790,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               prefixIcon:
                   Icon(Icons.search_rounded, color: Colors.deepPurple.shade300),
               filled: true,
-              fillColor: Colors.grey[100],
+              fillColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(14),
                 borderSide: BorderSide.none,
@@ -1832,13 +1836,25 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     final summaryText = '${parts.join(', ')}. Tap to review.';
 
     // Choose colour: red for critical (out-of-stock), amber for warnings.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final isCritical = outOfStock > 0;
-    final borderColor =
-        isCritical ? Colors.red.shade200 : Colors.amber.shade400;
-    final bgColor = isCritical ? Colors.red.shade50 : Colors.amber.shade50;
-    final iconColor = isCritical ? Colors.red.shade700 : Colors.amber.shade800;
-    final titleColor = isCritical ? Colors.red.shade900 : Colors.amber.shade900;
-    final textColor = isCritical ? Colors.red.shade800 : Colors.amber.shade800;
+    final borderColor = isCritical
+        ? (isDark ? Colors.red.shade700 : Colors.red.shade200)
+        : (isDark ? Colors.amber.shade700 : Colors.amber.shade400);
+    final bgColor = isCritical
+        ? (isDark ? Colors.red.shade900.withOpacity(0.3) : Colors.red.shade50)
+        : (isDark
+            ? Colors.amber.shade900.withOpacity(0.3)
+            : Colors.amber.shade50);
+    final iconColor = isCritical
+        ? (isDark ? Colors.red.shade300 : Colors.red.shade700)
+        : (isDark ? Colors.amber.shade300 : Colors.amber.shade800);
+    final titleColor = isCritical
+        ? (isDark ? Colors.red.shade200 : Colors.red.shade900)
+        : (isDark ? Colors.amber.shade200 : Colors.amber.shade900);
+    final textColor = isCritical
+        ? (isDark ? Colors.red.shade300 : Colors.red.shade800)
+        : (isDark ? Colors.amber.shade300 : Colors.amber.shade800);
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -1973,7 +1989,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       IngredientModel ingredient, List<String> branchIds) async {
     final canRestock = FeatureAccessMatrix.forTab(
       AppTab.purchases,
-    ).allowsOperational(context.read<AppFeatureService>());
+    ).allowsOperational(context.read<AppFeatureService>()) &&
+    context.read<UserScopeService>().can(Permissions.canMakePurchaseOrder);
     if (!canRestock) {
       showAppErrorDialog(
         context,

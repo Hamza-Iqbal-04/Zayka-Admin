@@ -1,4 +1,4 @@
-// lib/constants.dart
+import 'utils/currency_formatter.dart';
 
 class AppConstants {
   // Firestore Collections
@@ -84,7 +84,7 @@ class AppConstants {
   static const double maxPriceValue = 99999.99;
   static const double maxOrderTotal = 999999.99;
   static const int maxItemsPerOrder = 50;
-  static const String currencySymbol = 'QAR ';
+  static String get currencySymbol => CurrencyFormatter.defaultSymbol;
 
   // Cache Expiration
   static const Duration branchCacheExpiration = Duration(minutes: 30);

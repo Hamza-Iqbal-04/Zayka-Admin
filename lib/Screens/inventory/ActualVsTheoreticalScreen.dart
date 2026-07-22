@@ -32,15 +32,14 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   // FIX H15: store the last error so we can show a retry button
   String? _errorMessage;
 
-  @override
-  void initState() {
-    super.initState();
-    _init();
-  }
+  bool _initialized = false;
 
-  Future<void> _init() async {
-    _branchNames = await _replenishmentService.getBranchNames();
-    if (mounted) {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_initialized) {
+      _initialized = true;
+      _loadBranchNames();
       final userScope = context.read<UserScopeService>();
       final branchFilter = context.read<BranchFilterService>();
       final ids = branchFilter.getFilterBranchIds(userScope.branchIds);
@@ -48,7 +47,15 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         _selectedBranchId = ids.first;
         _loadReport();
       }
-      setState(() {});
+    }
+  }
+
+  Future<void> _loadBranchNames() async {
+    final names = await _replenishmentService.getBranchNames();
+    if (mounted) {
+      setState(() {
+        _branchNames = names;
+      });
     }
   }
 
@@ -293,22 +300,15 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           ),
         ),
         // Summary cards
-        Row(
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
           children: [
-            _summaryCard(
-                'Total Items', '$total', Icons.inventory_2, primary, theme),
-            const SizedBox(width: 12),
-            _summaryCard(
-                'Critical', '$critical', Icons.error, Colors.red, theme),
-            const SizedBox(width: 12),
-            _summaryCard('Concerning', '$concerning', Icons.warning,
-                Colors.orange, theme),
-            const SizedBox(width: 12),
-            _summaryCard('Acceptable', '$acceptable', Icons.check_circle,
-                Colors.green, theme),
-            const SizedBox(width: 12),
-            _summaryCard('Avg Difference', '${avgVariance.toStringAsFixed(1)}%',
-                Icons.analytics, Colors.blue, theme),
+            _summaryCard('Total Items', '$total', Icons.inventory_2, primary, theme),
+            _summaryCard('Critical', '$critical', Icons.error, Colors.red, theme),
+            _summaryCard('Concerning', '$concerning', Icons.warning, Colors.orange, theme),
+            _summaryCard('Acceptable', '$acceptable', Icons.check_circle, Colors.green, theme),
+            _summaryCard('Avg Difference', '${avgVariance.toStringAsFixed(1)}%', Icons.analytics, Colors.blue, theme),
           ],
         ),
         const SizedBox(height: 20),
@@ -380,7 +380,21 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           ),
         ),
         // Rows
-        ...items.map((v) {
+        if (items.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(64.0),
+            child: Center(
+              child: Column(
+                children: [
+                  Icon(Icons.inventory_2_outlined, size: 48, color: Colors.grey.shade400),
+                  const SizedBox(height: 16),
+                  Text('No variance records found.', style: TextStyle(color: Colors.grey.shade600, fontSize: 16)),
+                ],
+              ),
+            ),
+          )
+        else
+          ...items.map((v) {
           Color vColor;
           switch (v.varianceCategory) {
             case 'critical':
@@ -489,9 +503,9 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
     final glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(20),
+    return Container(
+      width: 200,
+      padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
           color: cardBg,
           borderRadius: BorderRadius.circular(24),
@@ -534,7 +548,6 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                 )),
           ]),
         ]),
-      ),
-    );
+      );
   }
 }

@@ -2,12 +2,15 @@
 // Premium bottom-sheet panel for reviewing and resolving stale orders
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import '../../../Widgets/TimeUtils.dart';
 import '../../../constants.dart';
 import '../../../main.dart';
 import '../../../services/pos/pos_order_lifecycle.dart';
+import '../../../services/pos/pos_order_query_service.dart';
 import '../../../services/pos/pos_service.dart';
 import '../../../services/pos/stale_order_resolution_service.dart';
 
@@ -45,6 +48,7 @@ class StaleOrdersPanel extends StatefulWidget {
 class _StaleOrdersPanelState extends State<StaleOrdersPanel>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  late Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _ordersStream;
   bool _isProcessing = false;
   final Set<String> _localProcessingOrderIds = {};
 
@@ -52,6 +56,22 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _initStream();
+  }
+
+  void _initStream() {
+    _ordersStream = PosOrderQueryService.kitchenOrdersStream(
+      branchIds: widget.branchIds,
+      dateStart: TimeUtils.nowQatar().subtract(const Duration(days: 7)),
+    );
+  }
+
+  @override
+  void didUpdateWidget(StaleOrdersPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.branchIds, widget.branchIds)) {
+      _initStream();
+    }
   }
 
   @override
@@ -264,14 +284,28 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
 
   @override
   Widget build(BuildContext context) {
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      stream: _ordersStream,
+      initialData: widget.activeOrders,
+      builder: (context, snapshot) {
+        final currentOrders = snapshot.data ?? widget.activeOrders;
+        return _buildPanelContent(context, currentOrders);
+      },
+    );
+  }
+
+  Widget _buildPanelContent(
+    BuildContext context,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> activeOrders,
+  ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bgColor = isDark ? const Color(0xFF1E1F22) : Colors.white;
     final userScope = context.read<UserScopeService>();
     final isManager = PosService.canApproveCancellation(userScope);
 
     // Map active orders to Map<String, dynamic>
-    final rawOrders = widget.activeOrders.map((d) => d.data()).toList();
-    final orderIds = widget.activeOrders.map((d) => d.id).toList();
+    final rawOrders = activeOrders.map((d) => d.data()).toList();
+    final orderIds = activeOrders.map((d) => d.id).toList();
 
     // Group the orders
     final summary = StaleOrderResolutionService.getStaleOrderSummary(

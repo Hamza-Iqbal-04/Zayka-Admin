@@ -8144,7 +8144,19 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 // ── CREATE new order ──────────────────────────────────────────────
                 const counterRef = db.collection('orderCounters').doc(sessionBranchId);
                 const counterSnap = await transaction.get(counterRef);
-                orderNumber = ((counterSnap.data()?.counter) || 0) + 1;
+                const rawSequenceNumber = ((counterSnap.data()?.counter) || 0) + 1;
+
+                let branchPrefix = DEFAULT_BRANCH_PREFIX;
+                if (branchData.orderPrefix && typeof branchData.orderPrefix === 'string') {
+                    branchPrefix = branchData.orderPrefix.toUpperCase().slice(0, 4);
+                } else if (branchData.name) {
+                    branchPrefix = branchData.name.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3) || DEFAULT_BRANCH_PREFIX;
+                }
+                const branchTimezone = branchData.timezone ? validateTimezone(branchData.timezone) : DEFAULT_TIMEZONE;
+                const resetHour = typeof branchData.orderResetHour === 'number' ? branchData.orderResetHour : ORDER_RESET_HOUR;
+                const nowQatar = DateTime.now().setZone(branchTimezone);
+                const businessDate = getBusinessDate(nowQatar, resetHour);
+                orderNumber = formatOrderNumber(branchPrefix, businessDate, rawSequenceNumber);
 
                 const orderRef = db.collection('Orders').doc();
                 orderId = orderRef.id;
@@ -8165,7 +8177,9 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     ...customerOrderFields,
                     guestCount: session.coverCount || 1,
                     notes: orderNotes,
-                    orderNumber,
+                    orderNumber: orderNumber,
+                    dailyOrderNumber: orderNumber,
+                    orderSequence: rawSequenceNumber,
                     timestamp: FieldValue.serverTimestamp(),
                     createdAt: FieldValue.serverTimestamp(),
                     paymentMethod: 'pending',
@@ -8182,7 +8196,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                     lastOrderUpdateAt: FieldValue.serverTimestamp(),
                     qrSessionRevision: 1,
                 });
-                transaction.set(counterRef, { counter: orderNumber }, { merge: true });
+                transaction.set(counterRef, { counter: rawSequenceNumber }, { merge: true });
 
                 transaction.update(sessionRef, {
                     status: 'ordering',

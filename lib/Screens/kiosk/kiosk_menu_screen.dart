@@ -581,6 +581,8 @@ class _ProductCardState extends State<_ProductCard>
                       padding: const EdgeInsets.all(8.0),
                       child: KioskImageCacheManager.cachedImage(
                         url: widget.item.imageUrl,
+                        width: 300,
+                        height: 300,
                         fit: BoxFit.contain,
                       ),
                     ),

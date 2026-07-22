@@ -9,6 +9,7 @@ import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
 import '../../services/upload/document_upload_service.dart';
 import '../../services/core/dashboard_theme_service.dart';
+import '../../constants.dart';
 
 class ExpenseFormSheet extends StatefulWidget {
   final ExpenseModel? expenseToEdit;
@@ -525,9 +526,9 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                   keyboardType:
                                       const TextInputType.numberWithOptions(
                                           decimal: true),
-                                  decoration: const InputDecoration(
-                                      labelText: 'Amount (QAR)*',
-                                      prefixText: 'QAR '),
+                                  decoration: InputDecoration(
+                                      labelText: 'Amount (${AppConstants.currencySymbol.trim()})*',
+                                      prefixText: AppConstants.currencySymbol),
                                   validator: (v) {
                                     if (v == null || v.trim().isEmpty)
                                       return 'Required';

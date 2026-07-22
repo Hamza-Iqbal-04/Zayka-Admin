@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
 import '../../services/kiosk/customer_kiosk_service.dart';
 import '../services/pos/pos_models.dart';
 
@@ -102,6 +103,7 @@ class CustomerKioskProvider extends ChangeNotifier {
   String _customerName = '';
   String _customerPhone = '';
   bool _isBranchOpen = true;
+  KioskSettings _settings = const KioskSettings();
 
   StreamSubscription<bool>? _branchStatusSub;
 
@@ -128,6 +130,7 @@ class CustomerKioskProvider extends ChangeNotifier {
   String get customerPhone => _customerPhone;
   bool get isBranchOpen => _isBranchOpen;
   String? get lastOrderId => _lastOrderId;
+  KioskSettings get settings => _settings;
 
   List<KioskCartItem> get cartItems => List.unmodifiable(_cartItems);
 
@@ -139,12 +142,16 @@ class CustomerKioskProvider extends ChangeNotifier {
   double get subtotal =>
       double.parse(_cartItems.fold(0.0, (acc, item) => acc + item.subtotal).toStringAsFixed(2));
 
-  double get total => subtotal; // No tax for now; extend here when needed.
+  double get taxAmount =>
+      double.parse((subtotal * _settings.taxPercent / 100).toStringAsFixed(2)).clamp(0.0, 999999.0);
+
+  double get total => double.parse((subtotal + taxAmount).toStringAsFixed(2));
 
   // ── Session control ───────────────────────────────────────────────────────────
 
-  void activate({required String branchId, KioskOrderType orderType = KioskOrderType.takeaway}) {
+  void activate({required String branchId, KioskOrderType orderType = KioskOrderType.takeaway, required KioskSettings settings}) {
     _isActive = true;
+    _settings = settings;
     _activeBranchId = branchId;
     _orderType = orderType;
     _language = KioskLanguage.english;
@@ -235,9 +242,14 @@ class CustomerKioskProvider extends ChangeNotifier {
     final existingIndex = _cartItems.indexWhere((i) {
       if (i.productId != item.productId) return false;
       if (i.addons.length != item.addons.length) return false;
-      for (int k = 0; k < i.addons.length; k++) {
-        if (i.addons[k].name != item.addons[k].name ||
-            i.addons[k].price != item.addons[k].price) return false;
+
+      // Sort addons by name to ensure consistent matching regardless of order
+      final iAddons = List.from(i.addons)..sort((a, b) => a.name.compareTo(b.name));
+      final itemAddons = List.from(item.addons)..sort((a, b) => a.name.compareTo(b.name));
+
+      for (int k = 0; k < iAddons.length; k++) {
+        if (iAddons[k].name != itemAddons[k].name ||
+            iAddons[k].price != itemAddons[k].price) return false;
       }
       return true;
     });

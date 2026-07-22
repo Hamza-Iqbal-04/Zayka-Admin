@@ -11,6 +11,7 @@ import '../../main.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../services/inventory/waste_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../constants.dart';
 
 class WasteEntryScreenLarge extends StatefulWidget {
   const WasteEntryScreenLarge({super.key});
@@ -666,7 +667,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           _textField(
             controller: _lossCtrl,
             label: 'Estimated Loss (QAR)*',
-            prefixText: 'QAR ',
+            prefixText: AppConstants.currencySymbol,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             validator: (v) {
               if (v == null || v.trim().isEmpty) return 'Required';

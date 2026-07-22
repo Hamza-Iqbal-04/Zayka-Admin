@@ -7,6 +7,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/LargeScreenErrorState.dart';
 import '../../main.dart';
 import '../../services/inventory/waste_service.dart';
+import '../../services/core/feature_access_matrix.dart';
+import '../../services/core/app_feature_service.dart';
 import 'WasteEntryScreenLarge.dart';
 import 'WasteHistoryScreen.dart';
 import 'WasteLoggingScannerScreen.dart';
@@ -131,6 +133,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final canLogWaste = FeatureAccessMatrix.requirementForRouteKey('waste')
+        .allowsOperational(context.read<AppFeatureService>());
 
     // FIX H20: determine the start of the *previous* period first so we can
     // pass it as startDate to the stream and avoid fetching thousands of docs.
@@ -154,7 +158,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _service.streamWasteEntries(
         branchIds,
-        limit: 400,
+        limit: 2000,
         isSuperAdmin: userScope.isSuperAdmin,
         // FIX H20: push the date range into Firestore so we only
         // fetch documents relevant to the current+previous window.
@@ -220,21 +224,29 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         // of the entire dataset rather than using a 10-year-ago anchor.
         List<Map<String, dynamic>> prevWindow;
         if (_datePreset == 'all') {
-          // Sort to find earliest date, then split in two equal halves
+          // Sort to find earliest date
           final sorted = [...entries]..sort((a, b) {
-              final da = SafeFirestoreValue.timestamp(a['wasteDate']) ??
-                  DateTime.now();
-              final db = SafeFirestoreValue.timestamp(b['wasteDate']) ??
-                  DateTime.now();
+              final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime.now();
+              final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime.now();
               return da.compareTo(db);
             });
-          final half = (sorted.length / 2).floor();
-          prevWindow = half == 0 ? [] : sorted.take(half).toList();
+          if (sorted.isEmpty) {
+            prevWindow = [];
+          } else {
+            final firstDate = SafeFirestoreValue.timestamp(sorted.first['wasteDate']) ?? DateTime.now();
+            final lastDate = SafeFirestoreValue.timestamp(sorted.last['wasteDate']) ?? DateTime.now();
+            final midpointDate = firstDate.add(Duration(days: lastDate.difference(firstDate).inDays ~/ 2));
+            prevWindow = entries.where((e) {
+              final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
+              if (dt == null) return false;
+              return dt.isBefore(midpointDate);
+            }).toList();
+          }
         } else {
           prevWindow = entries.where((e) {
             final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
-            if (dt == null) return false;
-            return !dt.isBefore(startPrev!) && !dt.isAfter(endPrev);
+            if (dt == null || startPrev == null) return false;
+            return !dt.isBefore(startPrev) && !dt.isAfter(endPrev);
           }).toList();
         }
 
@@ -344,7 +356,8 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                 count: currentWindow.length),
             const SizedBox(height: 20),
 
-            _expiredStockReviewCard(branchIds, userScope),
+            if (canLogWaste)
+              _expiredStockReviewCard(branchIds, userScope),
             const SizedBox(height: 20),
 
             // ─── Recent Entries Table ────────────────────────────

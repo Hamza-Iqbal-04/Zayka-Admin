@@ -227,7 +227,11 @@ class CustomerKioskService {
     String? customerName,
     String? customerPhone,
     required KioskSettings settings,
+    required bool isBranchOpen,
   }) async {
+    if (!isBranchOpen) {
+      throw Exception('Branch is currently closed. We cannot accept orders right now.');
+    }
     if (branchId.trim().isEmpty) {
       throw Exception('Branch ID is required to submit kiosk order.');
     }
@@ -273,6 +277,8 @@ class CustomerKioskService {
       'Order_type': orderTypeStr,
       'orderType': orderTypeStr,
       'source': 'kiosk',
+      'orderSource': 'kiosk',
+      'posOrder': true,
       'kioskOrderType': orderType == KioskOrderType.dineIn ? 'dine_in' : 'takeaway',
       'kioskUnpaid': true,
       'customerName': customerName?.isNotEmpty == true ? customerName : 'Kiosk Customer',
@@ -286,14 +292,22 @@ class CustomerKioskService {
       'createdAt': FieldValue.serverTimestamp(),
     };
 
-    final result = await PosFirestoreMutationService.instance.submitOrder(
-      orderData: orderData,
-      branchId: branchId,
-      operationId: operationId,
-      actor: actor,
-    );
+    try {
+      final result = await PosFirestoreMutationService.instance.submitOrder(
+        orderData: orderData,
+        branchId: branchId,
+        operationId: operationId,
+        actor: actor,
+      );
 
-    return result.orderId;
+      return result.orderId;
+    } catch (e) {
+      final errStr = e.toString().toLowerCase();
+      if (errStr.contains('offline') || errStr.contains('network') || errStr.contains('unavailable') || errStr.contains('deadline')) {
+        throw Exception('Network connection lost. Please check connection and try again.');
+      }
+      rethrow;
+    }
   }
 
   /// Stream the orderNumber once it appears on the Firestore order document.

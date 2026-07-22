@@ -6,12 +6,15 @@ import 'package:provider/provider.dart';
 
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/AccessDeniedWidget.dart';
+import '../../Widgets/Permissions.dart';
 import '../../main.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/integrations/rafeeq_delivery_service.dart';
 import '../../services/integrations/aggregator_order_integration_service.dart';
 import '../../services/wallet/company_wallet_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../utils/responsive_helper.dart';
 import '../../constants.dart';
 import 'components/ServiceWalletPanel.dart';
 
@@ -48,6 +51,22 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
+    final isAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
+    if (!isAdmin && !userScope.can(Permissions.canManageSettings)) {
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('Aggregator Setup'),
+          centerTitle: true,
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+        ),
+        body: const Center(
+          child: AccessDeniedWidget(permission: 'manage settings / integrations'),
+        ),
+      );
+    }
+
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -55,7 +74,7 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(kToolbarHeight + 16),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 28),
+            padding: EdgeInsets.symmetric(horizontal: ResponsiveHelper.isMobile(context) ? 12 : 28),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
             ),
@@ -196,6 +215,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     
     _baseUrlController.addListener(_onCredentialsChanged);
     _defaultLocationController.addListener(_onCredentialsChanged);
+    _vehicleChoiceController.addListener(_onCredentialsChanged);
+    _lowBalanceThresholdController.addListener(_onCredentialsChanged);
     
     _loadData();
   }
@@ -204,6 +225,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   void dispose() {
     _baseUrlController.removeListener(_onCredentialsChanged);
     _defaultLocationController.removeListener(_onCredentialsChanged);
+    _vehicleChoiceController.removeListener(_onCredentialsChanged);
+    _lowBalanceThresholdController.removeListener(_onCredentialsChanged);
     _baseUrlController.dispose();
     _defaultLocationController.dispose();
     _vehicleChoiceController.dispose();
@@ -214,7 +237,10 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
 
   void _onCredentialsChanged() {
     if (_connectionTested && !_credentialsChangedSinceTest) {
-      setState(() => _credentialsChangedSinceTest = true);
+      setState(() {
+        _credentialsChangedSinceTest = true;
+        _connectionTested = false;
+      });
     }
     
     final url = _baseUrlController.text.trim().toLowerCase();
@@ -233,6 +259,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     setState(() => _isLoading = true);
     try {
       final configs = await widget.service.getConfigsOnce();
+      if (!mounted) return;
       _config = configs.where((c) => c.sourceKey == 'rafeeq').firstOrNull;
       
       final branchFilter = context.read<BranchFilterService>();
@@ -241,6 +268,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
           ? await _loadAllBranchIds()
           : (userScope.branchIds.toSet().toList()..sort());
       
+      if (!mounted) return;
       if (branchIds.isNotEmpty) await branchFilter.loadBranchNames(branchIds);
       
       if (!mounted) return;
@@ -283,7 +311,15 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
 
   Future<bool> _saveConfigOnly() async {
     if (!_formKey.currentState!.validate()) return false;
-    if (_config == null) return false;
+    if (_config == null) {
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception('Qore Delivery aggregator configuration not found. Please try refreshing page to seed default config.'),
+        );
+      }
+      return false;
+    }
     
     setState(() => _isSaving = true);
     try {
@@ -358,7 +394,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   }
 
   Future<void> _saveAndActivate() async {
-    if (_credentialsChangedSinceTest) {
+    if (!_connectionTested || _credentialsChangedSinceTest) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: const Text('Test connection first after changing credentials'), backgroundColor: Colors.red.shade700));
       return;
     }
@@ -383,8 +419,9 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     final pingMap = _lastHealthCheck?['ping'] is Map ? _lastHealthCheck!['ping'] as Map : {};
     final isConnected = _lastHealthCheck != null && !hasError && pingMap['latencyMs'] != null;
     
+    final isMobile = ResponsiveHelper.isMobile(context);
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(isMobile ? 16 : 28),
       child: Form(
         key: _formKey,
         child: Column(
@@ -420,14 +457,15 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                 } else if (_currentStep == 1) {
                   return Padding(
                     padding: const EdgeInsets.only(top: 16),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
                       children: [
                         ElevatedButton.icon(
                           onPressed: _isTesting ? null : details.onStepContinue,
                           icon: _isTesting ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.wifi_tethering),
                           label: Text(_isTesting ? 'Testing...' : 'Test Connection'),
                         ),
-                        const SizedBox(width: 12),
                         TextButton(onPressed: details.onStepCancel, child: const Text('Back')),
                       ],
                     ),
@@ -436,14 +474,15 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                   final canSave = !_credentialsChangedSinceTest && _connectionTested;
                   return Padding(
                     padding: const EdgeInsets.only(top: 16),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
                       children: [
                         ElevatedButton.icon(
                           onPressed: canSave ? _saveAndActivate : null,
                           icon: const Icon(Icons.check_circle_rounded),
                           label: const Text('Activate'),
                         ),
-                        const SizedBox(width: 12),
                         TextButton(onPressed: details.onStepCancel, child: const Text('Back')),
                       ],
                     ),
@@ -470,25 +509,41 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
                       ),
                       const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextFormField(
-                              controller: _defaultLocationController,
-                              decoration: const InputDecoration(labelText: 'Default location ID', prefixIcon: Icon(Icons.store_mall_directory_outlined)),
-                              validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+                      ResponsiveHelper.isMobile(context)
+                          ? Column(
+                              children: [
+                                TextFormField(
+                                  controller: _defaultLocationController,
+                                  decoration: const InputDecoration(labelText: 'Default location ID', prefixIcon: Icon(Icons.store_mall_directory_outlined)),
+                                  validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+                                ),
+                                const SizedBox(height: 16),
+                                TextFormField(
+                                  controller: _vehicleChoiceController,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(labelText: 'Vehicle choice', prefixIcon: Icon(Icons.two_wheeler_rounded)),
+                                ),
+                              ],
+                            )
+                          : Row(
+                              children: [
+                                Expanded(
+                                  child: TextFormField(
+                                    controller: _defaultLocationController,
+                                    decoration: const InputDecoration(labelText: 'Default location ID', prefixIcon: Icon(Icons.store_mall_directory_outlined)),
+                                    validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: TextFormField(
+                                    controller: _vehicleChoiceController,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(labelText: 'Vehicle choice', prefixIcon: Icon(Icons.two_wheeler_rounded)),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: TextFormField(
-                              controller: _vehicleChoiceController,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(labelText: 'Vehicle choice', prefixIcon: Icon(Icons.two_wheeler_rounded)),
-                            ),
-                          ),
-                        ],
-                      ),
                       if (_branchOptions.isNotEmpty) ...[
                         const SizedBox(height: 24),
                         const Text('Branch-specific Location IDs', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -555,11 +610,11 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         title: const Text('Enable Qore API'),
                         subtitle: const Text('Allow system to automatically or manually create deliveries.'),
                         onChanged: (val) => setState(() => _apiEnabled = val),
-                        activeColor: primary,
+                        activeThumbColor: primary,
                       ),
                       const SizedBox(height: 16),
                       DropdownButtonFormField<String>(
-                        value: _dispatchMode,
+                        initialValue: _dispatchMode,
                         decoration: const InputDecoration(labelText: 'Dispatch mode', prefixIcon: Icon(Icons.send_time_extension_outlined)),
                         items: const [
                           DropdownMenuItem(value: 'manual', child: Text('Manual')),
@@ -578,7 +633,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         title: const Text('Wallet Billing'),
                         subtitle: const Text('Deduct delivery fees automatically from company wallet per order.'),
                         onChanged: (val) => setState(() => _walletBillingEnabled = val),
-                        activeColor: primary,
+                        activeThumbColor: primary,
                       ),
                       const SizedBox(height: 16),
                       TextFormField(
@@ -632,6 +687,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
           ? await _loadAllBranchIds()
           : (userScope.branchIds.toSet().toList()..sort());
       
+      if (!mounted) return;
       if (branchIds.isNotEmpty) await branchFilter.loadBranchNames(branchIds);
       if (!mounted) return;
       setState(() {
@@ -686,11 +742,12 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
     }
   }
 
-  Future<void> _openAddAggregatorDialog(BuildContext context) async {
+  Future<void> _openAddAggregatorDialog(BuildContext context, List<AggregatorConfig> existing) async {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => _NewAggregatorDialog(
+        existingAggregators: existing,
         branchOptions: _branchOptions,
         onSave: (next) async {
           await widget.service.upsertConfig(next);
@@ -723,10 +780,16 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
 
         AggregatorConfig? selected;
         if (_selectedConfig != null) {
-          selected = aggregators.firstWhere(
-            (a) => a.id == _selectedConfig!.id, 
-            orElse: () => _selectedConfig!,
-          );
+          final found = aggregators.where((a) => a.id == _selectedConfig!.id).firstOrNull;
+          if (found != null) {
+            selected = found;
+          } else {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _selectedConfig != null) {
+                setState(() => _selectedConfig = null);
+              }
+            });
+          }
         }
 
         return LayoutBuilder(
@@ -740,6 +803,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
               activeCount: activeCount,
               avgCommission: avgCommission,
               branchOverrideCount: branchOverrideCount,
+              aggregators: aggregators,
             );
 
             if (aggregators.isEmpty) {
@@ -866,8 +930,6 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
 
   Widget _buildListPanel(BuildContext context, List<AggregatorConfig> aggregators, AggregatorConfig? selected) {
     return ListView.builder(
-      shrinkWrap: true,
-      physics: const ClampingScrollPhysics(),
       itemCount: aggregators.length,
       itemBuilder: (context, index) {
         final config = aggregators[index];
@@ -911,22 +973,29 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
     );
   }
 
-  Widget _buildToolbar({required BuildContext context, required Color primary, required bool isDark, required int activeCount, required double avgCommission, required int branchOverrideCount}) {
+  Widget _buildToolbar({required BuildContext context, required Color primary, required bool isDark, required int activeCount, required double avgCommission, required int branchOverrideCount, required List<AggregatorConfig> aggregators}) {
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final border = isDark ? const Color(0xFF3C4043).withValues(alpha: 0.45) : Colors.black.withValues(alpha: 0.06);
     final projectId = Firebase.app().options.projectId;
 
+    final userScope = context.read<UserScopeService>();
+    final showWebhook = userScope.isSuperAdmin || userScope.isDevAdmin;
+    final isMobile = ResponsiveHelper.isMobile(context);
+    final hMargin = isMobile ? 16.0 : 28.0;
+    final pAll = isMobile ? 14.0 : 20.0;
+
     return Column(
       children: [
-        if (projectId.isNotEmpty)
+        if (projectId.isNotEmpty && showWebhook)
           Container(
-            margin: const EdgeInsets.fromLTRB(28, 28, 28, 0),
-            padding: const EdgeInsets.all(20),
+            margin: EdgeInsets.fromLTRB(hMargin, hMargin, hMargin, 0),
+            padding: EdgeInsets.all(pAll),
             decoration: BoxDecoration(color: primary.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(16), border: Border.all(color: primary.withValues(alpha: 0.2))),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(Icons.webhook_rounded, color: primary),
-                const SizedBox(width: 16),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -937,7 +1006,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
                       const SizedBox(height: 8),
                       SelectableText(
                         'https://us-central1-$projectId.cloudfunctions.net/aggregatorWebhookReceiver?source={sourceKey}',
-                        style: TextStyle(fontFamily: 'monospace', fontSize: 13, color: primary, fontWeight: FontWeight.w600),
+                        style: TextStyle(fontFamily: 'monospace', fontSize: isMobile ? 11 : 13, color: primary, fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
@@ -946,8 +1015,8 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
             ),
           ),
         Container(
-          margin: const EdgeInsets.fromLTRB(28, 28, 28, 16),
-          padding: const EdgeInsets.all(20),
+          margin: EdgeInsets.fromLTRB(hMargin, hMargin, hMargin, 16),
+          padding: EdgeInsets.all(pAll),
           decoration: BoxDecoration(color: cardBg, borderRadius: BorderRadius.circular(18), border: Border.all(color: border)),
           child: Wrap(
             spacing: 12,
@@ -961,7 +1030,7 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
               if (widget.seedingDefaults)
                 SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: primary)),
               ElevatedButton.icon(
-                onPressed: () => _openAddAggregatorDialog(context),
+                onPressed: () => _openAddAggregatorDialog(context, aggregators),
                 icon: const Icon(Icons.add_rounded, size: 18),
                 label: const Text('Add Aggregator'),
                 style: ElevatedButton.styleFrom(
@@ -990,9 +1059,11 @@ class _OrderAggregatorsTabState extends State<_OrderAggregatorsTab> {
           Text('Add Keeta, Snoonu, or Talabat to manage API connections.', style: TextStyle(color: Theme.of(context).textTheme.bodySmall?.color)),
           const SizedBox(height: 18),
           ElevatedButton.icon(
-            onPressed: widget.onEnsureDefaults,
-            icon: const Icon(Icons.refresh_rounded),
-            label: const Text('Create Default Aggregators'),
+            onPressed: widget.seedingDefaults ? null : widget.onEnsureDefaults,
+            icon: widget.seedingDefaults 
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.grey))
+                : const Icon(Icons.refresh_rounded),
+            label: Text(widget.seedingDefaults ? 'Creating Defaults...' : 'Create Default Aggregators'),
           ),
         ],
       ),
@@ -1047,7 +1118,7 @@ class _AggregatorCard extends StatelessWidget {
     required this.onForceSync,
   });
 
-  String _formatTimeAgo(DateTime? dateTime) {
+  static String _formatTimeAgo(DateTime? dateTime) {
     if (dateTime == null) return 'Never';
     final diff = DateTime.now().difference(dateTime);
     if (diff.inSeconds < 60) return 'just now';
@@ -1099,12 +1170,15 @@ class _AggregatorCard extends StatelessWidget {
     final border = isSelected ? primary.withValues(alpha: 0.8) : theme.dividerColor;
     final hasBranches = config.branchRates.isNotEmpty;
     final rMode = config.riderMode == AggregatorService.riderModeOwn ? 'Own Rider' : 'Aggregator Rider';
-    final pPct = '${config.commissionPercent.toStringAsFixed(1)}%';
-    final pFixed = config.commissionPerOrder > 0 ? '+ QAR ${config.commissionPerOrder.toStringAsFixed(2)}' : '';
-
-    final isApiEnabled = config.orderApiConfig?.enabled ?? false;
+    final double pct = config.commissionPercent;
+    final isCompact = ResponsiveHelper.isMobile(context) || ResponsiveHelper.isTablet(context);
+    final isApiEnabled = (config.apiIntegration?.enabled ?? false) || (config.orderApiConfig?.enabled ?? false);
+    final commissionLabel = pct > 0
+        ? '${pct.toStringAsFixed(1)}% Comm'
+        : (config.commissionPerOrder > 0 ? 'QAR ${config.commissionPerOrder.toStringAsFixed(2)} Fixed' : '0% Comm');
 
     return Container(
+      margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: cardBg, 
         borderRadius: BorderRadius.circular(16), 
@@ -1116,72 +1190,190 @@ class _AggregatorCard extends StatelessWidget {
           onTap: onEdit,
           borderRadius: BorderRadius.circular(16),
           child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Switch(value: config.isActive, onChanged: onToggle),
-                const SizedBox(width: 12),
-                _buildLogo(config, 48),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(child: Text(config.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                          const SizedBox(width: 8),
-                          if (isApiEnabled)
-                            _ConnectionStatusBadge(status: config.orderApiConfig?.connectionStatus ?? AggregatorApiConfig.statusNotConfigured)
-                          else
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(color: Colors.grey.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(12)),
-                              child: Text('API Offline', style: TextStyle(color: Colors.grey.shade600, fontSize: 10, fontWeight: FontWeight.bold)),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          _buildChip(theme, Icons.percent, '$pPct $pFixed', Colors.orange),
-                          _buildChip(theme, Icons.two_wheeler_rounded, rMode, Colors.teal),
-                          if (hasBranches) _buildChip(theme, Icons.store, '${config.branchRates.length} override branches', Colors.indigo),
-                        ],
-                      ),
-                      if (config.orderApiConfig?.lastError != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          'Error: ${config.orderApiConfig?.lastError ?? 'Unknown error'}',
-                          style: TextStyle(color: Colors.red.shade700, fontSize: 12, fontWeight: FontWeight.w600),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                      if (config.orderApiConfig?.lastPolledAt != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          'Last synced: ${_formatTimeAgo(config.orderApiConfig!.lastPolledAt)}',
-                          style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 11),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                IconButton(
-                  onPressed: isApiEnabled ? onForceSync : null, 
-                  icon: const Icon(Icons.sync_rounded), 
-                  tooltip: 'Force Sync Orders',
-                ),
-                IconButton(onPressed: onEdit, icon: const Icon(Icons.edit_rounded), tooltip: 'Edit'),
-                IconButton(onPressed: onDelete, icon: Icon(Icons.delete_outline_rounded, color: Colors.red.shade400), tooltip: 'Delete'),
-              ],
-            ),
+            padding: EdgeInsets.all(isCompact ? 14 : 16),
+            child: isCompact
+                ? _buildCompactCard(context, theme, isApiEnabled, commissionLabel, rMode, hasBranches)
+                : _buildStandardCard(context, theme, isApiEnabled, commissionLabel, rMode, hasBranches),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildStandardCard(
+    BuildContext context,
+    ThemeData theme,
+    bool isApiEnabled,
+    String commissionLabel,
+    String rMode,
+    bool hasBranches,
+  ) {
+    return Row(
+      children: [
+        Switch(value: config.isActive, onChanged: onToggle),
+        const SizedBox(width: 12),
+        _buildLogo(config, 48),
+        const SizedBox(width: 16),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text(config.name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: 8),
+                  if (isApiEnabled)
+                    _ConnectionStatusBadge(status: config.orderApiConfig?.connectionStatus ?? AggregatorApiConfig.statusNotConfigured)
+                  else
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(color: Colors.grey.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(12)),
+                      child: Text('API Offline', style: TextStyle(color: Colors.grey.shade600, fontSize: 10, fontWeight: FontWeight.bold)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  _buildChip(theme, Icons.percent, commissionLabel, Colors.orange),
+                  _buildChip(theme, Icons.two_wheeler_rounded, rMode, Colors.teal),
+                  if (hasBranches) _buildChip(theme, Icons.store, '${config.branchRates.length} override branches', Colors.indigo),
+                ],
+              ),
+              if (config.orderApiConfig?.lastError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Error: ${config.orderApiConfig?.lastError ?? 'Unknown error'}',
+                  style: TextStyle(color: Colors.red.shade700, fontSize: 12, fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              if (config.orderApiConfig?.lastPolledAt != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Last synced: ${_formatTimeAgo(config.orderApiConfig!.lastPolledAt)}',
+                  style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 11),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Tooltip(
+          message: isApiEnabled 
+              ? 'Force Sync Orders' 
+              : 'API Sync Disabled (Configure and enable API integration first)',
+          child: IconButton(
+            onPressed: isApiEnabled ? onForceSync : null, 
+            icon: const Icon(Icons.sync_rounded), 
+          ),
+        ),
+        IconButton(onPressed: onEdit, icon: const Icon(Icons.edit_rounded), tooltip: 'Edit'),
+        IconButton(onPressed: onDelete, icon: Icon(Icons.delete_outline_rounded, color: Colors.red.shade400), tooltip: 'Delete'),
+      ],
+    );
+  }
+
+  Widget _buildCompactCard(
+    BuildContext context,
+    ThemeData theme,
+    bool isApiEnabled,
+    String commissionLabel,
+    String rMode,
+    bool hasBranches,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            _buildLogo(config, 42),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    config.name,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  if (isApiEnabled)
+                    _ConnectionStatusBadge(
+                      status: config.orderApiConfig?.connectionStatus ?? AggregatorApiConfig.statusNotConfigured,
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'API Offline',
+                        style: TextStyle(color: Colors.grey.shade600, fontSize: 10, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Switch(value: config.isActive, onChanged: onToggle),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            _buildChip(theme, Icons.percent, commissionLabel, Colors.orange),
+            _buildChip(theme, Icons.two_wheeler_rounded, rMode, Colors.teal),
+            if (hasBranches)
+              _buildChip(theme, Icons.store, '${config.branchRates.length} override branches', Colors.indigo),
+          ],
+        ),
+        if (config.orderApiConfig?.lastError != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Error: ${config.orderApiConfig?.lastError ?? 'Unknown error'}',
+            style: TextStyle(color: Colors.red.shade700, fontSize: 12, fontWeight: FontWeight.w600),
+          ),
+        ],
+        if (config.orderApiConfig?.lastPolledAt != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Last synced: ${_formatTimeAgo(config.orderApiConfig!.lastPolledAt)}',
+            style: TextStyle(color: theme.textTheme.bodySmall?.color, fontSize: 11),
+          ),
+        ],
+        const SizedBox(height: 12),
+        const Divider(height: 1),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (isApiEnabled)
+              TextButton.icon(
+                onPressed: onForceSync,
+                icon: const Icon(Icons.sync_rounded, size: 18),
+                label: const Text('Sync'),
+              ),
+            TextButton.icon(
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_rounded, size: 18),
+              label: const Text('Edit'),
+            ),
+            TextButton.icon(
+              onPressed: onDelete,
+              icon: Icon(Icons.delete_outline_rounded, size: 18, color: Colors.red.shade400),
+              label: Text('Delete', style: TextStyle(color: Colors.red.shade400)),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1241,9 +1433,13 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
   late double _pollingInterval;
   late String _orderEnv;
   late bool _autoAccept;
+  bool _apiKeyCleared = false;
+  bool _apiSecretCleared = false;
 
   Map<String, AggregatorBranchRate> _branchRates = {};
   Map<String, TextEditingController> _branchStoreIdCtrls = {};
+  Map<String, TextEditingController> _branchCommPctCtrls = {};
+  Map<String, TextEditingController> _branchCommFixCtrls = {};
 
   bool _isSaving = false;
   bool _isTesting = false;
@@ -1278,9 +1474,13 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
 
     for (final b in widget.branchOptions) {
       _branchStoreIdCtrls[b.id] = TextEditingController(text: api.branchStoreIds[b.id] ?? _branchRates[b.id]?.storeId ?? '');
+      final cur = _branchRates[b.id];
+      _branchCommPctCtrls[b.id] = TextEditingController(text: cur != null && cur.commissionPercent > 0 ? cur.commissionPercent.toString() : '');
+      _branchCommFixCtrls[b.id] = TextEditingController(text: cur != null && cur.commissionPerOrder > 0 ? cur.commissionPerOrder.toString() : '');
     }
 
     _apiKeyCtrl.addListener(_onCredentialsChanged);
+    _apiSecretCtrl.addListener(_onCredentialsChanged);
     _storeIdCtrl.addListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.addListener(_onCredentialsChanged);
@@ -1290,9 +1490,16 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
   @override
   void dispose() {
     _apiKeyCtrl.removeListener(_onCredentialsChanged);
+    _apiSecretCtrl.removeListener(_onCredentialsChanged);
     _storeIdCtrl.removeListener(_onCredentialsChanged);
     for (final ctrl in _branchStoreIdCtrls.values) {
       ctrl.removeListener(_onCredentialsChanged);
+      ctrl.dispose();
+    }
+    for (final ctrl in _branchCommPctCtrls.values) {
+      ctrl.dispose();
+    }
+    for (final ctrl in _branchCommFixCtrls.values) {
       ctrl.dispose();
     }
     _nameCtrl.dispose();
@@ -1362,8 +1569,12 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
 
       final orderApi = AggregatorApiConfig(
         enabled: _apiEnabled,
-        apiKey: _apiKeyCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiKey == '••••••••' ? '••••••••' : _apiKeyCtrl.text.trim(),
-        apiSecret: _apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim(),
+        apiKey: _apiKeyCleared
+            ? ''
+            : (_apiKeyCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiKey == '••••••••' ? '••••••••' : _apiKeyCtrl.text.trim()),
+        apiSecret: _apiSecretCleared
+            ? ''
+            : (_apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim()),
         storeId: _storeIdCtrl.text.trim(),
         branchStoreIds: branchStoreIds,
         baseUrl: _orderBaseUrlCtrl.text.trim(),
@@ -1415,8 +1626,12 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         'sourceKey': widget.config.sourceKey,
         'orderApiConfig': {
           'enabled': _apiEnabled,
-          'apiKey': _apiKeyCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiKey == '••••••••' ? '••••••••' : _apiKeyCtrl.text.trim(),
-          'apiSecret': _apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim(),
+          'apiKey': _apiKeyCleared
+              ? ''
+              : (_apiKeyCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiKey == '••••••••' ? '••••••••' : _apiKeyCtrl.text.trim()),
+          'apiSecret': _apiSecretCleared
+              ? ''
+              : (_apiSecretCtrl.text.trim().isEmpty && widget.config.orderApiConfig?.apiSecret == '••••••••' ? '••••••••' : _apiSecretCtrl.text.trim()),
           'storeId': _storeIdCtrl.text.trim(),
           'branchStoreIds': branchStoreIds,
           'baseUrl': _orderBaseUrlCtrl.text.trim(),
@@ -1463,7 +1678,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final isBuiltIn = widget.config.isBuiltIn;
-    final isApiConfigured = _apiKeyCtrl.text.trim().isNotEmpty || (widget.config.orderApiConfig?.apiKey == '••••••••');
+    final hasApiKey = widget.config.orderApiConfig?.apiKey == '••••••••' && !_apiKeyCleared;
+    final hasApiSecret = widget.config.orderApiConfig?.apiSecret == '••••••••' && !_apiSecretCleared;
+    final isApiConfigured = _apiKeyCtrl.text.trim().isNotEmpty || hasApiKey;
 
     return Card(
       elevation: 0,
@@ -1526,14 +1743,15 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                 controlsBuilder: (context, details) {
                   return Padding(
                     padding: const EdgeInsets.only(top: 16),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
                       children: [
                         ElevatedButton(
                           onPressed: (_activeStep == 2 && _credentialsChangedSinceTest) ? null : details.onStepContinue,
                           style: ElevatedButton.styleFrom(backgroundColor: primary, foregroundColor: Colors.white),
                           child: Text(_activeStep == 2 ? 'Save & Activate' : 'Next'),
                         ),
-                        const SizedBox(width: 12),
                         TextButton(
                           onPressed: details.onStepCancel,
                           child: const Text('Back'),
@@ -1549,41 +1767,70 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                     state: _activeStep > 0 ? StepState.complete : StepState.indexed,
                     content: Column(
                       children: [
-                        Row(
-                          children: [
-                            Expanded(child: TextFormField(controller: _nameCtrl, enabled: !isBuiltIn, decoration: const InputDecoration(labelText: 'Name'))),
-                            const SizedBox(width: 16),
-                            Expanded(child: TextFormField(controller: _sourceCtrl, enabled: false, decoration: const InputDecoration(labelText: 'Source Key'))),
-                          ],
-                        ),
+                        ResponsiveHelper.isMobile(context)
+                            ? Column(
+                                children: [
+                                  TextFormField(controller: _nameCtrl, enabled: !isBuiltIn, decoration: const InputDecoration(labelText: 'Name')),
+                                  const SizedBox(height: 16),
+                                  TextFormField(controller: _sourceCtrl, enabled: false, decoration: const InputDecoration(labelText: 'Source Key')),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Expanded(child: TextFormField(controller: _nameCtrl, enabled: !isBuiltIn, decoration: const InputDecoration(labelText: 'Name'))),
+                                  const SizedBox(width: 16),
+                                  Expanded(child: TextFormField(controller: _sourceCtrl, enabled: false, decoration: const InputDecoration(labelText: 'Source Key'))),
+                                ],
+                              ),
                         const SizedBox(height: 16),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                controller: _commPctCtrl,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: const InputDecoration(labelText: 'Commission %'),
-                                validator: (v) {
-                                  final val = double.tryParse(v ?? '') ?? 0;
-                                  if (val < 0 || val > 100) return 'Invalid percent';
-                                  return null;
-                                },
+                        ResponsiveHelper.isMobile(context)
+                            ? Column(
+                                children: [
+                                  TextFormField(
+                                    controller: _commPctCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(labelText: 'Commission %'),
+                                    validator: (v) {
+                                      final val = double.tryParse(v ?? '') ?? 0;
+                                      if (val < 0 || val > 100) return 'Invalid percent';
+                                      return null;
+                                    },
+                                  ),
+                                  const SizedBox(height: 16),
+                                  TextFormField(
+                                    controller: _commFixCtrl,
+                                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                    decoration: const InputDecoration(labelText: 'Fixed QAR'),
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _commPctCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Commission %'),
+                                      validator: (v) {
+                                        final val = double.tryParse(v ?? '') ?? 0;
+                                        if (val < 0 || val > 100) return 'Invalid percent';
+                                        return null;
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 16),
+                                  Expanded(
+                                    child: TextFormField(
+                                      controller: _commFixCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Fixed QAR'),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: TextFormField(
-                                controller: _commFixCtrl,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: const InputDecoration(labelText: 'Fixed QAR'),
-                              ),
-                            ),
-                          ],
-                        ),
                         const SizedBox(height: 16),
                         DropdownButtonFormField<String>(
-                          value: _riderMode,
+                          initialValue: _riderMode,
                           decoration: const InputDecoration(labelText: 'Rider Mode'),
                           items: const [
                             DropdownMenuItem(value: AggregatorService.riderModeOwn, child: Text('Own Rider')),
@@ -1649,14 +1896,32 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          TextFormField(
+                           TextFormField(
                             controller: _apiKeyCtrl,
                             obscureText: !_showApiKey,
                             decoration: InputDecoration(
                               labelText: 'API Key / Token',
-                              suffixIcon: IconButton(
-                                icon: Icon(_showApiKey ? Icons.visibility_off : Icons.visibility),
-                                onPressed: () => setState(() => _showApiKey = !_showApiKey),
+                              hintText: hasApiKey ? '•••••••• (Saved)' : 'Enter API Key',
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (hasApiKey)
+                                    IconButton(
+                                      icon: const Icon(Icons.clear_rounded, color: Colors.red),
+                                      onPressed: () {
+                                        setState(() {
+                                          _apiKeyCleared = true;
+                                          _apiKeyCtrl.clear();
+                                          _onCredentialsChanged();
+                                        });
+                                      },
+                                      tooltip: 'Clear Saved API Key',
+                                    ),
+                                  IconButton(
+                                    icon: Icon(_showApiKey ? Icons.visibility_off : Icons.visibility),
+                                    onPressed: () => setState(() => _showApiKey = !_showApiKey),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
@@ -1666,37 +1931,76 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
                             obscureText: !_showApiSecret,
                             decoration: InputDecoration(
                               labelText: 'API Secret (Optional)',
-                              suffixIcon: IconButton(
-                                icon: Icon(_showApiSecret ? Icons.visibility_off : Icons.visibility),
-                                onPressed: () => setState(() => _showApiSecret = !_showApiSecret),
+                              hintText: hasApiSecret ? '•••••••• (Saved)' : 'Enter API Secret',
+                              suffixIcon: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (hasApiSecret)
+                                    IconButton(
+                                      icon: const Icon(Icons.clear_rounded, color: Colors.red),
+                                      onPressed: () {
+                                        setState(() {
+                                          _apiSecretCleared = true;
+                                          _apiSecretCtrl.clear();
+                                          _onCredentialsChanged();
+                                        });
+                                      },
+                                      tooltip: 'Clear Saved API Secret',
+                                    ),
+                                  IconButton(
+                                    icon: Icon(_showApiSecret ? Icons.visibility_off : Icons.visibility),
+                                    onPressed: () => setState(() => _showApiSecret = !_showApiSecret),
+                                  ),
+                                ],
                               ),
                             ),
                           ),
                           const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: TextFormField(
-                                  controller: _storeIdCtrl,
-                                  decoration: const InputDecoration(labelText: 'Default Store ID'),
-                                ),
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: DropdownButtonFormField<String>(
-                                  value: _orderEnv,
-                                  decoration: const InputDecoration(labelText: 'Environment'),
-                                  items: const [
-                                    DropdownMenuItem(value: AggregatorApiConfig.envSandbox, child: Text('Sandbox')),
-                                    DropdownMenuItem(value: AggregatorApiConfig.envProduction, child: Text('Production')),
+                          ResponsiveHelper.isMobile(context)
+                              ? Column(
+                                  children: [
+                                    TextFormField(
+                                      controller: _storeIdCtrl,
+                                      decoration: const InputDecoration(labelText: 'Default Store ID'),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    DropdownButtonFormField<String>(
+                                      initialValue: _orderEnv,
+                                      decoration: const InputDecoration(labelText: 'Environment'),
+                                      items: const [
+                                        DropdownMenuItem(value: AggregatorApiConfig.envSandbox, child: Text('Sandbox')),
+                                        DropdownMenuItem(value: AggregatorApiConfig.envProduction, child: Text('Production')),
+                                      ],
+                                      onChanged: (v) {
+                                        if (v != null) setState(() => _orderEnv = v);
+                                      },
+                                    ),
                                   ],
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _orderEnv = v);
-                                  },
+                                )
+                              : Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _storeIdCtrl,
+                                        decoration: const InputDecoration(labelText: 'Default Store ID'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: DropdownButtonFormField<String>(
+                                        initialValue: _orderEnv,
+                                        decoration: const InputDecoration(labelText: 'Environment'),
+                                        items: const [
+                                          DropdownMenuItem(value: AggregatorApiConfig.envSandbox, child: Text('Sandbox')),
+                                          DropdownMenuItem(value: AggregatorApiConfig.envProduction, child: Text('Production')),
+                                        ],
+                                        onChanged: (v) {
+                                          if (v != null) setState(() => _orderEnv = v);
+                                        },
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
-                          ),
                           const SizedBox(height: 16),
                           TextFormField(
                             controller: _orderBaseUrlCtrl,
@@ -1839,7 +2143,9 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
 
   Widget _buildBranchOverrideRow(_BranchOption b) {
     final cur = _branchRates[b.id] ?? AggregatorBranchRate(branchId: b.id, isEnabled: false, commissionPercent: 0, commissionPerOrder: 0, riderRatePerDelivery: 0, riderMode: AggregatorService.riderModeOwn);
-    
+    final pctCtrl = _branchCommPctCtrls[b.id] ??= TextEditingController(text: cur.commissionPercent > 0 ? cur.commissionPercent.toString() : '');
+    final fixCtrl = _branchCommFixCtrls[b.id] ??= TextEditingController(text: cur.commissionPerOrder > 0 ? cur.commissionPerOrder.toString() : '');
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1874,49 +2180,97 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
           ),
           if (cur.isEnabled) ...[
             const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextFormField(
-                    initialValue: cur.commissionPercent > 0 ? cur.commissionPercent.toString() : '',
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Comm %', isDense: true),
-                    onChanged: (v) {
-                      final pct = double.tryParse(v) ?? 0.0;
-                      _branchRates[b.id] = AggregatorBranchRate(
-                        branchId: b.id,
-                        isEnabled: true,
-                        commissionPercent: pct,
-                        commissionPerOrder: cur.commissionPerOrder,
-                        riderRatePerDelivery: cur.riderRatePerDelivery,
-                        riderMode: cur.riderMode,
-                        storeId: cur.storeId,
-                      );
-                    },
+            ResponsiveHelper.isMobile(context)
+                ? Column(
+                    children: [
+                      TextFormField(
+                        controller: pctCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Comm %', isDense: true),
+                        onChanged: (v) {
+                          setState(() {
+                            final pct = double.tryParse(v) ?? 0.0;
+                            _branchRates[b.id] = AggregatorBranchRate(
+                              branchId: b.id,
+                              isEnabled: true,
+                              commissionPercent: pct,
+                              commissionPerOrder: cur.commissionPerOrder,
+                              riderRatePerDelivery: cur.riderRatePerDelivery,
+                              riderMode: cur.riderMode,
+                              storeId: cur.storeId,
+                            );
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: fixCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(labelText: 'Fixed QAR', isDense: true),
+                        onChanged: (v) {
+                          setState(() {
+                            final fix = double.tryParse(v) ?? 0.0;
+                            _branchRates[b.id] = AggregatorBranchRate(
+                              branchId: b.id,
+                              isEnabled: true,
+                              commissionPercent: cur.commissionPercent,
+                              commissionPerOrder: fix,
+                              riderRatePerDelivery: cur.riderRatePerDelivery,
+                              riderMode: cur.riderMode,
+                              storeId: cur.storeId,
+                            );
+                          });
+                        },
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: pctCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Comm %', isDense: true),
+                          onChanged: (v) {
+                            setState(() {
+                              final pct = double.tryParse(v) ?? 0.0;
+                              _branchRates[b.id] = AggregatorBranchRate(
+                                branchId: b.id,
+                                isEnabled: true,
+                                commissionPercent: pct,
+                                commissionPerOrder: cur.commissionPerOrder,
+                                riderRatePerDelivery: cur.riderRatePerDelivery,
+                                riderMode: cur.riderMode,
+                                storeId: cur.storeId,
+                              );
+                            });
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: fixCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Fixed QAR', isDense: true),
+                          onChanged: (v) {
+                            setState(() {
+                              final fix = double.tryParse(v) ?? 0.0;
+                              _branchRates[b.id] = AggregatorBranchRate(
+                                branchId: b.id,
+                                isEnabled: true,
+                                commissionPercent: cur.commissionPercent,
+                                commissionPerOrder: fix,
+                                riderRatePerDelivery: cur.riderRatePerDelivery,
+                                riderMode: cur.riderMode,
+                                storeId: cur.storeId,
+                              );
+                            });
+                          },
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextFormField(
-                    initialValue: cur.commissionPerOrder > 0 ? cur.commissionPerOrder.toString() : '',
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Fixed QAR', isDense: true),
-                    onChanged: (v) {
-                      final fix = double.tryParse(v) ?? 0.0;
-                      _branchRates[b.id] = AggregatorBranchRate(
-                        branchId: b.id,
-                        isEnabled: true,
-                        commissionPercent: cur.commissionPercent,
-                        commissionPerOrder: fix,
-                        riderRatePerDelivery: cur.riderRatePerDelivery,
-                        riderMode: cur.riderMode,
-                        storeId: cur.storeId,
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
           ],
         ],
       ),
@@ -1925,10 +2279,15 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
 }
 
 class _NewAggregatorDialog extends StatefulWidget {
+  final List<AggregatorConfig> existingAggregators;
   final List<_BranchOption> branchOptions;
   final Future<void> Function(AggregatorConfig) onSave;
 
-  const _NewAggregatorDialog({required this.branchOptions, required this.onSave});
+  const _NewAggregatorDialog({
+    required this.existingAggregators,
+    required this.branchOptions,
+    required this.onSave,
+  });
 
   @override
   State<_NewAggregatorDialog> createState() => _NewAggregatorDialogState();
@@ -1953,28 +2312,67 @@ class _NewAggregatorDialogState extends State<_NewAggregatorDialog> {
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       title: const Text('New Custom Aggregator'),
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextFormField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(labelText: 'Aggregator Name (e.g. Snoonu Qore)'),
-              validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _sourceCtrl,
-              decoration: const InputDecoration(labelText: 'Source Key (e.g. snoonu_qore)'),
-              validator: (v) {
-                final text = (v ?? '').trim();
-                if (text.isEmpty) return 'Required';
-                if (text.contains(' ')) return 'Key cannot contain spaces';
-                return null;
-              },
-            ),
-          ],
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'Aggregator Name (e.g. Snoonu Qore)'),
+                validator: (v) {
+                  final text = (v ?? '').trim();
+                  if (text.isEmpty) return 'Required';
+                  final isDuplicateName = widget.existingAggregators.any((a) => a.name.toLowerCase() == text.toLowerCase());
+                  if (isDuplicateName) return 'An aggregator with this name already exists';
+                  return null;
+                },
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _sourceCtrl,
+                decoration: const InputDecoration(labelText: 'Source Key (e.g. snoonu_qore)'),
+                validator: (v) {
+                  final text = (v ?? '').trim().toLowerCase();
+                  if (text.isEmpty) return 'Required';
+                  if (text.contains(' ')) return 'Key cannot contain spaces';
+
+                  // Reserved system keys:
+                  final reservedKeys = {
+                    '',
+                    'pos',
+                    'app',
+                    'mobile_app',
+                    'customer_app',
+                    'website',
+                    'web',
+                    'web_app',
+                    'delivery',
+                    'pickup',
+                    'takeaway',
+                    'take_away',
+                    'dine_in',
+                    'dinein',
+                    'table',
+                    'reservation',
+                    'bulk',
+                    'event',
+                    'qr',
+                    'qr_table',
+                    'whatsapp',
+                  };
+                  if (reservedKeys.contains(text)) {
+                    return 'This key is reserved by the system';
+                  }
+
+                  final isDuplicateKey = widget.existingAggregators.any((a) => a.sourceKey.toLowerCase() == text);
+                  if (isDuplicateKey) return 'This source key is already in use';
+                  return null;
+                },
+              ),
+            ],
+          ),
         ),
       ),
       actions: [

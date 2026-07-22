@@ -14,6 +14,7 @@ import '../../utils/responsive_helper.dart';
 import '../../services/expenses/expense_export_service.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
+import '../../constants.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../services/core/global_search_service.dart';
 import '../../Widgets/SafeDropdown.dart';
@@ -834,10 +835,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               child: TextFormField(
                                 initialValue:
                                     val > 0 ? val.toStringAsFixed(0) : '',
-                                decoration: const InputDecoration(
+                                decoration: InputDecoration(
                                   hintText: 'No budget',
-                                  prefixText: 'QAR ',
-                                  contentPadding: EdgeInsets.symmetric(
+                                  prefixText: AppConstants.currencySymbol,
+                                  contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 8, vertical: 8),
                                   isDense: true,
                                 ),

@@ -407,6 +407,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
       case 'yesterday':
         final yesterday = today.subtract(const Duration(days: 1));
         return DateTimeRange(start: yesterday, end: yesterday);
+      case 'last_7_days':
+      case 'last_7':
+        return DateTimeRange(
+            start: today.subtract(const Duration(days: 7)), end: today);
       case 'this_week':
         final startOfWeek = today.subtract(Duration(days: today.weekday - 1));
         return DateTimeRange(start: startOfWeek, end: today);
@@ -417,6 +421,10 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
         final lastMonth = DateTime(now.year, now.month - 1, 1);
         final lastDay = DateTime(now.year, now.month, 0);
         return DateTimeRange(start: lastMonth, end: lastDay);
+      case 'last_30_days':
+      case 'last_30':
+        return DateTimeRange(
+            start: today.subtract(const Duration(days: 30)), end: today);
       case 'today':
       default:
         return DateTimeRange(start: today, end: today);
@@ -748,9 +756,11 @@ class _ExportReportDialogState extends State<ExportReportDialog> {
                       children: [
                         _buildPresetChip('Today', 'today'),
                         _buildPresetChip('Yesterday', 'yesterday'),
+                        _buildPresetChip('Last 7 Days', 'last_7_days'),
                         _buildPresetChip('This Week', 'this_week'),
                         _buildPresetChip('This Month', 'this_month'),
                         _buildPresetChip('Last Month', 'last_month'),
+                        _buildPresetChip('Last 30 Days', 'last_30_days'),
                         _buildPresetChip('Custom', 'custom'),
                       ],
                     ),
