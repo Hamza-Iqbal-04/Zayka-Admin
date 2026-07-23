@@ -16,6 +16,7 @@ import '../../constants.dart';
 import '../../services/analytics/profit_loss_service.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/staff/payroll_service.dart';
+import '../../services/staff/hr_safety.dart';
 import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../analytics/CashFlowFullScreen.dart';
