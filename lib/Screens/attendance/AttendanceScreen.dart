@@ -1469,7 +1469,11 @@ class _AttendanceRow extends StatelessWidget {
     final lateMin = (record['lateMinutes'] as num?)?.toInt() ?? 0;
     final earlyMin = (record['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
     final overtimeMin = (record['overtimeMinutes'] as num?)?.toInt() ?? 0;
-    final totalH = (record['totalHoursWorked'] as num?)?.toDouble() ?? 0.0;
+    double totalH = 0.0;
+    if (clockIn != null && clockOut != null) {
+      totalH = clockOut.difference(clockIn).inSeconds / 3600.0;
+      if (totalH < 0) totalH = 0.0;
+    }
     final docId = record['_docId'] as String? ?? '';
 
     final color = _statusColor[status] ?? Colors.grey;
@@ -2512,6 +2516,12 @@ class _HistoryTabState extends State<_HistoryTab> {
       for (final r in records) {
         final ci = HrSafety.date(r['clockIn']);
         final co = HrSafety.date(r['clockOut']);
+        double calcHours = 0.0;
+        if (ci != null && co != null) {
+          calcHours = co.difference(ci).inSeconds / 3600.0;
+          if (calcHours < 0) calcHours = 0.0;
+        }
+
         rows.add([
           HrSafety.text(r['staffName']),
           HrSafety.text(r['staffEmail']),
@@ -2521,7 +2531,7 @@ class _HistoryTabState extends State<_HistoryTab> {
           ci != null ? TimeUtils.getRestaurantTime(ci).toIso8601String() : '',
           co != null ? TimeUtils.getRestaurantTime(co).toIso8601String() : '',
           HrSafety.text(r['status']),
-          HrSafety.number(r['totalHoursWorked']),
+          calcHours,
           HrSafety.integer(r['lateMinutes']),
           HrSafety.integer(r['overtimeMinutes']),
         ]);

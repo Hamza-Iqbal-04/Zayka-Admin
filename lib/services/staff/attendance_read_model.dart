@@ -156,7 +156,13 @@ class AttendanceRowModel {
     final parsedDate = parseDateString(date);
     final staffId =
         HrSafety.text(data['staffId'], fallback: fallbackStaffId ?? '');
-    final totalHours = HrSafety.number(data['totalHoursWorked']);
+    final clockIn = HrSafety.date(data['clockIn']);
+    final clockOut = HrSafety.date(data['clockOut']);
+    double totalHours = 0.0;
+    if (clockIn != null && clockOut != null) {
+      totalHours = clockOut.difference(clockIn).inSeconds / 3600.0;
+      if (totalHours < 0) totalHours = 0.0;
+    }
     return AttendanceRowModel(
       date: date,
       dayOfWeek: fallbackDayOfWeek ?? parsedDate?.weekday ?? 1,

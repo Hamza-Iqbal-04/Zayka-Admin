@@ -88,6 +88,11 @@ class LiveOrderReadModel {
     return SafeFirestoreValue.text(refund['status']).toLowerCase() == 'pending';
   }
 
+  bool get hasPricingIntegrityIssue =>
+      data['pricingIntegrityFailed'] == true || 
+      data['fraudFlag'] == true || 
+      data['requiresReview'] == true;
+
   bool get canPrintCustomerReceipt => !isCancelledLike && !isRefundedLike;
 
   bool hasBranchAccess(
@@ -191,6 +196,13 @@ class LiveOrderReadModel {
       hasAllBranchAccess: hasAllBranchAccess,
     );
     final next = _normalizeStatusToken(nextStatus);
+    
+    if (order.hasPricingIntegrityIssue && next != 'cancelled' && next != 'rejected') {
+      throw const LiveOrderSafetyException(
+        'Pricing Integrity Check Failed: Mismatch between order total and authoritative prices. Review required.',
+      );
+    }
+    
     if (order.isTerminalForActions && !isSameStatus(order.status, next)) {
       throw const LiveOrderSafetyException(
         'This order is already completed, cancelled, or refunded.',
@@ -208,6 +220,11 @@ class LiveOrderReadModel {
       allowedBranchIds,
       hasAllBranchAccess: hasAllBranchAccess,
     );
+    if (order.hasPricingIntegrityIssue) {
+      throw const LiveOrderSafetyException(
+        'Pricing Integrity Check Failed: Mismatch between order total and authoritative prices. Review required.',
+      );
+    }
     if (order.isCancelledLike || order.isRefundedLike) {
       throw const LiveOrderSafetyException(
         'This order cannot receive payment because it is no longer active.',

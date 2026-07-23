@@ -9645,3 +9645,209 @@ exports.enforceSubscriptionExpiry = onSchedule('every 24 hours', async (event) =
         logger.error('[SubscriptionExpiry] Failed to enforce expiries:', error);
     }
 });
+
+// ============================================================================
+// Pricing Integrity Validator (Cross-Platform)
+// ============================================================================
+exports.validateOrderPricing = onDocumentCreated(
+    { document: 'Orders/{orderId}', region: 'us-central1' },
+    async (event) => {
+        const snap = event.data;
+        if (!snap) return null;
+        const data = snap.data();
+        if (!data || !data.items || !Array.isArray(data.items)) return null;
+
+        // Prevent redundant runs
+        if (data.pricingIntegrityVerified || data.pricingIntegrityFailed) return null;
+        if (data.requiresReview && data.fraudFlag) return null;
+
+        const db = admin.firestore();
+        const orderId = event.params.orderId;
+
+        try {
+            let calculatedSubtotal = 0;
+            let requiresReview = false;
+            let integrityLog = [];
+
+            // 1. Fetch Authoritative Menu Items
+            const menuCache = {};
+            const itemIds = [...new Set(data.items.map(i => i.itemId || i.id).filter(Boolean))];
+            
+            if (itemIds.length > 0) {
+                const chunks = [];
+                for (let i = 0; i < itemIds.length; i += 10) chunks.push(itemIds.slice(i, i + 10));
+                
+                for (const chunk of chunks) {
+                    const snaps = await Promise.all(chunk.map(id => db.collection('menu_items').doc(id).get()));
+                    snaps.forEach(s => {
+                        if (s.exists) menuCache[s.id] = s.data();
+                    });
+                }
+            }
+
+            // 2. Base Pricing & Variants
+            for (const item of data.items) {
+                const itemId = item.itemId || item.id;
+                const menuData = menuCache[itemId];
+                
+                if (!menuData) {
+                    requiresReview = true;
+                    integrityLog.push(`Menu item not found in authoritative source: ${itemId}`);
+                    continue; // Skip calculation for this item, but flag review
+                }
+                
+                const qty = Math.max(1, parseInt(item.quantity) || 1);
+                let itemTruePrice = parseFloat(menuData.discountedPrice !== undefined && menuData.discountedPrice !== null ? menuData.discountedPrice : menuData.price) || 0;
+                
+                // Variants mapping
+                if (item.variants && typeof item.variants === 'object') {
+                    const authoritativeVariants = menuData.variants || {};
+                    for (const [vGroup, vSelected] of Object.entries(item.variants)) {
+                        let variantFound = false;
+                        if (authoritativeVariants[vGroup]) {
+                            const val = authoritativeVariants[vGroup];
+                            if (val && typeof val === 'object' && val.name === vSelected) {
+                                itemTruePrice += parseFloat(val.variantprice) || 0;
+                                variantFound = true;
+                            } else {
+                                for (const vKey of Object.keys(authoritativeVariants)) {
+                                    const vObj = authoritativeVariants[vKey];
+                                    if (vObj && vObj.name === vSelected) {
+                                        itemTruePrice += parseFloat(vObj.variantprice) || 0;
+                                        variantFound = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!variantFound) {
+                            requiresReview = true;
+                            integrityLog.push(`Variant not found or mismatched: ${vGroup} -> ${vSelected}`);
+                        }
+                    }
+                }
+                
+                // Addons/Modifiers mapping
+                let modTotal = 0;
+                if (item.addons && Array.isArray(item.addons)) {
+                    const allowedAddons = Array.isArray(menuData.addons) ? menuData.addons : [];
+                    for (const reqAddon of item.addons) {
+                        const reqName = (reqAddon.name || reqAddon).toString().toLowerCase().trim();
+                        const match = allowedAddons.find(a => (a.name || '').toLowerCase().trim() === reqName);
+                        if (match) {
+                            modTotal += parseFloat(match.price) || 0;
+                        } else {
+                            requiresReview = true;
+                            integrityLog.push(`Invalid add-on selected: ${reqName}`);
+                        }
+                    }
+                }
+
+                calculatedSubtotal += (itemTruePrice * qty) + (modTotal * qty);
+            }
+
+            // 3. Discount/Coupon Engine
+            let couponDiscount = 0;
+            if (data.couponId || data.couponCode) {
+                const couponId = data.couponId || data.couponCode;
+                const couponSnap = await db.collection('Coupons').doc(couponId).get();
+                if (couponSnap.exists) {
+                    const coupon = couponSnap.data();
+                    if (coupon.type === 'percentage') {
+                        let calcDisc = calculatedSubtotal * ((parseFloat(coupon.discount) || 0) / 100);
+                        if (coupon.maxDiscount && calcDisc > coupon.maxDiscount) {
+                            calcDisc = coupon.maxDiscount;
+                        }
+                        couponDiscount = calcDisc;
+                    } else {
+                        couponDiscount = parseFloat(coupon.discount) || 0;
+                    }
+                } else {
+                    requiresReview = true;
+                    integrityLog.push(`Coupon not found: ${couponId}`);
+                }
+            }
+
+            // 4. Delivery Engine (Haversine Distance matching cartScreen.dart)
+            let deliveryFee = 0;
+            const orderType = (data.Order_type || data.orderType || '').toLowerCase().trim();
+            if (orderType === 'delivery') {
+                const branchId = Array.isArray(data.branchIds) ? data.branchIds[0] : null;
+                if (branchId) {
+                    const branchSnap = await db.collection('Branch').doc(branchId).get();
+                    if (branchSnap.exists) {
+                        const branchData = branchSnap.data();
+                        
+                        const freeDeliveryRange = parseFloat(branchData.freeDeliveryRange) || 0;
+                        const noDeliveryRange = parseFloat(branchData.noDeliveryRange) || 0;
+                        const branchDeliveryFee = parseFloat(branchData.deliveryFee) || 0;
+                        
+                        const userGeo = data.deliveryAddress && data.deliveryAddress.geolocation;
+                        const branchGeo = branchData.address && branchData.address.geolocation;
+
+                        if (userGeo && branchGeo && userGeo.latitude && userGeo.longitude && branchGeo.latitude && branchGeo.longitude) {
+                            const R = 6371;
+                            const dLat = (branchGeo.latitude - userGeo.latitude) * Math.PI / 180;
+                            const dLon = (branchGeo.longitude - userGeo.longitude) * Math.PI / 180;
+                            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                                      Math.cos(userGeo.latitude * Math.PI / 180) * Math.cos(branchGeo.latitude * Math.PI / 180) *
+                                      Math.sin(dLon/2) * Math.sin(dLon/2);
+                            const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+                            const distance = R * c;
+
+                            if (distance <= freeDeliveryRange) {
+                                deliveryFee = 0;
+                            } else {
+                                deliveryFee = branchDeliveryFee;
+                            }
+
+                            if (noDeliveryRange > 0 && distance > noDeliveryRange) {
+                                requiresReview = true;
+                                integrityLog.push(`Order placed outside maximum delivery range (${distance.toFixed(1)}km > ${noDeliveryRange}km)`);
+                            }
+                        } else {
+                            deliveryFee = branchDeliveryFee;
+                        }
+                    } else {
+                        requiresReview = true;
+                        integrityLog.push(`Branch not found: ${branchId}`);
+                    }
+                }
+            }
+
+            const reportedTotal = parseFloat(data.totalAmount || 0);
+            const authoritativeTotal = calculatedSubtotal + deliveryFee - couponDiscount;
+
+            // 5. Final Evaluation
+            const isMismatch = authoritativeTotal > reportedTotal + 2.0 || authoritativeTotal < reportedTotal - 2.0;
+            
+            if (requiresReview || isMismatch) {
+                if (isMismatch) {
+                    integrityLog.push(`Total mismatch: Expected ${authoritativeTotal.toFixed(2)}, Reported ${reportedTotal.toFixed(2)}`);
+                }
+                
+                await snap.ref.update({
+                    pricingIntegrityFailed: true,
+                    requiresReview: true,
+                    fraudFlag: true,
+                    pricingIntegrityLog: integrityLog.join(' | ')
+                });
+                console.error(`Pricing Integrity Failed for Order ${orderId}: ${integrityLog.join(' | ')}`);
+            } else {
+                await snap.ref.update({
+                    pricingIntegrityVerified: true
+                });
+            }
+            
+            return null;
+        } catch (error) {
+            console.error(`Pricing Integrity Error for Order ${orderId}:`, error);
+            await snap.ref.update({
+                pricingIntegrityFailed: true,
+                requiresReview: true,
+                pricingIntegrityLog: `System error during validation: ${error.message}`
+            });
+            return null;
+        }
+    }
+);

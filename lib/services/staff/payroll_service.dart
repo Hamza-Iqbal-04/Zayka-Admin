@@ -2924,10 +2924,71 @@ class PayrollService {
 
       for (final r in dateEntries) {
         final status = r['status'] as String? ?? '';
-        dayHours += (r['totalHoursWorked'] as num?)?.toDouble() ?? 0.0;
-        dayLate += (r['lateMinutes'] as num?)?.toInt() ?? 0;
-        dayOvertime += (r['overtimeMinutes'] as num?)?.toInt() ?? 0;
-        dayEarly += (r['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
+        
+        DateTime? cIn;
+        if (r['clockIn'] is Timestamp) {
+          cIn = (r['clockIn'] as Timestamp).toDate();
+        } else if (r['clockIn'] is String) {
+          cIn = DateTime.tryParse(r['clockIn'] as String);
+        }
+
+        DateTime? cOut;
+        if (r['clockOut'] is Timestamp) {
+          cOut = (r['clockOut'] as Timestamp).toDate();
+        } else if (r['clockOut'] is String) {
+          cOut = DateTime.tryParse(r['clockOut'] as String);
+        }
+
+        double calcHours = 0.0;
+        if (cIn != null && cOut != null) {
+           calcHours = cOut.difference(cIn).inSeconds / 3600.0;
+           if (calcHours < 0) calcHours = 0.0;
+        }
+
+        int calcLate = 0;
+        int calcEarly = 0;
+        int calcOvertime = 0;
+
+        final schedStartStr = r['scheduledStart'] as String? ?? '';
+        final schedEndStr = r['scheduledEnd'] as String? ?? '';
+
+        if (schedStartStr.isNotEmpty && cIn != null) {
+          final parts = schedStartStr.split(':');
+          if (parts.length >= 2) {
+             final h = int.tryParse(parts[0]) ?? 0;
+             final m = int.tryParse(parts[1]) ?? 0;
+             final schedStart = DateTime(cIn.year, cIn.month, cIn.day, h, m);
+             final diff = cIn.difference(schedStart).inMinutes;
+             if (diff > config.payrollGracePeriodMinutes) {
+               calcLate = diff - config.payrollGracePeriodMinutes;
+             }
+          }
+        }
+
+        if (schedEndStr.isNotEmpty && cOut != null) {
+          final parts = schedEndStr.split(':');
+          if (parts.length >= 2) {
+             final h = int.tryParse(parts[0]) ?? 0;
+             final m = int.tryParse(parts[1]) ?? 0;
+             final schedEnd = DateTime(cOut.year, cOut.month, cOut.day, h, m);
+             final diff = cOut.difference(schedEnd).inMinutes;
+             if (diff < 0) {
+                calcEarly = diff.abs();
+             } else if (diff > 10) { // Default overtime trigger
+                calcOvertime = diff - 10;
+             }
+          }
+        }
+
+        dayHours += calcHours;
+        dayLate += calcLate;
+        dayOvertime += calcOvertime;
+        dayEarly += calcEarly;
+
+        r['totalHoursWorked'] = calcHours;
+        r['lateMinutes'] = calcLate;
+        r['overtimeMinutes'] = calcOvertime;
+        r['earlyLeaveMinutes'] = calcEarly;
 
         if (statusPriority(status) > statusPriority(bestStatus)) {
           bestStatus = status;

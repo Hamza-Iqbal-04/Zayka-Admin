@@ -4600,8 +4600,16 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
         double totalHours = records.fold(
           0.0,
-          (sum, r) =>
-              sum + ((r['totalHoursWorked'] as num?)?.toDouble() ?? 0.0),
+          (sum, r) {
+            final ci = HrSafety.date(r['clockIn']);
+            final co = HrSafety.date(r['clockOut']);
+            double h = 0.0;
+            if (ci != null && co != null) {
+              h = co.difference(ci).inSeconds / 3600.0;
+              if (h < 0) h = 0.0;
+            }
+            return sum + h;
+          },
         );
         double avgHours = totalRecords > 0 ? totalHours / totalRecords : 0.0;
 
@@ -5298,8 +5306,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       final status = r['status'] as String? ?? '';
       final s = staffSummary[id]!;
       s['shifts'] = (s['shifts'] as int) + 1;
-      s['hours'] = (s['hours'] as double) +
-          ((r['totalHoursWorked'] as num?)?.toDouble() ?? 0.0);
+      final ci = HrSafety.date(r['clockIn']);
+      final co = HrSafety.date(r['clockOut']);
+      double calcHours = 0.0;
+      if (ci != null && co != null) {
+        calcHours = co.difference(ci).inSeconds / 3600.0;
+        if (calcHours < 0) calcHours = 0.0;
+      }
+      s['hours'] = (s['hours'] as double) + calcHours;
       if (['present', 'early', 'regularized', 'overtime'].contains(status)) {
         s['present'] = (s['present'] as int) + 1;
       } else if (['late', 'very_late', 'partial_shift'].contains(status)) {

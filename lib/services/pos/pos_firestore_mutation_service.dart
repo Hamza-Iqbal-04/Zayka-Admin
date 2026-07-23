@@ -1042,6 +1042,15 @@ class PosFirestoreMutationService {
         final snap = await tx.get(ref);
         if (!snap.exists) throw StateError('Order not found.');
         final data = snap.data() ?? <String, dynamic>{};
+
+        if (data['pricingIntegrityFailed'] == true ||
+            data['fraudFlag'] == true ||
+            data['requiresReview'] == true) {
+          final next = action.toLowerCase();
+          if (next != 'cancelled' && next != 'rejected' && next != '__kds_reject_pending__') {
+            throw StateError('Pricing Integrity Check Failed: Review required before processing this order.');
+          }
+        }
         final update = _kdsTransitionUpdate(
           data: data,
           action: action,
@@ -1333,6 +1342,15 @@ class PosFirestoreMutationService {
     final snap = await ref.get().timeout(writeTimeout);
     if (!snap.exists) throw StateError('Order not found.');
     final data = snap.data() ?? <String, dynamic>{};
+
+    if (data['pricingIntegrityFailed'] == true ||
+        data['fraudFlag'] == true ||
+        data['requiresReview'] == true) {
+      final next = action.toLowerCase();
+      if (next != 'cancelled' && next != 'rejected' && next != '__kds_reject_pending__') {
+        throw StateError('Pricing Integrity Check Failed: Review required before processing this order.');
+      }
+    }
     final update = _kdsTransitionUpdate(
       data: data,
       action: action,
