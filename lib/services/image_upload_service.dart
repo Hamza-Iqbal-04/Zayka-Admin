@@ -61,6 +61,8 @@ class ImageUploadService {
         return null;
       }
 
+      if (!context.mounted) return null;
+
       // Show upload progress dialog
       showDialog(
         context: context,

@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../firebase_options.dart';
 import 'package:flutter/foundation.dart';
+import '../utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,8 +48,8 @@ class AuthService {
       final cred = await tempAuth.createUserWithEmailAndPassword(
           email: email, password: password);
       return cred.user;
-    } catch (e) {
-      debugPrint('❌ Error creating staff auth: $e');
+    } catch (e, stack) {
+      AppLogger.error('Error creating staff auth', error: e, stackTrace: stack, context: {'email': email});
       rethrow;
     } finally {
       if (tempApp != null) {
@@ -73,8 +74,8 @@ class AuthService {
           email: email, password: password);
       await tempAuth.currentUser?.delete();
       debugPrint('✅ Rollback: Deleted orphan auth account for $email');
-    } catch (e) {
-      debugPrint('⚠️ Error during auth rollback for $email: $e');
+    } catch (e, stack) {
+      AppLogger.error('Error during auth rollback', error: e, stackTrace: stack, context: {'email': email});
     } finally {
       if (tempApp != null) {
         await tempApp.delete();
@@ -122,7 +123,8 @@ class AuthService {
       }
     } on TimeoutException {
       return 'Login timed out. Please check your internet connection and try again.';
-    } catch (e) {
+    } catch (e, stack) {
+      AppLogger.error('Unexpected error during login', error: e, stackTrace: stack, context: {'email': email});
       return 'An unexpected error occurred: $e';
     }
   }
@@ -252,8 +254,8 @@ class AuthService {
         try {
           debugPrint("🚪 Attempting to delete FCM token for ${user.uid}...");
           await FcmService().deleteToken();
-        } catch (e) {
-          debugPrint("⚠️ Error deleting token during logout: $e");
+        } catch (e, stack) {
+          AppLogger.error('Error deleting token during logout', error: e, stackTrace: stack, context: {'uid': user.uid});
         }
       } else {
         await FcmService().deleteToken();
@@ -273,8 +275,8 @@ class AuthService {
       debugPrint("⚠️ Logout completed with cleanup warning: $e");
       try {
         await _auth.signOut();
-      } catch (signOutError) {
-        debugPrint("❌ Firebase sign-out failed: $signOutError");
+      } catch (signOutError, stack) {
+        AppLogger.error('Firebase sign-out failed', error: signOutError, stackTrace: stack);
       }
     } finally {
       Future.delayed(const Duration(seconds: 2), () {

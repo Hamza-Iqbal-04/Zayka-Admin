@@ -1189,9 +1189,8 @@ class _TransferListViewState extends State<_TransferListView> {
         ));
       }
     } catch (e) {
-      if (mounted) {
-        showAppErrorDialog(context, Exception(_cleanError(e)));
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(context, Exception(_cleanError(e)));
     } finally {
       _endProcessing(transferId);
     }
@@ -1210,9 +1209,8 @@ class _TransferListViewState extends State<_TransferListView> {
         ));
       }
     } catch (e) {
-      if (mounted) {
-        showAppErrorDialog(context, Exception(_cleanError(e)));
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(context, Exception(_cleanError(e)));
     } finally {
       _endProcessing(transferId);
     }
@@ -1260,9 +1258,8 @@ class _TransferListViewState extends State<_TransferListView> {
         ));
       }
     } catch (e) {
-      if (mounted) {
-        showAppErrorDialog(context, e);
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(context, e);
     } finally {
       _endProcessing(transferId);
     }

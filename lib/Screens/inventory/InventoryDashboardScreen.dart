@@ -393,9 +393,8 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         ),
       );
 
-      if (selectedFormat == null || !mounted) {
-        return;
-      }
+      if (selectedFormat == null) return;
+      if (!context.mounted) return;
 
       final userScope = context.read<UserScopeService>();
       final branchFilter = context.read<BranchFilterService>();
@@ -441,6 +440,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
           return;
         }
 
+        if (!context.mounted) return;
         await CsvExportService.exportInventoryStockFromData(
           context,
           ingredients,
@@ -453,6 +453,7 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         'Generating ${selectedFormat.toUpperCase()} report...',
         backgroundColor: const Color(0xFF4A148C),
       );
+      if (!context.mounted) return;
       await ExportReportService.generateReport(
         context: context,
         dateRange: range,

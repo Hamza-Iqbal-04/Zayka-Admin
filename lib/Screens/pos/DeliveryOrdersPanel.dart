@@ -897,10 +897,12 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
       for (final config in errored) {
         await AggregatorOrderIntegrationService().forceSync(config.id);
       }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Retry triggers sent successfully.')),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Retry failed: $e'), backgroundColor: Colors.red.shade700),
       );

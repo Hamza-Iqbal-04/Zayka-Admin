@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/app_feature_service.dart';
@@ -7,11 +7,11 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../Widgets/Authorization.dart'; // For AuthService
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/Permissions.dart'; // For permission constants
-import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
+import '../../Widgets/BugReportDialog.dart'; // âœ… Bug Reporting
 import '../../main.dart'; // UserScopeService
-import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
-import '../../services/app/app_update_service.dart'; // ✅ Force Update
-import '../../Widgets/notification.dart'; // ✅ Added
+import '../../services/core/dashboard_theme_service.dart'; // âœ… Added
+import '../../services/app/app_update_service.dart'; // âœ… Force Update
+import '../../Widgets/notification.dart'; // âœ… Added
 import '../../Widgets/SafeNetworkAvatar.dart';
 import '../../Widgets/profile_editor_dialog.dart';
 import '../../Widgets/HelpCenterDialog.dart';
@@ -22,11 +22,11 @@ import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
 import '../management/TableManagement.dart';
 import 'BranchManagementScreenLarge.dart';
-import '../settings/ThemeSettingsScreen.dart'; // ✅ Added
+import '../settings/ThemeSettingsScreen.dart'; // âœ… Added
 import '../settings/AggregatorSettingsScreen.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
+import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -84,7 +84,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     final colors = context.appColors;
     final _ = featureDependency;
 
-    // ✅ Define the premium card theme here so we can apply it to the main content wrapper
+    // âœ… Define the premium card theme here so we can apply it to the main content wrapper
     final Color cardBg = colors.surface;
     final Color glassBorder = colors.border;
 
@@ -112,7 +112,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                         effectiveSelectedSection, cardBg, glassBorder),
                     const SizedBox(height: 16),
                     Expanded(
-                      // ✅ Added the premium elevated container wrapper around the inner pages
+                      // âœ… Added the premium elevated container wrapper around the inner pages
                       child: Container(
                         decoration: BoxDecoration(
                           color: cardBg,
@@ -129,7 +129,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(24),
-                          // ✅ Theme override forces all inner pages to become transparent and inherit the premium card background
+                          // âœ… Theme override forces all inner pages to become transparent and inherit the premium card background
                           child: Theme(
                             data: Theme.of(context).copyWith(
                               scaffoldBackgroundColor: Colors.transparent,
@@ -603,9 +603,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     }
   }
 
-  // ═══════════════════════════════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
   //  MODERN SIDEBAR - Settings Variant
-  // ═══════════════════════════════════════════════════════════════════════════
+  // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
   Widget _buildModernSettingsSidebar(BuildContext context,
       UserScopeService userScope, AuthService authService) {
@@ -628,7 +628,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: glassBorder, width: 1),
         boxShadow: [
-          // ✅ Deep premium shadow matching MainScreen
+          // âœ… Deep premium shadow matching MainScreen
           BoxShadow(
             color: colors.shadow,
             blurRadius: 32,
@@ -731,7 +731,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () => _showForceUpdateDialog(context),
                     ),
                   const SizedBox(height: 24),
-                  // ✅ Customer Kiosk section (superadmin only)
+                  // âœ… Customer Kiosk section (superadmin only)
                   if (userScope.isSuperAdmin || userScope.isDevAdmin) ...[
                     _buildSidebarSectionHeader('Kiosk', isDark),
                     _buildSettingsNavItem(
@@ -1250,7 +1250,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     );
   }
 
-  // ✅ Force Update confirmation dialog
+  // âœ… Force Update confirmation dialog
   void _showForceUpdateDialog(BuildContext context) {
     final reasonController = TextEditingController();
     showDialog(
@@ -1382,7 +1382,7 @@ class _NotificationSettingItem extends StatelessWidget {
             s.contains(WidgetState.selected)
                 ? Theme.of(context).colorScheme.primary
                 : null),
-        activeTrackColor: Theme.of(context).colorScheme.primary.withOpacity(
+        activeTrackColor: Theme.of(context).colorScheme.primary.withValues(alpha: 
             Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.1),
         inactiveTrackColor: Theme.of(context).brightness == Brightness.dark
             ? Colors.white10
@@ -1449,3 +1449,4 @@ class _TermsConditionsDisplayWidget extends StatelessWidget {
     );
   }
 }
+

@@ -827,14 +827,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final payrollConfig =
           _payrollConfigService ?? context.read<PayrollConfigService>();
       if (canUseAttendance) {
-        unawaited(attendanceConfig.startListening());
-      } else {
-        unawaited(attendanceConfig.stopListening());
+        unawaited(attendanceConfig.load());
       }
       if (canUsePayroll) {
-        unawaited(payrollConfig.startListening());
-      } else {
-        unawaited(payrollConfig.stopListening());
+        unawaited(payrollConfig.load());
       }
     }
 
@@ -878,12 +874,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
     ckAlertService?.stopListening();
     autoAbsentService?.stop();
-    if (attendanceConfig != null) {
-      unawaited(attendanceConfig.stopListening());
-    }
-    if (payrollConfig != null) {
-      unawaited(payrollConfig.stopListening());
-    }
   }
 
   @override
@@ -1382,22 +1372,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(context);
                 try {
                   await statusService.toggleRestaurantStatus(true);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content:
-                            Text('Restaurant is now OPEN (Manual Override)'),
-                        backgroundColor: Colors.green,
-                      ),
-                    );
-                  }
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content:
+                          Text('Restaurant is now OPEN (Manual Override)'),
+                      backgroundColor: Colors.green,
+                    ),
+                  );
                 } catch (e) {
-                  if (mounted) {
-                    showAppErrorDialog(
-                      context,
-                      Exception(RestaurantStatusService.displayError(e)),
-                    );
-                  }
+                  if (!context.mounted) return;
+                  showAppErrorDialog(
+                    context,
+                    Exception(RestaurantStatusService.displayError(e)),
+                  );
                 }
               },
               icon: const Icon(Icons.storefront, size: 16),
@@ -1433,21 +1421,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(context);
                 try {
                   await statusService.toggleRestaurantStatus(false);
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text(
-                              '🛑 Restaurant is now CLOSED (Manual Override)'),
-                          backgroundColor: Colors.red),
-                    );
-                  }
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text(
+                            '🛑 Restaurant is now CLOSED (Manual Override)'),
+                        backgroundColor: Colors.red),
+                  );
                 } catch (e) {
-                  if (mounted) {
-                    showAppErrorDialog(
-                      context,
-                      Exception(RestaurantStatusService.displayError(e)),
-                    );
-                  }
+                  if (!context.mounted) return;
+                  showAppErrorDialog(
+                    context,
+                    Exception(RestaurantStatusService.displayError(e)),
+                  );
                 }
               },
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
@@ -1494,25 +1480,23 @@ class _HomeScreenState extends State<HomeScreen> {
               try {
                 await statusService.toggleRestaurantStatus(newValue);
 
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        newValue
-                            ? '✅ Restaurant is now OPEN'
-                            : '🛑 Restaurant is now CLOSED',
-                      ),
-                      backgroundColor: newValue ? Colors.green : Colors.red,
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      newValue
+                          ? '✅ Restaurant is now OPEN'
+                          : '🛑 Restaurant is now CLOSED',
                     ),
-                  );
-                }
+                    backgroundColor: newValue ? Colors.green : Colors.red,
+                  ),
+                );
               } catch (e) {
-                if (mounted) {
-                  showAppErrorDialog(
-                    context,
-                    Exception('Failed to update restaurant status: $e'),
-                  );
-                }
+                if (!mounted) return;
+                showAppErrorDialog(
+                  context,
+                  Exception('Failed to update restaurant status: $e'),
+                );
               }
             },
             style: ElevatedButton.styleFrom(
@@ -5585,11 +5569,10 @@ class _TermsAcceptanceWidgetState extends State<_TermsAcceptanceWidget> {
                               try {
                                 await widget.userScope.acceptTerms();
                               } catch (e) {
-                                if (mounted) {
-                                  showAppErrorDialog(context, e, title: 'Error Accepting Terms');
-                                }
+                                if (!context.mounted) return;
+                                showAppErrorDialog(context, e, title: 'Error Accepting Terms');
                               } finally {
-                                if (mounted) setState(() => _isSaving = false);
+                                if (context.mounted) setState(() => _isSaving = false);
                               }
                             }
                           : null,

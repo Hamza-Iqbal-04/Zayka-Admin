@@ -540,24 +540,23 @@ class ExpenseService extends ChangeNotifier {
   }
 
   // ─── Queries ──────────────────────────────────────────────────────────────
-  Stream<List<ExpenseModel>> getExpensesStream(List<String> branchIds) {
+  Future<List<ExpenseModel>> fetchExpenses(List<String> branchIds) async {
     final normalizedBranchIds = normalizeBranchIds(branchIds);
-    if (normalizedBranchIds.isEmpty) return Stream.value([]);
+    if (normalizedBranchIds.isEmpty) return [];
 
-    return _db
+    final snapshot = await _db
         .collection(AppConstants.collectionExpenses)
         .limit(5000)
-        .snapshots()
-        .map((snapshot) {
-      final expenses = snapshot.docs
-          .map((doc) => ExpenseModel.fromFirestore(doc))
-          .toList()
-        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-      return expenses
-          .where((expense) =>
-              branchMatches(expense.branchIds, normalizedBranchIds))
-          .toList();
-    });
+        .get();
+
+    final expenses = snapshot.docs
+        .map((doc) => ExpenseModel.fromFirestore(doc))
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return expenses
+        .where((expense) =>
+            branchMatches(expense.branchIds, normalizedBranchIds))
+        .toList();
   }
 
   Future<List<ExpenseModel>> getExpensesByDateRange(

@@ -1130,6 +1130,7 @@ class _StaffDirectoryTable extends StatelessWidget {
         }
         return;
       }
+      if (!context.mounted) return;
       await showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -3287,6 +3288,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     bool authCreated = false;
     final String email = _emailC.text.trim().toLowerCase();
     final String password = _passwordC.text.trim();
+    final authService = context.read<AuthService>();
 
     try {
       final featureService = context.read<AppFeatureService>();
@@ -3347,7 +3349,6 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
             .updateStaff(widget.staffId!, data, widget.currentUserEmail);
       } else {
         // ✅ ATOMIC STEP 1: Create Firebase Auth account
-        final authService = context.read<AuthService>();
         await authService.createStaffAuth(email, password);
         authCreated = true;
 
@@ -3372,7 +3373,7 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
         debugPrint(
             '⚠️ Firestore save failed, rolling back Auth account for $email');
         try {
-          await context.read<AuthService>().deleteStaffAuth(email, password);
+          await authService.deleteStaffAuth(email, password);
         } catch (rollbackError) {
           debugPrint('❌ Critical: Rollback failed: $rollbackError');
         }

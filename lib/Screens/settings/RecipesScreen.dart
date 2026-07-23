@@ -167,18 +167,18 @@ class _RecipesScreenState extends State<RecipesScreen> {
     setState(() => _isRecalculating = true);
     try {
       final count = await _recipeService.recalculateAllCosts(branchIds);
-      if (mounted) {
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('✓ Updated costs for $count recipe(s).'),
           backgroundColor: Colors.green,
         ));
       }
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         showAppErrorDialog(context, e);
       }
     } finally {
-      if (mounted) setState(() => _isRecalculating = false);
+      if (context.mounted) setState(() => _isRecalculating = false);
     }
   }
 

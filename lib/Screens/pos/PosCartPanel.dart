@@ -1483,9 +1483,14 @@ class _PosCartPanelState extends State<PosCartPanel> {
     );
   }
 
+  bool _isCancelling = false;
+
   Future<void> _confirmCancelOngoingOrder(
       BuildContext context, PosService pos) async {
-    final userScope = context.read<UserScopeService>();
+    if (_isCancelling) return;
+    _isCancelling = true;
+    try {
+      final userScope = context.read<UserScopeService>();
     final canCancelDirectly = PosService.canApproveCancellation(userScope);
     final reason = await showDialog<String>(
       context: context,
@@ -1576,21 +1581,26 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
         );
       }
-    } catch (e) {
-      debugPrint('PosCartPanel: cancel/send cancellation failed: $e');
-      final message = PosService.displayTableActionError(e);
-      if (context.mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(
-            canCancelDirectly
-                ? 'Could not cancel this order. $message'
-                : 'Could not send cancellation request. $message',
-          ),
-        );
+      } catch (e) {
+        debugPrint('PosCartPanel: cancel/send cancellation failed: $e');
+        final message = PosService.displayTableActionError(e);
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(
+              canCancelDirectly
+                  ? 'Could not cancel this order. $message'
+                  : 'Could not send cancellation request. $message',
+            ),
+          );
+        }
+      } finally {
+        _setLoading(false);
       }
     } finally {
-      _setLoading(false);
+      if (mounted) {
+        setState(() => _isCancelling = false);
+      }
     }
   }
 

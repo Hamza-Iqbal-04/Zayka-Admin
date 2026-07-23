@@ -15,9 +15,8 @@ import 'hr_safety.dart';
 
 class AttendanceConfigService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  StreamSubscription<DocumentSnapshot>? _sub;
 
-  // ── Thresholds ──────────────────────────────────────────────────────────
+  // ── Thresholds ────────────────────────────────────────────────────────────
   int gracePeriodMinutes = 10;
   int earlyArrivalMinutes = 15;
   int overtimeTriggerMinutes = 10;
@@ -29,43 +28,20 @@ class AttendanceConfigService extends ChangeNotifier {
 
   static const String _docPath = 'attendance_config';
   static const String _docId = 'default';
-  int _listenGeneration = 0;
+  // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-  // ── Lifecycle ────────────────────────────────────────────────────────────
-
-  /// Call once the user has authenticated. Keeps a live stream open.
-  Future<void> startListening() async {
-    final generation = ++_listenGeneration;
-    await _sub?.cancel();
-    _sub = null;
-
+  /// Call once the user has authenticated. Loads the config once.
+  Future<void> load() async {
     if (kIsWeb) {
       await Future.delayed(const Duration(milliseconds: 1500));
     }
-    if (generation != _listenGeneration) return;
 
     try {
-      final sub = _db
-          .collection(_docPath)
-          .doc(_docId)
-          .snapshots()
-          .listen(_onSnapshot, onError: (e) {
-        debugPrint('⚠️ AttendanceConfigService error: $e');
-      });
-      if (generation != _listenGeneration) {
-        await sub.cancel();
-        return;
-      }
-      _sub = sub;
+      final snap = await _db.collection(_docPath).doc(_docId).get();
+      _onSnapshot(snap);
     } catch (e) {
-      debugPrint('⚠️ Ignored AttendanceConfigService listener error: $e');
+      debugPrint('⛔ Ignored AttendanceConfigService listener error: $e');
     }
-  }
-
-  Future<void> stopListening() async {
-    _listenGeneration++;
-    await _sub?.cancel();
-    _sub = null;
   }
 
   void _onSnapshot(DocumentSnapshot snap) {
@@ -179,10 +155,4 @@ class AttendanceConfigService extends ChangeNotifier {
         .set(updates, SetOptions(merge: true));
   }
 
-  @override
-  void dispose() {
-    _listenGeneration++;
-    _sub?.cancel();
-    super.dispose();
-  }
 }

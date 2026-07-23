@@ -111,6 +111,7 @@ class CsvExportService {
 
     final filename =
         'Waste_History_${DateFormat('yyyyMMdd').format(DateTime.now())}.csv';
+    if (!context.mounted) return;
     await _exportAndShare(context, filename, rows);
   }
 
@@ -161,6 +162,7 @@ class CsvExportService {
 
     final filename =
         'Purchase_Orders_${DateFormat('yyyyMMdd').format(DateTime.now())}.csv';
+    if (!context.mounted) return;
     await _exportAndShare(context, filename, rows);
   }
 
@@ -300,6 +302,7 @@ class CsvExportService {
 
     final filename =
         'Stock_Movements_${DateFormat('yyyyMMdd').format(DateTime.now())}.csv';
+    if (!context.mounted) return;
     await _exportAndShare(context, filename, rows);
   }
 

@@ -357,6 +357,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     try {
       final validation = WorkingHoursUtils.validateWorkingHours(_workingHours);
       if (!validation.isValid) {
+        if (!mounted) return;
         showAppErrorDialog(
           context,
           Exception(validation.firstErrorMessage ?? 'Invalid schedule'),

@@ -8,8 +8,8 @@ class TimingTemplateService {
   CollectionReference<Map<String, dynamic>> get _collection =>
       _firestore.collection(AppConstants.collectionTimingTemplates);
 
-  Stream<List<TimingTemplate>> getTemplates() {
-    return _collection.orderBy('name').snapshots().map((snapshot) {
+  Future<List<TimingTemplate>> fetchTemplates() {
+    return _collection.orderBy('name').get().then((snapshot) {
       return snapshot.docs.map((doc) => TimingTemplate.fromFirestore(doc)).toList();
     });
   }

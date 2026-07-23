@@ -460,10 +460,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               recordedByEmail: widget.userScope.userEmail,
               recordedByUid: widget.userScope.userIdentifier,
             );
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
       if (!mounted) return;
+      Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -477,10 +475,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         ),
       );
     } catch (error) {
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
       if (!mounted) return;
+      Navigator.of(context).pop();
       setState(() {
         _completedKeys.remove(busyKey);
       });
@@ -543,10 +539,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
       if (!mounted) return;
+      Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -558,10 +552,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         ),
       );
     } catch (error) {
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
       if (!mounted) return;
+      Navigator.of(context).pop();
       setState(() {
         _completedKeys.remove(busyKey);
       });

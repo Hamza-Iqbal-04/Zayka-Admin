@@ -46,6 +46,7 @@ class _RestaurantTimingScreenLargeState
   Map<String, dynamic> _branchData = {};
   StreamSubscription<DocumentSnapshot>? _subscription;
   final _templateService = TimingTemplateService();
+  Future<List<TimingTemplate>>? _templatesFuture;
 
   // Constants for calculations
   static const double _avgHourlyRate = 25.0; // QAR
@@ -58,7 +59,14 @@ class _RestaurantTimingScreenLargeState
     unawaited(_templateService.seedDefaultTemplates().catchError((error) {
       debugPrint('Timing template seed skipped: $error');
     }));
+    _templatesFuture = _templateService.fetchTemplates();
     _startSubscription();
+  }
+
+  void _refreshTemplates() {
+    setState(() {
+      _templatesFuture = _templateService.fetchTemplates();
+    });
   }
 
   @override
@@ -965,8 +973,8 @@ class _RestaurantTimingScreenLargeState
                 ),
               ),
               SizedBox(width: compactLarge ? 8 : 14),
-              StreamBuilder<List<TimingTemplate>>(
-                stream: _templateService.getTemplates(),
+              FutureBuilder<List<TimingTemplate>>(
+                future: _templatesFuture,
                 builder: (context, snapshot) {
                   final templates = snapshot.data ?? [];
                   return PopupMenuButton<TimingTemplate>(
@@ -1015,13 +1023,13 @@ class _RestaurantTimingScreenLargeState
                   width: compactLarge ? 36 : 42,
                   height: compactLarge ? 36 : 42,
                 ),
-                onPressed: () {
-                  Navigator.push(
+                onPressed: () async {
+                  await Navigator.push(
                     context,
                     MaterialPageRoute(
-                        builder: (context) =>
-                            const TimingTemplatesManagement()),
+                        builder: (context) => const TimingTemplatesManagement()),
                   );
+                  _refreshTemplates();
                 },
                 icon: Container(
                   padding: EdgeInsets.all(compactLarge ? 5 : 8),

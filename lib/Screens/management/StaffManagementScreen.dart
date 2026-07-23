@@ -469,6 +469,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
   Future<void> _addStaffMember(Map<String, dynamic> staffData) async {
     final String email = staffData['email'];
+    final String currentUserEmail = context.read<UserScopeService>().userEmail;
 
     try {
       final docRef = _db.collection('staff').doc(email);
@@ -503,7 +504,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
         // Metadata
         'createdAt': FieldValue.serverTimestamp(),
-        'createdBy': context.read<UserScopeService>().userEmail,
+        'createdBy': currentUserEmail,
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 

@@ -22,54 +22,74 @@ class ManualAssignmentScreen extends StatefulWidget {
 }
 
 class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
+  bool _isAssigning = false;
+
   Future<void> _promptAssignRider(
     BuildContext context,
     String orderId,
     String currentBranchId,
   ) async {
-    if (!mounted) return;
+    if (_isAssigning) return;
+    setState(() => _isAssigning = true);
+    
+    try {
+      if (!context.mounted) return;
 
-    // Capture ScaffoldMessengerState BEFORE async operations
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
+      // Capture ScaffoldMessengerState BEFORE async operations
+      final scaffoldMessenger = ScaffoldMessenger.of(context);
 
-    final riderId = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) =>
-          RiderSelectionDialog(currentBranchId: currentBranchId),
-    );
-
-    if (riderId != null && riderId.isNotEmpty) {
-      if (!mounted) return;
-      final userScope = context.read<UserScopeService>();
-
-      final result = await RiderAssignmentService.manualAssignRider(
-        orderId: orderId,
-        riderId: riderId,
-        assignedBy: userScope.staffDocumentId.isNotEmpty
-            ? userScope.staffDocumentId
-            : userScope.userIdentifier,
-        assignedByName: userScope.userEmail.isNotEmpty
-            ? userScope.userEmail
-            : userScope.userIdentifier,
+      final riderId = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) =>
+            RiderSelectionDialog(currentBranchId: currentBranchId),
       );
 
-      // Use pre-captured ScaffoldMessengerState (safe across async gaps)
-      if (mounted) {
-        if (!result.isSuccess) {
-          showAppErrorDialog(context, Exception(result.message));
-          return;
-        }
-        scaffoldMessenger.showSnackBar(
-          SnackBar(
-            content: Text(result.message),
-            backgroundColor: result.backgroundColor,
-          ),
+      if (riderId != null && riderId.isNotEmpty) {
+        if (!context.mounted) return;
+        final userScope = context.read<UserScopeService>();
+
+        final result = await RiderAssignmentService.manualAssignRider(
+          orderId: orderId,
+          riderId: riderId,
+          assignedBy: userScope.staffDocumentId.isNotEmpty
+              ? userScope.staffDocumentId
+              : userScope.userIdentifier,
+          assignedByName: userScope.userEmail.isNotEmpty
+              ? userScope.userEmail
+              : userScope.userIdentifier,
         );
+
+        // Use pre-captured ScaffoldMessengerState (safe across async gaps)
+        if (context.mounted) {
+          if (!result.isSuccess) {
+            showAppErrorDialog(context, Exception(result.message));
+            return;
+          }
+          scaffoldMessenger.showSnackBar(
+            SnackBar(
+              content: Text(result.message),
+              backgroundColor: result.backgroundColor,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showAppErrorDialog(context, Exception('Error assigning rider: $e'));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isAssigning = false);
       }
     }
   }
 
+  bool _isCancelling = false;
+
   Future<void> _promptCancelOrder(BuildContext context, String orderId) async {
+    if (_isCancelling) return;
+    setState(() => _isCancelling = true);
+    try {
     final reason = await showDialog<String>(
       context: context,
       builder: (context) => const CancellationReasonDialog(
@@ -80,7 +100,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
     );
 
     if (reason != null && reason.trim().isNotEmpty) {
-      if (!mounted) return;
+      if (!context.mounted) return;
 
       // Show Loading Dialog
       showDialog(
@@ -103,7 +123,7 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           'lastUpdated': FieldValue.serverTimestamp(),
         });
 
-        if (mounted) {
+        if (context.mounted) {
           Navigator.pop(context); // Dismiss Loading
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -113,11 +133,14 @@ class _ManualAssignmentScreenState extends State<ManualAssignmentScreen> {
           );
         }
       } catch (e) {
-        if (mounted) {
+        if (context.mounted) {
           Navigator.pop(context); // Dismiss Loading
           showAppErrorDialog(context, Exception('Failed to cancel order: $e'));
         }
       }
+      }
+    } finally {
+      if (mounted) setState(() => _isCancelling = false);
     }
   }
 

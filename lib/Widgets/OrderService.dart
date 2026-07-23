@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../utils/app_logger.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -618,17 +619,23 @@ class OrderService {
                   PosService.cleanupTableIfEmpty(
                     branchIds: branchIds,
                     tableId: tableId,
-                  ).catchError((e) {
-                    debugPrint(
-                      '⚠️ OrderService: Table cleanup after cancellation failed: $e',
+                  ).catchError((e, stack) {
+                    AppLogger.error(
+                      '⛔ OrderService: Table cleanup after cancellation failed',
+                      error: e,
+                      stackTrace: stack,
+                      context: {'orderId': orderId, 'tableId': tableId},
                     );
                   }),
                 );
               }
             }
-          } catch (e) {
-            debugPrint(
-              '⚠️ OrderService: Table cleanup after cancellation failed: $e',
+          } catch (e, stack) {
+            AppLogger.error(
+              '⛔ OrderService: Table cleanup after cancellation failed',
+              error: e,
+              stackTrace: stack,
+              context: {'orderId': orderId},
             );
           }
         } else {
@@ -846,9 +853,12 @@ class OrderService {
               branchIds: deductionBranchIds,
               recordedBy: sanitizedEmail,
             )
-                .catchError((e) {
-              debugPrint(
-                '⚠️ OrderService: Background inventory deduction failed: $e',
+                .catchError((e, stack) {
+              AppLogger.error(
+                '⛔ OrderService: Background inventory deduction failed',
+                error: e,
+                stackTrace: stack,
+                context: {'orderId': orderId},
               );
             });
           }
@@ -880,17 +890,23 @@ class OrderService {
                   PosService.cleanupTableIfEmpty(
                     branchIds: branchIds,
                     tableId: tableId,
-                  ).catchError((e) {
-                    debugPrint(
-                      '⚠️ OrderService: Table cleanup after status update failed: $e',
+                  ).catchError((e, stack) {
+                    AppLogger.error(
+                      '⛔ OrderService: Table cleanup after status update failed',
+                      error: e,
+                      stackTrace: stack,
+                      context: {'orderId': orderId, 'tableId': tableId},
                     );
                   }),
                 );
               }
             }
-          } catch (e) {
-            debugPrint(
-              '⚠️ OrderService: Table cleanup after status update failed: $e',
+          } catch (e, stack) {
+            AppLogger.error(
+              '⛔ OrderService: Table cleanup after status update failed',
+              error: e,
+              stackTrace: stack,
+              context: {'orderId': orderId},
             );
           }
         }
@@ -916,14 +932,16 @@ class OrderService {
           await Future.delayed(Duration(milliseconds: 500 * retryCount));
           continue;
         }
-        debugPrint("Error updating order: $e");
-        if (!kIsWeb) {
-          FirebaseCrashlytics.instance.recordError(
-            e,
-            stack,
-            reason: 'Order Status Update Failed: $orderId -> $newStatus',
-          );
-        }
+        AppLogger.error(
+          "Error updating order status",
+          error: e,
+          stackTrace: stack,
+          context: {
+            'orderId': orderId,
+            'newStatus': newStatus,
+            'reason': 'Order Status Update Failed',
+          },
+        );
         throw Exception("Failed to update order status: ${e.toString()}");
       }
     }
@@ -993,14 +1011,15 @@ class OrderService {
         );
       }
     } catch (e, stack) {
-      debugPrint("Error marking order as paid: $e");
-      if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(
-          e,
-          stack,
-          reason: 'Order Payment Update Failed: $orderId',
-        );
-      }
+      AppLogger.error(
+        "Error marking order as paid",
+        error: e,
+        stackTrace: stack,
+        context: {
+          'orderId': orderId,
+          'reason': 'Order Payment Update Failed',
+        },
+      );
       throw Exception("Failed to mark order as paid: ${e.toString()}");
     }
   }

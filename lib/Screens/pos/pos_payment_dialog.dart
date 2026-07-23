@@ -3101,16 +3101,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
   Future<void> _processPayment({PosPayment? externalPayment}) async {
     if (_isProcessing) return;
-
-    if (externalPayment == null && _isSplitBill && !_allSharesCollected) {
-      if (!_canCollectCurrentShare) return;
-      await _collectCurrentSharePayment();
-      return;
-    }
-
     setState(() => _isProcessing = true);
 
     try {
+      if (externalPayment == null && _isSplitBill && !_allSharesCollected) {
+        if (!_canCollectCurrentShare) return;
+        await _collectCurrentSharePayment();
+        return;
+      }
       final payment = externalPayment ??
           (_isSplitBill
               ? _buildSplitSummaryPayment()
@@ -3136,6 +3134,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           context,
           Exception('Payment failed: $errorMessage. You may safely retry.'),
         );
+      }
+    } finally {
+      if (mounted && !_isSuccess) {
         setState(() => _isProcessing = false);
       }
     }

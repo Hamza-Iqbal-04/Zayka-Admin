@@ -881,6 +881,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
 
     // ✅ Network connectivity check
     if (!await NetworkUtils.hasConnectivity()) {
+      if (!mounted) return;
       NetworkUtils.showNetworkError(context);
       _isButtonPressed = false;
       return;
@@ -891,6 +892,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
     });
 
     try {
+      if (!mounted) return;
       final userScope = context.read<UserScopeService>();
 
       await OrderService().updateOrderStatus(

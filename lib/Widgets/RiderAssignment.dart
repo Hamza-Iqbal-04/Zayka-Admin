@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:uuid/uuid.dart';
+import '../utils/app_logger.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
@@ -77,8 +79,8 @@ class RiderAssignmentService {
     } on TimeoutException {
       debugPrint("Timeout starting auto-assignment for order $orderId");
       return false;
-    } catch (e) {
-      debugPrint("Error starting auto-assignment: $e");
+    } catch (e, stack) {
+      AppLogger.error('Error starting auto-assignment', error: e, stackTrace: stack, context: {'orderId': orderId});
       return false;
     }
   }
@@ -107,7 +109,7 @@ class RiderAssignmentService {
       return RiderAssignmentResult.success;
     } on TimeoutException {
       return RiderAssignmentResult.timeout;
-    } catch (e) {
+    } catch (e, stack) {
       final errorStr = e.toString();
       if (errorStr.contains('Order was not found') ||
           errorStr.contains('order_not_found')) {
@@ -135,20 +137,27 @@ class RiderAssignmentService {
   static Future<void> _notifyRiderViaCloudFunction(
       String orderId, String riderId) async {
     try {
+      final idempotencyKey = const Uuid().v4();
       final callable = _functions.httpsCallable('sendRiderNotification');
       await callable.call({
         'riderId': riderId,
         'orderId': orderId,
-        'title': '🎯 Order Assigned',
+        'idempotencyKey': idempotencyKey,
+        'title': '🛵 Order Assigned',
         'body': 'You have been assigned a new order. Tap to view details.',
       }).timeout(const Duration(seconds: 10));
 
       debugPrint('FCM notification sent via Cloud Function for order $orderId');
-    } on TimeoutException {
-      debugPrint('FCM notification call timed out for order $orderId');
-    } catch (e) {
+    } on TimeoutException catch (e, stack) {
+      AppLogger.error(
+        'FCM notification call timed out for order $orderId',
+        error: e,
+        stackTrace: stack,
+        context: {'orderId': orderId, 'riderId': riderId},
+      );
+    } catch (e, stack) {
       // Don't fail the assignment if notification fails
-      debugPrint('FCM notification via Cloud Function failed: $e');
+      AppLogger.error('FCM notification via Cloud Function failed', error: e, stackTrace: stack, context: {'orderId': orderId, 'riderId': riderId});
     }
   }
 
@@ -171,8 +180,8 @@ class RiderAssignmentService {
       );
     } on TimeoutException {
       debugPrint('Timeout cancelling auto-assignment for order $orderId');
-    } catch (e) {
-      debugPrint('Error cancelling auto-assignment: $e');
+    } catch (e, stack) {
+      AppLogger.error('Error cancelling auto-assignment', error: e, stackTrace: stack, context: {'orderId': orderId});
     }
   }
 
@@ -191,8 +200,8 @@ class RiderAssignmentService {
     } on TimeoutException {
       debugPrint('Timeout restarting auto-assignment for order $orderId');
       return false;
-    } catch (e) {
-      debugPrint('Error restarting auto-assignment: $e');
+    } catch (e, stack) {
+      AppLogger.error('Error restarting auto-assignment', error: e, stackTrace: stack, context: {'orderId': orderId});
       return false;
     }
   }
@@ -224,8 +233,8 @@ class RiderAssignmentService {
 
       if (!doc.exists) return null;
       return doc.data();
-    } catch (e) {
-      debugPrint('Error fetching rider info for $riderId: $e');
+    } catch (e, stack) {
+      AppLogger.error('Error fetching rider info', error: e, stackTrace: stack, context: {'riderId': riderId});
       return null;
     }
   }

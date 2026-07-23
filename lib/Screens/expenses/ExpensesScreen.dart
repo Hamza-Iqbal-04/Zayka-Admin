@@ -52,7 +52,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   final _searchController = TextEditingController();
 
-  Stream<List<ExpenseModel>>? _expensesStream;
+  Future<List<ExpenseModel>>? _expensesFuture;
   List<String> _currentBranchIds = [];
   String? _lastBudgetBranchId;
 
@@ -90,30 +90,45 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
-  void _showAddExpenseForm() {
-    showModalBottomSheet(
+  Future<void> _showAddExpenseForm() async {
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => const ExpenseFormSheet(),
     );
+    if (mounted) {
+      setState(() {
+        _expensesFuture = null;
+      });
+    }
   }
 
-  void _showEditExpenseForm(ExpenseModel expense) {
-    showModalBottomSheet(
+  Future<void> _showEditExpenseForm(ExpenseModel expense) async {
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => ExpenseFormSheet(expenseToEdit: expense),
     );
+    if (mounted) {
+      setState(() {
+        _expensesFuture = null;
+      });
+    }
   }
 
-  void _showPaymentDialog(ExpenseModel expense) {
-    showDialog(
+  Future<void> _showPaymentDialog(ExpenseModel expense) async {
+    await showDialog(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => ExpensePaymentDialog(expense: expense),
     );
+    if (mounted) {
+      setState(() {
+        _expensesFuture = null;
+      });
+    }
   }
 
   void _showDetailSheet(ExpenseModel expense) {
@@ -192,16 +207,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       );
     }
 
-    // Initialize or update stream if branchIds changed
-    if (_expensesStream == null || !listEquals(_currentBranchIds, branchIds)) {
+    // Initialize or update future if branchIds changed
+    if (_expensesFuture == null || !listEquals(_currentBranchIds, branchIds)) {
       _currentBranchIds = List.from(branchIds);
-      _expensesStream = expenseService.getExpensesStream(_currentBranchIds);
+      _expensesFuture = expenseService.fetchExpenses(_currentBranchIds);
     }
 
     return Scaffold(
-      backgroundColor: scaffoldBg, // ✅ Clean transparent background
-      body: StreamBuilder<List<ExpenseModel>>(
-          stream: _expensesStream,
+      backgroundColor: scaffoldBg, // ── Clean transparent background
+      body: FutureBuilder<List<ExpenseModel>>(
+          future: _expensesFuture,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting &&
                 !snapshot.hasData) {
@@ -221,7 +236,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   title: 'Expenses unavailable',
                   message: 'Could not refresh expenses right now.',
                   icon: Icons.warning_amber_rounded,
-                  onRetry: () => setState(() {}),
+                  onRetry: () => setState(() {
+                    _expensesFuture = null;
+                  }),
                 );
               }
               return _buildErrorState(theme, snapshot.error);
@@ -408,7 +425,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
             });
 
             return RefreshIndicator(
-              onRefresh: () async => setState(() {}),
+              onRefresh: () async => setState(() {
+                _expensesFuture = null;
+              }),
               color: colors.primary,
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),

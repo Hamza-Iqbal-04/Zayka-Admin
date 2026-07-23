@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../utils/app_logger.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
@@ -59,8 +60,8 @@ AggregatorOrderCharge _safeMobileAggregatorCharge(
 }) {
   try {
     return AggregatorService.calculateOrderCharge(data);
-  } catch (error, stack) {
-    debugPrint('[$source] Aggregator charge unavailable: $error\n$stack');
+  } catch (error, stackTrace) {
+    AppLogger.error('[$source] Aggregator charge unavailable', error: error, stackTrace: stackTrace);
     final total = SafeFirestoreValue.number(data['totalAmount']);
     return AggregatorOrderCharge(
       isAggregator: false,
@@ -221,6 +222,8 @@ class _OrdersScreenState extends State<OrdersScreen>
       return;
     }
 
+    if (!mounted) return;
+
     setState(() {
       _processingOrderIds.add(orderId);
     });
@@ -263,8 +266,8 @@ class _OrdersScreenState extends State<OrdersScreen>
           ),
         );
       }
-    } catch (e) {
-      debugPrint('OrdersScreen status update failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('OrdersScreen status update failed', error: e, stackTrace: stack, context: {'orderId': orderId});
       if (mounted) {
         // ✅ User-friendly error message
         showAppErrorDialog(
@@ -783,6 +786,7 @@ class _OrderCardState extends State<_OrderCard> {
   }
 
   Future<void> _handleRefundAction(bool approved, String? proofImageUrl) async {
+    if (_isProcessingRefund) return;
     setState(() => _isProcessingRefund = true);
     try {
       final userScope = context.read<UserScopeService>();
@@ -813,8 +817,8 @@ class _OrderCardState extends State<_OrderCard> {
           ),
         );
       }
-    } catch (e) {
-      debugPrint('OrdersScreen refund action failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('OrdersScreen refund action failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
       if (mounted) {
         showAppErrorDialog(
           context,
@@ -965,7 +969,12 @@ class _OrderCardState extends State<_OrderCard> {
     );
   }
 
+  bool _isCancelling = false;
+
   Future<void> _handleCancelPress(BuildContext context) async {
+    if (_isCancelling) return;
+    setState(() => _isCancelling = true);
+    try {
     // ✅ Use NetworkUtils which handles web platform properly
     if (!await NetworkUtils.hasConnectivity()) {
       if (context.mounted) {
@@ -977,18 +986,25 @@ class _OrderCardState extends State<_OrderCard> {
       return;
     }
 
+    if (!context.mounted) return;
     final String? reason = await showDialog<String>(
       context: context,
       builder: (BuildContext context) => const CancellationReasonDialog(),
     );
 
-    if (reason != null && reason.isNotEmpty) {
-      widget.onStatusChange(widget.order.id, AppConstants.statusCancelled,
-          reason: reason);
+      if (reason != null && reason.isNotEmpty) {
+        widget.onStatusChange(widget.order.id, AppConstants.statusCancelled,
+            reason: reason);
+      }
+    } finally {
+      if (mounted) setState(() => _isCancelling = false);
     }
   }
 
   Future<void> _assignRiderManually(BuildContext parentContext) async {
+    if (_isAssigning) return;
+    setState(() => _isAssigning = true);
+    try {
     // Capture the ScaffoldMessengerState BEFORE async operations
     // This ensures we have a valid reference even if the dialog dismisses
     final scaffoldMessenger = ScaffoldMessenger.of(parentContext);
@@ -1015,8 +1031,8 @@ class _OrderCardState extends State<_OrderCard> {
         hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
         isThirdPartyRiderFlow: charge.isThirdPartyRiderFlow,
       );
-    } catch (e) {
-      debugPrint('OrdersScreen rider pre-check failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('OrdersScreen rider pre-check failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
       if (parentContext.mounted) {
         showAppErrorDialog(
           parentContext,
@@ -1025,6 +1041,9 @@ class _OrderCardState extends State<_OrderCard> {
       }
       return;
     }
+    
+    if (!parentContext.mounted) return;
+    
     // Orders must carry canonical branchIds.
     String? orderBranchId;
 
@@ -1046,8 +1065,6 @@ class _OrderCardState extends State<_OrderCard> {
     );
 
     if (riderId != null && riderId.isNotEmpty) {
-      setState(() => _isAssigning = true);
-
       try {
         final latest = await widget.order.reference.get();
         final latestOrder = LiveOrderReadModel.fromSnapshot(latest);
@@ -1075,17 +1092,18 @@ class _OrderCardState extends State<_OrderCard> {
             ),
           );
         }
-      } catch (e) {
-        debugPrint('OrdersScreen rider assignment failed: $e');
+      } catch (e, stack) {
+        AppLogger.error('OrdersScreen rider assignment failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
         if (parentContext.mounted) {
           showAppErrorDialog(
             parentContext,
             Exception(LiveOrderReadModel.friendlyError(e)),
           );
         }
-      } finally {
-        if (mounted) setState(() => _isAssigning = false);
       }
+    }
+    } finally {
+      if (mounted) setState(() => _isAssigning = false);
     }
   }
 
@@ -1437,7 +1455,7 @@ class _OrderCardState extends State<_OrderCard> {
                       orderId: widget.order.id,
                     );
 
-                    if (mounted) {
+                    if (context.mounted) {
                       if (success) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
@@ -2518,6 +2536,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
   bool _isLoading = false;
 
   Future<void> _handleRefundAction(bool approved, String? proofImageUrl) async {
+    if (_isLoading) return;
     setState(() => _isLoading = true);
     try {
       final userScope = context.read<UserScopeService>();
@@ -2548,8 +2567,8 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           ),
         );
       }
-    } catch (e) {
-      debugPrint('Orders popup refund failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('Orders popup refund failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -2706,8 +2725,8 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         );
         Navigator.of(context).pop();
       }
-    } catch (e) {
-      debugPrint('Orders popup status update failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('Orders popup status update failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
       if (mounted) {
         showAppErrorDialog(
           context,
@@ -2751,8 +2770,8 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
         isThirdPartyRiderFlow: charge.isThirdPartyRiderFlow,
       );
-    } catch (e) {
-      debugPrint('Orders popup rider pre-check failed: $e');
+    } catch (e, stack) {
+      AppLogger.error('Orders popup rider pre-check failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
       if (mounted) {
         showAppErrorDialog(
           context,
@@ -2826,8 +2845,8 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
             navigator.pop();
           }
         }
-      } catch (e) {
-        debugPrint('Orders popup rider assignment failed: $e');
+      } catch (e, stack) {
+        AppLogger.error('Orders popup rider assignment failed', error: e, stackTrace: stack, context: {'orderId': widget.order.id});
         if (mounted) {
           showAppErrorDialog(
             context,

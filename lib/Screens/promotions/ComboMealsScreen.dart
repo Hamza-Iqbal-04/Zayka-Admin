@@ -627,7 +627,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
     );
 
     if (pickedDate != null) {
-      if (!mounted) return;
+      if (!context.mounted) return;
       final TimeOfDay? pickedTime = await showTimePicker(
         context: context,
         initialTime: TimeOfDay.fromDateTime(initialDate),
@@ -647,7 +647,7 @@ class _ComboMealAddEditScreenState extends State<ComboMealAddEditScreen> {
       );
 
       if (pickedTime != null) {
-        if (!mounted) return;
+        if (!context.mounted) return;
         setState(() {
           final newDateTime = DateTime(
             pickedDate.year,

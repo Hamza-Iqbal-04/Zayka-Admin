@@ -2600,14 +2600,15 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           ],
         ),
       );
-      if (continueAnyway != true || !mounted) return;
+      if (continueAnyway != true) return;
+      if (!context.mounted) return;
     }
 
     final String dialogContent = _blindCountMode
         ? 'Submit physical counts for ${items.length} items?'
         : '$matched items matched.\n$mismatched items have discrepancies.\n\nProceed with updates?';
 
-    if (!mounted) return;
+    if (!context.mounted) return;
     final proceed = await showDialog<bool>(
           context: context,
           builder: (_) => AlertDialog(

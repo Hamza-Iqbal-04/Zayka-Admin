@@ -615,7 +615,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         );
       } catch (_) {}
 
-      if (mounted) {
+      if (context.mounted) {
         _showSuccess('Payment collected successfully.');
         Navigator.pop(context);
       }
@@ -633,7 +633,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         branchIds: widget.branchIds,
       );
 
-      if (!success && mounted) {
+      if (!success && context.mounted) {
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -654,7 +654,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         return;
       }
 
-      if (mounted) {
+      if (context.mounted) {
         _showSuccess('Table completed and freed.');
         Navigator.pop(context);
       }
@@ -684,7 +684,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         return;
       }
 
-      if (!mounted) return;
+      if (!context.mounted) return;
 
       await showDialog(
         context: context,
@@ -914,7 +914,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           ],
         ),
       );
-      if (cancelInstead == true && mounted) {
+      if (cancelInstead == true && context.mounted) {
         await _handleCancelOrder(context, orderId, data);
       }
       return;
@@ -980,7 +980,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         managerPin: managerPin,
       );
 
-      if (mounted) {
+      if (context.mounted) {
         _showSuccess(
           'Table cleared. Closed ${result.ordersClosed} order(s), '
           '${result.qrSessionsClosed} QR session(s).',

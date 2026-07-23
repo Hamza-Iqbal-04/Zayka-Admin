@@ -1700,6 +1700,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     final recipes = await recipeService.getRecipesByIds(recipeIds);
     final recipeById = {for (final r in recipes) r.id: r};
 
+    if (!mounted) return _FoodCostAnalyticsData.empty();
     final wasteService = Provider.of<WasteService>(context, listen: false);
     final wasteEntries = await wasteService.getWasteEntriesByRange(
       branchIds,
@@ -5280,12 +5281,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         withData: true,
       );
     } catch (e) {
-      if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('Could not open file picker: $e'),
-        );
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(
+        context,
+        Exception('Could not open file picker: $e'),
+      );
       return;
     }
 
@@ -5324,26 +5324,24 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         ));
       }
     } catch (e) {
-      if (mounted) {
-        showAppErrorDialog(context, Exception('Failed to parse file: $e'));
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(context, Exception('Failed to parse file: $e'));
       return;
     }
 
     if (dataPoints.isEmpty) {
-      if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception(
-            'No valid data found. Ensure the file has 2 columns: Label, Value.',
-          ),
-        );
-      }
+      if (!context.mounted) return;
+      showAppErrorDialog(
+        context,
+        Exception(
+          'No valid data found. Ensure the file has 2 columns: Label, Value.',
+        ),
+      );
       return;
     }
 
     // ── Step 3: Show chart dialog ─────────────────────────────────────────────
-    if (!mounted) return;
+    if (!context.mounted) return;
     showDialog(
       context: context,
       builder: (ctx) => _ImportGraphDialog(
@@ -5680,8 +5678,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       }
 
       // Close loading dialog
-      if (mounted) Navigator.pop(context);
+      if (!mounted) return;
+      Navigator.pop(context);
 
+      if (!mounted) return;
       // Generate PDF — industry-grade with all financial & operational detail
       await AnalyticsPdfService.generateReport(
         context: context,

@@ -1491,12 +1491,12 @@ class _PosScreenState extends State<PosScreen> {
           staleSession: staleSession,
         ),
       );
-      if (result is PosRegisterSession && mounted) {
+      if (result is PosRegisterSession && context.mounted) {
         setState(() {
           _currentRegisterSession = result;
           _optedOutRegisterOpen = false;
         });
-      } else if (result == 'cancel' && mounted) {
+      } else if (result == 'cancel' && context.mounted) {
         setState(() {
           _optedOutRegisterOpen = true;
         });
@@ -1562,7 +1562,7 @@ class _PosScreenState extends State<PosScreen> {
         try {
           loadingOverlay?.remove();
         } catch (_) {}
-        if (mounted) {
+        if (context.mounted) {
           _showMenuItemBlockedDialog(
             context,
             title: 'Select a Branch First',
@@ -1604,7 +1604,7 @@ class _PosScreenState extends State<PosScreen> {
         try {
           loadingOverlay?.remove();
         } catch (_) {}
-        if (!mounted) return;
+        if (!context.mounted) return;
         _showMenuItemBlockedDialog(
           context,
           title: 'Active Orders Remaining',
@@ -1640,7 +1640,7 @@ class _PosScreenState extends State<PosScreen> {
         loadingOverlay?.remove();
       } catch (_) {}
 
-      if (!mounted) return;
+      if (!context.mounted) return;
 
       final result = await showDialog<bool?>(
         context: context,
@@ -1656,7 +1656,7 @@ class _PosScreenState extends State<PosScreen> {
           isSuperAdmin: isSuperAdmin,
         ),
       );
-      if (result == true && mounted) {
+      if (result == true && context.mounted) {
         setState(() {
           _currentRegisterSession = null;
           // StreamBuilder will detect null session and re-show dialog
@@ -1671,7 +1671,7 @@ class _PosScreenState extends State<PosScreen> {
       } catch (_) {}
       debugPrint('Error during register close: $e');
     } finally {
-      if (mounted) {
+      if (context.mounted) {
         _isRegisterDialogOpen = false;
       }
     }
@@ -2829,6 +2829,9 @@ class _PosScreenState extends State<PosScreen> {
 
   // ── Actions ─────────────────────────────────────────────────
   Future<void> _submitOrder(BuildContext context, String activeBranchId) async {
+    if (_isSubmittingOrder) return;
+    setState(() => _isSubmittingOrder = true);
+    try {
     // ── REGISTER GUARD: Block orders when register is closed ──
     if (_isPosSubFeatureEnabled('cash_register') &&
         _currentRegisterSession == null) {
@@ -2885,6 +2888,9 @@ class _PosScreenState extends State<PosScreen> {
           isError: true,
         );
       }
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmittingOrder = false);
     }
   }
 

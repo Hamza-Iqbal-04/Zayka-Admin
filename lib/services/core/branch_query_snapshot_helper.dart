@@ -61,6 +61,7 @@ class BranchQuerySnapshotHelper {
     String field = 'branchIds',
     BranchDocFilter? filter,
     BranchDocComparator? sort,
+    DocumentSnapshot? startAfter,
     String operation = 'branch query',
   }) {
     return Rx.defer<QuerySnapshot<Map<String, dynamic>>>(() {
@@ -71,7 +72,11 @@ class BranchQuerySnapshotHelper {
             .snapshots();
       }
       if (normalized.isEmpty) {
-        return baseQuery.snapshots().map((snap) {
+        Query<Map<String, dynamic>> finalQuery = baseQuery;
+        if (startAfter != null) {
+          finalQuery = finalQuery.startAfterDocument(startAfter);
+        }
+        return finalQuery.snapshots().map((snap) {
           final docs = _filteredSortedDocs(
             snap.docs,
             normalized,
@@ -87,9 +92,12 @@ class BranchQuerySnapshotHelper {
       }
 
       final streams = chunks(normalized).map((chunk) {
-        final query = chunk.length == 1
+        Query<Map<String, dynamic>> query = chunk.length == 1
             ? baseQuery.where(field, arrayContains: chunk.first)
             : baseQuery.where(field, arrayContainsAny: chunk);
+        if (startAfter != null) {
+          query = query.startAfterDocument(startAfter);
+        }
         return query.snapshots().map((snap) {
           return SafeQuerySnapshot(
             _filteredSortedDocs(
@@ -138,6 +146,7 @@ class BranchQuerySnapshotHelper {
     String field = 'branchIds',
     BranchDocFilter? filter,
     BranchDocComparator? sort,
+    DocumentSnapshot? startAfter,
     String operation = 'branch query',
   }) async {
     final normalized = normalizeBranchIds(branchIds);
@@ -153,6 +162,9 @@ class BranchQuerySnapshotHelper {
         query = chunk.length == 1
             ? query.where(field, arrayContains: chunk.first)
             : query.where(field, arrayContainsAny: chunk);
+      }
+      if (startAfter != null) {
+        query = query.startAfterDocument(startAfter);
       }
       try {
         final snap = await query.get();

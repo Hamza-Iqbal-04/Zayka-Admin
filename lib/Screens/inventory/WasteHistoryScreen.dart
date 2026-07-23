@@ -407,6 +407,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         ) ??
         false;
     if (!ok) return;
+    if (!mounted) return;
     try {
       final userScope = context.read<UserScopeService>();
       await _service.deleteWasteEntry(

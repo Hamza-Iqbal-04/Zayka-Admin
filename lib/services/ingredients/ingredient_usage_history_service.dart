@@ -56,16 +56,15 @@ class IngredientUsageHistoryService {
   // READ
   // ---------------------------------------------------------------------------
 
-  /// Stream usage history for a specific ingredient, ordered by most recent.
-  Stream<List<Map<String, dynamic>>> streamUsageHistory(String ingredientId) {
-    if (ingredientId.isEmpty) return const Stream.empty();
-    return _col
+  /// Get usage history for a specific ingredient, ordered by most recent.
+  Future<List<Map<String, dynamic>>> getUsageHistory(String ingredientId) async {
+    if (ingredientId.isEmpty) return [];
+    final snap = await _col
         .where('ingredientId', isEqualTo: ingredientId)
         .orderBy('usedAt', descending: true)
         .limit(100)
-        .snapshots()
-        .map(
-            (snap) => snap.docs.map((d) => {'id': d.id, ...d.data()}).toList());
+        .get();
+    return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
   }
 
   /// Get usage history filtered by menu item.
@@ -80,23 +79,22 @@ class IngredientUsageHistoryService {
     return snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
   }
 
-  /// Stream usage history filtered by branch.
-  Stream<List<Map<String, dynamic>>> streamUsageHistoryByBranch(
+  /// Get usage history filtered by branch.
+  Future<List<Map<String, dynamic>>> getUsageHistoryByBranch(
       List<String> branchIds,
-      {int limit = 50}) {
-    if (branchIds.isEmpty) return const Stream.empty();
-    return InventoryBranchQueryHelper.streamBranchDocs(
+      {int limit = 50}) async {
+    if (branchIds.isEmpty) return [];
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
       baseQuery: _col,
       branchIds: branchIds,
-    ).map((docs) {
-      final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
-      rows.sort((a, b) {
-        final da = SafeFirestoreValue.timestamp(a['usedAt']) ?? DateTime(0);
-        final db = SafeFirestoreValue.timestamp(b['usedAt']) ?? DateTime(0);
-        return db.compareTo(da);
-      });
-      return rows.take(limit).toList();
+    );
+    final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    rows.sort((a, b) {
+      final da = SafeFirestoreValue.timestamp(a['usedAt']) ?? DateTime(0);
+      final db = SafeFirestoreValue.timestamp(b['usedAt']) ?? DateTime(0);
+      return db.compareTo(da);
     });
+    return rows.take(limit).toList();
   }
 
   // ---------------------------------------------------------------------------

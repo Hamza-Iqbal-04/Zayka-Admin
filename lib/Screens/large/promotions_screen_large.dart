@@ -2945,6 +2945,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           lastDate: DateTime(2030),
         );
         if (pickedDate != null) {
+          if (!mounted) return;
           final pickedTime = await showTimePicker(
             context: context,
             initialTime: TimeOfDay.fromDateTime(date),

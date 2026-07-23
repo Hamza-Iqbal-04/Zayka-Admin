@@ -1428,17 +1428,16 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
         final assignedOrderId = (data['assignedOrderId'] ?? '') as String;
         final confirmed = await _confirmDeleteDriver(context, name);
         if (!confirmed) return;
+        if (!mounted) return;
 
         if (assignedOrderId.isNotEmpty) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text(
-                    'Cannot delete while assigned to an order. Unassign first.'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                  'Cannot delete while assigned to an order. Unassign first.'),
+              backgroundColor: Colors.orange,
+            ),
+          );
           return;
         }
         await _deleteDriverDoc(context);
@@ -1494,7 +1493,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
           .collection('staff')
           .doc(widget.driver.id)
           .delete();
-      if (mounted) {
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
               content: Text('Driver deleted successfully.'),
@@ -1502,7 +1501,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         showAppErrorDialog(context, Exception('Failed to delete: $e'));
       }
     }
@@ -3117,6 +3116,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
         'isAvailable': !driverInfo.isAvailable,
       });
 
+      if (!context.mounted) return;
       // Show success message
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -3130,6 +3130,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
       // Close the bottom sheet
       Navigator.of(context).pop();
     } catch (e) {
+      if (!context.mounted) return;
       showAppErrorDialog(context, e);
     }
   }

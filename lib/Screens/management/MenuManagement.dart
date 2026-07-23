@@ -2620,7 +2620,7 @@ class _CategoryDialogState extends State<_CategoryDialog> {
 
       if (image == null) return null;
 
-      if (!mounted) return null;
+      if (!context.mounted) return null;
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -2640,13 +2640,13 @@ class _CategoryDialogState extends State<_CategoryDialog> {
         storageFolder,
       );
 
-      if (mounted) {
+      if (context.mounted) {
         Navigator.of(context).pop();
       }
 
       return downloadUrl;
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         Navigator.of(context).pop();
         showAppErrorDialog(
           context,
@@ -3618,7 +3618,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
       if (image == null) return null;
 
-      if (!mounted) return null;
+      if (!context.mounted) return null;
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -3638,13 +3638,13 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         storageFolder,
       );
 
-      if (mounted) {
+      if (context.mounted) {
         Navigator.of(context).pop();
       }
 
       return downloadUrl;
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         Navigator.of(context).pop();
         showAppErrorDialog(
           context,

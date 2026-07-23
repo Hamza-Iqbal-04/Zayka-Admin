@@ -105,7 +105,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !context.mounted) return;
 
     setState(() => _isDeleting = true);
     try {
@@ -116,7 +116,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                 ? userScope.userEmail
                 : userScope.userIdentifier,
           );
-      if (mounted) {
+      if (context.mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -135,7 +135,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         setState(() => _isDeleting = false);
         showAppErrorDialog(context, Exception(_friendlyExpenseError(e)));
       }
@@ -195,7 +195,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
     final reason = reasonController.text;
     reasonController.dispose();
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !context.mounted) return;
     setState(() => _isDeleting = true);
     try {
       await context.read<ExpenseService>().voidExpense(
@@ -206,7 +206,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                 ? userScope.userEmail
                 : userScope.userIdentifier,
           );
-      if (mounted) {
+      if (context.mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -217,7 +217,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         setState(() => _isDeleting = false);
         showAppErrorDialog(context, Exception(_friendlyExpenseError(e)));
       }

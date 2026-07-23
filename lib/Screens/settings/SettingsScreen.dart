@@ -1,4 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AccessDeniedWidget.dart';
@@ -8,13 +8,13 @@ import '../../Widgets/Permissions.dart';
 import '../../Widgets/notification.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/RestaurantStatusService.dart';
-import '../../Widgets/BugReportDialog.dart'; // ✅ Bug Reporting
-import '../../utils/responsive_helper.dart'; // ✅ Added
+import '../../Widgets/BugReportDialog.dart'; // âœ… Bug Reporting
+import '../../utils/responsive_helper.dart'; // âœ… Added
 import '../../main.dart';
-import '../../services/core/dashboard_theme_service.dart'; // ✅ Added
+import '../../services/core/dashboard_theme_service.dart'; // âœ… Added
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
-import '../../services/app/app_update_service.dart'; // ✅ Force Update
+import '../../services/app/app_update_service.dart'; // âœ… Force Update
 import '../analytics/AnalyticsScreen.dart';
 import '../management/BranchManagement.dart';
 import '../mobile/mobile_promotions_hub_screen.dart';
@@ -22,7 +22,7 @@ import '../mobile/mobile_reports_screen.dart';
 import '../promotions/PromoSettingsScreen.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
-import '../large/SettingsScreenLarge.dart'; // ✅ Added
+import '../large/SettingsScreenLarge.dart'; // âœ… Added
 import '../management/TableManagement.dart';
 import 'IngredientsAndRecipesScreen.dart';
 import 'AggregatorSettingsScreen.dart';
@@ -30,7 +30,7 @@ import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
+import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -105,7 +105,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // ✅ RESPONSIVE CHECK
+    // âœ… RESPONSIVE CHECK
     if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const SettingsScreenLarge();
     }
@@ -341,7 +341,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 24),
                 ],
 
-                // ✅ Customer Kiosk Section (superadmin / devadmin only)
+                // âœ… Customer Kiosk Section (superadmin / devadmin only)
                 if (isAdmin) ...[
                   _buildSectionTitle('Customer Kiosk', Icons.tablet_android_rounded),
                   const SizedBox(height: 12),
@@ -404,7 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         activeTrackColor: Theme.of(context)
                             .colorScheme
                             .primary
-                            .withOpacity(
+                            .withValues(alpha: 
                                 Theme.of(context).brightness == Brightness.dark
                                     ? 0.2
                                     : 0.1),
@@ -426,7 +426,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ]),
                 const SizedBox(height: 16),
 
-                // ✅ Support & Feedback Section
+                // âœ… Support & Feedback Section
                 _buildSectionTitle('Support & Feedback', Icons.support_agent),
                 const SizedBox(height: 12),
                 _buildGroupedSettingsCard([
@@ -440,7 +440,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ]),
                 const SizedBox(height: 24),
 
-                // ✅ Legal Section
+                // âœ… Legal Section
                 _buildSectionTitle('Legal', Icons.gavel_rounded),
                 const SizedBox(height: 12),
                 _buildGroupedSettingsCard([
@@ -746,7 +746,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           final trailingWidget = item.trailing ??
               Icon(
                 Icons.chevron_right_rounded,
-                color: Theme.of(context).iconTheme.color?.withOpacity(0.4),
+                color: Theme.of(context).iconTheme.color?.withValues(alpha: 0.4),
                 size: 22,
               );
 
@@ -981,7 +981,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ✅ Force Update confirmation dialog
+  // âœ… Force Update confirmation dialog
   void _showForceUpdateDialog(BuildContext context) {
     final reasonController = TextEditingController();
     showDialog(
@@ -1063,7 +1063,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  // ✅ FIXED LOGOUT FUNCTION
+  // âœ… FIXED LOGOUT FUNCTION
   void _showLogoutDialog(BuildContext context, AuthService authService) {
     showDialog(
       context: context,
@@ -1116,7 +1116,7 @@ class _NotificationSettingItem extends StatelessWidget {
   }
 }
 
-// ✅ NEW: SuperAdmin-aware status card with branch selector
+// âœ… NEW: SuperAdmin-aware status card with branch selector
 class _SuperAdminStatusCard extends StatefulWidget {
   final UserScopeService userScope;
 
@@ -1604,3 +1604,4 @@ class _SettingsItem {
     this.trailing,
   });
 }
+

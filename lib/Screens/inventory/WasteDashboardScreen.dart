@@ -1257,7 +1257,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       },
     );
     if (confirmed != true) return;
-
+    if (!mounted) return;
     _showLoadingDialog(context, 'Writing off expired stock...');
 
     setState(() => _writeOffBusyKeys.add(busyKey));
@@ -1271,25 +1271,22 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         batchId: row['batchId']?.toString() ?? '',
         recordedBy: recorder,
       );
-      if (context.mounted) {
-        Navigator.of(context).pop(); // dismiss loading dialog
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              alreadyHandled
-                  ? 'Expired stock was already written off.'
-                  : 'Expired stock written off.',
-            ),
-            backgroundColor:
-                alreadyHandled ? _WColors.info(context) : Colors.green,
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        Navigator.of(context).pop(); // dismiss loading dialog
-      }
       if (!mounted) return;
+      Navigator.of(context).pop(); // dismiss loading dialog
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            alreadyHandled
+                ? 'Expired stock was already written off.'
+                : 'Expired stock written off.',
+          ),
+          backgroundColor:
+              alreadyHandled ? _WColors.info(context) : Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context).pop(); // dismiss loading dialog
       showAppErrorDialog(
         context,
         Exception(WasteService.displayError(e)),

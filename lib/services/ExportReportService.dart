@@ -57,6 +57,8 @@ class ExportReportService {
       transferData = await _fetchTransferData(dateRange, branchIds, userScope);
     }
 
+    if (!context.mounted) return;
+
     if (format == 'pdf') {
       await _generatePdf(
           context,

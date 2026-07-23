@@ -848,6 +848,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       final changedFields = _isEdit ? _getChangedFields() : ['Created'];
 
+      if (!mounted) return;
       if (_isEdit) {
         final filterService = context.read<BranchFilterService>();
         final currentBranch = filterService.selectedBranchId;

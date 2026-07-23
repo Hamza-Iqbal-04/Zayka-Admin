@@ -16,6 +16,7 @@ import 'package:http/http.dart' as http;
 // ✅ Replaces deprecated universal_html for sessionStorage access — Safari-safe
 import 'services/core/firestore_session_guard.dart' as session_guard;
 import 'Screens/core/ConnectionUtils.dart';
+import 'utils/app_logger.dart';
 import 'Screens/core/MainScreen.dart';
 import 'Screens/core/SplashScreen.dart';
 import 'Widgets/Authorization.dart';
@@ -340,7 +341,7 @@ void main() async {
       // Rules are the primary security boundary and remain active regardless.
       // We fire-and-forget AFTER runApp() so the first frame is never blocked.
       debugPrint('🚀 [DIAGNOSTIC] App Check will activate in background (non-blocking).');
-      // Initialize Crashlytics for error reporting
+      // Initialize Crashlytics & Telemetry for error reporting
       FlutterError.onError = (errorDetails) {
         if (_isDropdownValueAssertion(errorDetails.exception)) {
           debugPrint(
@@ -355,16 +356,34 @@ void main() async {
           operation: 'FlutterError',
           stackTrace: errorDetails.stack,
         );
-        if (!kIsWeb) {
-          FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
-        }
-        debugPrint(
-            '🔴 [DIAGNOSTIC] Flutter Error: ${errorDetails.exceptionAsString()}');
+        AppLogger.error(
+          'FlutterError: ${errorDetails.exceptionAsString()}',
+          error: errorDetails.exception,
+          stackTrace: errorDetails.stack,
+        );
         AppErrorDialog.showGlobal(
           errorDetails.exception,
           stackTrace: errorDetails.stack,
         );
       };
+
+      PlatformDispatcher.instance.onError = (error, stack) {
+        if (_isDropdownValueAssertion(error)) return true;
+        if (AppErrorDialog.shouldSuppress(error)) return true;
+        FirestoreIndexLogger.logIfMissingIndex(
+          error,
+          operation: 'PlatformDispatcher',
+          stackTrace: stack,
+        );
+        AppLogger.error(
+          'PlatformDispatcher Error: $error',
+          error: error,
+          stackTrace: stack,
+        );
+        AppErrorDialog.showGlobal(error, stackTrace: stack);
+        return true;
+      };
+
       ErrorWidget.builder = (FlutterErrorDetails details) {
         if (_isDropdownValueAssertion(details.exception)) {
           return const SizedBox.shrink();
@@ -419,16 +438,11 @@ void main() async {
         operation: 'Unhandled async error',
         stackTrace: stackTrace,
       );
-      if (!kIsWeb) {
-        FirebaseCrashlytics.instance.recordError(
-          error,
-          stackTrace,
-          fatal: true,
-          reason: 'Unhandled async error',
-        );
-      }
-      debugPrint('🔴 Unhandled Error: $error');
-      debugPrint('Stack trace: $stackTrace');
+      AppLogger.error(
+        'Unhandled async error: $error',
+        error: error,
+        stackTrace: stackTrace,
+      );
       AppErrorDialog.showGlobal(
         error,
         stackTrace: stackTrace,

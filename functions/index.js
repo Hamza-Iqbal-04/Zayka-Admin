@@ -5759,7 +5759,7 @@ exports.sendRiderNotification = require("firebase-functions/v2/https").onCall(
         // ===============================================================
         // INPUT VALIDATION
         // ===============================================================
-        const { riderId, orderId, title, body } = request.data || {};
+        const { riderId, orderId, title, body, idempotencyKey } = request.data || {};
 
         // Validate riderId
         if (!riderId || typeof riderId !== 'string') {
@@ -5810,17 +5810,39 @@ exports.sendRiderNotification = require("firebase-functions/v2/https").onCall(
         // Sanitize IDs for use in database queries
         const sanitizedRiderId = riderId.replace(/[^A-Za-z0-9_-]/g, '');
         const sanitizedOrderId = orderId.replace(/[^A-Za-z0-9_-]/g, '');
+        const sanitizedIdempotencyKey = idempotencyKey ? idempotencyKey.replace(/[^A-Za-z0-9_-]/g, '') : null;
+
+        // Idempotency Check
+        let idempotencyRef = null;
+        if (sanitizedIdempotencyKey) {
+            idempotencyRef = db.collection('IdempotencyKeys').doc(sanitizedIdempotencyKey);
+            const idempotencyDoc = await idempotencyRef.get();
+            if (idempotencyDoc.exists) {
+                logger.log(`Idempotent request skipped for key: ${sanitizedIdempotencyKey}`);
+                return { success: true, reason: 'Already processed (idempotent)' };
+            }
+            
+            // Mark as processed temporarily (lock)
+            await idempotencyRef.set({
+                createdAt: FieldValue.serverTimestamp(),
+                orderId: sanitizedOrderId,
+                riderId: sanitizedRiderId,
+                status: 'processing'
+            });
+        }
 
         try {
             const riderDoc = await db.collection('staff').doc(sanitizedRiderId).get();
             if (!riderDoc.exists) {
                 logger.warn(`Rider ${sanitizedRiderId} not found (called by ${callerEmail})`);
+                if (idempotencyRef) await idempotencyRef.delete();
                 return { success: false, reason: 'Rider not found' };
             }
 
             const fcmToken = riderDoc.data().fcmToken;
             if (!fcmToken) {
                 logger.warn(`Rider ${sanitizedRiderId} has no FCM token`);
+                if (idempotencyRef) await idempotencyRef.delete();
                 return { success: false, reason: 'No FCM token' };
             }
 
@@ -5838,9 +5860,17 @@ exports.sendRiderNotification = require("firebase-functions/v2/https").onCall(
             };
 
             await admin.messaging().send(message);
+            
+            if (idempotencyRef) {
+                await idempotencyRef.update({ status: 'completed', completedAt: FieldValue.serverTimestamp() });
+            }
+            
             logger.log(`FCM sent to rider ${sanitizedRiderId} for order ${sanitizedOrderId} (by ${callerEmail})`);
             return { success: true };
         } catch (err) {
+            // Unlock idempotency key so client can retry
+            if (idempotencyRef) await idempotencyRef.delete();
+            
             // SECURITY: Don't expose internal error details
             logger.error(`Failed to send FCM to rider ${sanitizedRiderId}:`, err);
             return {

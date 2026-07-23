@@ -687,7 +687,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
     );
 
     if (pickedDate != null) {
-      if (!mounted) return;
+      if (!context.mounted) return;
       final TimeOfDay? pickedTime = await showTimePicker(
         context: context,
         initialTime: TimeOfDay.fromDateTime(initialDate),
@@ -707,7 +707,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
       );
 
       if (pickedTime != null) {
-        if (!mounted) return;
+        if (!context.mounted) return;
         setState(() {
           final newDateTime = DateTime(
             pickedDate.year,

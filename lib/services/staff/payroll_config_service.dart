@@ -270,7 +270,6 @@ class PayrollConfigValidationResult {
 
 class PayrollConfigService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  StreamSubscription<QuerySnapshot>? _sub;
 
   final Map<String, PayrollConfigData> _configs = {};
   bool isLoaded = false;
@@ -302,26 +301,17 @@ class PayrollConfigService extends ChangeNotifier {
 
   // ── Lifecycle ────────────────────────────────────────────────────────────
 
-  Future<void> startListening() async {
-    _sub?.cancel();
-
+  Future<void> load() async {
     if (kIsWeb) {
       await Future.delayed(const Duration(milliseconds: 1500));
     }
 
     try {
-      _sub = _db.collection(_collection).snapshots().listen(_onSnapshot,
-          onError: (e) {
-        debugPrint('⚠️ PayrollConfigService error: $e');
-      });
+      final snap = await _db.collection(_collection).get();
+      _onSnapshot(snap);
     } catch (e) {
-      debugPrint('⚠️ Ignored PayrollConfigService listener error: $e');
+      debugPrint('⛔ Ignored PayrollConfigService listener error: $e');
     }
-  }
-
-  Future<void> stopListening() async {
-    await _sub?.cancel();
-    _sub = null;
   }
 
   void _onSnapshot(QuerySnapshot snap) {
@@ -494,9 +484,4 @@ class PayrollConfigService extends ChangeNotifier {
     await batch.commit();
   }
 
-  @override
-  void dispose() {
-    _sub?.cancel();
-    super.dispose();
-  }
 }

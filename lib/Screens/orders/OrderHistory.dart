@@ -43,17 +43,17 @@ String? _firstNonEmptyString(dynamic value) {
 class OrderHistoryScreen extends StatefulWidget {
   const OrderHistoryScreen({super.key});
 
-  static final GlobalKey<_OrderHistoryScreenState> globalKey =
-      GlobalKey<_OrderHistoryScreenState>();
+  static final GlobalKey<OrderHistoryScreenState> globalKey =
+      GlobalKey<OrderHistoryScreenState>();
 
   @override
-  State<OrderHistoryScreen> createState() => _OrderHistoryScreenState();
+  State<OrderHistoryScreen> createState() => OrderHistoryScreenState();
 }
 
-class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
-  final int _ordersPerPage = 10;
+class OrderHistoryScreenState extends State<OrderHistoryScreen> {
+  final int _ordersPerPage = 20; // Increased to 20 for better UX
   List<DocumentSnapshot> _orders = [];
-  List<DocumentSnapshot> _allFetchedOrders = [];
+  DocumentSnapshot? _lastDocument;
   bool _isLoading = false;
   bool _hasMore = true;
   String _errorMessage = '';
@@ -77,7 +77,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   void _resetAndFetchOrders() {
     setState(() {
       _orders = [];
-      _allFetchedOrders = [];
+      _lastDocument = null;
       _hasMore = true;
     });
     _fetchOrders();
@@ -130,26 +130,25 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       }
 
       final docs = await BranchQuerySnapshotHelper.getByBranches(
-        baseQuery: query.limit(1500),
+        baseQuery: query.limit(_ordersPerPage),
         branchIds: filterBranchIds,
+        startAfter: _lastDocument,
         isSuperAdmin: filterBranchIds.isEmpty &&
             (userScope.isSuperAdmin || userScope.isDevAdmin),
         sort: _sortOrderDocsDesc,
         operation: 'OrderHistory.fetchOrders',
       );
 
-      _allFetchedOrders = docs
-          .where(_matchesOrderFilters)
-          .take(1500)
-          .cast<DocumentSnapshot>()
-          .toList();
-      final nextCount = (_orders.length + _ordersPerPage)
-          .clamp(0, _allFetchedOrders.length)
-          .toInt();
+      final newOrders = docs.where(_matchesOrderFilters).toList();
+
       if (mounted) {
         setState(() {
-          _orders = _allFetchedOrders.take(nextCount).toList();
-          _hasMore = _orders.length < _allFetchedOrders.length;
+          if (newOrders.isNotEmpty) {
+            _lastDocument = newOrders.last;
+          }
+          _orders.addAll(newOrders);
+          // If the raw fetch reached the limit, there might be more.
+          _hasMore = docs.length >= _ordersPerPage;
         });
       }
     } catch (e) {
@@ -229,8 +228,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final query = _globalSearchQuery.isNotEmpty
         ? _globalSearchQuery
         : _searchQuery.toLowerCase();
-    if (query.isEmpty) return _allFetchedOrders;
-    return _allFetchedOrders.where(_searchMatchesOrder).toList();
+    if (query.isEmpty) return _orders;
+    return _orders.where(_searchMatchesOrder).toList();
   }
 
   bool _searchMatchesOrder(DocumentSnapshot doc) {
@@ -411,7 +410,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
               if (_startDate != null)
                 Container(
                   width: double.infinity,
-                  color: primary.withOpacity(0.05),
+                  color: primary.withValues(alpha: 0.05),
                   padding:
                       const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
                   child: Text(
@@ -440,7 +439,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
 
     return Container(
       color: theme.scaffoldBackgroundColor,
@@ -474,112 +473,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildZenithHeader(Color primaryColor) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: glassBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          ElevatedButton.icon(
-            onPressed: () => _selectDateRange(context),
-            icon: Icon(
-              _startDate != null ? Icons.filter_alt : Icons.filter_alt_outlined,
-              size: 18,
-            ),
-            label: Text(_startDate != null ? 'Change Date' : 'Filter Date'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor.withOpacity(0.1),
-              foregroundColor: primaryColor,
-              elevation: 0,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-              textStyle: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-          if (_startDate != null) ...[
-            const SizedBox(width: 12),
-            ElevatedButton.icon(
-              onPressed: () {
-                setState(() {
-                  _startDate = null;
-                  _endDate = null;
-                });
-                _resetAndFetchOrders();
-              },
-              icon: const Icon(Icons.clear, size: 18),
-              label: const Text('Clear'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red.withOpacity(0.1),
-                foregroundColor: Colors.red,
-                elevation: 0,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                textStyle: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchBox(Color primaryColor) {
-    final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.search,
-            size: 20,
-            color: _searchQuery.isNotEmpty
-                ? theme.colorScheme.primary
-                : theme.hintColor),
-        const SizedBox(width: 12),
-        SizedBox(
-          width: 300,
-          child: TextField(
-            controller: _searchController,
-            decoration: InputDecoration(
-              hintText: 'Search orders...',
-              hintStyle: TextStyle(fontSize: 13, color: theme.hintColor),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.symmetric(vertical: 15),
-            ),
-            onChanged: (val) {
-              setState(() => _searchQuery = val);
-            },
-          ),
-        ),
-        if (_searchQuery.isNotEmpty)
-          IconButton(
-            icon: Icon(Icons.close, size: 16, color: theme.hintColor),
-            onPressed: () {
-              _searchController.clear();
-              setState(() => _searchQuery = '');
-            },
-          ),
-      ],
-    );
-  }
 
   Widget _buildKPIGrid(
       Color primary, bool isDark, Color cardBg, Color glassBorder) {
@@ -587,8 +481,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+            ? Colors.black.withValues(alpha: 0.4)
+            : Colors.black.withValues(alpha: 0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -643,8 +537,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+            ? Colors.black.withValues(alpha: 0.4)
+            : Colors.black.withValues(alpha: 0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -850,13 +744,13 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: isSelected
-                  ? primary.withOpacity(0.1)
+                  ? primary.withValues(alpha: 0.1)
                   : (isDark
                       ? const Color(0xFF202124)
                       : const Color(0xFFF9FAFB)),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                  color: isSelected ? primary.withOpacity(0.3) : glassBorder),
+                  color: isSelected ? primary.withValues(alpha: 0.3) : glassBorder),
             ),
             child: Text(c,
                 style: TextStyle(
@@ -912,42 +806,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildInsightTip(Color primary) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: primary.withValues(alpha: 0.05),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: primary.withValues(alpha: 0.1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.auto_awesome, color: primary, size: 16),
-              const SizedBox(width: 8),
-              Text('INSIGHT TIP',
-                  style: TextStyle(
-                      color: primary,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-              'Orders from Talabat have increased by 14% this week. Consider adjusting stock levels at Downtown HQ.',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: theme.hintColor.withOpacity(0.7),
-                  height: 1.5)),
-        ],
-      ),
-    );
-  }
 
   Widget _buildTransactionTable(
       Color primary, bool isDark, Color cardBg, Color glassBorder) {
@@ -955,8 +813,8 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+            ? Colors.black.withValues(alpha: 0.4)
+            : Colors.black.withValues(alpha: 0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -1093,7 +951,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   Widget _buildTableHeader(bool isDark) {
     return Container(
       color: isDark
-          ? const Color(0xFF202124).withOpacity(0.5)
+          ? const Color(0xFF202124).withValues(alpha: 0.5)
           : const Color(0xFFF9FAFB),
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
       child: Row(
@@ -1141,7 +999,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     return InkWell(
       onTap: () => _printOrder(id),
       onSecondaryTap: () => _showDetails(context, id, data),
-      hoverColor: primary.withOpacity(0.04),
+      hoverColor: primary.withValues(alpha: 0.04),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
         child: Row(
@@ -1233,7 +1091,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color:
-                        _getSourceColor(source).withOpacity(isDark ? 0.2 : 0.1),
+                        _getSourceColor(source).withValues(alpha: isDark ? 0.2 : 0.1),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(source.toUpperCase(),
@@ -1252,7 +1110,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
                   color:
-                      _getStatusColor(status).withOpacity(isDark ? 0.2 : 0.1),
+                      _getStatusColor(status).withValues(alpha: isDark ? 0.2 : 0.1),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Row(
@@ -1300,7 +1158,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       padding: const EdgeInsets.symmetric(vertical: 32),
       decoration: BoxDecoration(
         color: isDark
-            ? const Color(0xFF202124).withOpacity(0.3)
+            ? const Color(0xFF202124).withValues(alpha: 0.3)
             : const Color(0xFFF9FAFB),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
@@ -1324,7 +1182,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
   void _exportToCSV() {
     if (_filteredOrders.isEmpty) return;
 
-    // Industry-grade header — 18 columns
+    // Industry-grade header â€” 18 columns
     final List<List<String>> rows = [
       [
         'Order Number',
@@ -1390,7 +1248,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
       final subtotal =
           (data['subtotal'] as num?)?.toDouble() ?? totalAmount + discount;
 
-      // Payment — check all common field names
+      // Payment â€” check all common field names
       final paymentMethod = data['paymentMethod']?.toString() ??
           data['payment_method']?.toString() ??
           data['paymentType']?.toString() ??
@@ -1443,7 +1301,7 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content:
-            Text('✅ Exported ${_filteredOrders.length} orders (18 columns)'),
+            Text('âœ… Exported ${_filteredOrders.length} orders (18 columns)'),
         backgroundColor: Colors.green,
         duration: const Duration(seconds: 3),
       ),
@@ -1459,41 +1317,6 @@ class _OrderHistoryScreenState extends State<OrderHistoryScreen> {
     );
   }
 
-  Widget _buildPageButton(IconData? icon,
-      {String? label, bool isSelected = false, bool isActive = true}) {
-    final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
-    final isDark = theme.brightness == Brightness.dark;
-
-    return Container(
-      width: 32,
-      height: 32,
-      decoration: BoxDecoration(
-        color:
-            isSelected ? primary : (isDark ? Colors.white10 : Colors.grey[50]),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-            color: isSelected
-                ? primary
-                : (isDark ? Colors.white24 : Colors.grey[200]!)),
-      ),
-      child: Center(
-        child: icon != null
-            ? Icon(icon,
-                size: 16,
-                color: isActive
-                    ? (isDark ? Colors.white : Colors.grey[800])
-                    : Colors.grey[300])
-            : Text(label!,
-                style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    color: isSelected
-                        ? Colors.white
-                        : (isDark ? Colors.white : Colors.grey[800]))),
-      ),
-    );
-  }
 
   Widget _buildOrdersList() {
     if (_errorMessage.isNotEmpty) {
@@ -1610,7 +1433,7 @@ class _OrderHistoryItem extends StatelessWidget {
     final orderType = data['Order_type']?.toString() ?? 'Delivery';
 
     final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -1620,7 +1443,7 @@ class _OrderHistoryItem extends StatelessWidget {
         border: Border.all(color: glassBorder),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(isDark ? 0.2 : 0.04),
+              color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
               blurRadius: 10,
               offset: const Offset(0, 4)),
         ],
@@ -1645,10 +1468,10 @@ class _OrderHistoryItem extends StatelessWidget {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
-                      color: _getStatusColor(status).withOpacity(0.1),
+                      color: _getStatusColor(status).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                          color: _getStatusColor(status).withOpacity(0.3)),
+                          color: _getStatusColor(status).withValues(alpha: 0.3)),
                     ),
                     child: Text(
                       AppConstants.getStatusDisplayText(status),
@@ -1668,7 +1491,7 @@ class _OrderHistoryItem extends StatelessWidget {
                   const SizedBox(width: 6),
                   Text(
                     timestamp != null
-                        ? DateFormat('MMM d, yyyy • h:mm a').format(timestamp)
+                        ? DateFormat('MMM d, yyyy â€¢ h:mm a').format(timestamp)
                         : 'No Date',
                     style: TextStyle(color: theme.hintColor, fontSize: 12),
                   ),
@@ -1721,9 +1544,9 @@ class _OrderHistoryItem extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 16),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red.withOpacity(0.05),
+                    color: Colors.red.withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.red.withOpacity(0.1)),
+                    border: Border.all(color: Colors.red.withValues(alpha: 0.1)),
                   ),
                   child: Row(
                     children: [
@@ -1748,7 +1571,7 @@ class _OrderHistoryItem extends StatelessWidget {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color:
-                      isDark ? Colors.white.withOpacity(0.05) : Colors.grey[50],
+                      isDark ? Colors.white.withValues(alpha: 0.05) : Colors.grey[50],
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
@@ -1844,7 +1667,7 @@ class OrderDetailsDialog extends StatelessWidget {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            DateFormat('MMM d, yyyy • h:mm a').format(
+                            DateFormat('MMM d, yyyy â€¢ h:mm a').format(
                                 (orderData['timestamp'] as Timestamp).toDate()),
                             style:
                                 TextStyle(color: theme.hintColor, fontSize: 14),
@@ -1861,15 +1684,15 @@ class OrderDetailsDialog extends StatelessWidget {
                 const Divider(),
                 const SizedBox(height: 24),
 
-                // 🛑 CANCELLATION INFO (Only if cancelled)
+                // ðŸ›‘ CANCELLATION INFO (Only if cancelled)
                 if (status.toLowerCase() == 'cancelled') ...[
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: Colors.red.withOpacity(0.05),
+                      color: Colors.red.withValues(alpha: 0.05),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: Colors.red.withOpacity(0.1)),
+                      border: Border.all(color: Colors.red.withValues(alpha: 0.1)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1937,7 +1760,7 @@ class OrderDetailsDialog extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                                color: primary.withOpacity(0.1),
+                                color: primary.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(8)),
                             child: Text('${item['quantity']}x',
                                 style: TextStyle(
@@ -2015,7 +1838,7 @@ class OrderDetailsDialog extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: primary.withOpacity(0.1),
+            color: primary.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(icon, size: 16, color: primary),
@@ -2081,3 +1904,5 @@ class OrderDetailsDialog extends StatelessWidget {
     );
   }
 }
+
+

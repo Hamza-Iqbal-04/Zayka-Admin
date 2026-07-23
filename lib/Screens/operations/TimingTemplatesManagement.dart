@@ -15,6 +15,19 @@ class TimingTemplatesManagement extends StatefulWidget {
 
 class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
   final _service = TimingTemplateService();
+  Future<List<TimingTemplate>>? _templatesFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  void _refresh() {
+    setState(() {
+      _templatesFuture = _service.fetchTemplates();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -42,46 +55,56 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
           ),
         ],
       ),
-      child: StreamBuilder<List<TimingTemplate>>(
-        stream: _service.getTemplates(),
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const QoreMobileAsyncState(
-              title: 'Loading templates',
-              message: 'Preparing saved timing patterns.',
-              isLoading: true,
-            );
-          }
-          if (snapshot.hasError) {
-            return QoreMobileAsyncState(
-              title: 'Templates unavailable',
-              message: 'Timing templates could not load right now.',
-              icon: Icons.warning_amber_rounded,
-              onRetry: () => setState(() {}),
-            );
-          }
-          final templates = snapshot.data!;
+      child: RefreshIndicator(
+        onRefresh: () async => _refresh(),
+        child: FutureBuilder<List<TimingTemplate>>(
+          future: _templatesFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting &&
+                !snapshot.hasData) {
+              return const QoreMobileAsyncState(
+                title: 'Loading templates',
+                message: 'Preparing saved timing patterns.',
+                isLoading: true,
+              );
+            }
+            if (snapshot.hasError) {
+              return QoreMobileAsyncState(
+                title: 'Templates unavailable',
+                message: 'Timing templates could not load right now.',
+                icon: Icons.warning_amber_rounded,
+                onRetry: _refresh,
+              );
+            }
+            final templates = snapshot.data!;
 
-          if (templates.isEmpty) {
-            return QoreMobileAsyncState(
-              title: 'No templates yet',
-              message: 'Create reusable timing patterns for common schedules.',
-              icon: Icons.schedule_rounded,
-              onRetry: () => _editTemplate(),
-            );
-          }
+            if (templates.isEmpty) {
+              return ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: const [
+                  SizedBox(height: 100),
+                  QoreMobileAsyncState(
+                    title: 'No templates yet',
+                    message:
+                        'Create a timing template to standardize kitchen preparation times across the menu.',
+                    icon: Icons.access_time_rounded,
+                  ),
+                ],
+              );
+            }
 
-          return ListView.separated(
-            padding: qoreMobileContentPadding,
-            itemCount: templates.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 16),
-            itemBuilder: (context, index) {
-              final template = templates[index];
-              return _buildTemplateCard(template, textTheme);
-            },
-          );
-        },
+            return ListView.separated(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.only(bottom: 40),
+              itemCount: templates.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                final template = templates[index];
+                return _buildTemplateCard(template, textTheme);
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -173,6 +196,7 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Template "${template.name}" deleted')),
           );
+          _refresh();
         }
       } catch (e) {
         if (mounted) {
@@ -198,6 +222,7 @@ class _TimingTemplatesManagementState extends State<TimingTemplatesManagement> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Template "${result.name}" saved')),
           );
+          _refresh();
         }
       } catch (e) {
         if (mounted) {

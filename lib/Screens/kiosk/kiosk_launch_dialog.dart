@@ -110,11 +110,13 @@ class _KioskLaunchDialogState extends State<KioskLaunchDialog> {
         throw Exception('Access denied. Manager permissions required.');
       }
 
-      // ── Activate provider ──
+      final settings = await CustomerKioskService.instance.getSettings();
+      if (!mounted) return;
+
       context.read<CustomerKioskProvider>().activate(
             branchId: _selectedBranchId!,
             orderType: _orderType,
-            settings: await CustomerKioskService.instance.getSettings(),
+            settings: settings,
           );
 
       // ── Close dialog ──

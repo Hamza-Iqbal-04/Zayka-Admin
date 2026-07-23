@@ -134,7 +134,7 @@ class _ShiftEditDialogState extends State<ShiftEditDialog> {
                                 _errorMsg = null;
                               });
                               final error = await widget.onValidate!(draft);
-                              if (!mounted) return;
+                              if (!context.mounted) return;
                               if (error != null) {
                                 setState(() {
                                   _isValidating = false;
