@@ -76,6 +76,8 @@ class RafeeqApiIntegrationConfig {
   final Map<String, int> branchVehicleChoices;
   final Map<String, String> branchDispatchModes; // manual | on_prepared
   final Map<String, bool> branchWalletBillingEnabled;
+  final bool fallbackEnabled;
+  final Map<String, bool> branchFallback;
 
   const RafeeqApiIntegrationConfig({
     required this.enabled,
@@ -91,6 +93,8 @@ class RafeeqApiIntegrationConfig {
     this.branchVehicleChoices = const {},
     this.branchDispatchModes = const {},
     this.branchWalletBillingEnabled = const {},
+    this.fallbackEnabled = false,
+    this.branchFallback = const {},
   });
 
   factory RafeeqApiIntegrationConfig.disabled() {
@@ -108,6 +112,8 @@ class RafeeqApiIntegrationConfig {
       branchVehicleChoices: {},
       branchDispatchModes: {},
       branchWalletBillingEnabled: {},
+      fallbackEnabled: false,
+      branchFallback: {},
     );
   }
 
@@ -142,6 +148,8 @@ class RafeeqApiIntegrationConfig {
       branchVehicleChoices: _intMap(data['branchVehicleChoices']),
       branchDispatchModes: _dispatchModeMap(data['branchDispatchModes']),
       branchWalletBillingEnabled: _boolMap(data['branchWalletBillingEnabled']),
+      fallbackEnabled: data['fallbackEnabled'] == true || data['fallback'] == true,
+      branchFallback: _boolMap(data['branchFallback']),
     );
   }
 
@@ -171,6 +179,8 @@ class RafeeqApiIntegrationConfig {
           .map((k, v) => MapEntry(k, _normalizeRafeeqDispatchMode(v)))
           ..removeWhere((_, v) => v.isEmpty),
       'branchWalletBillingEnabled': branchWalletBillingEnabled,
+      'fallbackEnabled': fallbackEnabled,
+      'branchFallback': branchFallback,
       'credentialsStorage': 'firebase_functions_secrets',
       'seedSafety': 'qa_only_never_production',
     };
@@ -190,6 +200,8 @@ class RafeeqApiIntegrationConfig {
     Map<String, int>? branchVehicleChoices,
     Map<String, String>? branchDispatchModes,
     Map<String, bool>? branchWalletBillingEnabled,
+    bool? fallbackEnabled,
+    Map<String, bool>? branchFallback,
   }) {
     return RafeeqApiIntegrationConfig(
       enabled: enabled ?? this.enabled,
@@ -205,6 +217,8 @@ class RafeeqApiIntegrationConfig {
       branchVehicleChoices: branchVehicleChoices ?? this.branchVehicleChoices,
       branchDispatchModes: branchDispatchModes ?? this.branchDispatchModes,
       branchWalletBillingEnabled: branchWalletBillingEnabled ?? this.branchWalletBillingEnabled,
+      fallbackEnabled: fallbackEnabled ?? this.fallbackEnabled,
+      branchFallback: branchFallback ?? this.branchFallback,
     );
   }
 }

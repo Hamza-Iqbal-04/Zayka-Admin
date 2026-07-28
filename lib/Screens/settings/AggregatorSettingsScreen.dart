@@ -1,5 +1,7 @@
 // ignore_for_file: unused_field, use_build_context_synchronously, avoid_types_as_parameter_names, curly_braces_in_flow_control_structures, prefer_final_fields, unused_local_variable, unused_import, file_names
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:provider/provider.dart';
@@ -67,7 +69,7 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
     }
 
     return DefaultTabController(
-      length: 2,
+      length: isAdmin ? 3 : 2,
       child: Scaffold(
         backgroundColor: Colors.transparent,
         appBar: PreferredSize(
@@ -85,9 +87,10 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
                     tabAlignment: TabAlignment.start,
                     labelStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                     unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
-                    tabs: const [
-                      Tab(text: 'Qore Delivery'),
-                      Tab(text: 'Order Aggregators'),
+                    tabs: [
+                      const Tab(text: 'Qore Delivery'),
+                      const Tab(text: 'Order Aggregators'),
+                      if (isAdmin) const Tab(text: 'Diagnostics Center'),
                     ],
                   ),
                 ),
@@ -103,6 +106,7 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
               seedingDefaults: _seedingDefaults,
               onEnsureDefaults: _ensureDefaults,
             ),
+            if (isAdmin) _RafeeqDiagnosticsTab(service: _service),
           ],
         ),
       ),
@@ -197,6 +201,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   late String _environment;
   late String _dispatchMode;
   late bool _walletBillingEnabled;
+  late bool _fallbackEnabled;
+  late Map<String, bool> _branchFallback;
 
   Map<String, dynamic>? _lastHealthCheck;
   List<_BranchOption> _branchOptions = [];
@@ -296,6 +302,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       _environment = apiIntegration.environment;
       _dispatchMode = apiIntegration.dispatchMode;
       _walletBillingEnabled = apiIntegration.walletBillingEnabled;
+      _fallbackEnabled = apiIntegration.fallbackEnabled;
       
       _baseUrlController.text = apiIntegration.baseUrl;
       _defaultLocationController.text = apiIntegration.defaultLocationId;
@@ -322,6 +329,12 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
           branch.id: apiIntegration.branchWalletBillingEnabled.containsKey(branch.id)
               ? apiIntegration.branchWalletBillingEnabled[branch.id]!
               : apiIntegration.walletBillingEnabled,
+      };
+      _branchFallback = {
+        for (final branch in _branchOptions)
+          branch.id: apiIntegration.branchFallback.containsKey(branch.id)
+              ? apiIntegration.branchFallback[branch.id]!
+              : apiIntegration.fallbackEnabled,
       };
       
       // Setup wizard logic
@@ -412,6 +425,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       final branchVehicleChoices = <String, int>{};
       final branchDispatchModes = <String, String>{};
       final branchWalletBillingEnabled = <String, bool>{};
+      final branchFallback = <String, bool>{};
       for (final entry in _branchLocationControllers.entries) {
         final val = entry.value.text.trim();
         if (val.isNotEmpty) branchLocationIds[entry.key] = val;
@@ -424,6 +438,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         if (entry.value.isNotEmpty) branchDispatchModes[entry.key] = entry.value;
       }
       branchWalletBillingEnabled.addAll(_branchWalletBillingEnabled
+          .map((k, v) => MapEntry(k, v)));
+      branchFallback.addAll(_branchFallback
           .map((k, v) => MapEntry(k, v)));
       
       final apiIntegration = RafeeqApiIntegrationConfig(
@@ -440,6 +456,8 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         branchVehicleChoices: branchVehicleChoices,
         branchDispatchModes: branchDispatchModes,
         branchWalletBillingEnabled: branchWalletBillingEnabled,
+        fallbackEnabled: _fallbackEnabled,
+        branchFallback: branchFallback,
       );
       
       final nextConfig = _config!.copyWith(
@@ -921,8 +939,10 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                             vehicleController: _branchVehicleControllers[branch.id]!,
                             dispatchMode: _branchDispatchModes[branch.id] ?? '',
                             walletBillingEnabled: _branchWalletBillingEnabled[branch.id] ?? _walletBillingEnabled,
+                            fallbackEnabled: _branchFallback[branch.id] ?? _fallbackEnabled,
                             onDispatchModeChanged: (val) => setState(() => _branchDispatchModes[branch.id] = val),
                             onWalletBillingChanged: (val) => setState(() => _branchWalletBillingEnabled[branch.id] = val),
+                            onFallbackChanged: (val) => setState(() => _branchFallback[branch.id] = val),
                           ),
                       ],
                     ],
@@ -1004,6 +1024,15 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                         onChanged: (val) => setState(() => _apiEnabled = val),
                         activeColor: primary,
                       ),
+                      const SizedBox(height: 12),
+                      SwitchListTile(
+                        value: _fallbackEnabled,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Enable Last Mile Overflow'),
+                        subtitle: const Text('Automatically dispatch orders to Rafeeq Last Mile when own fleet riders are unavailable.'),
+                        onChanged: (val) => setState(() => _fallbackEnabled = val),
+                        activeColor: primary,
+                      ),
                       const SizedBox(height: 16),
                       DropdownButtonFormField<String>(
                         value: _dispatchMode,
@@ -1057,8 +1086,10 @@ class _BranchConfigCard extends StatelessWidget {
   final TextEditingController vehicleController;
   final String dispatchMode;
   final bool walletBillingEnabled;
+  final bool fallbackEnabled;
   final ValueChanged<String> onDispatchModeChanged;
   final ValueChanged<bool> onWalletBillingChanged;
+  final ValueChanged<bool> onFallbackChanged;
 
   const _BranchConfigCard({
     required this.branch,
@@ -1066,8 +1097,10 @@ class _BranchConfigCard extends StatelessWidget {
     required this.vehicleController,
     required this.dispatchMode,
     required this.walletBillingEnabled,
+    required this.fallbackEnabled,
     required this.onDispatchModeChanged,
     required this.onWalletBillingChanged,
+    required this.onFallbackChanged,
   });
 
   @override
@@ -1161,6 +1194,17 @@ class _BranchConfigCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
+                // Overflow toggle
+                SwitchListTile(
+                  value: fallbackEnabled,
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  title: const Text('Last Mile Overflow for this branch'),
+                  subtitle: const Text('Use Rafeeq as overflow when own fleet is exhausted'),
+                  onChanged: onFallbackChanged,
+                  activeColor: primary,
+                ),
+                const SizedBox(height: 4),
                 // Wallet billing toggle
                 SwitchListTile(
                   value: walletBillingEnabled,
@@ -2718,6 +2762,603 @@ class _NewAggregatorDialogState extends State<_NewAggregatorDialog> {
               : const Text('Create'),
         ),
       ],
+    );
+  }
+}
+
+// ─── Rafeeq Integration Diagnostics Center (Super Admin Only) ─────────────────
+class _RafeeqDiagnosticsTab extends StatefulWidget {
+  final AggregatorService service;
+  const _RafeeqDiagnosticsTab({required this.service});
+
+  @override
+  State<_RafeeqDiagnosticsTab> createState() => _RafeeqDiagnosticsTabState();
+}
+
+class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
+  bool _isRunningAll = false;
+  String? _runningSingleSuite;
+  Map<String, dynamic>? _lastReport;
+  String _selectedWebhookEvent = 'completed';
+  bool _confirmProductionTest = false;
+  final Set<String> _expandedTraces = {};
+
+  Future<void> _runDiagnostics({String suite = 'all'}) async {
+    setState(() {
+      if (suite == 'all') {
+        _isRunningAll = true;
+      } else {
+        _runningSingleSuite = suite;
+      }
+    });
+
+    try {
+      final res = await RafeeqDeliveryService().runDiagnosticsSuite(
+        suite: suite,
+        confirmProductionTest: _confirmProductionTest,
+        webhookEvent: _selectedWebhookEvent,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        if (suite == 'all' || _lastReport == null) {
+          _lastReport = res;
+        } else {
+          // Merge single test into existing report
+          final existingTests = List<Map<String, dynamic>>.from(
+              _lastReport!['tests'] as List? ?? []);
+          final newTests = List<Map<String, dynamic>>.from(
+              res['tests'] as List? ?? []);
+          
+          for (final nt in newTests) {
+            final idx = existingTests.indexWhere((t) => t['id'] == nt['id']);
+            if (idx >= 0) {
+              existingTests[idx] = nt;
+            } else {
+              existingTests.add(nt);
+            }
+          }
+          
+          final passed = existingTests.where((t) => t['status'] == 'PASS').length;
+          final failed = existingTests.where((t) => t['status'] == 'FAIL').length;
+          
+          _lastReport = {
+            ..._lastReport!,
+            'timestamp': res['timestamp'],
+            'summary': {
+              'passedCount': passed,
+              'failedCount': failed,
+              'totalCount': existingTests.length,
+              'overallStatus': failed == 0 ? 'PASS' : 'FAIL',
+            },
+            'tests': existingTests,
+          };
+        }
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(suite == 'all'
+              ? 'Full Diagnostics Suite Completed'
+              : 'Diagnostic Test "$suite" Completed'),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Diagnostics failed: $e'));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isRunningAll = false;
+          _runningSingleSuite = null;
+        });
+      }
+    }
+  }
+
+  void _exportReport() {
+    if (_lastReport == null) return;
+    final jsonStr = const JsonEncoder.withIndent('  ').convert(_lastReport);
+    Clipboard.setData(ClipboardData(text: jsonStr));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text('Diagnostic report copied to clipboard!'),
+        backgroundColor: Colors.blue.shade700,
+      ),
+    );
+  }
+
+  void _showAuditLogs() async {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Diagnostics Audit Logs (Super Admin)'),
+        content: SizedBox(
+          width: 600,
+          height: 400,
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: FirebaseFirestore.instance
+                .collection('rafeeq_diagnostics_logs')
+                .orderBy('executedAt', descending: true)
+                .limit(25)
+                .snapshots(),
+            builder: (context, snapshot) {
+              if (snapshot.hasError) return Text('Error: ${snapshot.error}');
+              if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+              final docs = snapshot.data!.docs;
+              if (docs.isEmpty) return const Center(child: Text('No diagnostic audit logs recorded yet.'));
+
+              return ListView.separated(
+                itemCount: docs.length,
+                separatorBuilder: (_, __) => const Divider(),
+                itemBuilder: (context, idx) {
+                  final data = docs[idx].data();
+                  final status = data['overallStatus']?.toString() ?? 'UNKNOWN';
+                  final isPass = status == 'PASS';
+                  final timeStr = data['executedAt'] is Timestamp
+                      ? (data['executedAt'] as Timestamp).toDate().toLocal().toString()
+                      : 'Recently';
+
+                  return ListTile(
+                    leading: Icon(
+                      isPass ? Icons.check_circle_rounded : Icons.error_rounded,
+                      color: isPass ? Colors.green : Colors.red,
+                    ),
+                    title: Text('Execution by ${data['executedByEmail']}'),
+                    subtitle: Text('$timeStr | Env: ${data['environment']} | Duration: ${data['suiteDurationMs']}ms'),
+                    trailing: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: isPass ? Colors.green.withValues(alpha: 0.15) : Colors.red.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${data['passedCount']}/${data['totalCount']} PASS',
+                        style: TextStyle(
+                          color: isPass ? Colors.green.shade800 : Colors.red.shade800,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final userScope = context.watch<UserScopeService>();
+
+    if (!userScope.isSuperAdmin && !userScope.isDevAdmin) {
+      return const Center(
+        child: AccessDeniedWidget(permission: 'Super Admin Access Required'),
+      );
+    }
+
+    final summary = _lastReport?['summary'] as Map?;
+    final testsList = (_lastReport?['tests'] as List?)?.cast<Map>() ?? [];
+    final overallStatus = summary?['overallStatus']?.toString() ?? 'IDLE';
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Security Header Banner
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.purple.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.purple.shade300),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.verified_user_rounded, color: Colors.purple.shade700, size: 28),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'SUPER ADMIN DIAGNOSTICS CENTER',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 14,
+                          color: Colors.purple.shade900,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Restricted engineering tool to audit Rafeeq REST contracts, connectivity, payload validity, and webhook pipelines.',
+                        style: TextStyle(fontSize: 12, color: Colors.purple.shade900.withValues(alpha: 0.8)),
+                      ),
+                    ],
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _showAuditLogs,
+                  icon: const Icon(Icons.history_rounded, size: 18),
+                  label: const Text('Audit Logs'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+
+          // Control Toolbar & Overall Status Summary
+          Row(
+            children: [
+              ElevatedButton.icon(
+                onPressed: _isRunningAll ? null : () => _runDiagnostics(suite: 'all'),
+                icon: _isRunningAll
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.play_circle_fill_rounded),
+                label: Text(_isRunningAll ? 'Running All...' : 'Run All Diagnostics'),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                  backgroundColor: primary,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 12),
+              OutlinedButton.icon(
+                onPressed: _lastReport == null ? null : _exportReport,
+                icon: const Icon(Icons.copy_all_rounded, size: 18),
+                label: const Text('Export JSON Report'),
+              ),
+              const Spacer(),
+              if (summary != null) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: overallStatus == 'PASS'
+                        ? Colors.green.withValues(alpha: 0.15)
+                        : Colors.red.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: overallStatus == 'PASS' ? Colors.green.shade400 : Colors.red.shade400,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        overallStatus == 'PASS' ? Icons.check_circle_rounded : Icons.error_rounded,
+                        color: overallStatus == 'PASS' ? Colors.green.shade700 : Colors.red.shade700,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${summary['passedCount']} / ${summary['totalCount']} PASSED (${summary['totalDurationMs']}ms)',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: overallStatus == 'PASS' ? Colors.green.shade800 : Colors.red.shade800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 28),
+
+          // Diagnostic Test Cards List
+          _buildDiagnosticCard(
+            id: 'auth',
+            title: '1. Authentication & Credentials Audit',
+            subtitle: 'Verifies presence and completeness of Client ID & Client Secret in Secret Manager / UI.',
+            testData: _findTest(testsList, 'auth'),
+          ),
+          _buildDiagnosticCard(
+            id: 'connectivity',
+            title: '2. API Connectivity & Latency Ping',
+            subtitle: 'Pings Base URL, checks SSL, HTTP status, and measures network latency.',
+            testData: _findTest(testsList, 'connectivity'),
+          ),
+          _buildDiagnosticCard(
+            id: 'config',
+            title: '3. Configuration Audit & Branch Mappings',
+            subtitle: 'Validates location IDs, environment settings, and checks for unmapped branches.',
+            testData: _findTest(testsList, 'config'),
+          ),
+          _buildDiagnosticCard(
+            id: 'endpoints',
+            title: '4. API Endpoints Specification Audit',
+            subtitle: 'Audits REST endpoint definitions (POST Order, GET Order, TRACK, Cancel) against spec.',
+            testData: _findTest(testsList, 'endpoints'),
+          ),
+          _buildDiagnosticCard(
+            id: 'payload',
+            title: '5. Payload Specification Compliance Audit',
+            subtitle: 'Generates mock payload and audits all mandatory fields against official specification.',
+            testData: _findTest(testsList, 'payload'),
+          ),
+          _buildDiagnosticCard(
+            id: 'test_delivery',
+            title: '6. Sandbox Test Delivery Execution',
+            subtitle: 'Executes E2E test delivery order creation, GET order, and tracking retrieval in QA environment.',
+            testData: _findTest(testsList, 'test_delivery'),
+            customControls: Row(
+              children: [
+                const Text('Force Production Execution: ', style: TextStyle(fontSize: 12)),
+                Switch(
+                  value: _confirmProductionTest,
+                  onChanged: (val) => setState(() => _confirmProductionTest = val),
+                  activeColor: Colors.orange,
+                ),
+              ],
+            ),
+          ),
+          _buildDiagnosticCard(
+            id: 'webhook_sim',
+            title: '7. Webhook Pipeline & Event Simulation',
+            subtitle: 'Simulates driver-assigned, out-for-delivery, completed, and cancelled webhook events.',
+            testData: _findTest(testsList, 'webhook_sim'),
+            customControls: Row(
+              children: [
+                const Text('Simulate Event: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(width: 8),
+                DropdownButton<String>(
+                  value: _selectedWebhookEvent,
+                  isDense: true,
+                  items: const [
+                    DropdownMenuItem(value: 'driver-assigned', child: Text('driver-assigned')),
+                    DropdownMenuItem(value: 'delivery-started', child: Text('delivery-started')),
+                    DropdownMenuItem(value: 'completed', child: Text('completed')),
+                    DropdownMenuItem(value: 'cancelled', child: Text('cancelled')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setState(() => _selectedWebhookEvent = val);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Map? _findTest(List<Map> tests, String id) {
+    return tests.where((t) => t['id'] == id).firstOrNull;
+  }
+
+  Widget _buildDiagnosticCard({
+    required String id,
+    required String title,
+    required String subtitle,
+    Map? testData,
+    Widget? customControls,
+  }) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+    final isRunning = _runningSingleSuite == id || _isRunningAll;
+
+    final status = testData?['status']?.toString() ?? 'IDLE';
+    final isPass = status == 'PASS';
+    final isFail = status == 'FAIL';
+    final summaryText = testData?['summary']?.toString();
+    final latencyMs = testData?['responseTimeMs'];
+    final httpStatus = testData?['httpStatus'];
+    final isExpanded = _expandedTraces.contains(id);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: isPass
+              ? Colors.green.withValues(alpha: 0.5)
+              : isFail
+                  ? Colors.red.withValues(alpha: 0.5)
+                  : theme.dividerColor,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(20),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Status Icon
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: isPass
+                        ? Colors.green.withValues(alpha: 0.15)
+                        : isFail
+                            ? Colors.red.withValues(alpha: 0.15)
+                            : Colors.grey.withValues(alpha: 0.15),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    isPass
+                        ? Icons.check_circle_rounded
+                        : isFail
+                            ? Icons.error_rounded
+                            : Icons.science_rounded,
+                    color: isPass
+                        ? Colors.green.shade700
+                        : isFail
+                            ? Colors.red.shade700
+                            : Colors.grey.shade700,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          const SizedBox(width: 12),
+                          if (status != 'IDLE')
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: isPass ? Colors.green.withValues(alpha: 0.15) : Colors.red.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                status,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: isPass ? Colors.green.shade800 : Colors.red.shade800,
+                                ),
+                              ),
+                            ),
+                          if (httpStatus != null) ...[
+                            const SizedBox(width: 8),
+                            Text('HTTP $httpStatus', style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontWeight: FontWeight.bold)),
+                          ],
+                          if (latencyMs != null) ...[
+                            const SizedBox(width: 8),
+                            Text('${latencyMs}ms', style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(subtitle, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                      if (summaryText != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: isPass ? Colors.green.withValues(alpha: 0.08) : Colors.red.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            summaryText,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isPass ? Colors.green.shade900 : Colors.red.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (customControls != null) ...[
+                        const SizedBox(height: 12),
+                        customControls,
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: isRunning ? null : () => _runDiagnostics(suite: id),
+                      icon: isRunning
+                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.play_arrow_rounded, size: 16),
+                      label: Text(isRunning ? 'Testing...' : 'Run Test'),
+                    ),
+                    if (testData != null) ...[
+                      const SizedBox(height: 8),
+                      TextButton.icon(
+                        onPressed: () {
+                          setState(() {
+                            if (isExpanded) {
+                              _expandedTraces.remove(id);
+                            } else {
+                              _expandedTraces.add(id);
+                            }
+                          });
+                        },
+                        icon: Icon(isExpanded ? Icons.expand_less_rounded : Icons.code_rounded, size: 16),
+                        label: Text(isExpanded ? 'Hide Trace' : 'View Trace'),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Sanitized Raw Trace Drawer
+          if (isExpanded && testData != null) ...[
+            const Divider(height: 1),
+            Container(
+              padding: const EdgeInsets.all(16),
+              color: Colors.black.withValues(alpha: 0.04),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.lock_outline_rounded, size: 14, color: Colors.grey),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'Sanitized Request & Response Trace (Secrets Masked)',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        tooltip: 'Copy Trace JSON',
+                        onPressed: () {
+                          final jsonStr = const JsonEncoder.withIndent('  ').convert(testData);
+                          Clipboard.setData(ClipboardData(text: jsonStr));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Trace JSON copied to clipboard!')),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E1E1E),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: SelectableText(
+                      const JsonEncoder.withIndent('  ').convert({
+                        'request': testData['request'],
+                        'response': testData['response'],
+                      }),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                        color: Color(0xFF9CDCFFE0),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

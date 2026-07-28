@@ -80,20 +80,22 @@ function extractCoordinates(address, orderData) {
     const riderLocation = orderData?.deliveryLocation && typeof orderData.deliveryLocation === "object"
         ? orderData.deliveryLocation
         : {};
-    // deliveryAddress.geolocation is how aggregator orders (Snoonu, Talabat, Keeta) store coordinates
     const geoPoint = orderData?.deliveryAddress?.geolocation &&
         typeof orderData.deliveryAddress.geolocation === "object"
         ? orderData.deliveryAddress.geolocation
+        : {};
+    const geoPointVal = geoPoint?.geoPointValue && typeof geoPoint.geoPointValue === "object"
+        ? geoPoint.geoPointValue
         : {};
 
     const lat = address.latitude ?? address.lat ??
         location.latitude ?? location.lat ??
         riderLocation.latitude ?? riderLocation.lat ??
-        geoPoint.latitude ?? geoPoint._latitude;
+        geoPoint.latitude ?? geoPoint._latitude ?? geoPointVal.latitude ?? geoPointVal._latitude;
     const lng = address.longitude ?? address.lng ?? address.lon ??
         location.longitude ?? location.lng ??
         riderLocation.longitude ?? riderLocation.lng ??
-        geoPoint.longitude ?? geoPoint._longitude;
+        geoPoint.longitude ?? geoPoint._longitude ?? geoPointVal.longitude ?? geoPointVal._longitude;
 
     return {
         latitude: cleanString(lat),
@@ -106,8 +108,12 @@ function extractAddress(orderData) {
         ? orderData.address
         : orderData?.deliveryAddressDetails && typeof orderData.deliveryAddressDetails === "object"
             ? orderData.deliveryAddressDetails
-            : {};
-    const flatAddress = cleanString(orderData?.deliveryAddress || orderData?.addressLine || orderData?.customerAddress);
+            : orderData?.deliveryAddress && typeof orderData.deliveryAddress === "object"
+                ? orderData.deliveryAddress
+                : {};
+    const flatAddress = typeof orderData?.deliveryAddress === "string"
+        ? orderData.deliveryAddress
+        : cleanString(orderData?.addressLine || orderData?.customerAddress || address.fullAddress);
     const coordinates = extractCoordinates(address, orderData);
 
     return {
@@ -192,8 +198,11 @@ function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
     const address = extractAddress(orderData);
     const items = normalizeItems(orderData);
     const subtotal = roundMoney(numberOrZero(orderData?.subtotal ?? orderData?.subTotal ?? orderData?.itemsTotal));
-    const delivery = roundMoney(numberOrZero(orderData?.deliveryFee ?? orderData?.deliveryCharge ?? orderData?.delivery));
+    let delivery = roundMoney(numberOrZero(orderData?.deliveryFee ?? orderData?.deliveryCharge ?? orderData?.delivery ?? orderData?.riderPaymentAmount ?? orderData?.deliveryCost));
     const total = roundMoney(numberOrZero(orderData?.totalAmount ?? orderData?.grandTotal ?? orderData?.amount));
+    if (delivery === 0 && total > subtotal && subtotal > 0) {
+        delivery = roundMoney(total - subtotal);
+    }
     const preorderAt = orderData?.preOrderDate || orderData?.preOrderAt || orderData?.scheduledAt || orderData?.scheduledFor;
     const preOrderDate = toQatarDateTimeString(preorderAt);
     const merchantOrderId = cleanString(orderData?.dailyOrderNumber || orderData?.orderNumber || orderData?.OrderID || orderId);

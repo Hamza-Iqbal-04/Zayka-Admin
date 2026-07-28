@@ -4,11 +4,11 @@
 // ⚠️ QA ENVIRONMENT ONLY — never change the BASE_URL to production
 
 const BASE_URL = "https://qa-api-pickanddrop.rafeeq.xyz";
-const CLIENT_ID = process.env.RAFEEQ_CLIENT_ID || "skylertrading@gorafeeq.com";
-const CLIENT_SECRET = "1nahda2vhtza1iqisoh056wwhn9yie21amdv";
+const CLIENT_ID = process.env.RAFEEQ_CLIENT_ID || "ingridkichen@gorafeeq.com";
+const CLIENT_SECRET = "678dans2vhtza1iqisoh056qqhn9yie51amdv";
 
 const TEST_PAYLOAD = {
-  location_id: "24086",
+  location_id: "24115",
   customer: {
     name: "Test Customer",
     mobile_number: "33012345",

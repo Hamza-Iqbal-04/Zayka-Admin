@@ -37,6 +37,20 @@ class RafeeqDeliveryService {
     return _asMap((await callable.call({})).data);
   }
 
+  /// Runs the full Rafeeq Diagnostics Suite (Super Admin Only)
+  Future<Map<String, dynamic>> runDiagnosticsSuite({
+    String suite = 'all',
+    bool confirmProductionTest = false,
+    String? webhookEvent,
+  }) async {
+    final callable = _functions.httpsCallable('rafeeqRunDiagnosticsSuite');
+    return _asMap((await callable.call({
+      'suite': suite,
+      'confirmProductionTest': confirmProductionTest,
+      if (webhookEvent != null) 'webhookEvent': webhookEvent,
+    })).data);
+  }
+
 
   Future<Map<String, dynamic>> createDelivery(String orderId) async {
     final callable = _functions.httpsCallable('rafeeqCreateDelivery');
