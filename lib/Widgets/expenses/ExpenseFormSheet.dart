@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Models/expense_model.dart';
+import '../../Models/IngredientModel.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../services/expenses/expense_service.dart';
+import '../../services/ingredients/ingredient_service.dart';
+import '../../services/inventory/inventory_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
 import '../../services/upload/document_upload_service.dart';
 import '../../services/core/dashboard_theme_service.dart';
 import '../../constants.dart';
+import 'PurchasedIngredientPicker.dart';
 
 class ExpenseFormSheet extends StatefulWidget {
   final ExpenseModel? expenseToEdit;
@@ -35,6 +39,9 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
   List<String> _selectedBranchIds = [];
   List<UploadedDocument> _attachments = [];
 
+  List<ExpensePurchasedIngredient> _purchasedIngredients = [];
+  List<IngredientModel> _availableIngredients = [];
+
   bool _isLoading = false;
   bool _branchSelectionInitialized = false;
 
@@ -57,6 +64,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
       _startDate = e.startDate;
       _attachments =
           e.attachments.map((a) => UploadedDocument.fromMap(a)).toList();
+      _purchasedIngredients = List.from(e.purchasedIngredients);
     }
   }
 
@@ -69,19 +77,34 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     final e = widget.expenseToEdit;
     if (e != null && e.branchIds.isNotEmpty) {
       _selectedBranchIds = _normalizeBranchIds(e.branchIds);
-      return;
-    }
-
-    final userScope = context.read<UserScopeService>();
-    final branchFilter = context.read<BranchFilterService>();
-    final selectedBranchId = branchFilter.selectedBranchId;
-    if (selectedBranchId != null &&
-        selectedBranchId != BranchFilterService.allBranchesValue) {
-      _selectedBranchIds = [selectedBranchId];
-    } else if (userScope.branchIds.length == 1) {
-      _selectedBranchIds = [userScope.branchIds.first];
     } else {
-      _selectedBranchIds = _normalizeBranchIds(userScope.branchIds);
+      final userScope = context.read<UserScopeService>();
+      final branchFilter = context.read<BranchFilterService>();
+      final selectedBranchId = branchFilter.selectedBranchId;
+      if (selectedBranchId != null &&
+          selectedBranchId != BranchFilterService.allBranchesValue) {
+        _selectedBranchIds = [selectedBranchId];
+      } else if (userScope.branchIds.length == 1) {
+        _selectedBranchIds = [userScope.branchIds.first];
+      } else {
+        _selectedBranchIds = _normalizeBranchIds(userScope.branchIds);
+      }
+    }
+    _fetchAvailableIngredients(_selectedBranchIds);
+  }
+
+  Future<void> _fetchAvailableIngredients(List<String> branchIds) async {
+    if (branchIds.isEmpty) return;
+    try {
+      final inventoryService = InventoryService();
+      final list = await inventoryService.getIngredients(branchIds);
+      if (mounted) {
+        setState(() {
+          _availableIngredients = list;
+        });
+      }
+    } catch (e) {
+      debugPrint('Error fetching ingredients for branch: $e');
     }
   }
 
@@ -154,8 +177,10 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
               0.0;
       final selectedBranchIds = _resolveSelectedBranchIds(userScope);
 
-      if (selectedBranchIds.isEmpty) {
-        throw Exception('Please select a branch for this expense.');
+      if (_purchasedIngredients.isNotEmpty && selectedBranchIds.length > 1) {
+        throw Exception(
+          'Ingredient stock update requires selecting a single branch for this expense. Please select one branch.',
+        );
       }
 
       if (widget.expenseToEdit == null) {
@@ -186,8 +211,24 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
               : _vendorContactController.text.trim(),
           attachments: _attachments.map((a) => a.toMap()).toList(),
           isRecurring: _frequency != ExpenseFrequency.oneTime,
+          purchasedIngredients: _purchasedIngredients,
         );
-        await service.addExpense(newExpense);
+
+        if (_purchasedIngredients.isNotEmpty) {
+          final ingService = context.read<IngredientService>();
+          await service.addExpenseWithStockUpdate(
+            newExpense,
+            ingredientService: ingService,
+            recordedBy: userScope.userIdentifier,
+            recordedByName: userScope.displayName.isNotEmpty
+                ? userScope.displayName
+                : userScope.userEmail,
+            recordedByEmail: userScope.userEmail,
+            recordedByUid: userScope.userIdentifier,
+          );
+        } else {
+          await service.addExpense(newExpense);
+        }
       } else {
         // Update
         final oldExpense = widget.expenseToEdit!;
@@ -213,6 +254,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           attachments: _attachments.map((a) => a.toMap()).toList(),
           branchIds: selectedBranchIds,
           isRecurring: _frequency != ExpenseFrequency.oneTime,
+          purchasedIngredients: _purchasedIngredients,
         );
         await service.updateExpense(oldExpense.id, updated);
       }
@@ -288,6 +330,9 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         setState(() {
           _selectedBranchIds = value == null ? [] : [value];
         });
+        if (value != null) {
+          _fetchAvailableIngredients([value]);
+        }
       } : null,
     );
   }
@@ -653,6 +698,48 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                             maxLines: 3,
                             decoration: const InputDecoration(
                                 labelText: 'Description / Notes'),
+                          ),
+                          const SizedBox(height: 24),
+                          Divider(color: theme.dividerColor),
+                          const SizedBox(height: 16),
+                          if (_purchasedIngredients.isNotEmpty &&
+                              _selectedBranchIds.length > 1) ...[
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.amber.withOpacity(0.12),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                    color: Colors.amber.withOpacity(0.4)),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.warning_amber_rounded,
+                                      color: Colors.amber, size: 20),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Ingredient stock update requires selecting a single branch. Select one branch to update inventory.',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: theme.textTheme.bodyMedium?.color),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+                          PurchasedIngredientPicker(
+                            availableIngredients: _availableIngredients,
+                            items: _purchasedIngredients,
+                            enabled: widget.expenseToEdit == null && !readOnlyAll,
+                            onChanged: (newItems) {
+                              setState(() {
+                                _purchasedIngredients = newItems;
+                              });
+                            },
                           ),
                           const SizedBox(height: 24),
                           Divider(color: theme.dividerColor),

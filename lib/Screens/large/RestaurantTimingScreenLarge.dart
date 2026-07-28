@@ -138,6 +138,7 @@ class _RestaurantTimingScreenLargeState
     );
     double totalCost = 0;
     workingHours.forEach((day, data) {
+      if (data['isOpen'] != true) return;
       final slots = (data['slots'] as List?) ?? [];
       for (var slot in slots) {
         final duration = WorkingHoursUtils.calculateSlotDurationMinutes(
@@ -153,8 +154,9 @@ class _RestaurantTimingScreenLargeState
 
   double _calculateEfficiency() {
     final laborCost = _calculateLaborCost();
-    if (laborCost == 0) return 0;
-    return (_avgDailyRevenue / laborCost) * 10; // Simple ratio for display
+    if (laborCost == 0) return 100.0;
+    final ratio = (_avgDailyRevenue / laborCost) * 20;
+    return ratio.clamp(10.0, 100.0);
   }
 
   Future<void> _applyTemplate(TimingTemplate template) async {
@@ -521,6 +523,7 @@ class _RestaurantTimingScreenLargeState
     try {
       await _updateFirestore({
         'estimatedTime': value,
+        'prepTimeMinutes': value,
         'estimatedTimeUpdatedAt': DateTime.now().toIso8601String(),
       }, 'Updated estimated prep time to $value mins');
     } catch (e) {
@@ -543,11 +546,9 @@ class _RestaurantTimingScreenLargeState
       return;
     }
 
-    int orderCount = index != null
-        ? (rules[index]['orderCount'] as num?)?.toInt() ?? 10
-        : 10;
-    int extraTime =
-        index != null ? (rules[index]['extraTime'] as num?)?.toInt() ?? 5 : 5;
+    final rawRule = index != null ? rules[index] : <String, dynamic>{};
+    int orderCount = ((rawRule['orderCount'] ?? rawRule['threshold']) as num?)?.toInt() ?? 10;
+    int extraTime = ((rawRule['extraTime'] ?? rawRule['extraMinutes'] ?? rawRule['prepTimeMinutes']) as num?)?.toInt() ?? 5;
 
     final countController = TextEditingController(text: orderCount.toString());
     final timeController = TextEditingController(text: extraTime.toString());
@@ -562,7 +563,7 @@ class _RestaurantTimingScreenLargeState
     final Color glassBorder =
         isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
-    final result = await showDialog<Map<String, int>>(
+    final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: cardBg,
@@ -642,16 +643,22 @@ class _RestaurantTimingScreenLargeState
                     parsedExtraTime > 240) {
                   return;
                 }
-                if (rules.any((r) =>
-                    r['orderCount'] == parsedOrderCount &&
-                    (index == null || rules.indexOf(r) != index))) {
+                final duplicate = rules.any((r) {
+                  final existingThreshold = ((r['orderCount'] ?? r['threshold']) as num?)?.toInt();
+                  return existingThreshold == parsedOrderCount &&
+                      (index == null || rules.indexOf(r) != index);
+                });
+                if (duplicate) {
                   _showSnackBar('A rule for $parsedOrderCount orders already exists.',
                       backgroundColor: Colors.red);
                   return;
                 }
                 Navigator.pop(context, {
                   'orderCount': parsedOrderCount,
+                  'threshold': parsedOrderCount,
                   'extraTime': parsedExtraTime,
+                  'extraMinutes': parsedExtraTime,
+                  'prepTimeMinutes': parsedExtraTime,
                 });
               }
             },
@@ -1042,6 +1049,8 @@ class _RestaurantTimingScreenLargeState
                 ),
                 tooltip: 'Manage Templates',
               ),
+              SizedBox(width: compactLarge ? 8 : 12),
+              _buildTimezoneSelector(innerBoxBg, glassBorder, isDark, primary),
               SizedBox(width: compactLarge ? 8 : 12),
               if (userScope.isSuperAdmin) ...[
                 _buildBranchSelector(userScope, branchFilter, innerBoxBg,
@@ -1445,6 +1454,60 @@ class _RestaurantTimingScreenLargeState
                 style: TextStyle(
                   color: Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 13,
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTimezoneSelector(
+      Color innerBoxBg, Color glassBorder, bool isDark, Color primary) {
+    final currentTimezone = _branchData['timezone']?.toString() ?? 'Asia/Qatar';
+    final timezones = [
+      'Asia/Qatar',
+      'Asia/Dubai',
+      'Asia/Riyadh',
+      'Asia/Kuwait',
+      'Asia/Bahrain',
+      'Asia/Muscat',
+      'UTC',
+    ];
+    final safeTimezone =
+        timezones.contains(currentTimezone) ? currentTimezone : 'Asia/Qatar';
+
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: innerBoxBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: glassBorder),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: safeTimezone,
+          icon: Icon(Icons.public, color: primary, size: 16),
+          style: TextStyle(
+              color: primary, fontWeight: FontWeight.bold, fontSize: 12),
+          onChanged: (String? newValue) async {
+            if (newValue != null && newValue != _branchData['timezone']) {
+              await _updateFirestore(
+                {'timezone': newValue},
+                'Updated branch timezone to $newValue',
+              );
+            }
+          },
+          items: timezones.map<DropdownMenuItem<String>>((String tz) {
+            return DropdownMenuItem<String>(
+              value: tz,
+              child: Text(
+                tz,
+                style: TextStyle(
+                  color: Theme.of(context).textTheme.bodyLarge?.color,
+                  fontSize: 12,
                 ),
               ),
             );

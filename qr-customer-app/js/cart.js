@@ -230,10 +230,24 @@ function _isSessionClosed() {
     return false;
 }
 
+// Helper to persist local cart to localStorage
+function persistLocalCart() {
+    try {
+        const sessionId = window.AppState.session?.id || 'pending';
+        const payload = {
+            sessionId,
+            cart: window.AppState.cart || [],
+            ts: Date.now(),
+        };
+        localStorage.setItem('qr_cart_backup', JSON.stringify(payload));
+    } catch (e) {}
+}
+
 // Public — called immediately (e.g. after adding item)
 function syncCart() {
     window._localCartVersion++;
     window.AppState.hasUnsavedCartChanges = true;
+    persistLocalCart();
     updateCartUI();
     if (typeof getCurrentScreen === 'function' &&
         getCurrentScreen() === 'checkout' &&
@@ -242,6 +256,9 @@ function syncCart() {
     }
     debouncedSyncCart();
 }
+
+let _cartSyncRetryTimer = null;
+let _cartSyncRetryCount = 0;
 
 // Internal — debounced Firestore write (also callable directly for force-sync)
 async function _doSyncCart() {
@@ -256,7 +273,9 @@ async function _doSyncCart() {
     }
 
     if (!navigator.onLine) {
-        console.warn('[Cart] Offline — sync will happen when reconnected');
+        console.warn('[Cart] Offline — sync queued for reconnection');
+        showToast('⚠️ Offline — cart changes will sync when connected.', 'warning', 3000);
+        return;
     }
 
     try {
@@ -264,6 +283,7 @@ async function _doSyncCart() {
             cartItems: window.AppState.cart,
             cartOperationId,
         });
+        _cartSyncRetryCount = 0;
         if (window.AppState.session) {
             window.AppState.session.cart = {
                 items: window.AppState.cart,
@@ -278,15 +298,25 @@ async function _doSyncCart() {
         if (typeof rememberOwnCartOperation === 'function') {
             rememberOwnCartOperation(result.clientOperationId || cartOperationId);
         }
-        window.AppState.pendingCartOperationId = null;
         window.AppState.hasUnsavedCartChanges = false;
         window._lastSyncedCartVersion = window._localCartVersion;
+        persistLocalCart();
+
+        // Keep pendingCartOperationId set for 5s post-sync to safely recognize listener echo
+        setTimeout(() => {
+            if (window.AppState.pendingCartOperationId === cartOperationId) {
+                window.AppState.pendingCartOperationId = null;
+            }
+        }, 5000);
+
         return result;
     } catch (err) {
         console.error('Failed to sync cart to Firestore:', err);
-        if (window.AppState.pendingCartOperationId === cartOperationId) {
-            window.AppState.pendingCartOperationId = null;
-        }
+        setTimeout(() => {
+            if (window.AppState.pendingCartOperationId === cartOperationId) {
+                window.AppState.pendingCartOperationId = null;
+            }
+        }, 3000);
 
         if (err.code === 'not-found' || err.code === 'permission-denied') {
             showToast(window.t('expiredQr'), 'error');
@@ -296,6 +326,25 @@ async function _doSyncCart() {
             if (typeof showScreen === 'function') showScreen('closed');
         } else {
             showToast('⚠️ Cart not saved yet — please stay connected.', 'warning', 3000);
+            // Retry logic for transient failures (max 3 retries)
+            if (_cartSyncRetryCount < 3) {
+                _cartSyncRetryCount++;
+                clearTimeout(_cartSyncRetryTimer);
+                _cartSyncRetryTimer = setTimeout(() => {
+                    if (window.AppState.hasUnsavedCartChanges) {
+                        console.log(`[Cart] Retrying cart sync (attempt ${_cartSyncRetryCount})...`);
+                        _doSyncCart();
+                    }
+                }, 3000 * _cartSyncRetryCount);
+            }
         }
     }
 }
+
+// Automatically flush pending cart sync when device reconnects
+window.addEventListener('online', () => {
+    if (window.AppState.hasUnsavedCartChanges && window.AppState.session?.id) {
+        console.log('[Cart] Connection restored — flushing queued cart sync...');
+        _doSyncCart();
+    }
+});

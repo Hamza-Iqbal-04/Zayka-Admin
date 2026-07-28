@@ -11,6 +11,7 @@ import '../../Widgets/RestaurantStatusService.dart';
 import '../../Widgets/timings/working_hours_utils.dart';
 import '../../constants.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/industry_context_extension.dart';
 import '../core/ConnectionUtils.dart';
 import '../large/RestaurantTimingScreenLarge.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
@@ -621,20 +622,20 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                         color: Colors.orange.shade700, size: 20),
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Kitchen Operations',
-                          style: TextStyle(
+                          '${context.industryStrings.business} Operations',
+                          style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
                             color: Colors.black87,
                           ),
                         ),
-                        SizedBox(height: 2),
-                        Text(
+                        const SizedBox(height: 2),
+                        const Text(
                           'Adjust estimated time during busy hours',
                           style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),

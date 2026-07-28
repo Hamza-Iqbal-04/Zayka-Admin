@@ -1,4 +1,4 @@
-﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AccessDeniedWidget.dart';
@@ -30,7 +30,9 @@ import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
+import '../kiosk/kiosk_launch_dialog.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart'; // âœ… Customer Kiosk
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -214,8 +216,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (isAdmin && settingEnabled('timing_management'))
                       _SettingsItem(
                         icon: Icons.access_time_rounded,
-                        title: 'Restaurant Timings',
-                        subtitle: 'Manage opening hours',
+                        title: context.watch<IndustryContextService>().strings.timings,
+                        subtitle: 'Manage ${context.watch<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} opening hours',
                         iconColor: Colors.orange,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -271,8 +273,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         settingEnabled('table_management'))
                       _SettingsItem(
                         icon: Icons.table_restaurant_rounded,
-                        title: 'Table Management',
-                        subtitle: 'Manage restaurant tables',
+                        title: '${context.watch<IndustryContextService>().strings.table} Management',
+                        subtitle: 'Manage ${context.watch<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} ${context.watch<IndustryContextService>().strings.table.toLowerCase()}s',
                         iconColor: Colors.teal,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -318,8 +320,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (isAdmin && settingEnabled('ingredients_recipes'))
                       _SettingsItem(
                         icon: Icons.blender_outlined,
-                        title: 'Ingredients & Recipes',
-                        subtitle: 'Manage ingredients, costs & recipes',
+                        title: '${context.watch<IndustryContextService>().strings.inventoryItems} & Recipes',
+                        subtitle: 'Manage ${context.watch<IndustryContextService>().strings.inventoryItems.toLowerCase()}, costs & recipes',
                         iconColor: Colors.deepOrange,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(

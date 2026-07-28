@@ -2219,10 +2219,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                           : colors.textMuted;
 
                   return Container(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
                       color: colors.surfaceRaised,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: colors.border),
                     ),
                     child: Column(
@@ -2306,10 +2306,10 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 16),
                         Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             _Pill(
                               icon: Icons.two_wheeler_rounded,
@@ -2324,7 +2324,7 @@ class _RiderSelectionPanelState extends State<_RiderSelectionPanel> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 16),
                         SizedBox(
                           width: double.infinity,
                           child: ElevatedButton.icon(

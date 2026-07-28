@@ -28,6 +28,8 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/excel_import_service.dart';
 import '../settings/RecipesScreen.dart';
 import '../../services/export/export_report_service.dart';
+import '../../services/inventory/bulk_import_service.dart';
+import 'bulk_upload_studio.dart';
 import 'ingredient_import_format_dialog.dart';
 import 'QuickStockInScreen.dart';
 import '../../Widgets/Permissions.dart';
@@ -291,60 +293,40 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
     if (_isImportingIngredients) {
       return;
     }
-    final requirement = FeatureAccessMatrix.requirementForRouteKey(
-      'ingredient_import',
-    );
-    if (!requirement.allowsOperational(context.read<AppFeatureService>())) {
-      _showSnackBar(FeatureAccessMatrix.unavailableMessage(requirement));
-      return;
-    }
 
     final userScope = context.read<UserScopeService>();
-    if (!userScope.can(Permissions.canManageIngredients)) {
-      _showSnackBar('You do not have permission to manage ingredients.');
-      return;
-    }
     final branchFilter = context.read<BranchFilterService>();
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final branchIds = userScope.branchIds.isNotEmpty
+        ? userScope.branchIds
+        : branchFilter.getFilterBranchIds(userScope.branchIds);
 
-    if (branchIds.length != 1) {
-      _showSnackBar(
-        branchIds.isEmpty
-            ? 'Select one branch before bulk uploading ingredients.'
-            : 'Bulk upload works on one branch at a time. Please select a single branch.',
-      );
-      return;
-    }
-
-    final importBranchId = _firstInventoryBranch(branchIds);
-    if (importBranchId == null) {
-      _showSnackBar('Select one branch before importing inventory.');
-      return;
+    final branchNames = <String, String>{};
+    for (final id in branchIds) {
+      branchNames[id] = branchFilter.getBranchName(id);
     }
 
     setState(() => _isImportingIngredients = true);
     try {
-      final result = await showIngredientImportDialog(
+      final result = await showBulkUploadStudio(
         context,
-        service: ExcelImportService(),
-        branchId: importBranchId,
+        service: BulkImportService(),
+        availableBranchIds: userScope.branchIds,
+        branchNames: branchNames,
       );
       if (result == null || !mounted) return;
 
-      final summary = StringBuffer('Ingredient import complete: ')
-        ..write('${result.createdCount} added')
-        ..write(', ${result.updatedCount} updated');
-      if (result.skippedCount > 0) {
-        summary.write(', ${result.skippedCount} skipped');
-      }
-      if (result.failedCount > 0) {
-        summary.write(', ${result.failedCount} failed');
+      final summary = StringBuffer('Bulk import complete: ')
+        ..write('${result.ingredientsCreated + result.ingredientsUpdated} ingredients, ')
+        ..write('${result.recipesCreated + result.recipesUpdated} recipes, ')
+        ..write('${result.menuItemsCreated + result.menuItemsUpdated} menu items');
+      if (result.imagesUploaded > 0) {
+        summary.write(', ${result.imagesUploaded} images uploaded');
       }
       _showSnackBar(summary.toString(), backgroundColor: Colors.green);
     } catch (error, stackTrace) {
-      debugPrint('Ingredient import failed: $error\n$stackTrace');
+      debugPrint('Bulk import failed: $error\n$stackTrace');
       _showSnackBar(
-        'Ingredient import could not start. Check the file and try again.',
+        'Bulk import could not start. Check the file and try again.',
       );
     } finally {
       if (mounted) {
@@ -799,37 +781,32 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
       title: 'Inventory Management',
       subtitle: 'Track stock levels, manage waste, and monitor categories.',
       actions: [
-        // Export button
-        if (idx == 0 || idx == 3) ...[
-          if (canQuickStockIn)
-            AppHeaderButton(
-              icon: Icons.qr_code_scanner,
-              label: 'Quick Stock-In',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
-              ),
-            ),
-          if (idx == 3 && canManageIngredients && hasIngredientsPermission) ...[
-            AppHeaderButton(
-              icon: Icons.upload_file_rounded,
-              label: 'Bulk Upload',
-              onTap: () => _handleBulkUpload(context),
-            ),
-            AppHeaderButton(
-              icon: Icons.add_rounded,
-              label: 'Add Ingredient',
-              filled: true,
-              onTap: () => _openAddIngredientForm(context),
-            ),
-          ],
+        if (canQuickStockIn)
           AppHeaderButton(
-            icon: Icons.download_rounded,
-            label: 'Export',
-            onTap: () => _handleInventoryExport(context),
+            icon: Icons.qr_code_scanner,
+            label: 'Quick Stock-In',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const QuickStockInScreen()),
+            ),
           ),
-        ],
-        // Add button for Categories / Menu Items
+        AppHeaderButton(
+          icon: Icons.cloud_upload_rounded,
+          label: 'Bulk Upload',
+          onTap: () => _handleBulkUpload(context),
+        ),
+        AppHeaderButton(
+          icon: Icons.download_rounded,
+          label: 'Export',
+          onTap: () => _handleInventoryExport(context),
+        ),
+        if (idx == 3)
+          AppHeaderButton(
+            icon: Icons.add_rounded,
+            label: 'Add Ingredient',
+            filled: true,
+            onTap: () => _openAddIngredientForm(context),
+          ),
         if (isCategoryTab || isMenuTab)
           AppHeaderButton(
             icon: Icons.add_rounded,
@@ -959,10 +936,21 @@ class _StockOverviewTab extends StatefulWidget {
   State<_StockOverviewTab> createState() => _StockOverviewTabState();
 }
 
-class _StockOverviewTabState extends State<_StockOverviewTab> {
+class _StockOverviewTabState extends State<_StockOverviewTab>
+    with AutomaticKeepAliveClientMixin {
   late final InventoryService _service;
   bool _serviceInitialized = false;
   int _rangeDays = 7;
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -975,6 +963,7 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final featureSnapshot = context.select<
@@ -1106,6 +1095,8 @@ class _StockOverviewTabState extends State<_StockOverviewTab> {
                     ];
 
                     return ListView(
+                      key: const PageStorageKey<String>('stock_overview_list'),
+                      controller: _scrollController,
                       padding: const EdgeInsets.all(24),
                       children: [
                         // ─── KPI Stats ─────────────────────────────────
@@ -2799,6 +2790,30 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
     return values.any((value) => value.toLowerCase().contains(query));
   }
 
+  Future<void> _handleBulkUpload(BuildContext context) async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchNames = <String, String>{};
+    for (final id in userScope.branchIds) {
+      branchNames[id] = branchFilter.getBranchName(id);
+    }
+    final result = await showBulkUploadStudio(
+      context,
+      service: BulkImportService(),
+      availableBranchIds: userScope.branchIds,
+      branchNames: branchNames,
+    );
+    if (result != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Bulk import complete: ${result.menuItemsCreated + result.menuItemsUpdated} items, ${result.ingredientsCreated + result.ingredientsUpdated} ingredients imported!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final userScope = context.watch<UserScopeService>();
@@ -2879,16 +2894,70 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
 
               if (filtered.isEmpty) {
                 return Center(
-                  child: Text(
-                    widget.searchQuery.isNotEmpty
-                        ? 'No menu items match your search.'
-                        : 'No menu items found.',
-                    style: TextStyle(
-                        color: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.color
-                            ?.withOpacity(0.6)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.restaurant_menu_rounded,
+                            size: 64, color: Theme.of(context).disabledColor),
+                        const SizedBox(height: 16),
+                        Text(
+                          widget.searchQuery.isNotEmpty
+                              ? 'No menu items match your search.'
+                              : 'No menu items found.',
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.color
+                                  ?.withOpacity(0.7)),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Import your spreadsheet (Excel/CSV) or add items manually.',
+                          style: TextStyle(color: Theme.of(context).disabledColor),
+                        ),
+                        const SizedBox(height: 24),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ElevatedButton.icon(
+                              icon: const Icon(Icons.cloud_upload_rounded),
+                              label: const Text('Bulk Upload Studio'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor:
+                                    Theme.of(context).colorScheme.primary,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 16),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                              ),
+                              onPressed: () => _handleBulkUpload(context),
+                            ),
+                            const SizedBox(width: 16),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('Add Menu Item'),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 20, vertical: 16),
+                                shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                              ),
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (_) => const DishEditScreenLarge()),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 );
               }

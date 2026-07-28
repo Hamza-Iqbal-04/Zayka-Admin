@@ -33,7 +33,7 @@ class PosOrderLifecycle {
       case 'rider_assigned':
         return AppConstants.statusRiderAssigned;
       case 'pickedup':
-        return AppConstants.statusPickedUp;
+      case AppConstants.statusPickedUp:
       case AppConstants.statusPaid:
       case AppConstants.statusCollected:
       case AppConstants.statusDelivered:
@@ -65,14 +65,25 @@ class PosOrderLifecycle {
         normalizedStatus == AppConstants.statusRefunded) {
       return stageCancelled;
     }
+    final rawOrderStage = data['orderStatus']?.toString();
+    final hasActiveKitchenStage = rawOrderStage == AppConstants.statusPending ||
+                                  rawOrderStage == AppConstants.statusPreparing ||
+                                  rawOrderStage == AppConstants.statusPrepared;
+
     if (rawStatus == 'completed' ||
         rawStatus == 'closed' ||
         normalizedStatus == AppConstants.statusCollected ||
         normalizedStatus == AppConstants.statusDelivered) {
+      
+      // KDS Safeguard: If the kitchen is still actively preparing the order, DO NOT forcefully
+      // override the stage to completed, as that will cause the ticket to instantly vanish
+      // from the KDS screen, leaving the kitchen blind.
+      if (hasActiveKitchenStage) {
+        return normalizeOrderStage(rawOrderStage);
+      }
       return stageCompleted;
     }
 
-    final rawOrderStage = data['orderStatus']?.toString();
     if (rawOrderStage != null && rawOrderStage.isNotEmpty) {
       return normalizeOrderStage(rawOrderStage);
     }
@@ -199,6 +210,8 @@ class PosOrderLifecycle {
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
         return stage == AppConstants.statusPrepared;
+      case AppConstants.orderTypeDelivery:
+        return stage == AppConstants.statusDelivered;
       default:
         return false;
     }
@@ -560,7 +573,10 @@ class PosOrderLifecycle {
       };
     }
 
-    if (stage == AppConstants.statusPreparing) {
+    if (stage == AppConstants.statusPreparing ||
+        (orderType == AppConstants.orderTypeDelivery &&
+            (stage == AppConstants.statusRiderAssigned ||
+             stage == AppConstants.statusNeedsAssignment))) {
       return {
         'label': 'MARK READY',
         'nextStatus': AppConstants.statusPrepared,
@@ -579,12 +595,25 @@ class PosOrderLifecycle {
           'nextStatus': AppConstants.statusServed,
           'state': 'success',
         };
+      case AppConstants.orderTypeDelivery:
+        return {
+          'label': 'HAND TO RIDER',
+          'nextStatus': AppConstants.statusPickedUp,
+          'state': 'success',
+        };
       case AppConstants.orderTypeTakeaway:
         if (isPaid) {
           return {
             'label': 'HAND OFF ORDER',
             'nextStatus': AppConstants.statusPaid,
             'state': 'success',
+          };
+        }
+        if (staleElapsedMinutes(data) > 15) {
+          return {
+            'label': 'PAYMENT OVERDUE',
+            'nextStatus': '',
+            'state': 'danger',
           };
         }
         return {
@@ -600,6 +629,13 @@ class PosOrderLifecycle {
             'label': 'MARK COLLECTED',
             'nextStatus': AppConstants.statusCollected,
             'state': 'success',
+          };
+        }
+        if (staleElapsedMinutes(data) > 15) {
+          return {
+            'label': 'PAYMENT OVERDUE',
+            'nextStatus': '',
+            'state': 'danger',
           };
         }
         return {

@@ -8,6 +8,7 @@ import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../ingredients/ingredient_service.dart';
 import 'bulk_order_model.dart';
+import '../inventory/dish_stock_service.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_models.dart';
 import 'reservation_service.dart';
@@ -658,12 +659,26 @@ class BulkOrderService {
         updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
       }
 
+      if (updates.isNotEmpty) {
+        txn.update(branchRef, updates);
+      }
+
       txn.update(orderRef, {
         'status': BulkOrderStatus.cancelled.firestoreValue,
         'cancelledAt': FieldValue.serverTimestamp(),
         'lastUpdated': FieldValue.serverTimestamp(),
       });
 
+      // Release any pre-made dish portions linked to this bulk order
+      for (final line in order.lineItems) {
+        if (line.menuItemId.isNotEmpty) {
+          DishStockService.releaseBulkOrderPortions(
+            menuItemId: line.menuItemId,
+            branchId: branchId,
+            bulkOrderId: orderId,
+          );
+        }
+      }
     });
 
     try {

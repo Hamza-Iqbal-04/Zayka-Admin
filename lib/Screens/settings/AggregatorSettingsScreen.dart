@@ -184,6 +184,9 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   late TextEditingController _vehicleChoiceController;
   late TextEditingController _lowBalanceThresholdController;
   late Map<String, TextEditingController> _branchLocationControllers;
+  late Map<String, TextEditingController> _branchVehicleControllers;
+  late Map<String, String> _branchDispatchModes;
+  late Map<String, bool> _branchWalletBillingEnabled;
   
   bool _isLoading = true;
   bool _isSaving = false;
@@ -203,6 +206,14 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
   bool _connectionTested = false;
   bool _credentialsChangedSinceTest = false;
 
+  // API keys management
+  final TextEditingController _clientIdController = TextEditingController();
+  final TextEditingController _clientSecretController = TextEditingController();
+  bool _isSavingKeys = false;
+  bool _isLoadingKeyStatus = false;
+  bool _showClientSecret = false;
+  Map<String, dynamic>? _apiKeyStatus;
+
   @override
   void initState() {
     super.initState();
@@ -211,6 +222,9 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     _vehicleChoiceController = TextEditingController();
     _lowBalanceThresholdController = TextEditingController();
     _branchLocationControllers = {};
+    _branchVehicleControllers = {};
+    _branchDispatchModes = {};
+    _branchWalletBillingEnabled = {};
     
     _baseUrlController.addListener(_onCredentialsChanged);
     _defaultLocationController.addListener(_onCredentialsChanged);
@@ -218,6 +232,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     _lowBalanceThresholdController.addListener(_onCredentialsChanged);
     
     _loadData();
+    _loadApiKeyStatus();
   }
 
   @override
@@ -230,7 +245,10 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     _defaultLocationController.dispose();
     _vehicleChoiceController.dispose();
     _lowBalanceThresholdController.dispose();
+    _clientIdController.dispose();
+    _clientSecretController.dispose();
     for (final c in _branchLocationControllers.values) c.dispose();
+    for (final c in _branchVehicleControllers.values) c.dispose();
     super.dispose();
   }
 
@@ -288,9 +306,26 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         for (final branch in _branchOptions)
           branch.id: TextEditingController(text: apiIntegration.branchLocationIds[branch.id] ?? ''),
       };
+      _branchVehicleControllers = {
+        for (final branch in _branchOptions)
+          branch.id: TextEditingController(
+            text: apiIntegration.branchVehicleChoices.containsKey(branch.id)
+                ? apiIntegration.branchVehicleChoices[branch.id].toString()
+                : ''),
+      };
+      _branchDispatchModes = {
+        for (final branch in _branchOptions)
+          branch.id: apiIntegration.branchDispatchModes[branch.id] ?? '',
+      };
+      _branchWalletBillingEnabled = {
+        for (final branch in _branchOptions)
+          branch.id: apiIntegration.branchWalletBillingEnabled.containsKey(branch.id)
+              ? apiIntegration.branchWalletBillingEnabled[branch.id]!
+              : apiIntegration.walletBillingEnabled,
+      };
       
       // Setup wizard logic
-      if (_apiEnabled && apiIntegration.baseUrl != RafeeqApiIntegrationConfig.qaBaseUrl) {
+      if (_apiEnabled && apiIntegration.baseUrl.isNotEmpty) {
         _currentStep = 2;
         _connectionTested = true;
       }
@@ -308,6 +343,57 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     return snap.docs.map((doc) => doc.id).toList()..sort();
   }
 
+  Future<void> _loadApiKeyStatus() async {
+    setState(() => _isLoadingKeyStatus = true);
+    try {
+      final res = await RafeeqDeliveryService().getApiKeyStatus();
+      if (mounted) {
+        setState(() {
+          _apiKeyStatus = res;
+          _isLoadingKeyStatus = false;
+        });
+      }
+    } catch (e) {
+      debugPrint('Failed to load API key status: $e');
+      if (mounted) setState(() => _isLoadingKeyStatus = false);
+    }
+  }
+
+  Future<void> _saveApiKeys() async {
+    final clientId = _clientIdController.text.trim();
+    final clientSecret = _clientSecretController.text.trim();
+
+    if (clientId.isEmpty && clientSecret.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: const Text('Please provide at least one key to update'), backgroundColor: Colors.red.shade700));
+      }
+      return;
+    }
+
+    setState(() => _isSavingKeys = true);
+    try {
+      final res = await RafeeqDeliveryService().setApiKeys(
+        clientId: clientId.isNotEmpty ? clientId : null,
+        clientSecret: clientSecret.isNotEmpty ? clientSecret : null,
+      );
+      if (mounted) {
+        _clientIdController.clear();
+        _clientSecretController.clear();
+        setState(() {
+          _showClientSecret = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: const Text('API Keys updated successfully'), backgroundColor: Colors.green.shade700));
+        _loadApiKeyStatus(); // Refresh status
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to save API keys: $e'));
+      }
+    } finally {
+      if (mounted) setState(() => _isSavingKeys = false);
+    }
+  }
+
   Future<bool> _saveConfigOnly() async {
     if (!_formKey.currentState!.validate()) return false;
     if (_config == null) {
@@ -323,10 +409,22 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     setState(() => _isSaving = true);
     try {
       final branchLocationIds = <String, String>{};
+      final branchVehicleChoices = <String, int>{};
+      final branchDispatchModes = <String, String>{};
+      final branchWalletBillingEnabled = <String, bool>{};
       for (final entry in _branchLocationControllers.entries) {
         final val = entry.value.text.trim();
         if (val.isNotEmpty) branchLocationIds[entry.key] = val;
       }
+      for (final entry in _branchVehicleControllers.entries) {
+        final val = int.tryParse(entry.value.text.trim());
+        if (val != null && val > 0) branchVehicleChoices[entry.key] = val;
+      }
+      for (final entry in _branchDispatchModes.entries) {
+        if (entry.value.isNotEmpty) branchDispatchModes[entry.key] = entry.value;
+      }
+      branchWalletBillingEnabled.addAll(_branchWalletBillingEnabled
+          .map((k, v) => MapEntry(k, v)));
       
       final apiIntegration = RafeeqApiIntegrationConfig(
         enabled: _apiEnabled,
@@ -339,6 +437,9 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         vehicleChoice: int.tryParse(_vehicleChoiceController.text.trim()) ?? 1,
         walletBillingEnabled: _walletBillingEnabled,
         lowBalanceThreshold: double.tryParse(_lowBalanceThresholdController.text.trim()) ?? 50.0,
+        branchVehicleChoices: branchVehicleChoices,
+        branchDispatchModes: branchDispatchModes,
+        branchWalletBillingEnabled: branchWalletBillingEnabled,
       );
       
       final nextConfig = _config!.copyWith(
@@ -358,6 +459,25 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     }
   }
 
+  Future<void> _togglePlatformActive(bool isActive) async {
+    if (_config == null) return;
+    try {
+      final next = _config!.copyWith(isActive: isActive);
+      await widget.service.upsertConfig(next);
+      setState(() => _config = next);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(isActive ? 'Qore Delivery activated on platform' : 'Qore Delivery disabled on platform'),
+            backgroundColor: isActive ? Colors.green.shade700 : Colors.orange.shade700,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) showAppErrorDialog(context, Exception('Could not update status: $e'));
+    }
+  }
+
   Future<void> _testConnection() async {
     final saved = await _saveConfigOnly();
     if (!saved) return;
@@ -372,7 +492,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       if (!mounted) return;
       setState(() {
         _lastHealthCheck = result;
-        _connectionTested = true;
+        _connectionTested = result['error'] == null;
       });
       
       if (result['error'] == null) {
@@ -416,7 +536,12 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
     
     final hasError = _lastHealthCheck?['error'] != null;
     final pingMap = _lastHealthCheck?['ping'] is Map ? _lastHealthCheck!['ping'] as Map : {};
+    final secretsMap = _lastHealthCheck?['config'] is Map && (_lastHealthCheck!['config'] as Map)['secrets'] is Map
+        ? (_lastHealthCheck!['config'] as Map)['secrets'] as Map
+        : {};
     final isConnected = _lastHealthCheck != null && !hasError && pingMap['latencyMs'] != null;
+
+    final isPlatformActive = _config?.isActive ?? true;
     
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
@@ -425,6 +550,53 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Platform Status Card
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+              decoration: BoxDecoration(
+                color: isPlatformActive ? Colors.green.withValues(alpha: 0.08) : Colors.grey.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: isPlatformActive ? Colors.green.withValues(alpha: 0.3) : Colors.grey.shade400),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    isPlatformActive ? Icons.check_circle_rounded : Icons.pause_circle_filled_rounded,
+                    color: isPlatformActive ? Colors.green.shade700 : Colors.grey.shade600,
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isPlatformActive ? 'Qore Delivery Active on Platform' : 'Qore Delivery Disabled',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                            color: isPlatformActive ? Colors.green.shade800 : Colors.grey.shade800,
+                          ),
+                        ),
+                        Text(
+                          isPlatformActive
+                              ? 'Rafeeq/Qore is available as a delivery provider option in POS & online orders.'
+                              : 'Qore delivery options are hidden across POS and checkout.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    value: isPlatformActive,
+                    onChanged: (val) => _togglePlatformActive(val),
+                    activeColor: Colors.green.shade700,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
             ServiceWalletPanel(branchId: effectiveBranchId),
             const SizedBox(height: 32),
             
@@ -439,9 +611,15 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                 setState(() => _currentStep = step);
               },
               onStepContinue: () {
-                if (_currentStep == 0) setState(() => _currentStep = 1);
-                else if (_currentStep == 1) _testConnection();
-                else if (_currentStep == 2) _saveAndActivate();
+                if (_currentStep == 0) {
+                  if (_formKey.currentState!.validate()) {
+                    setState(() => _currentStep = 1);
+                  }
+                } else if (_currentStep == 1) {
+                  _testConnection();
+                } else if (_currentStep == 2) {
+                  _saveAndActivate();
+                }
               },
               onStepCancel: () {
                 if (_currentStep > 0) setState(() => _currentStep -= 1);
@@ -487,18 +665,209 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
               },
               steps: [
                 Step(
-                  title: const Text('API Credentials', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                  title: const Text('API Configuration & Credentials', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                   isActive: _currentStep >= 0,
                   state: _currentStep > 0 ? StepState.complete : StepState.indexed,
                   content: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // Environment Badge & Prod Warning
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: _environment == 'production' ? Colors.orange.withValues(alpha: 0.15) : primary.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Environment: ${_environment.toUpperCase()}',
+                              style: TextStyle(
+                                color: _environment == 'production' ? Colors.orange.shade800 : primary,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_environment == 'production') ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.amber.shade400),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.warning_amber_rounded, color: Colors.amber.shade900),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Production Mode: Ensure RAFEEQ_ALLOW_PRODUCTION=true is set in your Cloud Functions environment before going live.',
+                                  style: TextStyle(color: Colors.amber.shade900, fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+
+                      // API Credentials Panel
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(color: primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
-                        child: Text('Environment: ${_environment.toUpperCase()}', style: TextStyle(color: primary, fontWeight: FontWeight.bold)),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: theme.dividerColor),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(Icons.security_rounded, size: 20, color: primary),
+                                const SizedBox(width: 8),
+                                const Text(
+                                  'API Credentials',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                ),
+                                if (_isLoadingKeyStatus)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 12),
+                                    child: SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            
+                            // Status indicators based on the async status
+                            if (_apiKeyStatus != null) ...[
+                              Builder(builder: (context) {
+                                final effective = _apiKeyStatus!['effective'] as Map? ?? {};
+                                final isComplete = effective['isComplete'] == true;
+                                final source = effective['source']?.toString() ?? 'unknown';
+                                final firestoreUi = _apiKeyStatus!['firestoreUi'] as Map? ?? {};
+                                
+                                String statusText = 'Keys missing';
+                                if (isComplete) {
+                                  if (source == 'secret_manager') {
+                                    statusText = 'Loaded securely from Secret Manager';
+                                  } else if (source == 'firestore_ui' || source == 'firestore_ui_partial') {
+                                    statusText = 'Loaded from UI configuration';
+                                  } else {
+                                    statusText = 'Configured ($source)';
+                                  }
+                                }
+
+                                return Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  margin: const EdgeInsets.only(bottom: 16),
+                                  decoration: BoxDecoration(
+                                    color: isComplete ? Colors.green.withValues(alpha: 0.1) : Colors.red.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: isComplete ? Colors.green.shade300 : Colors.red.shade300,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        isComplete ? Icons.check_circle : Icons.error_outline,
+                                        size: 16,
+                                        color: isComplete ? Colors.green.shade700 : Colors.red.shade700,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              statusText,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: isComplete ? Colors.green.shade800 : Colors.red.shade800,
+                                              ),
+                                            ),
+                                            if (firestoreUi['clientIdPreview'] != null)
+                                              Text(
+                                                'Client ID ends in: ${firestoreUi['clientIdPreview']}',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: isComplete ? Colors.green.shade900 : Colors.red.shade900,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Update Credentials (Optional)',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Enter new keys below to update them. Leave blank to keep current keys.',
+                              style: TextStyle(fontSize: 12, color: theme.textTheme.bodySmall?.color),
+                            ),
+                            const SizedBox(height: 12),
+                            
+                            // Client ID Input
+                            TextFormField(
+                              controller: _clientIdController,
+                              decoration: const InputDecoration(
+                                labelText: 'New Client ID',
+                                prefixIcon: Icon(Icons.badge_outlined),
+                                hintText: 'Leave blank to keep existing',
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            
+                            // Client Secret Input
+                            TextFormField(
+                              controller: _clientSecretController,
+                              obscureText: !_showClientSecret,
+                              decoration: InputDecoration(
+                                labelText: 'New Client Secret',
+                                prefixIcon: const Icon(Icons.password_rounded),
+                                hintText: 'Leave blank to keep existing',
+                                suffixIcon: IconButton(
+                                  icon: Icon(_showClientSecret ? Icons.visibility_off : Icons.visibility),
+                                  onPressed: () => setState(() => _showClientSecret = !_showClientSecret),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            
+                            // Save Button
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: FilledButton.icon(
+                                onPressed: _isSavingKeys ? null : _saveApiKeys,
+                                icon: _isSavingKeys
+                                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                                    : const Icon(Icons.save_rounded, size: 18),
+                                label: Text(_isSavingKeys ? 'Saving...' : 'Save Keys'),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 16),
+
                       TextFormField(
                         controller: _baseUrlController,
                         decoration: const InputDecoration(labelText: 'Base URL', prefixIcon: Icon(Icons.link_rounded)),
@@ -520,21 +889,40 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                               controller: _vehicleChoiceController,
                               keyboardType: TextInputType.number,
                               decoration: const InputDecoration(labelText: 'Vehicle choice', prefixIcon: Icon(Icons.two_wheeler_rounded)),
+                              validator: (v) => int.tryParse((v ?? '').trim()) == null ? 'Must be a number (e.g. 1)' : null,
                             ),
                           ),
                         ],
                       ),
                       if (_branchOptions.isNotEmpty) ...[
-                        const SizedBox(height: 24),
-                        const Text('Branch-specific Location IDs', style: TextStyle(fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 28),
+                        const Divider(),
                         const SizedBox(height: 12),
-                        for (final branch in _branchOptions)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: TextFormField(
-                              controller: _branchLocationControllers[branch.id],
-                              decoration: InputDecoration(labelText: branch.name, hintText: 'Leave blank to use default', prefixIcon: const Icon(Icons.location_on_outlined)),
+                        Row(
+                          children: [
+                            Icon(Icons.store_rounded, size: 18, color: primary),
+                            const SizedBox(width: 8),
+                            const Text(
+                              'Per-Branch Configuration',
+                              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Each branch can have its own Rafeeq location ID, vehicle type, and dispatch mode. Leave a field blank to use the global default above.',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                        const SizedBox(height: 16),
+                        for (final branch in _branchOptions)
+                          _BranchConfigCard(
+                            branch: branch,
+                            locationController: _branchLocationControllers[branch.id]!,
+                            vehicleController: _branchVehicleControllers[branch.id]!,
+                            dispatchMode: _branchDispatchModes[branch.id] ?? '',
+                            walletBillingEnabled: _branchWalletBillingEnabled[branch.id] ?? _walletBillingEnabled,
+                            onDispatchModeChanged: (val) => setState(() => _branchDispatchModes[branch.id] = val),
+                            onWalletBillingChanged: (val) => setState(() => _branchWalletBillingEnabled[branch.id] = val),
                           ),
                       ],
                     ],
@@ -557,16 +945,39 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(color: isConnected ? Colors.green : Colors.red),
                           ),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(isConnected ? Icons.check_circle : Icons.error, color: isConnected ? Colors.green : Colors.red),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  isConnected ? 'Connected (${pingMap['latencyMs']}ms)' : 'Failed: ${_lastHealthCheck!['error']}',
-                                  style: TextStyle(color: isConnected ? Colors.green.shade700 : Colors.red.shade700, fontWeight: FontWeight.bold),
-                                ),
+                              Row(
+                                children: [
+                                  Icon(isConnected ? Icons.check_circle : Icons.error, color: isConnected ? Colors.green : Colors.red),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      isConnected ? 'Connected (${pingMap['latencyMs']}ms)' : 'Failed: ${_lastHealthCheck!['error']}',
+                                      style: TextStyle(color: isConnected ? Colors.green.shade700 : Colors.red.shade700, fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                ],
                               ),
+                              if (secretsMap.isNotEmpty) ...[
+                                const Divider(height: 20),
+                                Row(
+                                  children: [
+                                    Text('Secrets status: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: theme.textTheme.bodySmall?.color)),
+                                    Icon(
+                                      secretsMap['isComplete'] == true ? Icons.check_circle_outline : Icons.error_outline,
+                                      size: 14,
+                                      color: secretsMap['isComplete'] == true ? Colors.green : Colors.red,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      secretsMap['isComplete'] == true ? 'Complete' : 'Incomplete (Missing Client ID / Secret)',
+                                      style: TextStyle(fontSize: 12, color: secretsMap['isComplete'] == true ? Colors.green.shade700 : Colors.red.shade700),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -578,6 +989,7 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
                     ],
                   ),
                 ),
+
                 Step(
                   title: const Text('Dispatch & Wallet', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                   isActive: _currentStep >= 2,
@@ -638,6 +1050,137 @@ class _BranchOption {
   final String name;
   const _BranchOption({required this.id, required this.name});
 }
+
+class _BranchConfigCard extends StatelessWidget {
+  final _BranchOption branch;
+  final TextEditingController locationController;
+  final TextEditingController vehicleController;
+  final String dispatchMode;
+  final bool walletBillingEnabled;
+  final ValueChanged<String> onDispatchModeChanged;
+  final ValueChanged<bool> onWalletBillingChanged;
+
+  const _BranchConfigCard({
+    required this.branch,
+    required this.locationController,
+    required this.vehicleController,
+    required this.dispatchMode,
+    required this.walletBillingEnabled,
+    required this.onDispatchModeChanged,
+    required this.onWalletBillingChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final primary = theme.colorScheme.primary;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(14),
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Branch header
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: primary.withValues(alpha: 0.08),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(13)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.store_rounded, size: 16, color: primary),
+                const SizedBox(width: 8),
+                Text(
+                  branch.name,
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: primary),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Location ID
+                TextFormField(
+                  controller: locationController,
+                  decoration: const InputDecoration(
+                    labelText: 'Rafeeq Location ID',
+                    hintText: 'Leave blank to use global default',
+                    prefixIcon: Icon(Icons.location_on_outlined),
+                    helperText: 'The location_id Rafeeq assigned for this branch',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Vehicle Choice + Dispatch Mode side-by-side
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: vehicleController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Vehicle Choice',
+                          hintText: 'e.g. 1 (default)',
+                          prefixIcon: Icon(Icons.two_wheeler_rounded),
+                          helperText: 'Overrides global vehicle setting',
+                        ),
+                        validator: (v) {
+                          if ((v ?? '').trim().isEmpty) return null; // blank = use default
+                          return int.tryParse(v!.trim()) == null ? 'Must be a number' : null;
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: (dispatchMode == 'manual' || dispatchMode == 'on_prepared')
+                            ? dispatchMode
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'Dispatch Mode',
+                          prefixIcon: Icon(Icons.send_time_extension_outlined),
+                          helperText: 'Overrides global dispatch setting',
+                        ),
+                        hint: const Text('Use global default'),
+                        items: const [
+                          DropdownMenuItem(value: 'manual', child: Text('Manual')),
+                          DropdownMenuItem(value: 'on_prepared', child: Text('Auto on prepared')),
+                        ],
+                        onChanged: (val) => onDispatchModeChanged(val ?? ''),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                // Wallet billing toggle
+                SwitchListTile(
+                  value: walletBillingEnabled,
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  title: const Text('Wallet Billing for this branch'),
+                  subtitle: const Text('Deduct delivery fees from wallet per order'),
+                  onChanged: onWalletBillingChanged,
+                  activeColor: primary,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
 
 class _OrderAggregatorsTab extends StatefulWidget {
   final AggregatorService service;

@@ -1007,6 +1007,14 @@ async function createStockTransfer(ctx, request) {
     const sourceBranch = sourceSnap.data() || {};
     const destBranch = destSnap.data() || {};
     const transferType = cleanString(data.transferType || "ingredient_transfer", 80);
+    if (transferType === "branch_request") {
+        if (sourceBranch.isCentralKitchen !== true) {
+            throw makeHttpsError(ctx, "invalid-argument", "Branch requests must be sourced from a central kitchen.", "invalid_branch_request_source");
+        }
+        if (destBranch.isCentralKitchen === true) {
+            throw makeHttpsError(ctx, "invalid-argument", "Branch requests must be sent to a regular branch.", "invalid_branch_request_destination");
+        }
+    }
     const transferNumber = `TR-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${transferRef.id.slice(0, 5).toUpperCase()}`;
     const totalCost = roundMoney(items.reduce((sum, item) => sum + item.quantity * (item.costPerUnit || item.pricePerUnit || 0), 0));
     await transferRef.set({
@@ -1670,7 +1678,7 @@ function registerRecoveredFunctions(exports, ctx) {
                 updatedAt: ctx.FieldValue.serverTimestamp(),
                 statusUpdatedBy: actor.email || actor.name,
                 statusOperationId: cleanString(request.data?.operationId, 180),
-                nextStatusTransitionAt,
+                nextStatusTransitionAt: nextTransitionAt,
                 nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
             }, { merge: true });
         });
@@ -1689,16 +1697,32 @@ function registerRecoveredFunctions(exports, ctx) {
         if (updates.timezone !== undefined) allowed.timezone = validateTimezone(cleanString(updates.timezone, 80));
         if (updates.workingHours !== undefined) allowed.workingHours = asMap(updates.workingHours);
         if (updates.holidayClosures !== undefined) allowed.holidayClosures = asArray(updates.holidayClosures).map(asMap).slice(0, 180);
-        if (updates.prepTimeMinutes !== undefined) allowed.prepTimeMinutes = Math.min(240, safePositiveNumber(updates.prepTimeMinutes));
-        if (updates.rushMode !== undefined) allowed.rushMode = updates.rushMode === true;
+        if (updates.prepTimeMinutes !== undefined || updates.estimatedTime !== undefined) {
+            const prepVal = Math.min(240, safePositiveNumber(updates.prepTimeMinutes ?? updates.estimatedTime));
+            allowed.prepTimeMinutes = prepVal;
+            allowed.estimatedTime = prepVal;
+            allowed.estimatedTimeUpdatedAt = ctx.FieldValue.serverTimestamp();
+        }
+        if (updates.rushMode !== undefined || updates.rushModeEnabled !== undefined) {
+            const rushVal = (updates.rushMode ?? updates.rushModeEnabled) === true;
+            allowed.rushMode = rushVal;
+            allowed.rushModeEnabled = rushVal;
+        }
         if (updates.throttleRules !== undefined) {
             allowed.throttleRules = asArray(updates.throttleRules)
                 .map(asMap)
-                .map((rule) => ({
-                    threshold: safePositiveNumber(rule.threshold ?? rule.orderCount),
-                    prepTimeMinutes: Math.min(240, safePositiveNumber(rule.prepTimeMinutes ?? rule.extraMinutes)),
-                    label: cleanString(rule.label, 80),
-                }))
+                .map((rule) => {
+                    const threshold = safePositiveNumber(rule.threshold ?? rule.orderCount);
+                    const extraTime = Math.min(240, safePositiveNumber(rule.extraTime ?? rule.extraMinutes ?? rule.prepTimeMinutes));
+                    return {
+                        threshold,
+                        orderCount: threshold,
+                        prepTimeMinutes: extraTime,
+                        extraTime,
+                        extraMinutes: extraTime,
+                        label: cleanString(rule.label, 80),
+                    };
+                })
                 .filter((rule) => rule.threshold > 0)
                 .sort((a, b) => a.threshold - b.threshold)
                 .slice(0, 20);
@@ -1728,8 +1752,9 @@ function registerRecoveredFunctions(exports, ctx) {
             ...allowed,
             normalizedScheduleTimezone: schedule.timezone,
             scheduleIssues: schedule.issues || [],
-            nextStatusTransitionAt,
+            nextStatusTransitionAt: nextTransitionAt,
             nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
+            isScheduledOpen: schedule.isScheduledOpen,
             statusReason: schedule.isScheduledOpen ? schedule.openReason : schedule.closedReason,
             timingUpdatedAt: ctx.FieldValue.serverTimestamp(),
             timingUpdatedBy: actor.email || actor.name,

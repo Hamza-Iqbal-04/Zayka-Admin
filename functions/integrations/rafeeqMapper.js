@@ -1,7 +1,7 @@
 "use strict";
 
 const { DateTime } = require("luxon");
-const { resolveLocationId } = require("./rafeeqClient");
+const { resolveLocationId, resolveVehicleChoice } = require("./rafeeqClient");
 
 const QATAR_ZONE = "Asia/Qatar";
 
@@ -80,9 +80,20 @@ function extractCoordinates(address, orderData) {
     const riderLocation = orderData?.deliveryLocation && typeof orderData.deliveryLocation === "object"
         ? orderData.deliveryLocation
         : {};
+    // deliveryAddress.geolocation is how aggregator orders (Snoonu, Talabat, Keeta) store coordinates
+    const geoPoint = orderData?.deliveryAddress?.geolocation &&
+        typeof orderData.deliveryAddress.geolocation === "object"
+        ? orderData.deliveryAddress.geolocation
+        : {};
 
-    const lat = address.latitude ?? address.lat ?? location.latitude ?? location.lat ?? riderLocation.latitude ?? riderLocation.lat;
-    const lng = address.longitude ?? address.lng ?? address.lon ?? location.longitude ?? location.lng ?? riderLocation.longitude ?? riderLocation.lng;
+    const lat = address.latitude ?? address.lat ??
+        location.latitude ?? location.lat ??
+        riderLocation.latitude ?? riderLocation.lat ??
+        geoPoint.latitude ?? geoPoint._latitude;
+    const lng = address.longitude ?? address.lng ?? address.lon ??
+        location.longitude ?? location.lng ??
+        riderLocation.longitude ?? riderLocation.lng ??
+        geoPoint.longitude ?? geoPoint._longitude;
 
     return {
         latitude: cleanString(lat),
@@ -154,18 +165,24 @@ function normalizeItems(orderData) {
     return rawItems
         .map((item) => {
             const quantity = Math.max(1, numberOrZero(item.quantity ?? item.qty ?? 1));
-            const total = roundMoney(numberOrZero(item.total ?? item.subtotal ?? item.totalPrice ?? item.amount));
-            const unitAmount = total > 0
-                ? roundMoney(total / quantity)
-                : roundMoney(numberOrZero(item.price ?? item.unitPrice ?? item.finalPrice));
+            const rawTotal = roundMoney(numberOrZero(item.total ?? item.subtotal ?? item.totalPrice ?? item.amount));
+            const unitPrice = roundMoney(numberOrZero(item.price ?? item.unitPrice ?? item.finalPrice));
+            // If total is missing/zero, derive it from unit price; if that's also zero, keep as-is
+            // (do NOT silently drop items — Rafeeq will reject 0-total but the admin should see the error)
+            const derivedTotal = rawTotal > 0 ? rawTotal : roundMoney(unitPrice * quantity);
+            const unitAmount = derivedTotal > 0
+                ? roundMoney(derivedTotal / quantity)
+                : unitPrice;
             return {
                 name: cleanString(item.name || item.itemName || item.title || "Item"),
                 quantity,
                 amount: unitAmount,
-                total: total > 0 ? total : roundMoney(unitAmount * quantity),
+                total: derivedTotal,
+                _hadZeroTotal: rawTotal === 0, // internal flag for logging only
             };
         })
-        .filter((item) => item.name && item.total > 0);
+        .filter((item) => item.name)
+        .map(({ _hadZeroTotal, ...item }) => item); // strip internal flag before sending
 }
 
 function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
@@ -208,7 +225,7 @@ function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
             payment_mode: normalizePaymentMode(orderData),
             pre_order: Boolean(preOrderDate),
             ...(preOrderDate ? { pre_order_date: preOrderDate } : {}),
-            vehicle_choice: Number(integrationConfig.vehicleChoice || 1),
+            vehicle_choice: resolveVehicleChoice(integrationConfig, orderBranchIds(orderData)),
             merchant_order_id: merchantOrderId,
         },
         items,

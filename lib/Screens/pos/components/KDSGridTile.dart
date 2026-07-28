@@ -60,6 +60,10 @@ class KDSGridTile extends StatelessWidget {
     final statusLabel = _statusLabel(status);
     final statusColor = _statusAccentColor(status);
 
+    final hasPricingReview = data['pricingIntegrityFailed'] == true ||
+        data['requiresReview'] == true ||
+        data['fraudFlag'] == true;
+
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -133,6 +137,34 @@ class KDSGridTile extends StatelessWidget {
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
                               ),
+                            ),
+                          ),
+                        if (hasPricingReview)
+                          Container(
+                            margin: const EdgeInsets.only(left: 4),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.deepOrange.withValues(alpha: 0.15),
+                              border: Border.all(
+                                  color: Colors.deepOrange.withValues(alpha: 0.5)),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.warning_amber_rounded,
+                                    size: 10, color: Colors.deepOrange),
+                                SizedBox(width: 2),
+                                Text(
+                                  'REVIEW REQ',
+                                  style: TextStyle(
+                                    color: Colors.deepOrange,
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                       ],

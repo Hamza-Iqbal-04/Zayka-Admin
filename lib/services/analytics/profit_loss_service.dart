@@ -90,6 +90,48 @@ class ProfitLossSnapshot {
         netProfit: 0,
         netMarginPct: 0,
       );
+
+  factory ProfitLossSnapshot.fromMap(Map<String, dynamic> map) => ProfitLossSnapshot(
+        totalRevenue: (map['totalRevenue'] as num?)?.toDouble() ?? 0,
+        totalCogs: (map['totalCogs'] as num?)?.toDouble() ?? 0,
+        wasteLoss: (map['wasteLoss'] as num?)?.toDouble() ?? 0,
+        grossProfit: (map['grossProfit'] as num?)?.toDouble() ?? 0,
+        foodCostPct: (map['foodCostPct'] as num?)?.toDouble() ?? 0,
+        totalOperatingExpenses: (map['totalOperatingExpenses'] as num?)?.toDouble() ?? 0,
+        expensesByCategory: (map['expensesByCategory'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
+        aggregatorOrderCount: (map['aggregatorOrderCount'] as num?)?.toInt() ?? 0,
+        aggregatorGrossSales: (map['aggregatorGrossSales'] as num?)?.toDouble() ?? 0,
+        aggregatorDeductions: (map['aggregatorDeductions'] as num?)?.toDouble() ?? 0,
+        aggregatorOwnRiderCost: (map['aggregatorOwnRiderCost'] as num?)?.toDouble() ?? 0,
+        aggregatorDeductionsBySource: (map['aggregatorDeductionsBySource'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
+        totalLabourCost: (map['totalLabourCost'] as num?)?.toDouble() ?? 0,
+        staffCount: (map['staffCount'] as num?)?.toInt() ?? 0,
+        rangeDays: (map['rangeDays'] as num?)?.toInt() ?? 0,
+        netProfit: (map['netProfit'] as num?)?.toDouble() ?? 0,
+        netMarginPct: (map['netMarginPct'] as num?)?.toDouble() ?? 0,
+        labourCostFromSavedRun: map['labourCostFromSavedRun'] == true,
+      );
+
+  Map<String, dynamic> toMap() => {
+        'totalRevenue': totalRevenue,
+        'totalCogs': totalCogs,
+        'wasteLoss': wasteLoss,
+        'grossProfit': grossProfit,
+        'foodCostPct': foodCostPct,
+        'totalOperatingExpenses': totalOperatingExpenses,
+        'expensesByCategory': expensesByCategory,
+        'aggregatorOrderCount': aggregatorOrderCount,
+        'aggregatorGrossSales': aggregatorGrossSales,
+        'aggregatorDeductions': aggregatorDeductions,
+        'aggregatorOwnRiderCost': aggregatorOwnRiderCost,
+        'aggregatorDeductionsBySource': aggregatorDeductionsBySource,
+        'totalLabourCost': totalLabourCost,
+        'staffCount': staffCount,
+        'rangeDays': rangeDays,
+        'netProfit': netProfit,
+        'netMarginPct': netMarginPct,
+        'labourCostFromSavedRun': labourCostFromSavedRun,
+      };
 }
 
 // ─── Service ────────────────────────────────────────────────────────────────
@@ -107,14 +149,42 @@ class ProfitLossService {
   Future<ProfitLossSnapshot> getPnLSnapshot(
     List<String> branchIds,
     DateTime start,
-    DateTime end,
-  ) async {
+    DateTime end, {
+    bool useCache = false,
+  }) async {
     try {
       final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
       if (end.isBefore(start)) return ProfitLossSnapshot.empty();
 
       final startOfDay = TimeUtils.startOfRestaurantDay(start);
       final endOfDay = TimeUtils.endOfRestaurantDay(end);
+      
+      final now = DateTime.now();
+      if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
+        final cacheId = 'mtd_cache_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+        final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
+        
+        try {
+          final cacheSnap = await cacheRef.get();
+          if (cacheSnap.exists) {
+            final data = cacheSnap.data()!;
+            final cachedAtRaw = data['cachedAt'];
+            DateTime? cachedAt;
+            if (cachedAtRaw is Timestamp) {
+              cachedAt = cachedAtRaw.toDate();
+            } else if (cachedAtRaw is String) {
+              cachedAt = DateTime.tryParse(cachedAtRaw);
+            }
+            
+            if (cachedAt != null && now.difference(cachedAt).inHours < 2) {
+              return ProfitLossSnapshot.fromMap(data['incomeStatement'] as Map<String, dynamic>);
+            }
+          }
+        } catch (e) {
+          debugPrint('Error reading MTD cache: $e');
+        }
+      }
+
       final rangeDays = endOfDay.difference(startOfDay).inDays + 1;
 
       // ── 1. Revenue + COGS from completed orders ───────────────────────────
@@ -510,7 +580,7 @@ class ProfitLossService {
       final netMarginPct =
           totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0.0;
 
-      return ProfitLossSnapshot(
+      final snapshot = ProfitLossSnapshot(
         totalRevenue: totalRevenue,
         totalCogs: totalCogs,
         wasteLoss: wasteLoss,
@@ -530,6 +600,22 @@ class ProfitLossService {
         netMarginPct: netMarginPct,
         labourCostFromSavedRun: labourFromSavedRun,
       );
+
+      if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
+        final cacheId = 'mtd_cache_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+        final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
+        try {
+          await cacheRef.set({
+            'incomeStatement': snapshot.toMap(),
+            'cachedAt': FieldValue.serverTimestamp(),
+            'isCompleted': false,
+          }, SetOptions(merge: true));
+        } catch (e) {
+          debugPrint('Failed to write MTD cache: $e');
+        }
+      }
+
+      return snapshot;
     } catch (e, st) {
       debugPrint('⚠️ [ProfitLossService] getPnLSnapshot error: $e\n$st');
       return ProfitLossSnapshot.empty();

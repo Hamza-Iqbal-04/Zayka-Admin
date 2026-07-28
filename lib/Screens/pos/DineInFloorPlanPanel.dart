@@ -21,7 +21,7 @@ import '../../services/core/feature_access_matrix.dart';
 import '../../services/qr/qr_token_service.dart';
 import '../../Widgets/PrintingService.dart';
 import '../management/TableDialogHelper.dart';
-import 'TableReservationPanel.dart';
+
 import 'GenerateQrDialog.dart';
 import 'TableOrdersDialog.dart';
 import 'QrBillRequestDialog.dart';
@@ -319,39 +319,6 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                     },
                   ),
                   const SizedBox(width: 12),
-                  // ── Reservations Button ──
-                  if (showReservations) ...[
-                    ElevatedButton.icon(
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => TableReservationPanel(
-                            onSeatReservation: (tableId, tableName, partySize) {
-                              widget.onSwitchToPos();
-                              final pos = context.read<PosService>();
-                              pos.loadTableContext(
-                                tableId,
-                                tableName,
-                                guestCount: partySize,
-                                branchIds: [_currentBranchId],
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                      icon: const Icon(Icons.event_available_rounded, size: 18),
-                      label: const Text('Reservations'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: colors.primary.withValues(alpha: 0.1),
-                        foregroundColor: colors.primary,
-                        elevation: 0,
-                        side: BorderSide(color: colors.primary, width: 1),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                  ],
                   // Super Admin Controls
                   if (isSuperAdmin) ...[
                     if (_isEditMode)
@@ -521,9 +488,16 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                             }
                             final reservationsByTable =
                                 <String, List<TableReservation>>{};
+                            final nowQatar = TimeUtils.nowQatar();
                             for (final reservation
                                 in reservationSnapshot.data ?? const []) {
                               if (reservation.tableId.trim().isEmpty) continue;
+                              final isToday =
+                                  reservation.dateTime.year == nowQatar.year &&
+                                      reservation.dateTime.month ==
+                                          nowQatar.month &&
+                                      reservation.dateTime.day == nowQatar.day;
+                              if (!isToday) continue;
                               reservationsByTable
                                   .putIfAbsent(reservation.tableId, () => [])
                                   .add(reservation);
@@ -1085,7 +1059,28 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                             ),
                           );
                         }
-                        final docs = snapshot.data?.docs.toList() ?? [];
+                        var docs = snapshot.data?.docs.toList() ?? [];
+
+                        if (selectedStatus == 'acknowledged') {
+                          final now = DateTime.now();
+                          final startOfToday =
+                              DateTime(now.year, now.month, now.day);
+                          docs = docs.where((doc) {
+                            final data = doc.data();
+                            final acknowledgedAt =
+                                (data['acknowledgedAt'] as Timestamp?)?.toDate();
+                            final createdAt =
+                                (data['createdAt'] as Timestamp?)?.toDate() ??
+                                    DateTime.fromMillisecondsSinceEpoch(
+                                      data['createdAtMs'] is num
+                                          ? (data['createdAtMs'] as num).toInt()
+                                          : 0,
+                                    );
+                            final eventTime = acknowledgedAt ?? createdAt;
+                            return !eventTime.isBefore(startOfToday);
+                          }).toList();
+                        }
+
                         docs.sort((a, b) {
                           final ta = a.data()['createdAt'] as Timestamp?;
                           final tb = b.data()['createdAt'] as Timestamp?;
@@ -1100,7 +1095,10 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                             padding: const EdgeInsets.symmetric(vertical: 40),
                             child: Center(
                               child: Text(
-                                  'No ${statusOptions[selectedStatus]!.toLowerCase()} requests'),
+                                selectedStatus == 'acknowledged'
+                                    ? 'No acknowledged requests for today'
+                                    : 'No ${statusOptions[selectedStatus]!.toLowerCase()} requests',
+                              ),
                             ),
                           );
                         }
@@ -1427,9 +1425,6 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
         allowAcknowledged: allowAcknowledged,
       );
 
-  String _handledRequestByLabel(Map<String, dynamic> data) =>
-      QrTokenService.handledByLabel(data);
-
   List<String> _serviceRequestBranchIds(Map<String, dynamic> data) {
     final raw = data['branchIds'];
     if (raw is Iterable) {
@@ -1655,8 +1650,13 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final String tableStatus =
         (tableData['status'] ?? 'available').toString().toLowerCase();
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
+    final nowQatar = TimeUtils.nowQatar();
     final activeReservations = reservations
-        .where((reservation) => reservation.isUpcoming)
+        .where((reservation) =>
+            reservation.isUpcoming &&
+            reservation.dateTime.year == nowQatar.year &&
+            reservation.dateTime.month == nowQatar.month &&
+            reservation.dateTime.day == nowQatar.day)
         .toList()
       ..sort((a, b) => a.dateTime.compareTo(b.dateTime));
     final bool isReservationHold = activeReservations.any(
@@ -1683,11 +1683,32 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     final bool isActiveSeatingHold =
         tableData['occupiedSource']?.toString() == 'seating_hold' &&
             (holdExpiresAt == null || holdExpiresAt.isAfter(DateTime.now()));
+
+    final occupiedSource = tableData['occupiedSource']?.toString();
+    final occupiedResId = tableData['occupiedReservationId']?.toString();
+    final bool isReservationSeated = occupiedSource == 'reservation' ||
+        occupiedSource == 'reservation_seated' ||
+        (occupiedResId != null && occupiedResId.isNotEmpty);
+
+    final dynamic occupiedAtRaw = tableData['occupiedAt'];
+    DateTime? occupiedAt;
+    if (occupiedAtRaw is Timestamp) {
+      occupiedAt = occupiedAtRaw.toDate();
+    } else if (occupiedAtRaw is num) {
+      occupiedAt = DateTime.fromMillisecondsSinceEpoch(occupiedAtRaw.toInt());
+    }
+    final bool isRecentlyOccupied = occupiedAt != null &&
+        DateTime.now().difference(occupiedAt).inHours < 4;
+
     final bool isStaleOccupied = orderStreamHealthy &&
         tableStatus == 'occupied' &&
         !isOccupiedByOrder &&
         !isReservationOccupied &&
-        !isActiveSeatingHold;
+        !isReservationSeated &&
+        !isRecentlyOccupied &&
+        !isActiveSeatingHold &&
+        occupiedSource != 'walkin' &&
+        occupiedSource != 'pos';
     final bool isOccupied = (isOccupiedByOrder ||
             isStaleOccupied ||
             isReservationOccupied ||
@@ -1895,6 +1916,8 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
               onSelect(tableId, tableName);
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
+            } else if (tableStatus == 'occupied' && !isStaleOccupied) {
+              onSelect(tableId, tableName);
             } else if (isStaleOccupied) {
               final proceed = await showDialog<bool>(
                 context: context,
@@ -2293,14 +2316,14 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   }
 
   List<Widget> _buildReservationBadges(List<TableReservation> reservations) {
-    final visible = reservations.take(2).toList();
-    final badges = visible.map((reservation) {
+    return reservations.map((reservation) {
       final held = _sharedReservationService.shouldHoldTable(
         reservation.dateTime,
         durationMinutes: reservation.durationMinutes,
       );
       final color = held ? Colors.orange.shade700 : Colors.blue.shade600;
-      final label = held ? 'Hold' : reservation.timeDisplay;
+      final label =
+          held ? 'Hold (${reservation.timeDisplay})' : reservation.timeDisplay;
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
@@ -2332,27 +2355,6 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         ),
       );
     }).toList();
-
-    if (reservations.length > visible.length) {
-      badges.add(
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          decoration: BoxDecoration(
-            color: Colors.blueGrey,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            '+${reservations.length - visible.length}',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 9,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ),
-      );
-    }
-    return badges;
   }
 
   List<Widget> _buildRequestBadges() {

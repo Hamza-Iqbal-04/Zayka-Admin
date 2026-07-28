@@ -17,6 +17,8 @@ import 'components/supplier_purchase_orders_list.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart';
 
 class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({
@@ -390,7 +392,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final title = Text(
-          'Supplier Directory',
+          '${context.watch<IndustryContextService>().strings.supplier} Directory',
           style: TextStyle(
             fontSize: 20,
             fontWeight: FontWeight.bold,
@@ -705,7 +707,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                             ),
                             _supplierMetaChip(
                               Icons.restaurant_menu_outlined,
-                              '${ingredients.length} ingredients',
+                              '${ingredients.length} ${context.watch<IndustryContextService>().strings.inventoryItems.toLowerCase()}',
                             ),
                             _supplierMetaChip(
                               Icons.payments_outlined,

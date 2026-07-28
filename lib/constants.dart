@@ -118,6 +118,12 @@ class AppConstants {
   static const String orderTypePickup = 'pickup';
   static const String orderTypeTakeaway = 'takeaway';
   static const String orderTypeDineIn = 'dine_in';
+  static const String orderTypeWalkIn = 'walk_in';
+  static const String orderTypeAppointment = 'appointment';
+  static const String orderTypeJobCard = 'job_card';
+  static const String orderTypeHomeVisit = 'home_visit';
+  static const String orderTypePrescription = 'prescription';
+
 
   // Auto-Assignment Configuration
   // Stock Transfers (Central Kitchen)

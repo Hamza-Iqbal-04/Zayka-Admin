@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../Models/expense_model.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../ingredients/ingredient_service.dart';
 
 class ExpenseService extends ChangeNotifier {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -101,6 +102,71 @@ class ExpenseService extends ChangeNotifier {
       rethrow;
     }
   }
+
+  Future<void> addExpenseWithStockUpdate(
+    ExpenseModel expense, {
+    required IngredientService ingredientService,
+    required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) async {
+    await ConnectionUtils.requireOnline(action: 'add expenses');
+    try {
+      final normalizedBranchIds = normalizeBranchIds(expense.branchIds);
+      if (normalizedBranchIds.isEmpty) {
+        throw Exception('Expense must be assigned to at least one branch.');
+      }
+      if (expense.purchasedIngredients.isNotEmpty &&
+          normalizedBranchIds.length > 1) {
+        throw Exception(
+            'Ingredient stock update requires a single branch. Select one branch to process stock updates.');
+      }
+
+      final docRef = expense.id.trim().isNotEmpty
+          ? _db.collection(AppConstants.collectionExpenses).doc(expense.id)
+          : _db.collection(AppConstants.collectionExpenses).doc();
+      final newExpense =
+          expense.copyWith(id: docRef.id, branchIds: normalizedBranchIds);
+      await docRef.set(newExpense.toFirestore());
+
+      if (newExpense.purchasedIngredients.isNotEmpty) {
+        final targetBranch = normalizedBranchIds.first;
+        final errors = <String>[];
+        await Future.wait(
+          newExpense.purchasedIngredients.map((item) async {
+            try {
+              await ingredientService.adjustStock(
+                ingredientId: item.ingredientId,
+                branchIds: [targetBranch],
+                delta: item.quantity,
+                movementType: 'expense_purchase',
+                reason:
+                    'Direct purchase recorded via Expense: ${newExpense.title}',
+                recordedBy: recordedBy,
+                recordedByName: recordedByName,
+                recordedByEmail: recordedByEmail,
+                recordedByUid: recordedByUid,
+                referenceId: newExpense.id,
+                expiryDate: item.expiryDate,
+              );
+            } catch (e) {
+              errors.add('${item.ingredientName}: $e');
+            }
+          }),
+        );
+        if (errors.isNotEmpty) {
+          debugPrint('Some ingredient stock updates failed: ${errors.join(', ')}');
+        }
+      }
+
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error adding expense with stock update: $e');
+      rethrow;
+    }
+  }
+
 
   Future<void> updateExpense(String id, ExpenseModel expense) async {
     await ConnectionUtils.requireOnline(action: 'update expenses');

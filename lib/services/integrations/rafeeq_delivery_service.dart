@@ -12,6 +12,32 @@ class RafeeqDeliveryService {
     return _asMap((await callable.call({'pingApi': pingApi})).data);
   }
 
+  /// Sets the Rafeeq API keys via the admin UI.
+  /// Pass only the fields you want to update — existing fields are preserved.
+  Future<Map<String, dynamic>> setApiKeys({
+    String? clientId,
+    String? clientSecret,
+  }) async {
+    if ((clientId == null || clientId.trim().isEmpty) &&
+        (clientSecret == null || clientSecret.trim().isEmpty)) {
+      throw ArgumentError('Provide clientId, clientSecret, or both');
+    }
+    final callable = _functions.httpsCallable('setRafeeqApiKeys');
+    return _asMap((await callable.call({
+      if (clientId != null && clientId.trim().isNotEmpty)
+        'clientId': clientId.trim(),
+      if (clientSecret != null && clientSecret.trim().isNotEmpty)
+        'clientSecret': clientSecret.trim(),
+    })).data);
+  }
+
+  /// Returns masked status of API keys (Secret Manager vs Firestore UI vs effective).
+  Future<Map<String, dynamic>> getApiKeyStatus() async {
+    final callable = _functions.httpsCallable('getRafeeqApiKeyStatus');
+    return _asMap((await callable.call({})).data);
+  }
+
+
   Future<Map<String, dynamic>> createDelivery(String orderId) async {
     final callable = _functions.httpsCallable('rafeeqCreateDelivery');
     return _asMap((await callable.call({'orderId': orderId})).data);
@@ -31,6 +57,29 @@ class RafeeqDeliveryService {
       'orderId': orderId,
       if (comment != null && comment.trim().isNotEmpty)
         'comment': comment.trim(),
+    }))
+        .data);
+  }
+
+  /// Partially updates an existing Rafeeq delivery order.
+  /// Supply only the fields you want to change.
+  Future<Map<String, dynamic>> updateDelivery(
+    String orderId, {
+    double? total,
+    double? subTotal,
+    double? delivery,
+    int? status,
+    String? preOrderDate, // format: "YYYY-MM-DD HH:mm:ss"
+  }) async {
+    final callable = _functions.httpsCallable('rafeeqUpdateDelivery');
+    return _asMap((await callable.call({
+      'orderId': orderId,
+      if (total != null) 'total': total,
+      if (subTotal != null) 'sub_total': subTotal,
+      if (delivery != null) 'delivery': delivery,
+      if (status != null) 'status': status,
+      if (preOrderDate != null && preOrderDate.trim().isNotEmpty)
+        'pre_order_date': preOrderDate.trim(),
     }))
         .data);
   }

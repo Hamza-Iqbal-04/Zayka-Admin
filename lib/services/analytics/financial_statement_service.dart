@@ -218,7 +218,7 @@ class FinancialStatementService {
         if (cacheSnap.exists) {
           final data = cacheSnap.data()!;
           return FinancialStatementSnapshot(
-            incomeStatement: profitLossFromMap(data['incomeStatement'] as Map<String, dynamic>),
+            incomeStatement: ProfitLossSnapshot.fromMap(data['incomeStatement'] as Map<String, dynamic>),
             cashFlow: cashFlowFromMap(data['cashFlow'] as Map<String, dynamic>),
             balanceSheet: balanceSheetFromMap(data['balanceSheet'] as Map<String, dynamic>),
           );
@@ -270,7 +270,7 @@ class FinancialStatementService {
 
       if (isCompleted) {
         await cacheRef.set({
-          'incomeStatement': profitLossToMap(pnl),
+          'incomeStatement': pnl.toMap(),
           'cashFlow': cashFlowToMap(cashFlow),
           'balanceSheet': balanceSheetToMap(balanceSheet),
           'cachedAt': FieldValue.serverTimestamp(),
@@ -1969,48 +1969,6 @@ class FinancialStatementService {
     }
     return null;
   }
-
-  Map<String, dynamic> profitLossToMap(ProfitLossSnapshot pnl) => {
-    'totalRevenue': pnl.totalRevenue,
-    'totalCogs': pnl.totalCogs,
-    'wasteLoss': pnl.wasteLoss,
-    'grossProfit': pnl.grossProfit,
-    'foodCostPct': pnl.foodCostPct,
-    'totalOperatingExpenses': pnl.totalOperatingExpenses,
-    'expensesByCategory': pnl.expensesByCategory,
-    'aggregatorOrderCount': pnl.aggregatorOrderCount,
-    'aggregatorGrossSales': pnl.aggregatorGrossSales,
-    'aggregatorDeductions': pnl.aggregatorDeductions,
-    'aggregatorOwnRiderCost': pnl.aggregatorOwnRiderCost,
-    'aggregatorDeductionsBySource': pnl.aggregatorDeductionsBySource,
-    'totalLabourCost': pnl.totalLabourCost,
-    'staffCount': pnl.staffCount,
-    'rangeDays': pnl.rangeDays,
-    'netProfit': pnl.netProfit,
-    'netMarginPct': pnl.netMarginPct,
-    'labourCostFromSavedRun': pnl.labourCostFromSavedRun,
-  };
-
-  ProfitLossSnapshot profitLossFromMap(Map<String, dynamic> map) => ProfitLossSnapshot(
-    totalRevenue: (map['totalRevenue'] as num?)?.toDouble() ?? 0,
-    totalCogs: (map['totalCogs'] as num?)?.toDouble() ?? 0,
-    wasteLoss: (map['wasteLoss'] as num?)?.toDouble() ?? 0,
-    grossProfit: (map['grossProfit'] as num?)?.toDouble() ?? 0,
-    foodCostPct: (map['foodCostPct'] as num?)?.toDouble() ?? 0,
-    totalOperatingExpenses: (map['totalOperatingExpenses'] as num?)?.toDouble() ?? 0,
-    expensesByCategory: (map['expensesByCategory'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
-    aggregatorOrderCount: (map['aggregatorOrderCount'] as num?)?.toInt() ?? 0,
-    aggregatorGrossSales: (map['aggregatorGrossSales'] as num?)?.toDouble() ?? 0,
-    aggregatorDeductions: (map['aggregatorDeductions'] as num?)?.toDouble() ?? 0,
-    aggregatorOwnRiderCost: (map['aggregatorOwnRiderCost'] as num?)?.toDouble() ?? 0,
-    aggregatorDeductionsBySource: (map['aggregatorDeductionsBySource'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
-    totalLabourCost: (map['totalLabourCost'] as num?)?.toDouble() ?? 0,
-    staffCount: (map['staffCount'] as num?)?.toInt() ?? 0,
-    rangeDays: (map['rangeDays'] as num?)?.toInt() ?? 0,
-    netProfit: (map['netProfit'] as num?)?.toDouble() ?? 0,
-    netMarginPct: (map['netMarginPct'] as num?)?.toDouble() ?? 0,
-    labourCostFromSavedRun: map['labourCostFromSavedRun'] == true,
-  );
 
   Map<String, dynamic> cashFlowToMap(CashFlowStatement cf) => {
     'beginningCashBalance': cf.beginningCashBalance,

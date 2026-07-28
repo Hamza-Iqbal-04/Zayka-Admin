@@ -28,10 +28,12 @@ import 'components/StaleOrdersPanel.dart';
 import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
+import '../../../../services/orders/order_mutation_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../utils/responsive_helper.dart';
+import '../../utils/industry_context_extension.dart';
 import '../core/ConnectionUtils.dart';
 
 // KDS Tab definition
@@ -623,6 +625,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         }
                         if (os == AppConstants.statusPending ||
                             os == AppConstants.statusPreparing ||
+                            os == AppConstants.statusRiderAssigned ||
                             data['status'] == AppConstants.statusPending ||
                             data['status'] ==
                                 AppConstants.statusNeedsAssignment) {
@@ -781,7 +784,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 size: 52, color: Colors.redAccent),
             const SizedBox(height: 16),
             Text(
-              'Kitchen Display Lost Sync',
+              context.industryStrings.kdsLostSync,
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w700,
@@ -855,12 +858,12 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 count: totalCount,
                 countColor: null),
             _buildTab(
-                label: 'To Cook',
+                label: context.industryStrings.toCookTab,
                 tab: _KdsTab.toCook,
                 count: toCookCount,
                 countColor: colors.textMuted),
             _buildTab(
-                label: 'Ready',
+                label: context.industryStrings.readyTab,
                 tab: _KdsTab.ready,
                 count: readyCount,
                 countColor: colors.info),
@@ -1806,6 +1809,21 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
 
       debugPrint('KDS: Updated $orderId -> $newStatus');
 
+      if (effectiveStatus == AppConstants.statusNeedsAssignment ||
+          newStatus == AppConstants.statusNeedsAssignment) {
+        unawaited(
+          OrderMutationService()
+              .riderAssignmentAction(
+            action: 'auto_assign',
+            orderId: orderId,
+          )
+              .catchError((e) {
+            debugPrint('KDS: Auto-assign rider failed for $orderId: $e');
+            return <String, dynamic>{};
+          }),
+        );
+      }
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(successMessage),
@@ -2157,7 +2175,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
 
     // Card visual state
     final isCancelled = stage == AppConstants.statusCancelled;
-    final cardStatus = _cardStatus(stage);
+    final cardStatus = _cardStatus(stage, _data);
     final awaitingChefDecision = PosService.requiresKitchenDecision(_data);
     final decisionSecondsRemaining =
         PosService.getKitchenDecisionSecondsRemaining(_data);
@@ -3325,12 +3343,14 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     );
   }
 
-  _KdsCardStatus _cardStatus(String stage) {
+  _KdsCardStatus _cardStatus(String stage, Map<String, dynamic> data) {
     if (stage == 'cancelled') return _KdsCardStatus.cancelled;
     if (stage == AppConstants.statusServed || stage == 'completed') {
       return _KdsCardStatus.completed;
     }
-    if (stage == AppConstants.statusPrepared) return _KdsCardStatus.ready;
+    if (stage == AppConstants.statusPrepared || data['preparedAt'] != null || data['timestamps']?['prepared'] != null) {
+      return _KdsCardStatus.ready;
+    }
     return _KdsCardStatus.toCook;
   }
 

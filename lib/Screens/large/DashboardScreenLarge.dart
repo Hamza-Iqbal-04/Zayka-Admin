@@ -36,6 +36,10 @@ import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../../Widgets/large_kpi_card.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart';
+import '../../models/dashboard_stats_model.dart';
+import '../../services/dashboard_stats_service.dart';
 
 // ─── Chart Data Model ───────────────────────────────────────────────────────
 class _HourlyOrderData {
@@ -295,6 +299,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
       _pendingTransfersStream;
   Stream<List<AggregatorConfig>>? _aggregatorConfigsStream;
+  Stream<DashboardStatsModel>? _dashboardStatsStream;
   Future<ProfitLossSnapshot>? _pnlFuture;
   _DashboardLargeTab _selectedTab = _DashboardLargeTab.overview;
   _DashboardDateRange _selectedDateRange = _DashboardDateRange.today;
@@ -362,6 +367,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       setState(() {
         _ordersStream = null;
         _expensesStream = null;
+        _dashboardStatsStream = null;
         _lastDateRange = null;
       });
     });
@@ -374,6 +380,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _clockedInStaffStream = null;
     _pendingTransfersStream = null;
     _aggregatorConfigsStream = null;
+    _dashboardStatsStream = null;
     _pnlFuture = null;
     _lastBranchIds = [];
     _lastFilterBranchIds = [];
@@ -434,6 +441,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         accessChanged) {
       _ordersStream = _getOrdersStream(context, _selectedDateRange);
       _expensesStream = _getExpensesStream(context, _selectedDateRange);
+      
+      final dateWindow = _dateWindow(_selectedDateRange);
+      final dateStr = DateFormat('yyyy-MM-dd').format(dateWindow.start);
+      final targetBranchIds = currentFilterBranchIds.isEmpty ? currentBranchIds : currentFilterBranchIds;
+      _dashboardStatsStream = DashboardStatsService().streamDashboardStats(
+        branchIds: targetBranchIds,
+        dateStr: dateStr,
+      );
+
       _lastBranchIds = List.from(currentBranchIds);
       _lastFilterBranchIds = List.from(currentFilterBranchIds);
       _lastIsSuperAdmin = currentIsSuperAdmin;
@@ -487,6 +503,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             : currentFilterBranchIds,
         currentPnlDate,
         now,
+        useCache: true,
       );
       _lastPnlDate = currentPnlDate;
     } else if (!access.financeReport) {
@@ -667,8 +684,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
 
     Widget buildScaffold(
       _DashboardOrderState orderState,
-      List<AggregatorConfig> aggregatorConfigs,
-    ) {
+      List<AggregatorConfig> aggregatorConfigs, {
+      DashboardStatsModel? stats,
+    }) {
       return Scaffold(
         backgroundColor: Colors.transparent,
         body: Column(
@@ -715,6 +733,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                             access: access,
                             orderState: orderState,
                             aggregatorConfigs: aggregatorConfigs,
+                            stats: stats,
                             userScope: userScope,
                             branchFilter: branchFilter,
                             primary: primary,
@@ -751,31 +770,37 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         e,
         st,
       );
-      // If stream setup fails (e.g., provider in transitional state during
-      // account switch), render with whatever streams we already have.
-      // The next rebuild triggered by provider change will recover.
     }
 
-    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-      stream: _ordersStream,
-      builder: (context, orderSnapshot) {
-        final orderState = _DashboardOrderState.fromSnapshot(orderSnapshot);
-        // ✅ Auto-recovery: when the stream errors, schedule a reset so the
-        // next build creates a fresh stream (recovers from transient
-        // permission-denied or auth token refresh errors).
-        if (orderSnapshot.hasError) {
-          LargeScreenErrorState.logTechnical(
-            'DashboardScreenLarge.ordersStream',
-            orderSnapshot.error,
-          );
-          _scheduleStreamErrorRecovery();
-        }
-        return StreamBuilder<List<AggregatorConfig>>(
-          stream: _aggregatorConfigsStream,
-          builder: (context, aggregatorSnapshot) {
-            return buildScaffold(
-              orderState,
-              aggregatorSnapshot.data ?? const <AggregatorConfig>[],
+    final dateWindow = _dateWindow(_selectedDateRange);
+    final dateStr = DateFormat('yyyy-MM-dd').format(dateWindow.start);
+    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final targetBranchIds = filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds;
+
+    return StreamBuilder<DashboardStatsModel>(
+      stream: _dashboardStatsStream,
+      builder: (context, statsSnapshot) {
+        final stats = statsSnapshot.data;
+        return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+          stream: _ordersStream,
+          builder: (context, orderSnapshot) {
+            final orderState = _DashboardOrderState.fromSnapshot(orderSnapshot);
+            if (orderSnapshot.hasError) {
+              LargeScreenErrorState.logTechnical(
+                'DashboardScreenLarge.ordersStream',
+                orderSnapshot.error,
+              );
+              _scheduleStreamErrorRecovery();
+            }
+            return StreamBuilder<List<AggregatorConfig>>(
+              stream: _aggregatorConfigsStream,
+              builder: (context, aggregatorSnapshot) {
+                return buildScaffold(
+                  orderState,
+                  aggregatorSnapshot.data ?? const <AggregatorConfig>[],
+                  stats: stats,
+                );
+              },
             );
           },
         );
@@ -815,11 +840,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }
 
   List<_DashboardLargeTab> _visibleDashboardTabs(_DashboardAccess access) {
+    final industry = context.read<IndustryContextService>().currentIndustry;
     return [
       if (access.hasKpis || access.dailyBriefing || access.aiInsights)
         _DashboardLargeTab.overview,
       if (access.salesReport || access.financeReport) _DashboardLargeTab.sales,
-      if (access.aggregatorInsights) _DashboardLargeTab.aggregators,
+      if (access.aggregatorInsights && industry.supportsAggregators) _DashboardLargeTab.aggregators,
       if (access.orderHistory) _DashboardLargeTab.activity,
     ];
   }
@@ -921,6 +947,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     required _DashboardAccess access,
     required _DashboardOrderState orderState,
     required List<AggregatorConfig> aggregatorConfigs,
+    DashboardStatsModel? stats,
     required UserScopeService userScope,
     required BranchFilterService branchFilter,
     required Color primary,
@@ -990,6 +1017,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   orderState: orderState,
                   access: access,
                   aggregatorConfigs: aggregatorConfigs,
+                  stats: stats,
                 ),
             ],
           );
@@ -1003,7 +1031,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   source: 'DashboardScreenLarge.sales.chart',
                   title: 'Sales chart could not refresh',
                   builder: () => _buildChartSection(context, primary, isDark,
-                      cardBg, glassBorder, premiumShadow, orderState),
+                      cardBg, glassBorder, premiumShadow, orderState, stats: stats),
                 ),
               if (access.salesReport || access.financeReport)
                 _buildSafeDashboardSection(
@@ -1025,6 +1053,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         orderState,
                         access,
                         aggregatorConfigs: aggregatorConfigs,
+                        stats: stats,
                         includeOperationsLogistics: false,
                       ),
                     ],
@@ -1117,6 +1146,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           setState(() {
             _ordersStream = null;
             _expensesStream = null;
+            _dashboardStatsStream = null;
             _lastDateRange = null;
           });
         },
@@ -1134,6 +1164,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     required _DashboardOrderState orderState,
     required _DashboardAccess access,
     required List<AggregatorConfig> aggregatorConfigs,
+    DashboardStatsModel? stats,
   }) {
     Widget buildHeader() => _buildSectionHeaderWithDateFilter(
           context,
@@ -1156,6 +1187,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         setState(() {
           _ordersStream = null;
           _expensesStream = null;
+          _dashboardStatsStream = null;
           _lastDateRange = null;
         });
       },
@@ -1175,6 +1207,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
               orderState,
               access,
               aggregatorConfigs: aggregatorConfigs,
+              stats: stats,
               mergeGroups: true,
             ),
           ],
@@ -1359,6 +1392,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   _selectedDateRange = range;
                   _ordersStream = null;
                   _expensesStream = null;
+                  _dashboardStatsStream = null;
                   _lastDateRange = null;
                 });
               },
@@ -1402,6 +1436,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _DashboardOrderState orderState,
     _DashboardAccess access, {
     List<AggregatorConfig> aggregatorConfigs = const [],
+    DashboardStatsModel? stats,
     bool includeSalesRevenue = true,
     bool includeOperationsLogistics = true,
     bool mergeGroups = false,
@@ -1432,50 +1467,72 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final hasOrderError = orderState.hasError;
     final dateWindow = _dateWindow(_selectedDateRange);
     final windowLabel = dateWindow.shortLabel;
-    final totalOrders = docs.length;
-    final revenue = _safeDashboardValue<double>(
-      'overview.revenue',
-      0,
-      () => hasOrderError ? 0.0 : _safeRevenue(docs),
-    );
-    final aggregatorSummary = _safeDashboardValue<_AggregatorDashboardSummary>(
-      'overview.aggregatorSummary',
-      const _AggregatorDashboardSummary(
-        totalOrders: 0,
-        activeOrders: 0,
-        deliveredOrders: 0,
-        grossSales: 0,
-        deductions: 0,
-        netReceivable: 0,
-        companies: <_AggregatorCompanySummary>[],
-      ),
-      () => _buildAggregatorSummary(docs, aggregatorConfigs),
-    );
-    final bestSeller = _safeDashboardValue<String>(
-      'overview.bestSeller',
-      'Unavailable',
-      () => _bestSellerLabel(docs),
-    );
-    final delayedOrders = _safeDashboardValue<int>(
-      'overview.delayedOrders',
-      0,
-      () => _delayedOrderCount(docs),
-    );
-    final walkInOrders = _safeDashboardValue<int>(
-      'overview.walkInOrders',
-      0,
-      () => _walkInOrderCount(docs, aggregatorConfigs),
-    );
-    final onlineOrders = _safeDashboardValue<int>(
-      'overview.onlineOrders',
-      0,
-      () => _onlineOrderCount(docs, aggregatorConfigs),
-    );
-    final takeawayOrders = _safeDashboardValue<int>(
-      'overview.takeawayOrders',
-      0,
-      () => _takeawayOrderCount(docs),
-    );
+    final totalOrders = stats != null ? stats.orderCount : docs.length;
+    final revenue = stats != null
+        ? stats.totalRevenue
+        : _safeDashboardValue<double>(
+            'overview.revenue',
+            0,
+            () => hasOrderError ? 0.0 : _safeRevenue(docs),
+          );
+    final aggregatorSummary = stats != null
+        ? _AggregatorDashboardSummary(
+            totalOrders: stats.aggregatorSummary.orderCount,
+            activeOrders: stats.activeOrders,
+            deliveredOrders: stats.deliveredOrders,
+            grossSales: stats.aggregatorSummary.grossSales,
+            deductions: stats.aggregatorSummary.aggregatorDeductions,
+            netReceivable: stats.aggregatorSummary.netReceivable,
+            companies: const [],
+          )
+        : _safeDashboardValue<_AggregatorDashboardSummary>(
+            'overview.aggregatorSummary',
+            const _AggregatorDashboardSummary(
+              totalOrders: 0,
+              activeOrders: 0,
+              deliveredOrders: 0,
+              grossSales: 0,
+              deductions: 0,
+              netReceivable: 0,
+              companies: <_AggregatorCompanySummary>[],
+            ),
+            () => _buildAggregatorSummary(docs, aggregatorConfigs),
+          );
+    final bestSeller = stats != null
+        ? stats.bestSeller
+        : _safeDashboardValue<String>(
+            'overview.bestSeller',
+            'Unavailable',
+            () => _bestSellerLabel(docs),
+          );
+    final delayedOrders = stats != null
+        ? stats.delayedOrders
+        : _safeDashboardValue<int>(
+            'overview.delayedOrders',
+            0,
+            () => _delayedOrderCount(docs),
+          );
+    final walkInOrders = stats != null
+        ? stats.walkInOrders
+        : _safeDashboardValue<int>(
+            'overview.walkInOrders',
+            0,
+            () => _walkInOrderCount(docs, aggregatorConfigs),
+          );
+    final onlineOrders = stats != null
+        ? stats.onlineOrders
+        : _safeDashboardValue<int>(
+            'overview.onlineOrders',
+            0,
+            () => _onlineOrderCount(docs, aggregatorConfigs),
+          );
+    final takeawayOrders = stats != null
+        ? stats.takeawayOrders
+        : _safeDashboardValue<int>(
+            'overview.takeawayOrders',
+            0,
+            () => _takeawayOrderCount(docs),
+          );
     final pendingCount = _safeDashboardValue<int>(
       'overview.pendingOrders',
       0,
@@ -1492,6 +1549,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       builder: (context, constraints) {
         const gap = 16.0;
         try {
+          final industryCtx = context.watch<IndustryContextService>();
+          final industry = industryCtx.currentIndustry;
+          final strings = industryCtx.strings;
+
           final salesCards = <Widget>[
             if (includeSalesRevenue && access.salesReport) ...[
               _PremiumKpiCard(
@@ -1512,33 +1573,33 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 glassBorder: glassBorder,
                 premiumShadow: premiumShadow,
               ),
-              _PremiumKpiCard(
-                title: 'Orders',
-                value: hasOrderError
-                    ? '--'
-                    : (isLoading ? '...' : totalOrders.toString()),
-                icon: Icons.shopping_bag_outlined,
-                color: Colors.blueAccent,
-                badge: hasOrderError
-                    ? 'Unavailable'
-                    : isLoading
-                        ? null
-                        : (pendingCount > 0
-                            ? '$pendingCount pending'
-                            : 'All handled'),
-                onTap: access.orderHistory
-                    ? () => _openDashboardTarget(context, AppTab.orders)
-                    : null,
-                isDark: isDark,
-                cardBg: cardBg,
-                glassBorder: glassBorder,
-                premiumShadow: premiumShadow,
-              ),
-              _PremiumKpiCard(
-                title: 'Pending Orders',
-                value: hasOrderError
-                    ? '--'
-                    : (isLoading ? '...' : pendingCount.toString()),
+      _PremiumKpiCard(
+        title: strings.orders,
+        value: hasOrderError
+            ? '--'
+            : (isLoading ? '...' : totalOrders.toString()),
+        icon: Icons.shopping_bag_outlined,
+        color: Colors.blueAccent,
+        badge: hasOrderError
+            ? 'Unavailable'
+            : isLoading
+                ? null
+                : (pendingCount > 0
+                    ? '$pendingCount pending'
+                    : 'All handled'),
+        onTap: access.orderHistory
+            ? () => _openDashboardTarget(context, AppTab.orders)
+            : null,
+        isDark: isDark,
+        cardBg: cardBg,
+        glassBorder: glassBorder,
+        premiumShadow: premiumShadow,
+      ),
+      _PremiumKpiCard(
+        title: 'Pending ${strings.orders}',
+        value: hasOrderError
+            ? '--'
+            : (isLoading ? '...' : pendingCount.toString()),
                 icon: Icons.pending_actions_outlined,
                 color: Colors.orange,
                 badge: hasOrderError
@@ -1554,35 +1615,36 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 glassBorder: glassBorder,
                 premiumShadow: premiumShadow,
               ),
+              if (industry.supportsAggregators)
+                _PremiumKpiCard(
+                  title: 'Aggregator Orders',
+                  value: hasOrderError
+                      ? '--'
+                      : (isLoading
+                          ? '...'
+                          : aggregatorSummary.totalOrders.toString()),
+                  icon: Icons.storefront_rounded,
+                  color: const Color(0xFF7C3AED),
+                  badge: hasOrderError
+                      ? 'Unavailable'
+                      : (isLoading ? null : windowLabel),
+                  onTap: access.orderHistory
+                      ? () => _selectDashboardTabSafely(
+                            _DashboardLargeTab.aggregators,
+                            access,
+                          )
+                      : null,
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                ),
               _PremiumKpiCard(
-                title: 'Aggregator Orders',
-                value: hasOrderError
-                    ? '--'
-                    : (isLoading
-                        ? '...'
-                        : aggregatorSummary.totalOrders.toString()),
-                icon: Icons.storefront_rounded,
-                color: const Color(0xFF7C3AED),
-                badge: hasOrderError
-                    ? 'Unavailable'
-                    : (isLoading ? null : windowLabel),
-                onTap: access.orderHistory
-                    ? () => _selectDashboardTabSafely(
-                          _DashboardLargeTab.aggregators,
-                          access,
-                        )
-                    : null,
-                isDark: isDark,
-                cardBg: cardBg,
-                glassBorder: glassBorder,
-                premiumShadow: premiumShadow,
-              ),
-              _PremiumKpiCard(
-                title: 'Walk-in Orders',
+                title: 'Walk-in ${strings.orders}',
                 value: hasOrderError
                     ? '--'
                     : (isLoading ? '...' : walkInOrders.toString()),
-                icon: Icons.restaurant_rounded,
+                icon: industry.isFood ? Icons.restaurant_rounded : Icons.storefront_rounded,
                 color: Colors.teal,
                 badge: hasOrderError
                     ? 'Unavailable'
@@ -1596,7 +1658,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 premiumShadow: premiumShadow,
               ),
               _PremiumKpiCard(
-                title: 'Online Orders',
+                title: 'Online ${strings.orders}',
                 value: hasOrderError
                     ? '--'
                     : (isLoading ? '...' : onlineOrders.toString()),
@@ -1613,26 +1675,27 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 glassBorder: glassBorder,
                 premiumShadow: premiumShadow,
               ),
+              if (industry.supportsDineIn)
+                _PremiumKpiCard(
+                  title: 'Takeaway Orders',
+                  value: hasOrderError
+                      ? '--'
+                      : (isLoading ? '...' : takeawayOrders.toString()),
+                  icon: industry.isFood ? Icons.takeout_dining_rounded : Icons.shopping_bag_outlined,
+                  color: Colors.deepOrange,
+                  badge: hasOrderError
+                      ? 'Unavailable'
+                      : (isLoading ? null : windowLabel),
+                  onTap: access.orderHistory
+                      ? () => _openDashboardTarget(context, AppTab.orders)
+                      : null,
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                ),
               _PremiumKpiCard(
-                title: 'Takeaway Orders',
-                value: hasOrderError
-                    ? '--'
-                    : (isLoading ? '...' : takeawayOrders.toString()),
-                icon: Icons.takeout_dining_rounded,
-                color: Colors.deepOrange,
-                badge: hasOrderError
-                    ? 'Unavailable'
-                    : (isLoading ? null : windowLabel),
-                onTap: access.orderHistory
-                    ? () => _openDashboardTarget(context, AppTab.orders)
-                    : null,
-                isDark: isDark,
-                cardBg: cardBg,
-                glassBorder: glassBorder,
-                premiumShadow: premiumShadow,
-              ),
-              _PremiumKpiCard(
-                title: 'Best Seller Item',
+                title: 'Best Selling ${strings.menuItem}',
                 value: hasOrderError ? '--' : (isLoading ? '...' : bestSeller),
                 icon: Icons.workspace_premium_rounded,
                 color: Colors.amber.shade700,
@@ -1645,7 +1708,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 premiumShadow: premiumShadow,
               ),
               _PremiumKpiCard(
-                title: 'Delayed Orders',
+                title: 'Delayed ${strings.orders}',
                 value: hasOrderError
                     ? '--'
                     : (isLoading ? '...' : delayedOrders.toString()),
@@ -1768,10 +1831,11 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       snap.hasError || (!isPnlLoading && data == null);
                   final fcPct = data?.foodCostPct ?? 0.0;
                   final isHealthy = fcPct > 0 && fcPct <= 35;
+                  final costTitle = '${strings.stock} Cost (MTD)';
                   return _safeKpiCard(
                     source: 'DashboardScreenLarge.kpi.foodCost',
-                    title: 'Food Cost (MTD)',
-                    icon: Icons.restaurant_menu_outlined,
+                    title: costTitle,
+                    icon: industry.isFood ? Icons.restaurant_menu_outlined : Icons.inventory_2_outlined,
                     color: isPnlLoading
                         ? Colors.grey
                         : unavailable
@@ -1782,13 +1846,13 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                     glassBorder: glassBorder,
                     premiumShadow: premiumShadow,
                     builder: () => _PremiumKpiCard(
-                      title: 'Food Cost (MTD)',
+                      title: costTitle,
                       value: unavailable
                           ? '--'
                           : (isPnlLoading
                               ? '...'
                               : '${fcPct.toStringAsFixed(1)}%'),
-                      icon: Icons.restaurant_menu_outlined,
+                      icon: industry.isFood ? Icons.restaurant_menu_outlined : Icons.inventory_2_outlined,
                       color: isPnlLoading
                           ? Colors.grey
                           : unavailable
@@ -1862,9 +1926,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           .length;
                     },
                   );
+                  final alertTitle = 'Low ${strings.inventoryItems} Alerts';
                   return _safeKpiCard(
                     source: 'DashboardScreenLarge.kpi.lowStockAlerts',
-                    title: 'Low Stock Alerts',
+                    title: alertTitle,
                     icon: Icons.warning_amber_rounded,
                     color: count > 0 ? Colors.redAccent : Colors.grey,
                     isDark: isDark,
@@ -1872,7 +1937,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                     glassBorder: glassBorder,
                     premiumShadow: premiumShadow,
                     builder: () => _PremiumKpiCard(
-                      title: 'Low Stock Alerts',
+                      title: alertTitle,
                       value: hasError
                           ? '--'
                           : (!snap.hasData ? '...' : count.toString()),
@@ -2126,7 +2191,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       Color cardBg,
       Color glassBorder,
       List<BoxShadow> premiumShadow,
-      _DashboardOrderState orderState) {
+      _DashboardOrderState orderState,
+      {DashboardStatsModel? stats}) {
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -2144,7 +2210,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           final hourlyCount = <int, int>{};
           final hourlyRevenue = <int, double>{};
 
-          if (!orderState.hasError && !orderState.isLoading) {
+          if (stats != null) {
+            totalOrders = stats.orderCount;
+            totalRevenue = stats.totalRevenue;
+            for (final h in stats.hourlyData) {
+              final hourInt = int.tryParse(h.hour) ?? 0;
+              hourlyRevenue[hourInt] = h.revenue;
+              hourlyCount[hourInt] = h.orderCount;
+            }
+          } else if (!orderState.hasError && !orderState.isLoading) {
             totalOrders = docs.length;
             totalRevenue = _safeRevenue(docs);
             for (final doc in docs) {

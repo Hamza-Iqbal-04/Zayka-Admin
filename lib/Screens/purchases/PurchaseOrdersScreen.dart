@@ -23,6 +23,8 @@ import 'components/purchase_order_filters.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart';
 
 class PurchaseOrdersScreen extends StatefulWidget {
   const PurchaseOrdersScreen({super.key});
@@ -216,7 +218,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
                 isPhone ? 28 : 24,
               ),
               children: [
-                _buildSectionHeader('Active Suppliers',
+                _buildSectionHeader('Active ${context.watch<IndustryContextService>().strings.supplier}s',
                     trail: _ViewAllButton(onTap: () {
                   Navigator.push(
                       context,
@@ -294,7 +296,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
   Widget _buildHistoryHeader(ThemeData theme) {
     final colors = context.appColors;
     final title = Text(
-      'Procurement Order History',
+      '${context.watch<IndustryContextService>().strings.purchaseOrder} History',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(

@@ -22,7 +22,7 @@ let lastRenderedCacheKey = '';
 
 // Build a cache key from items + language so we only wipe DOM when data changes,
 // NOT when the user switches language (which would cause image flashing).
-function _menuCacheKey(items) {
+function _menuRenderCacheKey(items) {
     return JSON.stringify(items) + '|' + (window.currentLang || 'en');
 }
 
@@ -96,7 +96,7 @@ window.patchMenuLanguage = function() {
 
     // Update cache key so next renderMenu() call knows language is now baked in
     const items2 = window.AppState.menu ? (window.AppState.menu.items || []) : [];
-    lastRenderedCacheKey = _menuCacheKey(items2);
+    lastRenderedCacheKey = _menuRenderCacheKey(items2);
 };
 
 // ─── Helper: Get Item Tags ───────────────────────────────────────────────────
@@ -232,7 +232,7 @@ function renderMenu(searchQuery = '', updateQty = false) {
     const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
 
     // 1. If items structure changed, do a full render of all items in DOM
-    const cacheKey = _menuCacheKey(items);
+    const cacheKey = _menuRenderCacheKey(items);
     if (cacheKey !== lastRenderedCacheKey || !document.getElementById('menu-empty-placeholder')) {
         const html = items.map(item => buildMenuCard(item, currency)).join('');
         container.innerHTML = html + `
@@ -683,7 +683,9 @@ window.refreshMenuAvailability = async function() {
 
     try {
         console.log('[QR] Refreshing menu item availability...');
-        const menuQuery = db.collection('menu_items').where('branchIds', 'array-contains', branchId);
+        const menuQuery = db.collection('menu_items')
+            .where('branchIds', 'array-contains', branchId)
+            .where('isAvailable', '==', true);
         const itemsSnap = await menuQuery.get();
         
         if (!window.AppState.menu) window.AppState.menu = { items: [], categories: [] };

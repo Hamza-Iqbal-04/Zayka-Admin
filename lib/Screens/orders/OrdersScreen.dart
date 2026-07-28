@@ -1512,7 +1512,11 @@ class _OrderCardState extends State<_OrderCard> {
         );
       }
 
-      if (status == AppConstants.statusPickedUp) {
+      if (status == AppConstants.statusPickedUp ||
+          status == AppConstants.statusRiderAssigned ||
+          status == AppConstants.statusPrepared ||
+          status == AppConstants.statusPreparing ||
+          status == AppConstants.statusNeedsAssignment) {
         buttons.add(
           ElevatedButton.icon(
             icon: const Icon(Icons.task_alt, size: 16),
@@ -1962,8 +1966,19 @@ class _OrderCardState extends State<_OrderCard> {
     IconData? bannerIcon;
     bool showBanner = false;
 
-    // Priority 1: Pending refund (highest priority)
-    if (hasPendingRefund) {
+    final bool hasPricingReview = data['pricingIntegrityFailed'] == true ||
+        data['requiresReview'] == true ||
+        data['fraudFlag'] == true;
+
+    // Priority 0: Pricing Review Required (highest priority)
+    if (hasPricingReview) {
+      bannerColor = Colors.deepOrange;
+      bannerText = '⚠️ PRICING REVIEW REQUIRED';
+      bannerIcon = Icons.price_check_rounded;
+      showBanner = true;
+    }
+    // Priority 1: Pending refund
+    else if (hasPendingRefund) {
       bannerColor = Colors.red;
       bannerText = 'RETURN REQUEST';
       bannerIcon = Icons.report_problem_outlined;
@@ -3055,7 +3070,11 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
         );
       }
 
-      if (status == AppConstants.statusPickedUp) {
+      if (status == AppConstants.statusPickedUp ||
+          status == AppConstants.statusRiderAssigned ||
+          status == AppConstants.statusPrepared ||
+          status == AppConstants.statusPreparing ||
+          status == AppConstants.statusNeedsAssignment) {
         buttons.add(
           ElevatedButton.icon(
             icon: const Icon(Icons.task_alt, size: 16),

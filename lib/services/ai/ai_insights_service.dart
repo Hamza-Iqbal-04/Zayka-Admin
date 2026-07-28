@@ -294,6 +294,7 @@ Rules:
     _forceRefreshReorder = false; // Reset flag after use
 
     isReorderLoading = true;
+    reorderError = null;
     Future.microtask(() => notifyListeners());
 
     try {
@@ -306,6 +307,7 @@ Rules:
       if (lowStock.isEmpty) {
         await cacheService.clearReorder(cacheKey);
         reorderPredictions = [];
+        reorderError = null;
         isReorderLoading = false;
         Future.microtask(() => notifyListeners());
         return [];
@@ -413,12 +415,19 @@ Rules:
       });
 
       reorderPredictions = parsed;
+      reorderError = null;
       if (parsed.isNotEmpty) {
         await cacheService.setReorder(
             cacheKey, parsed.map((e) => e.toJson()).toList());
       }
       return reorderPredictions;
     } catch (e) {
+      final errStr = e.toString().toLowerCase();
+      if (errStr.contains('failed-precondition') || errStr.contains('index')) {
+        reorderError = "Stock analyzer index is updating. Reorder predictions will refresh shortly.";
+      } else {
+        reorderError = "Could not analyze stock reorder predictions. Tap Retry to refresh.";
+      }
       if (kDebugMode) {
         print("Error getting reorder predictions: $e");
       }

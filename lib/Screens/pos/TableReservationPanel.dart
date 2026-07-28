@@ -1457,13 +1457,24 @@ class _ReservationCardState extends State<_ReservationCard> {
     try {
       ReservationActionResult result;
       if (action == 'seat') {
-        result = await widget.service.seatReservation(
-          branchId: widget.branchId,
-          reservationId: reservation.id,
-          tableId: reservation.tableId,
-          handledBy: actor,
-        );
-        if (mounted) widget.onSeatReservation(reservation);
+        try {
+          result = await widget.service.seatReservation(
+            branchId: widget.branchId,
+            reservationId: reservation.id,
+            tableId: reservation.tableId,
+            handledBy: actor,
+          );
+          if (mounted) widget.onSeatReservation(reservation);
+        } catch (e) {
+          final errStr = e.toString().toLowerCase();
+          if (errStr.contains('occupied') || errStr.contains('dirty')) {
+            if (mounted) {
+              await _showReassignAndSeatDialog(context, reservation, actor);
+            }
+            return;
+          }
+          rethrow;
+        }
       } else if (action == 'no_show') {
         result = await widget.service.markNoShow(
           branchId: widget.branchId,
@@ -1500,6 +1511,227 @@ class _ReservationCardState extends State<_ReservationCard> {
       }
     } finally {
       if (mounted) setState(() => _busyAction = null);
+    }
+  }
+
+  Future<void> _showReassignAndSeatDialog(
+    BuildContext context,
+    TableReservation reservation,
+    String actor,
+  ) async {
+    final tables = await widget.service.getAvailableTables(widget.branchId);
+    if (!mounted) return;
+
+    final allAvailableTables = <Map<String, dynamic>>[];
+    tables.forEach((key, val) {
+      if (val is Map) {
+        final status = (val['status'] ?? 'available').toString().toLowerCase();
+        final seats = int.tryParse(val['seats']?.toString() ?? '') ?? 999;
+        if (status == 'available' || status == '') {
+          allAvailableTables.add({
+            'id': key.toString(),
+            'name': val['name']?.toString() ?? 'Table $key',
+            'seats': seats,
+          });
+        }
+      }
+    });
+    allAvailableTables.sort((a, b) =>
+        (a['name'] as String).compareTo(b['name'] as String));
+
+    if (!context.mounted) return;
+
+    final selectedTable = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) {
+        bool showAllCapacities = false;
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            final filteredTables = allAvailableTables.where((tbl) {
+              if (showAllCapacities) return true;
+              return (tbl['seats'] as int) >= reservation.partySize;
+            }).toList();
+
+            final tableText = reservation.tableName.isNotEmpty
+                ? 'Table ${reservation.tableName}'
+                : 'Assigned table';
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
+              title: Row(
+                children: [
+                  Icon(Icons.swap_horiz_rounded, color: Colors.orange[800]),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text('Table Occupied — Reassign'),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$tableText is currently occupied or unavailable for seating.\nSelect a free table for ${reservation.customerName} (${reservation.partySize} guests):',
+                      style: GoogleFonts.inter(fontSize: 14, height: 1.4),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Text(
+                          'Filter by capacity:',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.bold),
+                        ),
+                        const Spacer(),
+                        ChoiceChip(
+                          showCheckmark: false,
+                          label: Text(showAllCapacities
+                              ? 'Showing All Free Tables'
+                              : 'Fit ${reservation.partySize}+ Guests'),
+                          selected: showAllCapacities,
+                          onSelected: (val) {
+                            setDialogState(() => showAllCapacities = val);
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    if (filteredTables.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: Column(
+                            children: [
+                              Text(
+                                'No free tables found for ${reservation.partySize}+ guests.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Colors.red[700],
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: () {
+                                  setDialogState(() => showAllCapacities = true);
+                                },
+                                child: const Text('Show all available tables'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 280),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: filteredTables.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final tbl = filteredTables[index];
+                            final seats = tbl['seats'] as int;
+                            final fits = seats >= reservation.partySize;
+                            return ListTile(
+                              leading: CircleAvatar(
+                                backgroundColor: fits
+                                    ? Colors.green.withValues(alpha: 0.12)
+                                    : Colors.orange.withValues(alpha: 0.12),
+                                child: Icon(
+                                  Icons.table_bar,
+                                  color: fits
+                                      ? Colors.green[800]
+                                      : Colors.orange[800],
+                                  size: 20,
+                                ),
+                              ),
+                              title: Text(
+                                tbl['name'] as String,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              subtitle: Text('Capacity: $seats seats'),
+                              trailing: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor:
+                                      fits ? Colors.green : Colors.orange[800],
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: () => Navigator.pop(ctx, tbl),
+                                child: const Text('Seat Here'),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, null),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (selectedTable != null && mounted) {
+      setState(() => _busyAction = 'seat');
+      try {
+        final overrideId = selectedTable['id'] as String;
+        final overrideName = selectedTable['name'] as String;
+        final result = await widget.service.seatReservation(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          overrideTableId: overrideId,
+          overrideTableName: overrideName,
+          handledBy: actor,
+        );
+        if (!context.mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            backgroundColor: Colors.green,
+          ),
+        );
+        widget.onRefreshTables();
+        widget.onSeatReservation(
+          TableReservation(
+            id: reservation.id,
+            branchIds: reservation.branchIds,
+            tableId: overrideId,
+            tableName: overrideName,
+            customerName: reservation.customerName,
+            customerPhone: reservation.customerPhone,
+            partySize: reservation.partySize,
+            dateTime: reservation.dateTime,
+            durationMinutes: reservation.durationMinutes,
+            notes: reservation.notes,
+            status: ReservationStatus.seated,
+            createdBy: reservation.createdBy,
+            createdAt: reservation.createdAt,
+          ),
+        );
+      } catch (e) {
+        if (context.mounted) {
+          showAppErrorDialog(
+            context,
+            Exception(ReservationService.displayReservationError(e)),
+            title: 'Notice',
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _busyAction = null);
+      }
     }
   }
 

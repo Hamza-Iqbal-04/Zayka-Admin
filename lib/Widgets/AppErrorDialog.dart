@@ -254,9 +254,17 @@ class AppErrorDialog {
         .replaceAll(RegExp(r'^Exception:\s*'), '')
         .replaceAll(RegExp(r'^FirebaseException\s*\([^)]*\):\s*'), '')
         .replaceAll(RegExp(r'^PlatformException\s*\([^)]*\):\s*'), '')
+        // Strip Dart's internal 'Bad state:' prefix that leaks into user-visible text
+        .replaceAll(RegExp(r'^Bad state:\s*'), '')
         .trim();
 
     final normalized = message.toLowerCase();
+    // Pricing integrity / fraud flag — specific actionable message
+    if (normalized.contains('pricing integrity') ||
+        normalized.contains('fraudflag') ||
+        normalized.contains('requires review')) {
+      return 'This order has a pricing discrepancy and cannot be processed. Please cancel and re-enter the order, or ask your manager to review it in the Orders screen.';
+    }
     if (normalized.contains('permission-denied') ||
         normalized.contains('missing or insufficient permissions')) {
       return 'Permission denied. Please contact your administrator.';
@@ -322,6 +330,10 @@ class AppErrorDialog {
 
   static String titleFor(String message) {
     final normalized = message.toLowerCase();
+    if (normalized.contains('pricing discrepancy') ||
+        normalized.contains('pricing integrity')) {
+      return 'Pricing Review Required';
+    }
     if (normalized.contains('permission')) return 'Permission Needed';
     if (normalized.contains('index') || normalized.contains('setup')) {
       return 'Setup Needed';
@@ -344,6 +356,10 @@ class AppErrorDialog {
 
   static IconData iconFor(String message) {
     final normalized = message.toLowerCase();
+    if (normalized.contains('pricing discrepancy') ||
+        normalized.contains('pricing integrity')) {
+      return Icons.price_check_rounded;
+    }
     if (normalized.contains('permission')) return Icons.lock_outline_rounded;
     if (normalized.contains('network') || normalized.contains('connection')) {
       return Icons.wifi_off_rounded;
@@ -359,6 +375,10 @@ class AppErrorDialog {
 
   static Color colorFor(String message) {
     final normalized = message.toLowerCase();
+    if (normalized.contains('pricing discrepancy') ||
+        normalized.contains('pricing integrity')) {
+      return Colors.orange.shade800;
+    }
     if (normalized.contains('already')) return Colors.blueGrey;
     if (normalized.contains('network') || normalized.contains('connection')) {
       return Colors.amber.shade800;

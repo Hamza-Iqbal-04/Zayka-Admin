@@ -10,6 +10,7 @@ import '../../utils/safe_firestore_value.dart';
 import '../ingredients/ingredient_service.dart';
 import '../ingredients/ingredient_usage_history_service.dart';
 import 'offline_inventory_queue.dart';
+import 'dish_stock_service.dart';
 import 'inventory_branch_query_helper.dart';
 import 'inventory_feature_guard.dart';
 
@@ -931,6 +932,7 @@ class InventoryService {
 
     final rawData = orderData['items'] ?? orderData['orderItems'] ?? [];
     final rawItems = List<dynamic>.from(rawData is Iterable ? rawData : []);
+    final String? bulkOrderId = orderData['bulkOrderId']?.toString();
 
     if (rawItems.isNotEmpty) {
       await deductItemsInTransaction(
@@ -941,13 +943,18 @@ class InventoryService {
             : List<String>.from(orderData['branchIds'] ?? []),
         orderId: orderId,
         recordedBy: recordedBy,
+        bulkOrderId: bulkOrderId,
         // Forward the pre-fetched map — never call _resolveFallbackRecipeIds
         // inside a running Firestore transaction.
         fallbackRecipeIds: fallbackRecipeIds,
       );
     }
 
-    transaction.update(orderRef, {'inventoryDeducted': true});
+    transaction.update(orderRef, {
+      'inventoryDeducted': true,
+      'inventoryDeductedAt': FieldValue.serverTimestamp(),
+      'inventoryDeductionStatus': 'completed',
+    });
   }
 
   /// Deducts a specific list of items in a transaction.
@@ -965,6 +972,7 @@ class InventoryService {
     required String recordedBy,
     String batchKey = 'main',
     String reason = 'Inventory deduction',
+    String? bulkOrderId,
     Map<String, String> fallbackRecipeIds = const {},
   }) async {
     await _applyInventoryDeltaInTransaction(
@@ -973,10 +981,11 @@ class InventoryService {
       branchIds: branchIds,
       orderId: orderId,
       recordedBy: recordedBy,
-      movementType: 'order_deduction',
+      movementType: bulkOrderId != null && bulkOrderId.isNotEmpty ? 'bulk_order_fulfillment' : 'order_deduction',
       reason: reason,
       batchKey: batchKey,
       direction: -1,
+      bulkOrderId: bulkOrderId,
       fallbackRecipeIds: fallbackRecipeIds,
     );
   }
@@ -1159,6 +1168,7 @@ class InventoryService {
     required String reason,
     required String batchKey,
     required int direction,
+    String? bulkOrderId,
     Map<String, String> fallbackRecipeIds = const {},
   }) async {
     final normalizedBatchKey =
@@ -1200,10 +1210,11 @@ class InventoryService {
           (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
               .toString()
               .trim();
-      final int itemQuantity = _safeInt(item['quantity'], fallback: 1);
+      final int initialItemQuantity = _safeInt(item['quantity'], fallback: 1);
+      double remainingItemQuantity = initialItemQuantity.toDouble();
       debugPrint(
-          '🔍 [INVENTORY DEDUCTION] Processing itemIndex=$itemIndex: menuItemId=$menuItemId, quantity=$itemQuantity, direction=$direction');
-      if (menuItemId.isEmpty || itemQuantity <= 0) {
+          '🔍 [INVENTORY DEDUCTION] Processing itemIndex=$itemIndex: menuItemId=$menuItemId, quantity=$remainingItemQuantity, direction=$direction');
+      if (menuItemId.isEmpty || remainingItemQuantity <= 0) {
         debugPrint(
             '🔍 [INVENTORY DEDUCTION] Skipping item: menuItemId is empty or quantity <= 0');
         continue;
@@ -1216,12 +1227,57 @@ class InventoryService {
       debugPrint(
           '🔍 [INVENTORY DEDUCTION] menuDoc fetch complete. exists=${menuSnap.exists}');
 
-      var recipeId = (menuData?['recipeId'] ?? '').toString().trim();
+      // ── Check if dish has pre-made portion stock from CK transfers ──
+      if (menuData != null && direction < 0) {
+        if (bulkOrderId != null && bulkOrderId.isNotEmpty) {
+          // Bulk Order logic: check purposeBulkOrder pool first
+          final double bulkStock = DishStockService.getBulkOrderStockFromData(
+            menuData,
+            targetBranch,
+            bulkOrderId,
+          );
+          if (bulkStock > 0) {
+            final double portionDeductQty = remainingItemQuantity.clamp(0.0, bulkStock).toDouble();
+            DishStockService.decrementOnSale(
+              transaction,
+              menuItemId: menuItemId,
+              branchId: targetBranch,
+              quantity: portionDeductQty,
+              purpose: DishStockService.purposeBulkOrder,
+              linkedBulkOrderId: bulkOrderId,
+            );
+            debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty bulk portions for "$menuItemId" at branch $targetBranch');
+            remainingItemQuantity -= portionDeductQty;
+            if (remainingItemQuantity <= 0) {
+              continue; // Portion stock fully covers item sale — skip raw ingredient deduction!
+            }
+          }
+        } else {
+          // Normal POS/Online logic: check pos_sale pool
+          final sellableStock = DishStockService.getSellableStockFromData(menuData, targetBranch);
+          if (sellableStock > 0) {
+            final double portionDeductQty = remainingItemQuantity.clamp(0.0, sellableStock).toDouble();
+            DishStockService.decrementOnSale(
+              transaction,
+              menuItemId: menuItemId,
+              branchId: targetBranch,
+              quantity: portionDeductQty,
+            );
+            debugPrint('✅ [INVENTORY DEDUCTION] Deducted $portionDeductQty pre-made portions for "$menuItemId" at branch $targetBranch');
+            remainingItemQuantity -= portionDeductQty;
+            if (remainingItemQuantity <= 0) {
+              continue; // Portion stock fully covers item sale — skip raw ingredient deduction!
+            }
+          }
+        }
+      }
+
+      var recipeId = (item['recipeId'] ?? menuData?['recipeId'] ?? '').toString().trim();
       DocumentSnapshot<Map<String, dynamic>>? recipeSnap;
 
       if (recipeId.isNotEmpty) {
         debugPrint(
-            '🔍 [INVENTORY DEDUCTION] Direct recipeId found on menu doc: $recipeId. Fetching...');
+            '🔍 [INVENTORY DEDUCTION] RecipeId $recipeId found for menuItemId=$menuItemId. Fetching...');
         final recipeRef =
             _db.collection(AppConstants.collectionRecipes).doc(recipeId);
         recipeSnap = await transaction.get(recipeRef);
@@ -1254,8 +1310,9 @@ class InventoryService {
       }
 
       if (recipeSnap == null || !recipeSnap.exists) {
+        final itemName = (item['name'] ?? item['itemName'] ?? menuItemId).toString();
         debugPrint(
-            'ℹ️ [INVENTORY DEDUCTION] No active recipe found for menuItemId=$menuItemId – skipping deduction completely for this item.');
+            'ℹ️ [INVENTORY DEDUCTION] No active recipe found for item "$itemName" (ID: $menuItemId) – skipping deduction for this item.');
         continue;
       }
 
@@ -1284,7 +1341,7 @@ class InventoryService {
         final double before = runningBalances[ingredientId] ??
             _safeDouble(branchStocks[targetBranch]);
 
-        double adjustedQty = recipeQty * itemQuantity;
+        double adjustedQty = recipeQty * remainingItemQuantity;
         if (recipeUnit != ingUnit) {
           final converted =
               IngredientService.convertUnit(adjustedQty, recipeUnit, ingUnit);

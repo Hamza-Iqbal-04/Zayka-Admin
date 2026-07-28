@@ -20,7 +20,10 @@ import '../../services/core/critical_modal_service.dart';
 import '../../Widgets/PrintingService.dart';
 import 'pos_payment_dialog.dart';
 import 'components/BulkOrderDialog.dart';
+import 'components/delivery_details_modal.dart';
 import 'force_clear_pin_dialog.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart';
 
 class _CartQuantityFlushRegistry {
   static final Set<VoidCallback> _flushers = <VoidCallback>{};
@@ -115,43 +118,82 @@ class _PosCartPanelState extends State<PosCartPanel> {
 
   Widget _buildOrderTypeSelector(BuildContext context, PosService pos) {
     final colors = context.appColors;
-    final orderTypes = PosOrderType.values;
+    final industry = context.watch<IndustryContextService>().currentIndustry;
+    
+    // Filter order types by industry
+    List<PosOrderType> orderTypes;
+    switch (industry) {
+      case IndustryType.food:
+        orderTypes = [PosOrderType.dineIn, PosOrderType.takeaway, PosOrderType.delivery];
+        break;
+      case IndustryType.grocery:
+      case IndustryType.retail:
+      case IndustryType.electronics:
+      case IndustryType.toyShop:
+        orderTypes = [PosOrderType.walkIn, PosOrderType.delivery];
+        break;
+      case IndustryType.garage:
+        orderTypes = [PosOrderType.walkIn, PosOrderType.jobCard, PosOrderType.appointment];
+        break;
+      case IndustryType.salon:
+        orderTypes = [PosOrderType.walkIn, PosOrderType.appointment];
+        break;
+      case IndustryType.pharmacy:
+        orderTypes = [PosOrderType.walkIn, PosOrderType.prescription, PosOrderType.delivery];
+        break;
+    }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Order Type',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: colors.textMuted,
-              letterSpacing: 0.5,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: orderTypes.map((type) {
-              final isSelected = pos.orderType == type;
-              return Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: _OrderTypeChip(
-                    label: type.displayName,
-                    icon: type == PosOrderType.dineIn
-                        ? Icons.restaurant
-                        : Icons.takeout_dining,
-                    isSelected: isSelected,
-                    enabled: !widget.isSubmittingOrder && !pos.isBusy,
-                    onTap: () => pos.setOrderType(type),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ],
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: colors.border),
+        ),
+        child: Row(
+          children: orderTypes.map((type) {
+            final isSelected = pos.orderType == type;
+            IconData icon = Icons.receipt_long;
+            switch (type) {
+              case PosOrderType.dineIn:
+                icon = Icons.restaurant;
+                break;
+              case PosOrderType.takeaway:
+                icon = Icons.takeout_dining;
+                break;
+              case PosOrderType.delivery:
+                icon = Icons.delivery_dining;
+                break;
+              case PosOrderType.walkIn:
+                icon = Icons.directions_walk;
+                break;
+              case PosOrderType.appointment:
+                icon = Icons.calendar_today;
+                break;
+              case PosOrderType.jobCard:
+                icon = Icons.build;
+                break;
+              case PosOrderType.homeVisit:
+                icon = Icons.home;
+                break;
+              case PosOrderType.prescription:
+                icon = Icons.medical_services;
+                break;
+            }
+
+            return Expanded(
+              child: _OrderTypeSegment(
+                label: type.displayName,
+                icon: icon,
+                isSelected: isSelected,
+                enabled: !widget.isSubmittingOrder && !pos.isBusy,
+                onTap: () => pos.setOrderType(type),
+              ),
+            );
+          }).toList(),
+        ),
       ),
     );
   }
@@ -325,24 +367,129 @@ class _PosCartPanelState extends State<PosCartPanel> {
   }
 
   Widget _buildCustomerInfo(BuildContext context, PosService pos) {
+    final bool hasDeliveryAddress =
+        pos.deliveryAddress != null && pos.deliveryAddress!.trim().isNotEmpty;
+    final bool hasDeliveryPhone =
+        pos.customerPhone != null && pos.customerPhone!.trim().isNotEmpty;
+    final bool isDeliveryComplete = hasDeliveryAddress && hasDeliveryPhone;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
         children: [
-          if (pos.orderType != PosOrderType.dineIn) ...[
+          if (pos.orderType != PosOrderType.delivery) ...[
             Icon(Icons.person_outline, size: 18, color: Colors.grey[600]),
             const SizedBox(width: 8),
             Expanded(
               child: GestureDetector(
                 onTap: () => _showCustomerDialog(context, pos),
-                child: Text(
-                  pos.customerName,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: Colors.grey[800],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      pos.customerName,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if ((pos.customerPhone ?? '').isNotEmpty || (pos.customerEmail ?? '').isNotEmpty)
+                      Text(
+                        [
+                          if ((pos.customerPhone ?? '').isNotEmpty) pos.customerPhone!,
+                          if ((pos.customerEmail ?? '').isNotEmpty) pos.customerEmail!,
+                        ].join(' · '),
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey[600],
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            IconButton(
+              icon: Icon(Icons.edit_note_rounded, size: 18, color: Colors.blue[400]),
+              onPressed: () => _showCustomerDialog(context, pos),
+              tooltip: 'Edit Customer & Discount',
+            ),
+          ],
+          if (pos.orderType == PosOrderType.delivery) ...[
+            Expanded(
+              child: InkWell(
+                onTap: () => _showDeliveryDetailsDialog(context, pos),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isDeliveryComplete
+                        ? Colors.blue.withValues(alpha: 0.1)
+                        : Colors.orange.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: isDeliveryComplete
+                          ? Colors.blue.withValues(alpha: 0.3)
+                          : Colors.orange.withValues(alpha: 0.3),
+                    ),
                   ),
-                  overflow: TextOverflow.ellipsis,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.delivery_dining,
+                        size: 20,
+                        color: isDeliveryComplete ? Colors.blue : Colors.orange,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              hasDeliveryPhone
+                                  ? '${pos.customerName} (${pos.customerPhone})'
+                                  : pos.customerName,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: isDeliveryComplete
+                                    ? Colors.blue[900]
+                                    : Colors.orange[900],
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              isDeliveryComplete
+                                  ? '${pos.deliveryAddress}${pos.deliveryBuildingSuite != null && pos.deliveryBuildingSuite!.isNotEmpty ? " · ${pos.deliveryBuildingSuite}" : ""}'
+                                  : (!hasDeliveryPhone && !hasDeliveryAddress)
+                                      ? 'Tap to enter address & phone (Required)'
+                                      : !hasDeliveryPhone
+                                          ? 'Tap to enter phone number (Required)'
+                                          : 'Tap to enter street address (Required)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: isDeliveryComplete
+                                    ? FontWeight.normal
+                                    : FontWeight.w600,
+                                color: isDeliveryComplete
+                                    ? Colors.blue[700]
+                                    : Colors.orange[800],
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(Icons.edit_note_rounded,
+                          size: 18, color: Colors.blue[400]),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -824,6 +971,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
               -pos.discountAmount,
               color: Colors.red,
             ),
+          if (pos.orderType == PosOrderType.delivery)
+            _buildSummaryRow(
+              'Delivery Fee',
+              pos.deliveryFee,
+              color: Colors.blue[700],
+            ),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -884,6 +1037,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
   Widget _buildActionButtons(BuildContext context, PosService pos) {
     final needsTable =
         pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null;
+    final needsDeliveryDetails = pos.orderType == PosOrderType.delivery &&
+        ((pos.deliveryAddress == null || pos.deliveryAddress!.trim().isEmpty) ||
+            (pos.customerPhone == null || pos.customerPhone!.trim().isEmpty));
     final isActionBusy = widget.isSubmittingOrder || pos.isBusy;
 
     return Container(
@@ -932,6 +1088,34 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 ],
               ),
             ),
+          // Warning banner when delivery but missing address/phone
+          if (needsDeliveryDetails && (!pos.isEmpty || pos.isAppendMode))
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded,
+                      size: 16, color: Colors.orange[700]),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Enter customer phone and delivery address before placing order',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.orange[800]),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           LayoutBuilder(
             builder: (context, constraints) {
               final compactActions = constraints.maxWidth < 360;
@@ -950,10 +1134,12 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       ? null
                       : needsTable
                           ? () => _showTableSelector(context, pos)
-                          : () {
-                              _CartQuantityFlushRegistry.flushAll();
-                              widget.onOrderSubmit();
-                            },
+                          : needsDeliveryDetails
+                              ? () => _showDeliveryDetailsDialog(context, pos)
+                              : () {
+                                  _CartQuantityFlushRegistry.flushAll();
+                                  widget.onOrderSubmit();
+                                },
                   icon: isActionBusy
                       ? SizedBox(
                           width: iconSize,
@@ -965,7 +1151,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           ),
                         )
                       : Icon(
-                          needsTable ? Icons.table_bar : Icons.restaurant_menu,
+                          needsTable
+                              ? Icons.table_bar
+                              : needsDeliveryDetails
+                                  ? Icons.edit_location_alt_rounded
+                                  : Icons.restaurant_menu,
                           size: iconSize,
                         ),
                   label: Text(
@@ -975,9 +1165,11 @@ class _PosCartPanelState extends State<PosCartPanel> {
                             ? 'Sending...'
                             : needsTable
                                 ? 'Select'
-                                : pos.isAppendMode
-                                    ? 'Add'
-                                    : 'Order',
+                                : needsDeliveryDetails
+                                    ? 'Details'
+                                    : pos.isAppendMode
+                                        ? 'Add'
+                                        : 'Order',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: fontSize,
@@ -985,8 +1177,9 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     ),
                   ),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor:
-                        needsTable ? Colors.orange : const Color(0xFF8AB4F8),
+                    backgroundColor: (needsTable || needsDeliveryDetails)
+                        ? Colors.orange
+                        : const Color(0xFF8AB4F8),
                     foregroundColor: Colors.white,
                     disabledBackgroundColor: Colors.grey[300],
                     disabledForegroundColor: Colors.grey[600],
@@ -1007,6 +1200,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 child: ElevatedButton.icon(
                   onPressed: (isActionBusy ||
                           needsTable ||
+                          needsDeliveryDetails ||
                           (pos.isEmpty && !pos.isAppendMode) ||
                           pos.grandTotal <= 0)
                       ? null
@@ -1057,6 +1251,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
     final nameController = TextEditingController(text: pos.customerName);
     final phoneController =
         TextEditingController(text: pos.customerPhone ?? '');
+    final emailController =
+        TextEditingController(text: pos.customerEmail ?? '');
+    final discountController = TextEditingController(
+        text: pos.orderDiscount > 0 ? pos.orderDiscount.toStringAsFixed(0) : '');
 
     showDialog(
       context: context,
@@ -1073,33 +1271,59 @@ class _PosCartPanelState extends State<PosCartPanel> {
               child: const Icon(Icons.person, color: Color(0xFF8AB4F8)),
             ),
             const SizedBox(width: 12),
-            const Text('Customer Info'),
+            const Text('Customer & Discount Info'),
           ],
         ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameController,
-              decoration: InputDecoration(
-                labelText: 'Customer Name',
-                border:
-                    OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                prefixIcon: const Icon(Icons.person_outline),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameController,
+                decoration: InputDecoration(
+                  labelText: 'Customer Name',
+                  border:
+                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  prefixIcon: const Icon(Icons.person_outline),
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: phoneController,
-              decoration: InputDecoration(
-                labelText: 'Phone (optional)',
-                border:
-                    OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                prefixIcon: const Icon(Icons.phone_outlined),
+              const SizedBox(height: 12),
+              TextField(
+                controller: phoneController,
+                decoration: InputDecoration(
+                  labelText: 'Phone (optional)',
+                  border:
+                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  prefixIcon: const Icon(Icons.phone_outlined),
+                ),
+                keyboardType: TextInputType.phone,
               ),
-              keyboardType: TextInputType.phone,
-            ),
-          ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: emailController,
+                decoration: InputDecoration(
+                  labelText: 'Email Address (optional)',
+                  border:
+                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  prefixIcon: const Icon(Icons.email_outlined),
+                ),
+                keyboardType: TextInputType.emailAddress,
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: discountController,
+                decoration: InputDecoration(
+                  labelText: 'Order Discount (%) / Promo',
+                  hintText: 'e.g. 10 for 10%',
+                  suffixText: '%',
+                  border:
+                      OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  prefixIcon: const Icon(Icons.local_offer_outlined),
+                ),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -1108,13 +1332,18 @@ class _PosCartPanelState extends State<PosCartPanel> {
           ),
           ElevatedButton(
             onPressed: () {
+              final discountVal =
+                  double.tryParse(discountController.text.trim()) ?? 0.0;
               pos.setCustomer(
                 nameController.text.isEmpty
                     ? 'Walk-in Customer'
                     : nameController.text,
                 phone:
                     phoneController.text.isEmpty ? null : phoneController.text,
+                email:
+                    emailController.text.isEmpty ? null : emailController.text,
               );
+              pos.setOrderDiscount(discountVal);
               Navigator.pop(ctx);
             },
             style: ElevatedButton.styleFrom(
@@ -1131,6 +1360,10 @@ class _PosCartPanelState extends State<PosCartPanel> {
         ],
       ),
     );
+  }
+
+  void _showDeliveryDetailsDialog(BuildContext context, PosService pos) {
+    showDeliveryDetailsModal(context, pos);
   }
 
   Future<void> _showTableSelector(BuildContext context, PosService pos) async {
@@ -1649,14 +1882,14 @@ class _PosCartPanelState extends State<PosCartPanel> {
 }
 
 // ── Order Type Chip ───────────────────────────────────────────
-class _OrderTypeChip extends StatelessWidget {
+class _OrderTypeSegment extends StatelessWidget {
   final String label;
   final IconData icon;
   final bool isSelected;
   final bool enabled;
   final VoidCallback onTap;
 
-  const _OrderTypeChip({
+  const _OrderTypeSegment({
     required this.label,
     required this.icon,
     required this.isSelected,
@@ -1673,51 +1906,54 @@ class _OrderTypeChip extends StatelessWidget {
       onTap: enabled ? onTap : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
         decoration: BoxDecoration(
           color: !enabled
-              ? colors.surfaceSubtle
+              ? Colors.transparent
               : isSelected
                   ? primary
-                  : primary.withValues(alpha: 0.08),
+                  : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: !enabled
-                ? colors.border
-                : isSelected
-                    ? primary
-                    : primary.withValues(alpha: 0.22),
-          ),
+          boxShadow: isSelected && enabled
+              ? [
+                  BoxShadow(
+                    color: primary.withValues(alpha: 0.3),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  )
+                ]
+              : [],
         ),
-        child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 16,
-                color: !enabled
-                    ? colors.textMuted
-                    : isSelected
-                        ? colors.onPrimary
-                        : primary,
-              ),
-              const SizedBox(width: 6),
-              Text(
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: !enabled
+                  ? colors.textMuted
+                  : isSelected
+                      ? colors.onPrimary
+                      : colors.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
                 label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
                   color: !enabled
                       ? colors.textMuted
                       : isSelected
                           ? colors.onPrimary
-                          : primary,
+                          : colors.textSecondary,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -2810,8 +3046,31 @@ class _FloorPlanTable extends StatelessWidget {
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final bool isReserved = tableStatus == 'reserved';
     final bool isDirty = tableStatus == 'dirty';
-    final bool isStaleOccupied =
-        tableStatus == 'occupied' && !isOccupiedByOrder;
+    final occupiedSource = tableData['occupiedSource']?.toString();
+    final occupiedResId = tableData['occupiedReservationId']?.toString();
+    final bool isReservationSeated = occupiedSource == 'reservation' ||
+        occupiedSource == 'reservation_seated' ||
+        (occupiedResId != null && occupiedResId.isNotEmpty);
+
+    final dynamic occupiedAtRaw = tableData['occupiedAt'];
+    DateTime? occupiedAt;
+    if (occupiedAtRaw is Timestamp) {
+      occupiedAt = occupiedAtRaw.toDate();
+    } else if (occupiedAtRaw is num) {
+      occupiedAt = DateTime.fromMillisecondsSinceEpoch(occupiedAtRaw.toInt());
+    }
+
+    final bool isRecentlyOccupied = occupiedAt != null &&
+        DateTime.now().difference(occupiedAt).inHours < 4;
+
+    final bool isStaleOccupied = tableStatus == 'occupied' &&
+        !isOccupiedByOrder &&
+        !isReservationSeated &&
+        !isRecentlyOccupied &&
+        occupiedSource != 'seating_hold' &&
+        occupiedSource != 'walkin' &&
+        occupiedSource != 'pos';
+
     final bool isAvailable = !isOccupiedByOrder &&
         !isReserved &&
         !isDirty &&
@@ -2935,6 +3194,8 @@ class _FloorPlanTable extends StatelessWidget {
               }
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
+            } else if (tableStatus == 'occupied' && !isStaleOccupied) {
+              onSelect(tableId, tableName);
             } else if (isStaleOccupied) {
               final proceed = await showDialog<bool>(
                 context: context,

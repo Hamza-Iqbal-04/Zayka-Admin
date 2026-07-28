@@ -268,19 +268,39 @@ class AIDataFetcher {
             arrayContainsAny: branchIds.take(10).toList());
       }
     }
-    query = query.where('createdAt', isGreaterThanOrEqualTo: startTime);
 
-    final snapshot = await query.get();
+    QuerySnapshot snapshot;
+    try {
+      snapshot = await query
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
+          .get();
+    } catch (e) {
+      debugPrint('⚠️ [AI DATA FETCHER] Index/query fallback for stock movements: $e');
+      // Resilient fallback: Query without inequality filter and filter client-side
+      try {
+        snapshot = await query.limit(500).get();
+      } catch (e2) {
+        debugPrint('❌ [AI DATA FETCHER] Stock movements query failed: $e2');
+        return {};
+      }
+    }
 
     Map<String, double> totalConsumption = {};
     for (var doc in snapshot.docs) {
       final data = doc.data() as Map<String, dynamic>;
-      final type = data['type'];
+      final type = (data['movementType'] ?? data['type'] ?? '').toString();
       final ingName = data['ingredientName'];
+
+      // Client-side date validation if fallback was used
+      final ts = data['createdAt'];
+      if (ts is Timestamp) {
+        if (ts.toDate().isBefore(startTime)) continue;
+      }
 
       // Deductions, order usage, or waste represent consumption
       if (['deduction', 'order_deduction', 'waste'].contains(type) &&
-          ingName != null) {
+          ingName != null &&
+          ingName.toString().isNotEmpty) {
         final qty = (data['quantity'] ?? 0.0).toDouble();
         totalConsumption[ingName.toString()] =
             (totalConsumption[ingName.toString()] ?? 0.0) + qty.abs();

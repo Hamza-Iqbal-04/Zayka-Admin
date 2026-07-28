@@ -254,12 +254,18 @@ class CustomerKioskProvider extends ChangeNotifier {
       return true;
     });
 
+    final potentialNewTotal = itemCount + item.quantity;
+    if (potentialNewTotal > 100) {
+      debugPrint('⚠️ Kiosk cart full (max 100 items total)');
+      return;
+    }
+
     if (existingIndex != -1) {
       _cartItems[existingIndex].quantity =
           (_cartItems[existingIndex].quantity + item.quantity).clamp(1, 99);
     } else {
       if (_cartItems.length >= 50) {
-        debugPrint('⚠️ Kiosk cart full (max 50 items)');
+        debugPrint('⚠️ Kiosk cart full (max 50 unique items)');
         return;
       }
       _cartItems.add(item);
@@ -279,6 +285,12 @@ class CustomerKioskProvider extends ChangeNotifier {
     if (qty <= 0) {
       _cartItems.removeAt(index);
     } else {
+      final itemOldQty = _cartItems[index].quantity;
+      final difference = qty - itemOldQty;
+      if (itemCount + difference > 100) {
+        debugPrint('⚠️ Kiosk cart full (max 100 items total)');
+        return;
+      }
       _cartItems[index].quantity = qty.clamp(1, 99);
     }
     notifyListeners();

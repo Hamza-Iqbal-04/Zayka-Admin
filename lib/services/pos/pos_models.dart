@@ -231,10 +231,16 @@ class PosPayment {
       double.parse(value.toStringAsFixed(2));
 }
 
-/// Order types for POS (Delivery is handled separately via Delivery Orders panel)
+/// Order types for POS
 enum PosOrderType {
   dineIn,
   takeaway,
+  delivery,
+  walkIn,
+  appointment,
+  jobCard,
+  homeVisit,
+  prescription,
 }
 
 extension PosOrderTypeExtension on PosOrderType {
@@ -244,6 +250,18 @@ extension PosOrderTypeExtension on PosOrderType {
         return 'dine_in';
       case PosOrderType.takeaway:
         return 'takeaway';
+      case PosOrderType.delivery:
+        return 'delivery';
+      case PosOrderType.walkIn:
+        return 'walk_in';
+      case PosOrderType.appointment:
+        return 'appointment';
+      case PosOrderType.jobCard:
+        return 'job_card';
+      case PosOrderType.homeVisit:
+        return 'home_visit';
+      case PosOrderType.prescription:
+        return 'prescription';
     }
   }
 
@@ -253,6 +271,18 @@ extension PosOrderTypeExtension on PosOrderType {
         return 'Dine-in';
       case PosOrderType.takeaway:
         return 'Takeaway';
+      case PosOrderType.delivery:
+        return 'Delivery';
+      case PosOrderType.walkIn:
+        return 'Walk-in Sale';
+      case PosOrderType.appointment:
+        return 'Appointment';
+      case PosOrderType.jobCard:
+        return 'Job Card';
+      case PosOrderType.homeVisit:
+        return 'Home Service';
+      case PosOrderType.prescription:
+        return 'Prescription';
     }
   }
 
@@ -262,6 +292,18 @@ extension PosOrderTypeExtension on PosOrderType {
         return IconDataLike(0xe56c); // Icons.restaurant
       case PosOrderType.takeaway:
         return IconDataLike(0xef49); // Icons.takeout_dining
+      case PosOrderType.delivery:
+        return IconDataLike(0xe1d7); // Icons.delivery_dining
+      case PosOrderType.walkIn:
+        return IconDataLike(0xe59c); // Icons.shopping_bag
+      case PosOrderType.appointment:
+        return IconDataLike(0xe8df); // Icons.calendar_today
+      case PosOrderType.jobCard:
+        return IconDataLike(0xe8b8); // Icons.build
+      case PosOrderType.homeVisit:
+        return IconDataLike(0xe88a); // Icons.home
+      case PosOrderType.prescription:
+        return IconDataLike(0xe0ee); // Icons.medical_services
     }
   }
 
@@ -271,6 +313,12 @@ extension PosOrderTypeExtension on PosOrderType {
     final cleaned =
         value.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
     if (cleaned == 'dine_in' || cleaned == 'dinein') return PosOrderType.dineIn;
+    if (cleaned == 'delivery') return PosOrderType.delivery;
+    if (cleaned == 'walk_in' || cleaned == 'walkin') return PosOrderType.walkIn;
+    if (cleaned == 'appointment') return PosOrderType.appointment;
+    if (cleaned == 'job_card' || cleaned == 'jobcard') return PosOrderType.jobCard;
+    if (cleaned == 'home_visit' || cleaned == 'homeservice') return PosOrderType.homeVisit;
+    if (cleaned == 'prescription') return PosOrderType.prescription;
     return PosOrderType.takeaway;
   }
 }

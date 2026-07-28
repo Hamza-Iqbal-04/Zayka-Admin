@@ -18,7 +18,7 @@ import '../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
-import '../../services/orders/order_mutation_service.dart';
+
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -582,7 +582,7 @@ class _PosScreenState extends State<PosScreen> {
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(
-                key: ValueKey('pos-subview-${_viewMode?.name ?? 'pos'}'),
+                key: ValueKey('pos-subview-${_viewMode.name}'),
                 child: _buildPosSubview(context, activeBranchId),
               ),
             ),
@@ -1281,50 +1281,6 @@ class _PosScreenState extends State<PosScreen> {
             }
             return const SizedBox.shrink();
           },
-        ),
-      const SizedBox(width: 12),
-      if (_viewMode == PosViewMode.dineIn &&
-          isSpecificBranchSelected &&
-          _isPosSubFeatureEnabled('table_reservations'))
-        ElevatedButton.icon(
-          onPressed: () {
-            final branchFilter = context.read<BranchFilterService>();
-            final userScope = context.read<UserScopeService>();
-            final pos = context.read<PosService>();
-            final branchId = pos.activeBranchId ??
-                branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
-                '';
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => TableReservationPanel(
-                  onSeatReservation: (tableId, tableName, partySize) {
-                    setState(() => _viewMode = PosViewMode.pos);
-                    final pos = context.read<PosService>();
-                    pos.loadTableContext(
-                      tableId,
-                      tableName,
-                      guestCount: partySize,
-                      branchIds: [branchId],
-                    );
-                  },
-                ),
-              ),
-            );
-          },
-          icon: const Icon(Icons.event_available_rounded, size: 18),
-          label: const Text(
-            'Table Reservations',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-          ),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.teal,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            elevation: 0,
-          ),
         ),
       if (_viewMode == PosViewMode.pos &&
           isSpecificBranchSelected &&
@@ -2860,6 +2816,20 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
 
+    if (pos.orderType == PosOrderType.delivery) {
+      if ((pos.customerPhone ?? '').trim().isEmpty || (pos.deliveryAddress ?? '').trim().isEmpty) {
+        if (mounted) {
+          _showPosMessage(
+            'Please enter customer phone and delivery address before placing delivery order',
+            isError: true,
+          );
+        }
+        return;
+      }
+    }
+
+    final isDeliveryOrder = pos.orderType == PosOrderType.delivery;
+
     try {
       await pos.submitOrder(
         userScope: userScope,
@@ -2869,7 +2839,11 @@ class _PosScreenState extends State<PosScreen> {
 
       if (mounted) {
         _searchFocus.unfocus();
-        _showPosMessage('Order sent to kitchen!', isError: false);
+        if (isDeliveryOrder) {
+          _showPosMessage('Delivery order placed! Collect payment upon delivery.', isError: false);
+        } else {
+          _showPosMessage('Order sent to kitchen!', isError: false);
+        }
         if (wasOffline) {
           ScaffoldMessenger.of(this.context).showSnackBar(
             SnackBar(
@@ -2924,6 +2898,18 @@ class _PosScreenState extends State<PosScreen> {
           );
         }
         return;
+      }
+
+      if (pos.orderType == PosOrderType.delivery) {
+        if ((pos.customerPhone ?? '').trim().isEmpty || (pos.deliveryAddress ?? '').trim().isEmpty) {
+          if (mounted) {
+            _showPosMessage(
+              'Please enter customer phone and delivery address before processing payment.',
+              isError: true,
+            );
+          }
+          return;
+        }
       }
 
       // Re-read active table orders immediately before payment so stale table

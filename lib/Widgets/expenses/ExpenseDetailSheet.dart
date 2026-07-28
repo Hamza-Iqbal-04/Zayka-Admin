@@ -493,11 +493,74 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                     ),
                                 ],
                               ),
-                            ]
+                            ],
                           ],
                         ),
                       ),
                       const SizedBox(height: 24),
+
+                      if (expense.purchasedIngredients.isNotEmpty) ...[
+                        const Row(
+                          children: [
+                            Icon(Icons.inventory_2_outlined,
+                                size: 18, color: Color(0xFF8AB4F8)),
+                            SizedBox(width: 8),
+                            Text('Purchased Ingredients',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold, fontSize: 16)),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? Colors.white.withOpacity(0.02)
+                                : Colors.grey.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: theme.dividerColor),
+                          ),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: expense.purchasedIngredients.length,
+                            separatorBuilder: (context, index) =>
+                                Divider(height: 1, color: theme.dividerColor),
+                            itemBuilder: (context, index) {
+                              final item = expense.purchasedIngredients[index];
+                              return ListTile(
+                                dense: true,
+                                title: Text(item.ingredientName,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w600)),
+                                subtitle: Text(
+                                  item.unitCost != null && item.unitCost! > 0
+                                      ? 'Unit cost: QAR ${item.unitCost!.toStringAsFixed(2)}'
+                                      : 'Unit: ${item.unit}',
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                                trailing: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF8AB4F8)
+                                        .withOpacity(0.12),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    '+${item.quantity.toStringAsFixed(item.quantity.truncateToDouble() == item.quantity ? 0 : 2)} ${item.unit}',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF8AB4F8),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 24),
+                      ],
 
                       if (expense.description != null &&
                           expense.description!.isNotEmpty) ...[

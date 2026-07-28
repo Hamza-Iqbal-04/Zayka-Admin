@@ -16,11 +16,14 @@ const {
     RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
     RAFEEQ_QA_BASE_URL,
+    RAFEEQ_CREDENTIALS_DOC,
     RafeeqApiError,
     createRafeeqClient,
     getIntegrationConfig,
     loadRafeeqCredentials,
+    loadRafeeqCredentialsAsync,
     publicConfigSnapshot,
+    resolveDispatchMode,
 } = require("./integrations/rafeeqClient");
 const {
     RafeeqPayloadValidationError,
@@ -1428,7 +1431,7 @@ exports.rafeeqIntegrationHealthCheck = onCall(
             const aggregatorSnap = await db.collection("aggregators").doc("rafeeq").get();
             const aggregatorConfig = aggregatorSnap.exists ? aggregatorSnap.data() || {} : {};
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
-            const credentials = loadRafeeqCredentials();
+            const credentials = await loadRafeeqCredentialsAsync();
             const response = {
                 success: true,
                 aggregatorExists: aggregatorSnap.exists,
@@ -1465,6 +1468,93 @@ exports.rafeeqIntegrationHealthCheck = onCall(
             });
             throw toRafeeqHttpsError(error);
         }
+    }
+);
+
+// ─── Set Rafeeq API Keys (from UI) ───────────────────────────────────────────
+exports.setRafeeqApiKeys = onCall(
+    { region: GCP_LOCATION },
+    async (request) => {
+        await assertCanManageRafeeqIntegration(request);
+
+        const clientId = cleanRafeeqString(request.data?.clientId);
+        const clientSecret = cleanRafeeqString(request.data?.clientSecret);
+
+        if (!clientId && !clientSecret) {
+            throw new HttpsError("invalid-argument", "Provide clientId, clientSecret, or both");
+        }
+
+        const docRef = db.doc(RAFEEQ_CREDENTIALS_DOC);
+        const existing = await docRef.get();
+        const existingData = existing.exists ? existing.data() || {} : {};
+
+        const updates = {
+            updatedAt: FieldValue.serverTimestamp(),
+            updatedByUid: request.auth.uid,
+        };
+        if (clientId) updates.clientId = clientId;
+        if (clientSecret) updates.clientSecret = clientSecret;
+
+        await docRef.set({ ...existingData, ...updates }, { merge: true });
+
+        function mask(str) {
+            if (!str || str.length <= 4) return "****";
+            return `${str.slice(0, 4)}${"*".repeat(Math.min(str.length - 4, 20))}`;
+        }
+
+        return {
+            success: true,
+            hasClientId: !!(clientId || cleanRafeeqString(existingData.clientId)),
+            hasClientSecret: !!(clientSecret || cleanRafeeqString(existingData.clientSecret)),
+            clientIdPreview: clientId ? mask(clientId) : null,
+            source: "firestore_ui",
+        };
+    }
+);
+
+// ─── Get API Key Status (masked, for UI display) ──────────────────────────────
+exports.getRafeeqApiKeyStatus = onCall(
+    {
+        region: GCP_LOCATION,
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+    },
+    async (request) => {
+        await assertCanManageRafeeqIntegration(request);
+
+        const secretCreds = loadRafeeqCredentials();
+        const docSnap = await db.doc(RAFEEQ_CREDENTIALS_DOC).get();
+        const firestoreData = docSnap.exists ? docSnap.data() || {} : {};
+
+        const firestoreClientId = cleanRafeeqString(firestoreData.clientId);
+        const firestoreClientSecret = cleanRafeeqString(firestoreData.clientSecret);
+        const effectiveCreds = await loadRafeeqCredentialsAsync();
+
+        function mask(str) {
+            if (!str) return null;
+            if (str.length <= 4) return "****";
+            return `${str.slice(0, 4)}${"*".repeat(Math.min(str.length - 4, 20))}`;
+        }
+
+        return {
+            success: true,
+            secretManager: {
+                hasClientId: secretCreds.hasClientId,
+                hasClientSecret: secretCreds.hasClientSecret,
+                isComplete: secretCreds.isComplete,
+            },
+            firestoreUi: {
+                hasClientId: firestoreClientId.length > 0,
+                hasClientSecret: firestoreClientSecret.length > 0,
+                isComplete: firestoreClientId.length > 0 && firestoreClientSecret.length > 0,
+                clientIdPreview: mask(firestoreClientId),
+                clientSecretPreview: mask(firestoreClientSecret),
+                updatedAt: firestoreData.updatedAt || null,
+            },
+            effective: {
+                isComplete: effectiveCreds.isComplete,
+                source: effectiveCreds.source || "unknown",
+            },
+        };
     }
 );
 
@@ -2066,6 +2156,65 @@ exports.rafeeqCancelDelivery = onCall(
     }
 );
 
+exports.rafeeqUpdateDelivery = onCall(
+    {
+        region: GCP_LOCATION,
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+    },
+    async (request) => {
+        const orderId = cleanRafeeqString(request.data?.orderId);
+        if (!orderId) throw new HttpsError("invalid-argument", "orderId is required");
+
+        // Build partial-update payload — only include fields that were provided.
+        const fields = {};
+        if (request.data?.total !== undefined) fields.total = Number(request.data.total);
+        if (request.data?.sub_total !== undefined) fields.sub_total = Number(request.data.sub_total);
+        if (request.data?.delivery !== undefined) fields.delivery = Number(request.data.delivery);
+        if (request.data?.status !== undefined) fields.status = Number(request.data.status);
+        if (request.data?.pre_order_date !== undefined) {
+            const formatted = cleanRafeeqString(request.data.pre_order_date);
+            if (formatted) fields.pre_order_date = formatted;
+        }
+        if (!Object.keys(fields).length) {
+            throw new HttpsError("invalid-argument", "At least one field to update must be provided (total, sub_total, delivery, status, pre_order_date)");
+        }
+
+        const orderRef = db.collection("Orders").doc(orderId);
+        try {
+            const snap = await orderRef.get();
+            if (!snap.exists) throw new HttpsError("not-found", "Order not found");
+            const orderData = snap.data() || {};
+            await assertCanManageOrderDelivery(request, orderData);
+
+            const externalOrderId = cleanRafeeqString(orderData.externalDelivery?.externalOrderId || orderData.rafeeqOrderId);
+            if (!externalOrderId) {
+                throw new HttpsError("failed-precondition", "This order has not been sent to Rafeeq yet");
+            }
+
+            const aggregatorConfig = await loadRafeeqAggregatorConfig();
+            const integrationConfig = getIntegrationConfig(aggregatorConfig);
+            const client = createRafeeqClient({
+                baseUrl: integrationConfig.baseUrl,
+                environment: integrationConfig.environment,
+            });
+            const response = await client.updateOrder(externalOrderId, fields);
+            await orderRef.update({
+                "externalDelivery.lastSyncAt": FieldValue.serverTimestamp(),
+                "externalDelivery.updateResponse": safeFirestoreValue(response),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            await appendRafeeqEvent(orderRef, "updated", { externalOrderId, fields, response });
+            return { success: true, externalOrderId, updatedFields: Object.keys(fields) };
+        } catch (error) {
+            logger.error(`[Rafeeq] Update delivery failed for ${orderId}`, {
+                code: error?.code,
+                message: error?.message,
+            });
+            throw toRafeeqHttpsError(error);
+        }
+    }
+);
+
 function readRafeeqWebhookPayload(req) {
     if (req.body && typeof req.body === "object") return req.body;
     const raw = cleanRafeeqString(req.rawBody || req.body);
@@ -2207,7 +2356,10 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
         try {
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
-            if (integrationConfig.enabled !== true || integrationConfig.dispatchMode !== "on_prepared") return null;
+            if (integrationConfig.enabled !== true) return null;
+            const orderBranchIds = Array.isArray(afterData.branchIds) ? afterData.branchIds : (afterData.branchId ? [afterData.branchId] : []);
+            const effectiveDispatchMode = resolveDispatchMode(integrationConfig, orderBranchIds);
+            if (effectiveDispatchMode !== "on_prepared") return null;
             if (!(await aggregatorUsesAggregatorRider(afterData))) return null;
             await createRafeeqDeliveryForOrder({
                 orderId: event.params.orderId,
@@ -3746,8 +3898,8 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
                 const result = processBranchStatus(data, branchId);
 
                 const updatePayload = {
-                    nextStatusTransitionAt,
-                    nextStatusTransitionOpen,
+                    nextStatusTransitionAt: nextTransitionAt,
+                    nextStatusTransitionOpen: nextTransitionOpen,
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                 };
 
@@ -9557,5 +9709,112 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
             logger.info(`[MaskCredentials] Secured and masked credentials for aggregator ${event.params.aggregatorId}`);
         }
         return null;
+    }
+);
+
+
+// ==========================================
+// POS / KDS Backend Functions (H-2 & H-3)
+// ==========================================
+
+const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { onSchedule } = require('firebase-functions/v2/scheduler');
+
+exports.autoAcceptPendingPosOrders = onSchedule('every 1 minutes', async (event) => {
+    const now = admin.firestore.Timestamp.now();
+    try {
+        const pendingOrders = await db.collection('Orders')
+            .where('status', '==', 'pending')
+            .where('kitchenDecisionStatus', '==', 'pending')
+            .where('autoAcceptDeadline', '<=', now)
+            .limit(50)
+            .get();
+
+        if (pendingOrders.empty) return null;
+
+        const batch = db.batch();
+        let count = 0;
+        pendingOrders.forEach(doc => {
+            const data = doc.data();
+            if (data.kitchenDecisionStatus === 'rejected') return;
+            batch.update(doc.ref, {
+                status: 'preparing',
+                kitchenDecisionStatus: 'accepted',
+                isAutoAccepted: true,
+                acceptedAt: now,
+                updatedAt: now
+            });
+            count++;
+            logger.log(`[${doc.id}] ⏱️ Auto-accepting pending order via scheduled fallback job.`);
+        });
+
+        if (count > 0) {
+            await batch.commit();
+            logger.log(`✅ Auto-accepted ${count} stale pending POS orders.`);
+        }
+    } catch (error) {
+        logger.error('Error in autoAcceptPendingPosOrders:', error);
+    }
+    return null;
+});
+
+exports.verifyForceClearPin = onCall(
+    { region: FIRESTORE_TRIGGER_REGION },
+    async (request) => {
+        if (!request.auth) {
+            throw new HttpsError('unauthenticated', 'Must be logged in to verify PIN.');
+        }
+        const pin = request.data.pin;
+        const branchId = request.data.branchId;
+        const tableId = request.data.tableId;
+        if (!pin || !branchId) {
+            throw new HttpsError('invalid-argument', 'Missing required fields.');
+        }
+        try {
+            const branchDoc = await db.collection('Branches').doc(branchId).get();
+            if (!branchDoc.exists) {
+                throw new HttpsError('not-found', 'Branch not found.');
+            }
+            const branchData = branchDoc.data();
+            let expectedHash = branchData.posForceClearPinHash;
+            let salt = branchData.posForceClearPinSalt;
+            
+            if (tableId) {
+                const tables = branchData.tables || branchData.DineInTables || branchData.Tables || {};
+                const tableData = tables[tableId];
+                if (tableData && tableData.forceClearPinHash) {
+                    expectedHash = tableData.forceClearPinHash;
+                    salt = tableData.forceClearPinSalt;
+                }
+            }
+            if (!expectedHash || !salt) {
+                return { success: false, message: 'Force Clear PIN is not configured.' };
+            }
+            
+            function fnv32(str) {
+                const bytes = Buffer.from(str, 'utf8');
+                let hash = 0x811c9dc5;
+                for (let i = 0; i < bytes.length; i++) {
+                    hash ^= bytes[i];
+                    hash = Math.imul(hash, 0x01000193);
+                }
+                return (hash >>> 0).toString(16).padStart(8, '0');
+            }
+            const cBranchId = branchId.trim();
+            const cSalt = salt.trim();
+            const cPin = String(pin).trim();
+            const primary = fnv32(`qore_force_clear_v1|${cSalt}|${cBranchId}|${cPin}`);
+            const secondary = fnv32(`qore_force_clear_v1|${cPin}|${cBranchId}|${cSalt}`);
+            const generatedHash = primary + secondary;
+            
+            if (generatedHash === expectedHash) {
+                return { success: true };
+            } else {
+                return { success: false, message: 'Invalid PIN.' };
+            }
+        } catch (error) {
+            logger.error('Error verifying force clear PIN:', error);
+            throw new HttpsError('internal', 'An error occurred while verifying the PIN.');
+        }
     }
 );

@@ -298,6 +298,7 @@ class CustomerKioskService {
         branchId: branchId,
         operationId: operationId,
         actor: actor,
+        allowOfflineQueuing: false,
       );
 
       return result.orderId;

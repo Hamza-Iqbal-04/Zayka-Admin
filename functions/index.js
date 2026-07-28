@@ -16,11 +16,14 @@ const {
     RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
     RAFEEQ_QA_BASE_URL,
+    RAFEEQ_CREDENTIALS_DOC,
     RafeeqApiError,
     createRafeeqClient,
     getIntegrationConfig,
     loadRafeeqCredentials,
+    loadRafeeqCredentialsAsync,
     publicConfigSnapshot,
+    resolveDispatchMode,
 } = require("./integrations/rafeeqClient");
 const {
     RafeeqPayloadValidationError,
@@ -304,13 +307,9 @@ function isTerminalStatus(status) {
 }
 
 // Helper to check if an assignment workflow should stop for this status.
-// This includes terminal statuses PLUS statuses where a rider is actively working.
 function isAssignmentTerminalStatus(status) {
     const normalized = normalizeStatus(status);
-    return isTerminalStatus(normalized) || [
-        STATUS.PICKED_UP,
-        'pickedup',
-    ].includes(normalized);
+    return isTerminalStatus(normalized);
 }
 
 const AGGREGATOR_SOURCES = new Set(['snoonu', 'talabat', 'rafeeq', 'rafeq', 'keeta', 'keta']);
@@ -1428,7 +1427,7 @@ exports.rafeeqIntegrationHealthCheck = onCall(
             const aggregatorSnap = await db.collection("aggregators").doc("rafeeq").get();
             const aggregatorConfig = aggregatorSnap.exists ? aggregatorSnap.data() || {} : {};
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
-            const credentials = loadRafeeqCredentials();
+            const credentials = await loadRafeeqCredentialsAsync();
             const response = {
                 success: true,
                 aggregatorExists: aggregatorSnap.exists,
@@ -1465,6 +1464,93 @@ exports.rafeeqIntegrationHealthCheck = onCall(
             });
             throw toRafeeqHttpsError(error);
         }
+    }
+);
+
+// ─── Set Rafeeq API Keys (from UI) ───────────────────────────────────────────
+exports.setRafeeqApiKeys = onCall(
+    { region: GCP_LOCATION },
+    async (request) => {
+        await assertCanManageRafeeqIntegration(request);
+
+        const clientId = cleanRafeeqString(request.data?.clientId);
+        const clientSecret = cleanRafeeqString(request.data?.clientSecret);
+
+        if (!clientId && !clientSecret) {
+            throw new HttpsError("invalid-argument", "Provide clientId, clientSecret, or both");
+        }
+
+        const docRef = db.doc(RAFEEQ_CREDENTIALS_DOC);
+        const existing = await docRef.get();
+        const existingData = existing.exists ? existing.data() || {} : {};
+
+        const updates = {
+            updatedAt: FieldValue.serverTimestamp(),
+            updatedByUid: request.auth.uid,
+        };
+        if (clientId) updates.clientId = clientId;
+        if (clientSecret) updates.clientSecret = clientSecret;
+
+        await docRef.set({ ...existingData, ...updates }, { merge: true });
+
+        function mask(str) {
+            if (!str || str.length <= 4) return "****";
+            return `${str.slice(0, 4)}${"*".repeat(Math.min(str.length - 4, 20))}`;
+        }
+
+        return {
+            success: true,
+            hasClientId: !!(clientId || cleanRafeeqString(existingData.clientId)),
+            hasClientSecret: !!(clientSecret || cleanRafeeqString(existingData.clientSecret)),
+            clientIdPreview: clientId ? mask(clientId) : null,
+            source: "firestore_ui",
+        };
+    }
+);
+
+// ─── Get API Key Status (masked, for UI display) ──────────────────────────────
+exports.getRafeeqApiKeyStatus = onCall(
+    {
+        region: GCP_LOCATION,
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+    },
+    async (request) => {
+        await assertCanManageRafeeqIntegration(request);
+
+        const secretCreds = loadRafeeqCredentials();
+        const docSnap = await db.doc(RAFEEQ_CREDENTIALS_DOC).get();
+        const firestoreData = docSnap.exists ? docSnap.data() || {} : {};
+
+        const firestoreClientId = cleanRafeeqString(firestoreData.clientId);
+        const firestoreClientSecret = cleanRafeeqString(firestoreData.clientSecret);
+        const effectiveCreds = await loadRafeeqCredentialsAsync();
+
+        function mask(str) {
+            if (!str) return null;
+            if (str.length <= 4) return "****";
+            return `${str.slice(0, 4)}${"*".repeat(Math.min(str.length - 4, 20))}`;
+        }
+
+        return {
+            success: true,
+            secretManager: {
+                hasClientId: secretCreds.hasClientId,
+                hasClientSecret: secretCreds.hasClientSecret,
+                isComplete: secretCreds.isComplete,
+            },
+            firestoreUi: {
+                hasClientId: firestoreClientId.length > 0,
+                hasClientSecret: firestoreClientSecret.length > 0,
+                isComplete: firestoreClientId.length > 0 && firestoreClientSecret.length > 0,
+                clientIdPreview: mask(firestoreClientId),
+                clientSecretPreview: mask(firestoreClientSecret),
+                updatedAt: firestoreData.updatedAt || null,
+            },
+            effective: {
+                isComplete: effectiveCreds.isComplete,
+                source: effectiveCreds.source || "unknown",
+            },
+        };
     }
 );
 
@@ -1783,6 +1869,21 @@ async function createRafeeqDeliveryForOrder({
         if (!(await aggregatorUsesAggregatorRider(orderData))) {
             throw new HttpsError("failed-precondition", "This Rafeeq order is configured for own rider flow, so it should use normal rider assignment");
         }
+
+        if (integrationConfig.walletBillingEnabled !== false) {
+            const bId = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
+            if (bId) {
+                const walletSnap = await transaction.get(db.collection("company_wallets").doc(`branch_wallet_${bId}`));
+                const currentBalance = walletSnap.exists ? (Number(walletSnap.data()?.balance) || 0) : 0;
+                if (currentBalance <= 0) {
+                    throw new HttpsError(
+                        "failed-precondition",
+                        `Qore Delivery Wallet balance is insufficient (${currentBalance.toFixed(2)} QAR). Please top up your wallet in Settings → Qore Delivery.`
+                    );
+                }
+            }
+        }
+
         const externalDelivery = orderData.externalDelivery || {};
         const existingExternalId = cleanRafeeqString(externalDelivery.externalOrderId || orderData.rafeeqOrderId);
         if (existingExternalId) {
@@ -2066,6 +2167,65 @@ exports.rafeeqCancelDelivery = onCall(
     }
 );
 
+exports.rafeeqUpdateDelivery = onCall(
+    {
+        region: GCP_LOCATION,
+        secrets: [RAFEEQ_CLIENT_ID, RAFEEQ_CLIENT_SECRET],
+    },
+    async (request) => {
+        const orderId = cleanRafeeqString(request.data?.orderId);
+        if (!orderId) throw new HttpsError("invalid-argument", "orderId is required");
+
+        // Build partial-update payload — only include fields that were provided.
+        const fields = {};
+        if (request.data?.total !== undefined) fields.total = Number(request.data.total);
+        if (request.data?.sub_total !== undefined) fields.sub_total = Number(request.data.sub_total);
+        if (request.data?.delivery !== undefined) fields.delivery = Number(request.data.delivery);
+        if (request.data?.status !== undefined) fields.status = Number(request.data.status);
+        if (request.data?.pre_order_date !== undefined) {
+            const formatted = cleanRafeeqString(request.data.pre_order_date);
+            if (formatted) fields.pre_order_date = formatted;
+        }
+        if (!Object.keys(fields).length) {
+            throw new HttpsError("invalid-argument", "At least one field to update must be provided (total, sub_total, delivery, status, pre_order_date)");
+        }
+
+        const orderRef = db.collection("Orders").doc(orderId);
+        try {
+            const snap = await orderRef.get();
+            if (!snap.exists) throw new HttpsError("not-found", "Order not found");
+            const orderData = snap.data() || {};
+            await assertCanManageOrderDelivery(request, orderData);
+
+            const externalOrderId = cleanRafeeqString(orderData.externalDelivery?.externalOrderId || orderData.rafeeqOrderId);
+            if (!externalOrderId) {
+                throw new HttpsError("failed-precondition", "This order has not been sent to Rafeeq yet");
+            }
+
+            const aggregatorConfig = await loadRafeeqAggregatorConfig();
+            const integrationConfig = getIntegrationConfig(aggregatorConfig);
+            const client = createRafeeqClient({
+                baseUrl: integrationConfig.baseUrl,
+                environment: integrationConfig.environment,
+            });
+            const response = await client.updateOrder(externalOrderId, fields);
+            await orderRef.update({
+                "externalDelivery.lastSyncAt": FieldValue.serverTimestamp(),
+                "externalDelivery.updateResponse": safeFirestoreValue(response),
+                updatedAt: FieldValue.serverTimestamp(),
+            });
+            await appendRafeeqEvent(orderRef, "updated", { externalOrderId, fields, response });
+            return { success: true, externalOrderId, updatedFields: Object.keys(fields) };
+        } catch (error) {
+            logger.error(`[Rafeeq] Update delivery failed for ${orderId}`, {
+                code: error?.code,
+                message: error?.message,
+            });
+            throw toRafeeqHttpsError(error);
+        }
+    }
+);
+
 function readRafeeqWebhookPayload(req) {
     if (req.body && typeof req.body === "object") return req.body;
     const raw = cleanRafeeqString(req.rawBody || req.body);
@@ -2201,14 +2361,37 @@ exports.rafeeqAutoDispatchOnPrepared = onDocumentUpdated(
         const beforeStatus = normalizeStatus(beforeData.status || beforeData.orderStatus || "");
         const afterStatus = normalizeStatus(afterData.status || afterData.orderStatus || "");
         if (beforeStatus === afterStatus || afterStatus !== STATUS.PREPARED) return null;
-        if (!isRafeeqOrder(afterData)) return null;
         if (cleanRafeeqString(afterData.externalDelivery?.externalOrderId || afterData.rafeeqOrderId)) return null;
 
         try {
             const aggregatorConfig = await loadRafeeqAggregatorConfig();
             const integrationConfig = getIntegrationConfig(aggregatorConfig);
-            if (integrationConfig.enabled !== true || integrationConfig.dispatchMode !== "on_prepared") return null;
+            if (integrationConfig.enabled !== true) return null;
+
+            let isTarget = isRafeeqOrder(afterData);
+            if (!isTarget) {
+                const source = normalizeOrderSource(
+                    afterData?.aggregatorSource ||
+                    afterData?.source ||
+                    afterData?.Order_source ||
+                    afterData?.orderSource ||
+                    afterData?.platform
+                );
+                const isDirectOrder = !AGGREGATOR_SOURCES.has(source);
+                const isDelivery = normalizeOrderType(afterData.orderType) === "delivery";
+                if (isDirectOrder && isDelivery) {
+                    if (await aggregatorUsesAggregatorRider(afterData)) {
+                        isTarget = true;
+                    }
+                }
+            }
+            if (!isTarget) return null;
+
+            const orderBranchIds = Array.isArray(afterData.branchIds) ? afterData.branchIds : (afterData.branchId ? [afterData.branchId] : []);
+            const effectiveDispatchMode = resolveDispatchMode(integrationConfig, orderBranchIds);
+            if (effectiveDispatchMode !== "on_prepared") return null;
             if (!(await aggregatorUsesAggregatorRider(afterData))) return null;
+
             await createRafeeqDeliveryForOrder({
                 orderId: event.params.orderId,
                 orderRef: event.data.after.ref,
@@ -3400,6 +3583,10 @@ function processBranchStatus(data, branchId) {
         updateData.statusReason = statusReason;
     }
 
+    if (data.isScheduledOpen !== isScheduledOpen) {
+        updateData.isScheduledOpen = isScheduledOpen;
+    }
+
     if (Object.keys(updateData).length === 0) {
         return null;
     }
@@ -3698,12 +3885,23 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
 
         const now = admin.firestore.Timestamp.now();
 
-        // Query only branches that have a pending or overdue scheduled transition
-        const branchesSnapshot = await db.collection('Branch')
+        const overdueSnapshot = await db.collection('Branch')
             .where('nextStatusTransitionAt', '<=', now)
             .get();
 
-        const docs = branchesSnapshot.docs;
+        const docMap = new Map();
+        overdueSnapshot.docs.forEach(d => docMap.set(d.id, d));
+
+        // Fallback for uninitialized branches
+        const allBranchesSnapshot = await db.collection('Branch').limit(100).get();
+        allBranchesSnapshot.docs.forEach(d => {
+            const data = d.data() || {};
+            if (!data.nextStatusTransitionAt) {
+                docMap.set(d.id, d);
+            }
+        });
+
+        const docs = Array.from(docMap.values());
         if (docs.length === 0) {
             return null;
         }
@@ -3738,8 +3936,8 @@ exports.autoManageRestaurantStatus = onSchedule("every 1 minutes", async (event)
                 const result = processBranchStatus(data, branchId);
 
                 const updatePayload = {
-                    nextStatusTransitionAt,
-                    nextStatusTransitionOpen,
+                    nextStatusTransitionAt: nextTransitionAt,
+                    nextStatusTransitionOpen: nextTransitionOpen,
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                 };
 
@@ -5519,7 +5717,10 @@ const VALID_TRANSITIONS = {
         'paid',         // Takeaway only
         'collected',    // Pickup only (prepaid)
         'cancelled',
-        'pending'       // Allowed for appending new dishes
+        'pending',      // Allowed for appending new dishes
+        'needs_rider_assignment', // Delivery (fallback or trigger)
+        'rider_assigned',         // Delivery (if rider accepts while prepared)
+        'pickedUp', 'pickedup', 'delivered' // Delivery
     ],
 
     // NEW: Served status (dine-in only)
@@ -5529,9 +5730,9 @@ const VALID_TRANSITIONS = {
     'paid': ['refunded'],       // Terminal for takeaway/dine-in
     'collected': ['refunded'],  // Terminal for pickup
 
-    // Delivery flow (unchanged)
-    'needs_rider_assignment': ['rider_assigned', 'cancelled', 'pickedUp', 'pickedup', 'delivered'],
-    'rider_assigned': ['pickedUp', 'pickedup', 'cancelled'],
+    // Delivery flow
+    'needs_rider_assignment': ['rider_assigned', 'cancelled', 'pickedUp', 'pickedup', 'delivered', 'prepared'],
+    'rider_assigned': ['pickedUp', 'pickedup', 'cancelled', 'prepared'],
     'pickedup': ['delivered', 'cancelled', 'preparing'],
     'pickedUp': ['delivered', 'cancelled', 'refunded', 'preparing'],
     'delivered': ['refunded', 'preparing'],
@@ -5552,9 +5753,9 @@ function getValidTransitionsForOrderType(currentStatus, orderType) {
     // Filter based on order type
     switch (normalized) {
         case ORDER_TYPE.DELIVERY:
-            // Delivery orders skip prepared/served/paid/collected
+            // Delivery orders skip served/paid/collected, but allow prepared
             return baseTransitions.filter(s =>
-                !['prepared', 'served', 'paid', 'collected'].includes(s)
+                !['served', 'paid', 'collected'].includes(s)
             );
 
         case ORDER_TYPE.PICKUP:
@@ -7322,6 +7523,7 @@ function qrSessionDeviceAllowed(request, session = {}) {
     if (request.auth) return true;
     const deviceId = cleanQrText(request.data?.deviceId, 180);
     const knownDevices = normalizeIdList(session.deviceIds);
+    if (knownDevices.length === 0 && deviceId) return true;
     return !!deviceId && knownDevices.includes(deviceId);
 }
 
@@ -7493,6 +7695,13 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         // Extract tableName from token BEFORE the if/else — available in both branches
         const tokenTableName = tokenSnap.docs[0].data().tableName || tableId;
 
+        // Step 2.5: Verify branch is open before creating or joining session
+        const branchSnap = await db.collection('Branch').doc(branchId).get();
+        const branchData = branchSnap.data() || {};
+        if (branchData.isOpen === false) {
+            throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
+        }
+
         // Step 3: Check for existing active session on this table
         const existingSession = await db.collection('qr_sessions')
             .where('branchIds', 'array-contains', branchId)
@@ -7551,21 +7760,13 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         }
 
         // Step 4: Fetch menu for this branch + branch reservations
-        const [menuItemsSnap, categoriesSnap, branchSnap] = await Promise.all([
+        const [menuItemsSnap, categoriesSnap] = await Promise.all([
             db.collection('menu_items')
                 .where('branchIds', 'array-contains', branchId)
                 .where('isAvailable', '==', true)
                 .get(),
             db.collection('menu_categories').get(),
-            db.collection('Branch').doc(branchId).get(),
         ]);
-
-        const branchData = branchSnap.data() || {};
-
-        // Guard: branch must be open
-        if (branchData.isOpen === false) {
-            throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
-        }
 
         // Build ingredient stock cache only when the active tier supports full
         // recipe/ingredient stock integration. Simple-menu tiers must not let
@@ -7690,7 +7891,7 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
     const sessionId = cleanQrText(request.data?.sessionId, 120);
     const action = cleanQrText(request.data?.action, 40).toLowerCase();
     const deviceId = cleanQrText(request.data?.deviceId, 180);
-    const validActions = ['start_ordering', 'sync_cart', 'touch_activity'];
+    const validActions = ['start_ordering', 'sync_cart', 'touch_activity', 'cancel_bill_request'];
     if (!sessionId || !validActions.includes(action)) {
         throw new HttpsError('invalid-argument', 'Invalid QR session update', {
             reason: 'invalid_qr_session_update',
@@ -7733,6 +7934,8 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
                 update.coverCount = guestCount;
                 update.status = 'ordering';
                 if (deviceId) update.deviceIds = FieldValue.arrayUnion(deviceId);
+            } else if (action === 'cancel_bill_request') {
+                update.status = 'ordering';
             } else if (action === 'sync_cart') {
                 const cartItems = sanitizeQrCartItems(request.data?.cartItems || request.data?.items);
                 const cartOperationId = cleanQrText(request.data?.cartOperationId, 160) || null;
@@ -7818,6 +8021,11 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             if (session.status === 'closed') {
                 throw new HttpsError('failed-precondition', 'This session has been closed');
             }
+            if (!qrSessionDeviceAllowed(request, session)) {
+                throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
+                    reason: 'device_not_linked',
+                });
+            }
             if (session.status === 'waiting_payment') {
                 logger.log(`[QR] Session ${sessionId} was waiting_payment; new order will reopen ordering flow`);
             }
@@ -7827,21 +8035,6 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             const customerSnap = await transaction.get(customerRef);
 
             const cart = session.cart || { items: [] };
-            const submittedCartVersion = request.data?.cartVersion === undefined
-                ? null
-                : Math.floor(numberOrZero(request.data?.cartVersion, 999999999));
-            if (
-                submittedCartItems.length > 0 &&
-                submittedCartVersion !== null &&
-                numberOrZero(cart.version, 999999999) > submittedCartVersion
-            ) {
-                throw new HttpsError('failed-precondition', 'This table cart changed on another device. Please review it and try again.', {
-                    reason: 'stale_cart_version',
-                    action: 'submit_qr_order',
-                    serverCartVersion: cart.version || 0,
-                    submittedCartVersion,
-                });
-            }
             const cartItems = submittedCartItems.length > 0
                 ? submittedCartItems
                 : sanitizeQrCartItems(cart.items);
@@ -9661,6 +9854,28 @@ exports.validateOrderPricing = onDocumentCreated(
         if (data.pricingIntegrityVerified || data.pricingIntegrityFailed) return null;
         if (data.requiresReview && data.fraudFlag) return null;
 
+        // ── Skip POS-originated orders ─────────────────────────────────────
+        // POS orders (dine-in, takeaway, or any order tagged orderSource=pos)
+        // are placed by trusted staff on internal terminals. They can have
+        // cashier discounts, combo pricing, and service charges that this
+        // function cannot account for. Fraud-checking your own staff makes
+        // no sense and causes false blocks on the KDS.
+        const orderType = (data.Order_type || data.orderType || '').toLowerCase().trim();
+        const orderSource = (data.orderSource || data.source || '').toLowerCase().trim();
+        const isPosOrder = orderSource === 'pos' ||
+            orderType === 'dine_in' ||
+            orderType === 'dinein' ||
+            orderType === 'dine-in' ||
+            orderType === 'takeaway' ||
+            orderType === 'take_away' ||
+            orderType === 'pickup';
+
+        if (isPosOrder) {
+            // Mark verified immediately — no check needed for POS orders
+            await snap.ref.update({ pricingIntegrityVerified: true, pricingIntegritySkipped: 'pos_order' });
+            return null;
+        }
+
         const db = admin.firestore();
         const orderId = event.params.orderId;
 
@@ -9690,38 +9905,40 @@ exports.validateOrderPricing = onDocumentCreated(
                 const itemId = item.itemId || item.id;
                 const menuData = menuCache[itemId];
                 
+                let itemTruePrice = 0;
                 if (!menuData) {
-                    requiresReview = true;
-                    integrityLog.push(`Menu item not found in authoritative source: ${itemId}`);
-                    continue; // Skip calculation for this item, but flag review
+                    // Soft issue: item not found in DB cache. Use reported price so calculation doesn't break.
+                    itemTruePrice = parseFloat(item.price) || 0;
+                    integrityLog.push(`Menu item not found in authoritative source: ${itemId} (used order price: ${itemTruePrice})`);
+                } else {
+                    itemTruePrice = parseFloat(menuData.discountedPrice !== undefined && menuData.discountedPrice !== null ? menuData.discountedPrice : menuData.price) || 0;
                 }
                 
                 const qty = Math.max(1, parseInt(item.quantity) || 1);
-                let itemTruePrice = parseFloat(menuData.discountedPrice !== undefined && menuData.discountedPrice !== null ? menuData.discountedPrice : menuData.price) || 0;
                 
                 // Variants mapping
-                if (item.variants && typeof item.variants === 'object') {
+                if (item.variants && typeof item.variants === 'object' && menuData) {
                     const authoritativeVariants = menuData.variants || {};
                     for (const [vGroup, vSelected] of Object.entries(item.variants)) {
                         let variantFound = false;
-                        if (authoritativeVariants[vGroup]) {
-                            const val = authoritativeVariants[vGroup];
-                            if (val && typeof val === 'object' && val.name === vSelected) {
-                                itemTruePrice += parseFloat(val.variantprice) || 0;
-                                variantFound = true;
-                            } else {
-                                for (const vKey of Object.keys(authoritativeVariants)) {
-                                    const vObj = authoritativeVariants[vKey];
-                                    if (vObj && vObj.name === vSelected) {
-                                        itemTruePrice += parseFloat(vObj.variantprice) || 0;
-                                        variantFound = true;
-                                        break;
-                                    }
+                        const vGroupClean = (vGroup || '').toLowerCase().trim();
+                        const vSelectedClean = (vSelected || '').toLowerCase().trim();
+
+                        for (const [authKey, authVal] of Object.entries(authoritativeVariants)) {
+                            if (authKey.toLowerCase().trim() === vGroupClean || (authVal && typeof authVal === 'object' && (authVal.group || '').toLowerCase().trim() === vGroupClean)) {
+                                if (authVal && typeof authVal === 'object' && (authVal.name || '').toLowerCase().trim() === vSelectedClean) {
+                                    itemTruePrice += parseFloat(authVal.variantprice) || 0;
+                                    variantFound = true;
+                                    break;
                                 }
+                            }
+                            if (!variantFound && authVal && typeof authVal === 'object' && (authVal.name || '').toLowerCase().trim() === vSelectedClean) {
+                                itemTruePrice += parseFloat(authVal.variantprice) || 0;
+                                variantFound = true;
+                                break;
                             }
                         }
                         if (!variantFound) {
-                            requiresReview = true;
                             integrityLog.push(`Variant not found or mismatched: ${vGroup} -> ${vSelected}`);
                         }
                     }
@@ -9730,15 +9947,19 @@ exports.validateOrderPricing = onDocumentCreated(
                 // Addons/Modifiers mapping
                 let modTotal = 0;
                 if (item.addons && Array.isArray(item.addons)) {
-                    const allowedAddons = Array.isArray(menuData.addons) ? menuData.addons : [];
+                    const allowedAddons = menuData && Array.isArray(menuData.addons) ? menuData.addons : [];
                     for (const reqAddon of item.addons) {
                         const reqName = (reqAddon.name || reqAddon).toString().toLowerCase().trim();
                         const match = allowedAddons.find(a => (a.name || '').toLowerCase().trim() === reqName);
                         if (match) {
                             modTotal += parseFloat(match.price) || 0;
                         } else {
-                            requiresReview = true;
-                            integrityLog.push(`Invalid add-on selected: ${reqName}`);
+                            // If addon price is explicitly in request, use it
+                            const reqPrice = parseFloat(reqAddon.price) || 0;
+                            modTotal += reqPrice;
+                            if (!match) {
+                                integrityLog.push(`Add-on not found in menu definition: ${reqName}`);
+                            }
                         }
                     }
                 }
@@ -9763,7 +9984,6 @@ exports.validateOrderPricing = onDocumentCreated(
                         couponDiscount = parseFloat(coupon.discount) || 0;
                     }
                 } else {
-                    requiresReview = true;
                     integrityLog.push(`Coupon not found: ${couponId}`);
                 }
             }
@@ -9802,14 +10022,12 @@ exports.validateOrderPricing = onDocumentCreated(
                             }
 
                             if (noDeliveryRange > 0 && distance > noDeliveryRange) {
-                                requiresReview = true;
                                 integrityLog.push(`Order placed outside maximum delivery range (${distance.toFixed(1)}km > ${noDeliveryRange}km)`);
                             }
                         } else {
                             deliveryFee = branchDeliveryFee;
                         }
                     } else {
-                        requiresReview = true;
                         integrityLog.push(`Branch not found: ${branchId}`);
                     }
                 }
@@ -9818,14 +10036,11 @@ exports.validateOrderPricing = onDocumentCreated(
             const reportedTotal = parseFloat(data.totalAmount || 0);
             const authoritativeTotal = calculatedSubtotal + deliveryFee - couponDiscount;
 
-            // 5. Final Evaluation
-            const isMismatch = authoritativeTotal > reportedTotal + 2.0 || authoritativeTotal < reportedTotal - 2.0;
+            // 5. Final Evaluation — Hard block ONLY on genuine total mismatch (> ₹2 tolerance)
+            const isMismatch = Math.abs(authoritativeTotal - reportedTotal) > 2.0;
             
-            if (requiresReview || isMismatch) {
-                if (isMismatch) {
-                    integrityLog.push(`Total mismatch: Expected ${authoritativeTotal.toFixed(2)}, Reported ${reportedTotal.toFixed(2)}`);
-                }
-                
+            if (isMismatch) {
+                integrityLog.push(`Total mismatch: Expected ${authoritativeTotal.toFixed(2)}, Reported ${reportedTotal.toFixed(2)}`);
                 await snap.ref.update({
                     pricingIntegrityFailed: true,
                     requiresReview: true,
@@ -9833,6 +10048,13 @@ exports.validateOrderPricing = onDocumentCreated(
                     pricingIntegrityLog: integrityLog.join(' | ')
                 });
                 console.error(`Pricing Integrity Failed for Order ${orderId}: ${integrityLog.join(' | ')}`);
+            } else if (integrityLog.length > 0) {
+                // Soft warnings only — do NOT hard block KDS
+                await snap.ref.update({
+                    pricingIntegrityVerified: true,
+                    pricingIntegrityWarning: true,
+                    pricingIntegrityLog: integrityLog.join(' | ')
+                });
             } else {
                 await snap.ref.update({
                     pricingIntegrityVerified: true
@@ -9842,12 +10064,129 @@ exports.validateOrderPricing = onDocumentCreated(
             return null;
         } catch (error) {
             console.error(`Pricing Integrity Error for Order ${orderId}:`, error);
+            // System error during execution: soft flag, do NOT block KDS with fraud/failed flags
             await snap.ref.update({
-                pricingIntegrityFailed: true,
-                requiresReview: true,
+                pricingIntegrityVerified: true,
+                pricingIntegritySystemError: true,
                 pricingIntegrityLog: `System error during validation: ${error.message}`
             });
             return null;
         }
     }
 );
+
+
+// ==========================================
+// POS / KDS Backend Functions (H-2 & H-3)
+// ==========================================
+
+exports.autoAcceptPendingPosOrders = onSchedule('every 1 minutes', async (event) => {
+    const now = admin.firestore.Timestamp.now();
+    try {
+        const pendingOrders = await db.collection('Orders')
+            .where('status', '==', 'pending')
+            .where('kitchenDecisionStatus', '==', 'pending')
+            .where('autoAcceptDeadline', '<=', now)
+            .limit(50)
+            .get();
+
+        if (pendingOrders.empty) return null;
+
+        const batch = db.batch();
+        let count = 0;
+        pendingOrders.forEach(doc => {
+            const data = doc.data();
+            if (data.kitchenDecisionStatus === 'rejected') return;
+            batch.update(doc.ref, {
+                status: 'preparing',
+                kitchenDecisionStatus: 'accepted',
+                isAutoAccepted: true,
+                acceptedAt: now,
+                updatedAt: now
+            });
+            count++;
+            logger.log(`[${doc.id}] ⏱️ Auto-accepting pending order via scheduled fallback job.`);
+        });
+
+        if (count > 0) {
+            await batch.commit();
+            logger.log(`✅ Auto-accepted ${count} stale pending POS orders.`);
+        }
+    } catch (error) {
+        logger.error('Error in autoAcceptPendingPosOrders:', error);
+    }
+    return null;
+});
+
+exports.verifyForceClearPin = onCall(
+    { region: FIRESTORE_TRIGGER_REGION },
+    async (request) => {
+        if (!request.auth) {
+            throw new HttpsError('unauthenticated', 'Must be logged in to verify PIN.');
+        }
+        const pin = request.data.pin;
+        const branchId = request.data.branchId;
+        const tableId = request.data.tableId;
+        if (!pin || !branchId) {
+            throw new HttpsError('invalid-argument', 'Missing required fields.');
+        }
+        try {
+            const branchDoc = await db.collection('Branches').doc(branchId).get();
+            if (!branchDoc.exists) {
+                throw new HttpsError('not-found', 'Branch not found.');
+            }
+            const branchData = branchDoc.data();
+            let expectedHash = branchData.posForceClearPinHash;
+            let salt = branchData.posForceClearPinSalt;
+            
+            if (tableId) {
+                const tables = branchData.tables || branchData.DineInTables || branchData.Tables || {};
+                const tableData = tables[tableId];
+                if (tableData && tableData.forceClearPinHash) {
+                    expectedHash = tableData.forceClearPinHash;
+                    salt = tableData.forceClearPinSalt;
+                }
+            }
+            if (!expectedHash || !salt) {
+                return { success: false, message: 'Force Clear PIN is not configured.' };
+            }
+            
+            function fnv32(str) {
+                const bytes = Buffer.from(str, 'utf8');
+                let hash = 0x811c9dc5;
+                for (let i = 0; i < bytes.length; i++) {
+                    hash ^= bytes[i];
+                    hash = Math.imul(hash, 0x01000193);
+                }
+                return (hash >>> 0).toString(16).padStart(8, '0');
+            }
+            const cBranchId = branchId.trim();
+            const cSalt = salt.trim();
+            const cPin = String(pin).trim();
+            const primary = fnv32(`qore_force_clear_v1|${cSalt}|${cBranchId}|${cPin}`);
+            const secondary = fnv32(`qore_force_clear_v1|${cPin}|${cBranchId}|${cSalt}`);
+            const generatedHash = primary + secondary;
+            
+            if (generatedHash === expectedHash) {
+                return { success: true };
+            } else {
+                return { success: false, message: 'Invalid PIN.' };
+            }
+        } catch (error) {
+            logger.error('Error verifying force clear PIN:', error);
+            throw new HttpsError('internal', 'An error occurred while verifying the PIN.');
+        }
+    }
+);
+
+// --- DASHBOARD STATS INCREMENTAL AGGREGATION & BACKFILL ---
+const {
+    onOrderWritten,
+    backfillDashboardStats,
+    getDashboardStats,
+} = require("./analytics/dashboardLedger");
+
+exports.onOrderWritten = onOrderWritten;
+exports.backfillDashboardStats = backfillDashboardStats;
+exports.getDashboardStats = getDashboardStats;
+

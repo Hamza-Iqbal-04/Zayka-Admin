@@ -405,7 +405,25 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
   // ---------------------------------------------------------------------------
 
   void _showTransactionsModal() {
-    if (_transactions == null) return;
+    if (_txLoading) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Loading transaction history…'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    if (_transactions == null) {
+      _loadTransactions();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Fetching transaction history…'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -482,7 +500,7 @@ class _ServiceWalletPanelState extends State<ServiceWalletPanel> {
       builder: (context, snapshot) {
         final configs = snapshot.data ?? [];
         final rafeeqConfig = configs.where((c) => c.sourceKey == 'rafeeq').firstOrNull;
-        final billingEnabled = rafeeqConfig?.apiIntegration?.walletBillingEnabled ?? true;
+        final billingEnabled = rafeeqConfig != null && (rafeeqConfig.apiIntegration?.walletBillingEnabled ?? false);
 
         return Container(
           margin: const EdgeInsets.symmetric(vertical: 16),

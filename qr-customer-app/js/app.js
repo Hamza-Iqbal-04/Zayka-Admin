@@ -205,20 +205,20 @@ function getDeviceId() {
 // Caches the full menu + branchInfo in localStorage per branch.
 // On repeat scans the menu appears in <50ms before any network request fires.
 const _MENU_CACHE_VERSION = 1;
-const _MENU_CACHE_TTL_MS  = 30 * 60 * 1000; // 30 minutes
+const _MENU_CACHE_TTL_MS  = 5 * 60 * 1000; // 5 minutes (fresh menu availability)
 
-function _menuCacheKey(branchId) {
+function _menuStorageKey(branchId) {
     return `qr_menu_v${_MENU_CACHE_VERSION}_${branchId}`;
 }
 
 function loadMenuFromCache(branchId) {
     try {
-        const raw = localStorage.getItem(_menuCacheKey(branchId));
+        const raw = localStorage.getItem(_menuStorageKey(branchId));
         if (!raw) return null;
         const cached = JSON.parse(raw);
         if (!cached || !cached.ts || !cached.menu || !cached.branchInfo) return null;
         if (Date.now() - cached.ts > _MENU_CACHE_TTL_MS) {
-            localStorage.removeItem(_menuCacheKey(branchId));
+            localStorage.removeItem(_menuStorageKey(branchId));
             return null;
         }
         return cached;
@@ -229,7 +229,7 @@ function loadMenuFromCache(branchId) {
 
 function saveMenuToCache(branchId, menu, branchInfo) {
     try {
-        localStorage.setItem(_menuCacheKey(branchId), JSON.stringify({
+        localStorage.setItem(_menuStorageKey(branchId), JSON.stringify({
             ts: Date.now(),
             menu,
             branchInfo,
@@ -654,11 +654,28 @@ async function _init() {
                 ordersReady: initialOrderIds.length === 0 || token === 'dev-token',
             });
 
-            // Restore cart from session if non-empty
-            if (data.session.cart && Array.isArray(data.session.cart.items)
-                && data.session.cart.items.length > 0) {
+            // Restore cart from session or local backup (C2 fix: discard backup if orders exist)
+            if (data.session.cart && Array.isArray(data.session.cart.items) && data.session.cart.items.length > 0) {
                 window.AppState.cart = data.session.cart.items;
                 if (typeof updateCartUI === 'function') updateCartUI();
+            } else if (initialOrderIds.length > 0) {
+                // Orders already placed for this session — discard stale pre-order backup
+                try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
+            } else {
+                try {
+                    const backupRaw = localStorage.getItem('qr_cart_backup');
+                    if (backupRaw) {
+                        const backup = JSON.parse(backupRaw);
+                        if (backup && Array.isArray(backup.cart) && backup.cart.length > 0 &&
+                            (backup.sessionId === data.sessionId || backup.sessionId === 'pending') &&
+                            (Date.now() - (backup.ts || 0) < 4 * 3600 * 1000)) {
+                            window.AppState.cart = backup.cart;
+                            window.AppState.hasUnsavedCartChanges = true;
+                            if (typeof updateCartUI === 'function') updateCartUI();
+                            if (typeof debouncedSyncCart === 'function') debouncedSyncCart();
+                        }
+                    }
+                } catch (e) {}
             }
 
             // Update UI strings from server (authoritative table name)
@@ -704,9 +721,10 @@ async function _init() {
                 if (typeof renderTrackerOrders === 'function') renderTrackerOrders();
                 showScreen('tracker');
             } else {
-                // Fresh session: silently call start_ordering so status is correct
+                // Fresh session: silently call start_ordering so status is correct (H2 fix: preserve cover count)
                 if (sessionStatus === 'open') {
-                    updateQrSession('start_ordering', { guestCount: 1 })
+                    const existingCover = data.session.coverCount || 1;
+                    updateQrSession('start_ordering', { guestCount: existingCover })
                         .catch(e => console.warn('[QR] Silent start_ordering failed:', e));
                 }
                 // Stay on menu — customer is already browsing
@@ -882,11 +900,14 @@ document.getElementById('view-cart-btn')?.addEventListener('click',  () => showS
 document.getElementById('fcb-view-cart')?.addEventListener('click',  () => showScreen('cart'));
 document.getElementById('cart-back-btn')?.addEventListener('click',  () => showScreen('menu'));
 document.getElementById('cart-browse-btn')?.addEventListener('click',() => showScreen('menu'));
-document.getElementById('checkout-continue-btn')?.addEventListener('click', () => {
+document.getElementById('checkout-continue-btn')?.addEventListener('click', async () => {
     const cart = Array.isArray(window.AppState?.cart) ? window.AppState.cart : [];
     if (cart.length === 0) {
         showToast(window.t('emptyCartWarning'), 'warning');
         return;
+    }
+    if (typeof refreshMenuAvailability === 'function') {
+        await refreshMenuAvailability();
     }
     showScreen('checkout');
 });

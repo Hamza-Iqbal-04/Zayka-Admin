@@ -58,11 +58,16 @@ import '../../Widgets/HelpCenterDialog.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/app_config_service.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../utils/industry_context_extension.dart';
+import '../inventory/bulk_upload_studio.dart';
+import '../../services/inventory/bulk_import_service.dart';
+import '../../Models/industry_model.dart';
 
 // ── NEW: Helper class for Submenus ──
 class SidebarSection {
   final String title;
-  final IconData icon;
+  final Widget icon;
   final List<AppTab> tabs;
   SidebarSection(this.title, this.icon, this.tabs);
 }
@@ -125,6 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isBuildingNavItems = false;
   bool _allScreensRebuilt = false;
   String? _lastKnownBranchId;
+  IndustryType? _lastKnownIndustry;
   bool _isSidebarCollapsed = false;
   String _lastKnownPermissions = '';
   String _lastBadgeScopeKey = '';
@@ -163,26 +169,30 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ── NEW: Define the hierarchical layout ──
   List<dynamic> get _menuLayout {
-    final kdsLabel = context.read<AppConfigService>().kdsLabel;
+    final industryCtx = context.watch<IndustryContextService>();
+    final industry = industryCtx.currentIndustry;
+    final strings = industryCtx.strings;
+    
     return [
       AppTab.dashboard,
       AppTab.pos,
       AppTab.orders,
-      SidebarSection('Delivery', Icons.two_wheeler,
-          [AppTab.riders, AppTab.manualAssignment]),
-      SidebarSection(kdsLabel, Icons.soup_kitchen,
-          [AppTab.kitchenDisplay, AppTab.centralKitchen]),
-      SidebarSection('Supply Chain', Icons.inventory_2,
+      if (industry.supportsDelivery)
+        SidebarSection('Delivery', const Icon(Icons.two_wheeler),
+            [AppTab.riders, AppTab.manualAssignment]),
+      SidebarSection(strings.kds, industry.isFood ? const Icon(Icons.soup_kitchen) : const Icon(Icons.display_settings),
+          [AppTab.kitchenDisplay, if (industry.isFood) AppTab.centralKitchen]),
+      SidebarSection('${strings.stock} & Supply', const Icon(Icons.inventory_2),
           [AppTab.inventory, AppTab.purchases, AppTab.suppliers]),
-      SidebarSection('Finance', Icons.account_balance_wallet, [AppTab.expenses]),
-      SidebarSection('Promotions', Icons.campaign_outlined,
+      SidebarSection('Finance', const Icon(Icons.account_balance_wallet), [AppTab.expenses]),
+      SidebarSection('Promotions', const Icon(Icons.campaign_outlined),
           [AppTab.promotions, AppTab.customerOutreach]),
-      SidebarSection('Reports', Icons.query_stats_rounded, [
+      SidebarSection('Reports', const Icon(Icons.query_stats_rounded), [
         AppTab.reportSales,
         AppTab.reportFinance,
         AppTab.reportOperations,
       ]),
-      SidebarSection('Human Resources', Icons.people_alt_outlined,
+      SidebarSection('Human Resources', const Icon(Icons.people_alt_outlined),
           [AppTab.staffManagement, AppTab.attendance, AppTab.payroll]),
     ];
   }
@@ -757,6 +767,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (userScope.isLoaded) {
       featureService.startListening();
       context.read<AppConfigService>().startListening();
+      context.read<IndustryContextService>().startListening();
     }
 
     if (!userScope.isLoaded || !featureService.isReadyForUi) {
@@ -886,6 +897,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final userScope = Provider.of<UserScopeService>(context);
     Provider.of<BranchFilterService>(context);
     final featureService = Provider.of<AppFeatureService>(context);
+    final industryCtx = Provider.of<IndustryContextService>(context);
+    final currentIndustry = industryCtx.currentIndustry;
+    final strings = industryCtx.strings;
 
     _scheduleOperationalListenerSync();
     if (!featureService.isReadyForUi) {
@@ -894,9 +908,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final layoutMode = ResponsiveHelper.isMobile(context) ? 'phone' : 'large';
     if (_allScreens.isEmpty ||
         layoutMode != _lastLayoutMode ||
+        currentIndustry != _lastKnownIndustry ||
         (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null) !=
             _lastKnownBranchId) {
       _lastLayoutMode = layoutMode;
+      _lastKnownIndustry = currentIndustry;
       _lastKnownBranchId =
           userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
       _allScreensRebuilt = true; // ← mark that nav items need rebuilding too
@@ -907,8 +923,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canViewDashboard,
           screen: DashboardScreen(onTabChange: _navigateToTab),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_outlined),
-            activeIcon: Icon(Icons.dashboard),
+            icon: const Icon(Icons.dashboard_outlined),
+            activeIcon: const Icon(Icons.dashboard),
             label: 'Dashboard',
           ),
         ),
@@ -916,30 +932,30 @@ class _HomeScreenState extends State<HomeScreen> {
           tab: AppTab.inventory,
           permissionKey: Permissions.canManageInventory,
           screen: const InventoryDashboardScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.inventory_2_outlined),
-            activeIcon: Icon(Icons.inventory_2),
-            label: 'Inventory',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.inventory_2_outlined),
+            activeIcon: const Icon(Icons.inventory_2),
+            label: strings.stock,
           ),
         ),
         AppTab.orders: AppScreen(
           tab: AppTab.orders,
           permissionKey: Permissions.canManageOrders,
           screen: const OrdersScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.receipt_long_outlined),
-            activeIcon: Icon(Icons.receipt_long),
-            label: 'Orders',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.receipt_long_outlined),
+            activeIcon: const Icon(Icons.receipt_long),
+            label: strings.orders,
           ),
         ),
         AppTab.purchases: AppScreen(
           tab: AppTab.purchases,
           permissionKey: Permissions.canManagePurchases,
           screen: const PurchaseOrdersScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.shopping_bag_outlined),
-            activeIcon: Icon(Icons.shopping_bag),
-            label: 'Procurement',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.shopping_bag_outlined),
+            activeIcon: const Icon(Icons.shopping_bag),
+            label: strings.purchaseOrder,
           ),
         ),
         AppTab.riders: AppScreen(
@@ -947,8 +963,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManageRiders,
           screen: const RidersScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.delivery_dining_outlined),
-            activeIcon: Icon(Icons.delivery_dining),
+            icon: const Icon(Icons.delivery_dining_outlined),
+            activeIcon: const Icon(Icons.delivery_dining),
             label: 'Riders',
           ),
         ),
@@ -966,10 +982,10 @@ class _HomeScreenState extends State<HomeScreen> {
           tab: AppTab.suppliers,
           permissionKey: Permissions.canManagePurchases,
           screen: const SuppliersScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.people_outline),
-            activeIcon: Icon(Icons.people),
-            label: 'Suppliers',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.people_outline),
+            activeIcon: const Icon(Icons.people),
+            label: '${strings.supplier}s',
           ),
         ),
         AppTab.pos: AppScreen(
@@ -977,8 +993,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManagePOS,
           screen: const PosScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.point_of_sale_outlined),
-            activeIcon: Icon(Icons.point_of_sale),
+            icon: const Icon(Icons.point_of_sale_outlined),
+            activeIcon: const Icon(Icons.point_of_sale),
             label: 'POS',
           ),
         ),
@@ -987,9 +1003,9 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canViewKitchenDisplay,
           screen: const KitchenDisplayScreen(),
           navItem: BottomNavigationBarItem(
-            icon: const Icon(Icons.kitchen_outlined),
-            activeIcon: const Icon(Icons.kitchen),
-            label: context.read<AppConfigService>().kdsLabel,
+            icon: currentIndustry.isFood ? const Icon(Icons.kitchen_outlined) : const Icon(Icons.display_settings_outlined),
+            activeIcon: currentIndustry.isFood ? const Icon(Icons.kitchen) : const Icon(Icons.display_settings),
+            label: strings.kds,
           ),
         ),
         AppTab.expenses: AppScreen(
@@ -997,8 +1013,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManageExpenses,
           screen: const ExpensesScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.account_balance_wallet_outlined),
-            activeIcon: Icon(Icons.account_balance_wallet),
+            icon: const Icon(Icons.account_balance_wallet_outlined),
+            activeIcon: const Icon(Icons.account_balance_wallet),
             label: 'Expenses',
           ),
         ),
@@ -1009,8 +1025,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ? const MobilePromotionsHubScreen()
               : const PromotionsScreenLarge(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.local_offer_outlined),
-            activeIcon: Icon(Icons.local_offer),
+            icon: const Icon(Icons.local_offer_outlined),
+            activeIcon: const Icon(Icons.local_offer),
             label: 'Promotions',
           ),
         ),
@@ -1021,8 +1037,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ? const MobileCustomerOutreachScreen()
               : const CustomerOutreachScreenLarge(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.mark_email_unread_outlined),
-            activeIcon: Icon(Icons.mark_email_unread),
+            icon: const Icon(Icons.mark_email_unread_outlined),
+            activeIcon: const Icon(Icons.mark_email_unread),
             label: 'Customer Outreach',
           ),
         ),
@@ -1035,8 +1051,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   reportView: AnalyticsReportView.sales,
                 ),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.bar_chart_outlined),
-            activeIcon: Icon(Icons.bar_chart),
+            icon: const Icon(Icons.bar_chart_outlined),
+            activeIcon: const Icon(Icons.bar_chart),
             label: 'Sales Report',
           ),
         ),
@@ -1049,8 +1065,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   reportView: AnalyticsReportView.finance,
                 ),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.account_balance_outlined),
-            activeIcon: Icon(Icons.account_balance),
+            icon: const Icon(Icons.account_balance_outlined),
+            activeIcon: const Icon(Icons.account_balance),
             label: 'Finance Report',
           ),
         ),
@@ -1063,8 +1079,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   reportView: AnalyticsReportView.operations,
                 ),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.insights_outlined),
-            activeIcon: Icon(Icons.insights),
+            icon: const Icon(Icons.insights_outlined),
+            activeIcon: const Icon(Icons.insights),
             label: 'Operations Report',
           ),
         ),
@@ -1072,10 +1088,10 @@ class _HomeScreenState extends State<HomeScreen> {
           tab: AppTab.centralKitchen,
           permissionKey: Permissions.canManageCentralKitchen,
           screen: const CentralKitchenScreen(),
-          navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.factory_outlined),
-            activeIcon: Icon(Icons.factory),
-            label: 'Central Kitchen',
+          navItem: BottomNavigationBarItem(
+            icon: const Icon(Icons.factory_outlined),
+            activeIcon: const Icon(Icons.factory),
+            label: currentIndustry.isFood ? 'Central Kitchen' : 'Central Workshop',
           ),
         ),
         AppTab.attendance: AppScreen(
@@ -1083,8 +1099,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManageAttendance,
           screen: const AttendanceScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.fingerprint_outlined),
-            activeIcon: Icon(Icons.fingerprint),
+            icon: const Icon(Icons.fingerprint_outlined),
+            activeIcon: const Icon(Icons.fingerprint),
             label: 'Attendance',
           ),
         ),
@@ -1093,8 +1109,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManageStaff,
           screen: const StaffManagementScreen(embedded: true),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.groups_2_outlined),
-            activeIcon: Icon(Icons.groups_2),
+            icon: const Icon(Icons.groups_2_outlined),
+            activeIcon: const Icon(Icons.groups_2),
             label: 'Staff Management',
           ),
         ),
@@ -1103,8 +1119,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManagePayroll,
           screen: const PayrollScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.payments_outlined),
-            activeIcon: Icon(Icons.payments),
+            icon: const Icon(Icons.payments_outlined),
+            activeIcon: const Icon(Icons.payments),
             label: 'Payroll',
           ),
         ),
@@ -1113,8 +1129,8 @@ class _HomeScreenState extends State<HomeScreen> {
           permissionKey: Permissions.canManageSettings,
           screen: const AppControlPanelScreen(),
           navItem: const BottomNavigationBarItem(
-            icon: Icon(Icons.tune_rounded),
-            activeIcon: Icon(Icons.tune),
+            icon: const Icon(Icons.tune_rounded),
+            activeIcon: const Icon(Icons.tune),
             label: 'App Control',
           ),
         ),
@@ -1155,8 +1171,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (needsRebuild) {
       _lastKnownPermissions = newPermissionKey;
+      final bool wasRebuilt = _allScreensRebuilt;
       _allScreensRebuilt = false;
-      _buildNavItems();
+      _buildNavItems(forceUpdate: wasRebuilt);
     }
   }
 
@@ -1456,7 +1473,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(width: 12),
             Text(
-              newValue ? 'Open Restaurant?' : 'Close Restaurant?',
+              newValue ? 'Open ${context.read<IndustryContextService>().currentIndustry.businessLabel}?' : 'Close ${context.read<IndustryContextService>().currentIndustry.businessLabel}?',
               style: TextStyle(
                 color: newValue ? Colors.green : Colors.red,
                 fontWeight: FontWeight.bold,
@@ -1466,8 +1483,8 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         content: Text(
           newValue
-              ? 'The restaurant will be manually set to OPEN. (Schedule checks will apply)'
-              : 'The restaurant will be manually CLOSED immediately.',
+              ? 'The ${context.read<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} will be manually set to OPEN. (Schedule checks will apply)'
+              : 'The ${context.read<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} will be manually CLOSED immediately.',
         ),
         actions: [
           TextButton(
@@ -1485,8 +1502,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   SnackBar(
                     content: Text(
                       newValue
-                          ? '✅ Restaurant is now OPEN'
-                          : '🛑 Restaurant is now CLOSED',
+                          ? '✅ ${context.read<IndustryContextService>().currentIndustry.businessLabel} is now OPEN'
+                          : '🛑 ${context.read<IndustryContextService>().currentIndustry.businessLabel} is now CLOSED',
                     ),
                     backgroundColor: newValue ? Colors.green : Colors.red,
                   ),
@@ -1495,7 +1512,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (!mounted) return;
                 showAppErrorDialog(
                   context,
-                  Exception('Failed to update restaurant status: $e'),
+                  Exception('Failed to update status: $e'),
                 );
               }
             },
@@ -1503,7 +1520,7 @@ class _HomeScreenState extends State<HomeScreen> {
               backgroundColor: newValue ? Colors.green : Colors.red,
             ),
             child: Text(
-              newValue ? 'Open Restaurant' : 'Close Restaurant',
+              newValue ? 'Open ${context.read<IndustryContextService>().currentIndustry.businessLabel}' : 'Close ${context.read<IndustryContextService>().currentIndustry.businessLabel}',
               style: const TextStyle(color: Colors.white),
             ),
           ),
@@ -1512,7 +1529,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _buildNavItems() {
+  void _buildNavItems({bool forceUpdate = false}) {
     if (_isBuildingNavItems) return;
     _isBuildingNavItems = true;
 
@@ -1554,7 +1571,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final wasCurrentRemoved =
         previousScreen != null && !nextScreens.contains(previousScreen);
     final tabsUnchanged = _sameTabs(_visibleTabs, nextTabs);
-    if (tabsUnchanged &&
+    
+    // Bypass early return if forceUpdate is true, ensuring new screen instances are set.
+    if (!forceUpdate &&
+        tabsUnchanged &&
         !wasCurrentRemoved &&
         _screens.length == nextScreens.length &&
         _currentIndex < nextScreens.length) {
@@ -1631,9 +1651,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool _featureAllowsTab(AppTab tab) {
     final features = context.read<AppFeatureService>();
+    final industry = context.read<IndustryContextService>().currentIndustry;
+
     if (features.isRecoveryMode && tab != AppTab.dashboard) {
       return false;
     }
+
+    if (tab == AppTab.kitchenDisplay && !industry.supportsKDS) {
+      return false;
+    }
+    if ((tab == AppTab.riders || tab == AppTab.manualAssignment) && !industry.supportsDelivery) {
+      return false;
+    }
+    if (tab == AppTab.centralKitchen && !industry.supportsRecipes && !industry.isFood && industry.id != 'garage') {
+      return false;
+    }
+
     return FeatureAccessMatrix.isTabAllowed(
       features,
       tab,
@@ -3385,6 +3418,25 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                 ),
               ),
+            _buildAppBarIconAction(
+              onPressed: () {
+                final userScope = context.read<UserScopeService>();
+                final branchFilter = context.read<BranchFilterService>();
+                final branchNames = <String, String>{};
+                for (final id in userScope.branchIds) {
+                  branchNames[id] = branchFilter.getBranchName(id);
+                }
+                showBulkUploadStudio(
+                  context,
+                  service: BulkImportService(),
+                  availableBranchIds: userScope.branchIds,
+                  branchNames: branchNames,
+                );
+              },
+              icon: Icons.cloud_upload_rounded,
+              tooltip: 'Bulk Upload',
+              context: context,
+            ),
             if (canExportInventory)
               _buildAppBarIconAction(
                 onPressed: () =>
@@ -4125,8 +4177,13 @@ class _HomeScreenState extends State<HomeScreen> {
                   ? MainAxisAlignment.center
                   : MainAxisAlignment.start,
               children: [
-                Icon(section.icon,
-                    size: 20, color: parentColor.withValues(alpha: 0.8)),
+                IconTheme(
+                  data: IconThemeData(
+                    size: 20,
+                    color: parentColor.withValues(alpha: 0.8),
+                  ),
+                  child: section.icon,
+                ),
                 if (!_isSidebarCollapsed) ...[
                   const SizedBox(width: 12),
                   Expanded(
@@ -5073,6 +5130,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
   List<Map<String, dynamic>> _branches = [];
   bool _isLoading = true;
   final Set<String> _togglingIds = {};
+  final List<StreamSubscription<DocumentSnapshot>> _subscriptions = [];
 
   @override
   void initState() {
@@ -5080,7 +5138,7 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     _loadBranches();
   }
 
-  Future<void> _loadBranches() async {
+  void _loadBranches() {
     if (widget.branchIds.isEmpty) {
       setState(() {
         _branches = [];
@@ -5089,37 +5147,42 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
       return;
     }
 
-    try {
-      final List<Map<String, dynamic>> loadedBranches = [];
+    _branches = widget.branchIds
+        .map((id) => {'id': id, 'name': id, 'isOpen': false})
+        .toList();
 
-      final futures = widget.branchIds
-          .map((id) =>
-              FirebaseFirestore.instance.collection('Branch').doc(id).get())
-          .toList();
-
-      final snapshots = await Future.wait(futures);
-
-      for (final doc in snapshots) {
+    for (final id in widget.branchIds) {
+      final sub = FirebaseFirestore.instance
+          .collection('Branch')
+          .doc(id)
+          .snapshots()
+          .listen((doc) {
+        if (!mounted) return;
         if (doc.exists) {
           final data = doc.data()!;
-          loadedBranches.add({
-            'id': doc.id,
-            'name': data['name'] ?? doc.id,
-            'isOpen': data['isOpen'] ?? false,
+          setState(() {
+            final index = _branches.indexWhere((b) => b['id'] == id);
+            if (index >= 0) {
+              _branches[index]['name'] = data['name'] ?? id;
+              _branches[index]['isOpen'] = data['isOpen'] ?? false;
+            }
+            _isLoading = false;
           });
         }
-      }
-
-      if (mounted) {
-        setState(() {
-          _branches = loadedBranches;
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      debugPrint('Error loading branches: $e');
-      if (mounted) setState(() => _isLoading = false);
+      }, onError: (e) {
+        debugPrint('Error loading branch stream: $e');
+        if (mounted) setState(() => _isLoading = false);
+      });
+      _subscriptions.add(sub);
     }
+  }
+
+  @override
+  void dispose() {
+    for (var sub in _subscriptions) {
+      sub.cancel();
+    }
+    super.dispose();
   }
 
   Future<void> _toggleBranch(String branchId, bool newStatus) async {

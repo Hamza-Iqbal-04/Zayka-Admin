@@ -9,10 +9,11 @@ import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../main.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../services/core/industry_context_service.dart';
 import '../../theme/app_theme_tokens.dart';
-import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../settings/TermsAndConditionsScreen.dart';
 import '../../Models/industry_model.dart';
+import '../../Widgets/industry_picker_widget.dart';
+
 class AppControlPanelScreen extends StatefulWidget {
   const AppControlPanelScreen({super.key});
 
@@ -270,6 +271,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     String clientId,
     String projectId,
     String tier,
+    String industry,
     DateTime expiryDate,
     String status,
     Map<String, dynamic> overrides,
@@ -316,6 +318,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
         'projectId': projectId,
         'clientId': clientId,
         'tier': tier,
+        'industry': industry,
         'subscriptionExpiresMs': expiryDate.millisecondsSinceEpoch,
         'status': status,
         'customFeatureMap': overrides.isNotEmpty ? overrides : null,
@@ -1122,6 +1125,85 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               ),
             ],
             const SizedBox(height: 18),
+            Consumer<IndustryContextService>(
+              builder: (context, industryContext, _) {
+                final current = industryContext.currentIndustry;
+                final userScope = context.read<UserScopeService>();
+                return Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Text(
+                        '${current.emoji} Business Industry Context:',
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: DropdownButtonFormField<IndustryType>(
+                          value: current,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            border: OutlineInputBorder(),
+                          ),
+                          items: IndustryType.values.map((ind) {
+                            return DropdownMenuItem(
+                              value: ind,
+                              child: Text('${ind.emoji} ${ind.label} (${ind.shortLabel})'),
+                            );
+                          }).toList(),
+                          onChanged: industryContext.isSaving
+                              ? null
+                              : (type) async {
+                                  if (type != null && type != current) {
+                                    try {
+                                      await industryContext.setIndustry(
+                                        type,
+                                        setBy: userScope.userEmail,
+                                        setByUid: userScope.userIdentifier,
+                                      );
+                                      // Also apply industry preset for active tier
+                                      final activeTier = service.activeTier == 'custom'
+                                          ? 'elite'
+                                          : service.activeTier;
+                                      final newPreset = AppFeatureService.industryPreset(type.id, activeTier);
+                                      await service.saveTierTemplate(
+                                        presetName: activeTier,
+                                        template: newPreset,
+                                      );
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(
+                                          SnackBar(
+                                            content: Text('✅ Switched industry to ${type.label}. Config updated.'),
+                                            backgroundColor: Colors.green,
+                                          ),
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        showAppErrorDialog(context, e, title: 'Industry Switch Error');
+                                      }
+                                    }
+                                  }
+                                },
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 18),
             Wrap(
               spacing: 12,
               runSpacing: 12,
@@ -1269,6 +1351,14 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     AppFeatureModule module,
   ) {
     final colors = context.appColors;
+    final industryCtx = context.watch<IndustryContextService>();
+    final industry = industryCtx.currentIndustry;
+
+    // --- Industry Capability Guards ---
+    if (module.key == 'delivery' && !industry.supportsDelivery) {
+      return const SizedBox.shrink();
+    }
+
     final enabled = service.isEnabled(module.key);
     final masterBusy = _isBusy('${module.key}:enabled');
     return AnimatedContainer(
@@ -1369,7 +1459,16 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
                   return Wrap(
                     spacing: 12,
                     runSpacing: 12,
-                    children: module.subFeatures.map((sub) {
+                    children: module.subFeatures.where((sub) {
+                      if ((sub.key == 'kitchen_display' || sub.key == 'kds') && !industry.supportsKDS) return false;
+                      if (sub.key == 'delivery_orders' && !industry.supportsDelivery) return false;
+                      if (sub.key == 'qr_ordering' && !industry.supportsQrOrdering) return false;
+                      if (sub.key == 'table_reservations' && !industry.supportsFloorPlan) return false;
+                      if (sub.key == 'floor_management' && !industry.supportsFloorPlan) return false;
+                      if (sub.key == 'aggregator_settings' && !industry.supportsAggregators) return false;
+                      if (sub.key == 'recipes' && !industry.supportsRecipes) return false;
+                      return true;
+                    }).map((sub) {
                       final width = twoColumns
                           ? (constraints.maxWidth - 12) / 2
                           : constraints.maxWidth;
@@ -1394,9 +1493,19 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     AppFeatureSubFeature sub,
   ) {
     final colors = context.appColors;
+    final industryCtx = context.watch<IndustryContextService>();
+    final industry = industryCtx.currentIndustry;
+    
     final enabled = service.isSubFeatureEnabled(module.key, sub.key);
     final busyKey = '${module.key}:${sub.key}';
     final busy = _isBusy(busyKey);
+    
+    String displayLabel = sub.label;
+    if (sub.key == 'kitchen_display' || sub.key == 'kds') displayLabel = industry.kdsLabel;
+    if (sub.key == 'table_reservations' || sub.key == 'floor_management' || sub.key == 'table_management') displayLabel = '${industry.tableLabel} Management';
+    if (sub.key == 'ingredients') displayLabel = industry.inventoryItemLabelPlural;
+    if (sub.key == 'ingredients_recipes') displayLabel = '${industry.inventoryItemLabelPlural} & Recipes';
+    
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1411,7 +1520,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  sub.label,
+                  displayLabel,
                   style: TextStyle(
                     color: colors.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -2416,31 +2525,24 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
           )),
         ]),
         const SizedBox(height: 16),
+        DropdownButtonFormField<IndustryType>(
+          value: _selectedIndustry,
+          decoration: const InputDecoration(
+            labelText: 'Business Industry Type',
+            prefixIcon: Icon(Icons.storefront_outlined),
+            helperText: 'Controls UI terminology and preset feature defaults for this business.',
+          ),
+          items: IndustryType.values.map((industry) {
+            return DropdownMenuItem(
+              value: industry,
+              child: Text('${industry.emoji} ${industry.label}'),
+            );
+          }).toList(),
+          onChanged: (val) => _updateState(() => _selectedIndustry = val ?? IndustryType.food),
+        ),
+        const SizedBox(height: 16),
         // Tier feature chips
         _buildTierFeatureChips(colors),
-        if (_selectedTier == 'basic') ...[
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: DropdownButtonFormField<IndustryType>(
-                  value: _selectedIndustry,
-                  decoration: const InputDecoration(
-                    labelText: 'Business Industry (Basic Tier Only)',
-                    prefixIcon: Icon(Icons.storefront_outlined),
-                    helperText: 'Determines pre-configured features and labels.',
-                  ),
-                  items: IndustryType.values.map((industry) {
-                    return DropdownMenuItem(
-                      value: industry,
-                      child: Text(industry.label),
-                    );
-                  }).toList(),
-                  onChanged: (val) => _updateState(() => _selectedIndustry = val ?? IndustryType.food),
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 16),
           Container(
             decoration: BoxDecoration(
@@ -2456,7 +2558,6 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
               activeColor: colors.primary,
             ),
           ),
-        ],
         const SizedBox(height: 16),
         TextFormField(
           controller: _recaptchaController,
@@ -3083,6 +3184,7 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
     final String businessName = data['businessName'] ?? '';
     final String status = data['status'] ?? 'active';
     final String tier = data['tier'] ?? 'elite';
+    final String industryStr = data['industry'] ?? 'food';
     final Timestamp? expiryTs = data['subscriptionExpires'];
     final DateTime expiryDate = expiryTs?.toDate() ?? DateTime.now().add(const Duration(days: 365));
     final Map<String, dynamic> customOverrides = 
@@ -3124,11 +3226,12 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
           
           _ClientSettingsCard(
             initialTier: tier,
+            initialIndustry: industryStr,
             initialExpiry: expiryDate,
             initialStatus: status,
             initialOverrides: customOverrides,
-            onSave: (selectedTier, selectedExpiry, selectedStatus, selectedOverrides) {
-              _pushSubscriptionUpdate(clientId, projectId, selectedTier, selectedExpiry, selectedStatus, selectedOverrides);
+            onSave: (selectedTier, selectedIndustry, selectedExpiry, selectedStatus, selectedOverrides) {
+              _pushSubscriptionUpdate(clientId, projectId, selectedTier, selectedIndustry, selectedExpiry, selectedStatus, selectedOverrides);
             },
           ),
         ],
@@ -3870,13 +3973,15 @@ class _AppControlPanelScreenState extends State<AppControlPanelScreen> {
 // Stateful client settings control widget
 class _ClientSettingsCard extends StatefulWidget {
   final String initialTier;
+  final String initialIndustry;
   final DateTime initialExpiry;
   final String initialStatus;
   final Map<String, dynamic> initialOverrides;
-  final Function(String tier, DateTime expiry, String status, Map<String, dynamic> overrides) onSave;
+  final Function(String tier, String industry, DateTime expiry, String status, Map<String, dynamic> overrides) onSave;
 
   const _ClientSettingsCard({
     required this.initialTier,
+    required this.initialIndustry,
     required this.initialExpiry,
     required this.initialStatus,
     required this.initialOverrides,
@@ -3889,6 +3994,7 @@ class _ClientSettingsCard extends StatefulWidget {
 
 class _ClientSettingsCardState extends State<_ClientSettingsCard> {
   late String _tier;
+  late String _industry;
   late DateTime _expiry;
   late String _status;
   late Map<String, dynamic> _overrides;
@@ -3911,6 +4017,7 @@ class _ClientSettingsCardState extends State<_ClientSettingsCard> {
   void initState() {
     super.initState();
     _tier = widget.initialTier;
+    _industry = widget.initialIndustry;
     _expiry = widget.initialExpiry;
     _status = widget.initialStatus;
     _overrides = Map<String, dynamic>.from(widget.initialOverrides);
@@ -3920,10 +4027,12 @@ class _ClientSettingsCardState extends State<_ClientSettingsCard> {
   void didUpdateWidget(covariant _ClientSettingsCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTier != widget.initialTier ||
+        oldWidget.initialIndustry != widget.initialIndustry ||
         oldWidget.initialExpiry != widget.initialExpiry ||
         oldWidget.initialStatus != widget.initialStatus) {
       setState(() {
         _tier = widget.initialTier;
+        _industry = widget.initialIndustry;
         _expiry = widget.initialExpiry;
         _status = widget.initialStatus;
         _overrides = Map<String, dynamic>.from(widget.initialOverrides);
@@ -3946,6 +4055,15 @@ class _ClientSettingsCardState extends State<_ClientSettingsCard> {
         children: [
           Text('Subscription & Settings Control', style: TextStyle(color: colors.textPrimary, fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 20),
+          Text('Industry Type', style: TextStyle(color: colors.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          IndustryPickerWidget(
+            selected: IndustryTypeExtension.fromId(_industry),
+            onChanged: (val) => setState(() => _industry = val.id),
+            compact: true,
+            showCapabilities: true,
+          ),
+          const SizedBox(height: 24),
           Row(
             children: [
               Expanded(
@@ -4092,7 +4210,7 @@ class _ClientSettingsCardState extends State<_ClientSettingsCard> {
                   },
                 );
                 if (confirmed == true) {
-                  widget.onSave(_tier, _expiry, _status, _overrides);
+                  widget.onSave(_tier, _industry, _expiry, _status, _overrides);
                 }
               },
               icon: const Icon(Icons.sync),

@@ -1095,11 +1095,23 @@ class AppFeatureService extends ChangeNotifier {
     }
     try {
       final idTokenResult = await user.getIdTokenResult();
-      final role = idTokenResult.claims?['role']?.toString();
-      if (role == 'dev_admin') {
+      final role = idTokenResult.claims?['role']?.toString().toLowerCase().trim();
+      if (role == 'dev_admin' || role == 'devadmin' || role == 'super_admin') {
         return;
       }
-    } catch (_) {}
+      
+      // Fallback to checking Firestore staff collection if custom claims aren't set
+      final emailOrUid = user.email ?? user.uid;
+      final staffDoc = await _db.collection('staff').doc(emailOrUid).get();
+      if (staffDoc.exists) {
+        final staffRole = staffDoc.data()?['role']?.toString().toLowerCase().trim();
+        if (staffRole == 'dev_admin' || staffRole == 'devadmin' || staffRole == 'super_admin') {
+          return;
+        }
+      }
+    } catch (e) {
+      _logDiagnostic('Role check fallback failed', level: 'warning', details: e.toString());
+    }
     if (user.uid != devAdminUid) {
       _logDiagnostic(
         'Feature write denied',
@@ -2344,5 +2356,196 @@ class AppFeatureService extends ChangeNotifier {
     final moduleMap = _moduleMap(map, module);
     values.forEach((key, value) => moduleMap[key] = value);
     map[module] = moduleMap;
+  }
+
+  /// Generates the initial feature flag map for a new client based on Industry and Tier.
+  /// Industry controls which modules make operational sense;
+  /// Tier controls feature depth within each module.
+  static Map<String, dynamic> industryPreset(String industry, String tier) {
+    final base = factoryPreset(tier.trim().toLowerCase());
+    return _applyIndustryOverrides(_deepCopy(base), industry.trim().toLowerCase());
+  }
+
+  static Map<String, dynamic> _applyIndustryOverrides(
+    Map<String, dynamic> map,
+    String industry,
+  ) {
+    switch (industry) {
+      case 'grocery':
+        return _applyGroceryOverrides(map);
+      case 'garage':
+        return _applyGarageOverrides(map);
+      case 'retail':
+      case 'electronics':
+      case 'toy_shop':
+        return _applyRetailOverrides(map);
+      case 'salon':
+        return _applySalonOverrides(map);
+      case 'pharmacy':
+        return _applyPharmacyOverrides(map);
+      case 'food':
+      default:
+        return map; // food: factory preset untouched
+    }
+  }
+
+  static Map<String, dynamic> _applyGroceryOverrides(Map<String, dynamic> map) {
+    _set(map, 'pos', {
+      'floor_management': false,
+      'table_reservations': false,
+      'qr_ordering': false,
+      'kitchen_display': false,
+      'bulk_orders': true,
+      'delivery_orders': true,
+      'split_billing': false,
+      'cash_register': true,
+    });
+    _set(map, 'supply_chain', {
+      'ingredients': false,
+      'recipes': false,
+      'purchase_orders': true,
+      'suppliers': true,
+    });
+    _set(map, 'delivery', {
+      'riders': true,
+      'manual_assignment': true,
+      'sendit_integration': true,
+    });
+    _set(map, 'settings', {
+      'table_management': false,
+      'ingredients_recipes': false,
+      'aggregator_settings': true,
+    });
+    return map;
+  }
+
+  static Map<String, dynamic> _applyGarageOverrides(Map<String, dynamic> map) {
+    _set(map, 'pos', {
+      'floor_management': false,
+      'table_reservations': false,
+      'qr_ordering': false,
+      'kitchen_display': true, // Workshop Display
+      'bulk_orders': false,
+      'delivery_orders': false,
+      'split_billing': true,
+      'cash_register': true,
+    });
+    _set(map, 'delivery', {
+      'riders': false,
+      'manual_assignment': false,
+      'sendit_integration': false,
+    });
+    _set(map, 'supply_chain', {
+      'ingredients': true, // Spare Parts
+      'recipes': false,
+      'purchase_orders': true,
+      'suppliers': true,
+    });
+    _set(map, 'promotions', {
+      'combo_meals': false,
+      'promo_sales': true,
+      'coupons': true,
+      'customer_outreach': false,
+    });
+    _set(map, 'settings', {
+      'table_management': false,
+      'aggregator_settings': false,
+      'ingredients_recipes': true,
+    });
+    return map;
+  }
+
+  static Map<String, dynamic> _applyRetailOverrides(Map<String, dynamic> map) {
+    _set(map, 'pos', {
+      'floor_management': false,
+      'table_reservations': false,
+      'qr_ordering': false,
+      'kitchen_display': false,
+      'bulk_orders': true,
+      'delivery_orders': true,
+      'split_billing': true,
+      'cash_register': true,
+    });
+    _set(map, 'delivery', {
+      'riders': true,
+      'sendit_integration': false,
+    });
+    _set(map, 'supply_chain', {
+      'ingredients': false,
+      'recipes': false,
+      'purchase_orders': true,
+      'suppliers': true,
+    });
+    _set(map, 'settings', {
+      'table_management': false,
+      'aggregator_settings': false,
+      'ingredients_recipes': false,
+    });
+    return map;
+  }
+
+  static Map<String, dynamic> _applySalonOverrides(Map<String, dynamic> map) {
+    _set(map, 'pos', {
+      'floor_management': true, // Station layout
+      'table_reservations': true, // Appointments
+      'qr_ordering': false,
+      'kitchen_display': false,
+      'bulk_orders': false,
+      'delivery_orders': false,
+      'split_billing': false,
+      'cash_register': true,
+    });
+    _set(map, 'delivery', {
+      'riders': false,
+      'manual_assignment': false,
+      'sendit_integration': false,
+    });
+    _set(map, 'supply_chain', {
+      'ingredients': true, // Salon Products
+      'recipes': false,
+      'purchase_orders': true,
+      'suppliers': true,
+    });
+    _set(map, 'settings', {
+      'table_management': true, // Station Setup
+      'aggregator_settings': false,
+      'ingredients_recipes': false,
+    });
+    return map;
+  }
+
+  static Map<String, dynamic> _applyPharmacyOverrides(Map<String, dynamic> map) {
+    _set(map, 'pos', {
+      'floor_management': false,
+      'table_reservations': false,
+      'qr_ordering': false,
+      'kitchen_display': true, // Dispensing Queue
+      'bulk_orders': false,
+      'delivery_orders': true,
+      'split_billing': false,
+      'cash_register': true,
+    });
+    _set(map, 'delivery', {
+      'riders': true,
+      'sendit_integration': false,
+    });
+    _set(map, 'supply_chain', {
+      'ingredients': true, // Medicines
+      'recipes': false,
+      'purchase_orders': true,
+      'suppliers': true,
+    });
+    _set(map, 'settings', {
+      'table_management': false,
+      'aggregator_settings': false,
+      'ingredients_recipes': false,
+    });
+    _set(map, 'promotions', {
+      'combo_meals': false,
+      'promo_sales': false,
+      'coupons': false,
+      'customer_outreach': false,
+    });
+    return map;
   }
 }

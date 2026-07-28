@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
@@ -179,6 +180,7 @@ class PosFirestoreMutationService {
     required PosMutationActor actor,
     List<String> existingOrderIds = const <String>[],
     String? newOrderId,
+    bool allowOfflineQueuing = true,
   }) async {
     final cleanBranchId = _cleanId(branchId);
     final cleanOperationId = _operationDocId(operationId);
@@ -188,6 +190,10 @@ class PosFirestoreMutationService {
     if (cleanOperationId.isEmpty) {
       throw StateError('POS operation id is required.');
     }
+    orderData['branchId'] = cleanBranchId;
+    orderData['orderOperationId'] = cleanOperationId;
+    orderData['lastOrderOperationId'] = cleanOperationId;
+
     PosDirectWriteGuard.requireSubmit(
       branchId: cleanBranchId,
       operationId: cleanOperationId,
@@ -208,8 +214,13 @@ class PosFirestoreMutationService {
         ).timeout(writeTimeout);
       } catch (error, stackTrace) {
         if (!_isOfflineLike(error)) rethrow;
+        if (!allowOfflineQueuing) {
+          throw Exception('Network connection lost. Offline ordering is not permitted for this operation.');
+        }
         AppLogger.error('POS submit falling back to offline ledger', error: error, stackTrace: stackTrace);
       }
+    } else if (!allowOfflineQueuing) {
+      throw Exception('Network connection lost. Offline ordering is not permitted for this operation.');
     }
 
     return _submitOrderOffline(
@@ -236,6 +247,7 @@ class PosFirestoreMutationService {
     final branchRef =
         _db.collection(AppConstants.collectionBranch).doc(branchId);
     final now = TimeUtils.nowQatar();
+    final clientCreatedAt = Timestamp.fromDate(DateTime.now());
     final today =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final counterRef =
@@ -271,7 +283,33 @@ class PosFirestoreMutationService {
 
       final branchSnap =
           initialSnaps[1] as DocumentSnapshot<Map<String, dynamic>>;
-      final tableRoot = _tableRootKey(branchSnap.data());
+      final branchData = branchSnap.data();
+      final tableRoot = _tableRootKey(branchData);
+      final rawTables = branchData?[tableRoot];
+      final tables = rawTables is Map ? Map<String, dynamic>.from(rawTables) : {};
+
+      final isDineIn = AppConstants.isDineInOrder(
+        orderData['Order_type']?.toString() ?? orderData['orderType']?.toString(),
+      );
+      final tableId = orderData['tableId']?.toString().trim() ?? '';
+      final holdId = orderData['seatingHoldId']?.toString().trim();
+      final tableData = tables[tableId] is Map ? Map<String, dynamic>.from(tables[tableId] as Map) : {};
+
+      // Enforce Seating Hold Expiry
+      if (isDineIn && tableId.isNotEmpty && holdId != null && holdId.isNotEmpty) {
+        final holdExpiresAt = tableData['seatingHoldExpiresAt'];
+        if (holdExpiresAt != null) {
+          DateTime? expires;
+          if (holdExpiresAt is Timestamp) {
+            expires = holdExpiresAt.toDate();
+          } else if (holdExpiresAt is num) {
+            expires = DateTime.fromMillisecondsSinceEpoch(holdExpiresAt.toInt());
+          }
+          if (expires != null && DateTime.now().isAfter(expires)) {
+            throw StateError('Your table seating hold has expired. Please re-seat the table.');
+          }
+        }
+      }
 
       DocumentSnapshot<Map<String, dynamic>>? appendSnap;
       if (!willCreateNew && initialSnaps.length > 2) {
@@ -294,6 +332,19 @@ class PosFirestoreMutationService {
               initialSnaps[2] as DocumentSnapshot<Map<String, dynamic>>;
         } else {
           counterSnap = await tx.get(counterRef);
+        }
+
+        // Concurrent table conflict check on new order creation
+        if (isDineIn && tableId.isNotEmpty) {
+          final tableStatus = (tableData['status'] ?? 'available').toString().toLowerCase();
+          final currentOrderId = tableData['currentOrderId']?.toString().trim();
+          if (tableStatus == 'occupied' &&
+              currentOrderId != null &&
+              currentOrderId.isNotEmpty &&
+              !existingOrderIds.contains(currentOrderId)) {
+            throw StateError(
+                'Table was just taken by another device (order $currentOrderId). Please reload the floor plan.');
+          }
         }
       }
 
@@ -330,6 +381,7 @@ class PosFirestoreMutationService {
         actor: actor,
         payload: _safePayload(orderData),
         result: result.toMap(),
+        clientCreatedAt: clientCreatedAt,
       );
       return result;
     });
@@ -354,12 +406,13 @@ class PosFirestoreMutationService {
 
     final String currentStatus =
         current['status']?.toString() ?? AppConstants.statusPending;
-    final bool isPreviousServed = currentStatus == AppConstants.statusServed ||
-        currentStatus == AppConstants.statusPrepared ||
+    final bool isPreviousServed = currentStatus == AppConstants.statusPrepared ||
+        currentStatus == AppConstants.statusServed ||
         currentStatus == AppConstants.statusPaid ||
+        currentStatus == AppConstants.statusDelivered ||
         currentStatus == AppConstants.statusCollected ||
-        currentStatus == 'ready' ||
-        currentStatus == 'completed';
+        currentStatus == 'needs_rider_assignment' ||
+        currentStatus == 'rider_assigned';
 
     // Mark previous items as completed if the order has already been served/prepared
     final List<Map<String, dynamic>> updatedCurrentItems =
@@ -1506,7 +1559,7 @@ class PosFirestoreMutationService {
       final opSnap = await tx.get(opRef);
       if (opSnap.exists) {
         final prior = _resultFromOperation<Map<String, dynamic>>(
-          opSnap as DocumentSnapshot<Map<String, dynamic>>,
+          opSnap,
           (data) => data,
         );
         if (prior != null) return;
@@ -1606,7 +1659,7 @@ class PosFirestoreMutationService {
       final opSnap = await tx.get(opRef);
       if (opSnap.exists) {
         final prior = _resultFromOperation<Map<String, dynamic>>(
-          opSnap as DocumentSnapshot<Map<String, dynamic>>,
+          opSnap,
           (data) => data,
         );
         if (prior != null) return prior;
@@ -1775,7 +1828,7 @@ class PosFirestoreMutationService {
       final opSnap = await tx.get(opRef);
       if (opSnap.exists) {
         final prior = _resultFromOperation<Map<String, dynamic>>(
-          opSnap as DocumentSnapshot<Map<String, dynamic>>,
+          opSnap,
           (data) => data,
         );
         if (prior != null) return; // Already processed
@@ -1946,7 +1999,7 @@ class PosFirestoreMutationService {
 
       if (opSnap.exists) {
         final prior = _resultFromOperation<Map<String, dynamic>>(
-          opSnap as DocumentSnapshot<Map<String, dynamic>>,
+          opSnap,
           (data) => data,
         );
         if (prior != null) return prior;
@@ -2142,7 +2195,7 @@ class PosFirestoreMutationService {
       final opSnap = await tx.get(opRef);
       if (opSnap.exists) {
         final prior = _resultFromOperation<Map<String, int>>(
-          opSnap as DocumentSnapshot<Map<String, dynamic>>,
+          opSnap,
           (data) => Map<String, int>.from(data),
         );
         if (prior != null) return prior;
@@ -2240,25 +2293,28 @@ class PosFirestoreMutationService {
         qrRequestsResolved++;
       }
 
+      final branchSnap = await tx.get(branchRef);
+      final tableRoot = _tableRootKey(branchSnap.data());
+
       tx.update(branchRef, {
-        'Tables.$tableId.status': 'dirty',
-        'Tables.$tableId.occupiedSource': FieldValue.delete(),
-        'Tables.$tableId.currentOrderId': FieldValue.delete(),
-        'Tables.$tableId.activeOrderIds': <String>[],
-        'Tables.$tableId.forceClearedAt': FieldValue.serverTimestamp(),
-        'Tables.$tableId.forceClearedBy': actor.id,
-        'Tables.$tableId.forceClearReason': reason,
-        'Tables.$tableId.dirtyAt': FieldValue.serverTimestamp(),
+        '$tableRoot.$tableId.status': 'dirty',
+        '$tableRoot.$tableId.occupiedSource': FieldValue.delete(),
+        '$tableRoot.$tableId.currentOrderId': FieldValue.delete(),
+        '$tableRoot.$tableId.activeOrderIds': <String>[],
+        '$tableRoot.$tableId.forceClearedAt': FieldValue.serverTimestamp(),
+        '$tableRoot.$tableId.forceClearedBy': actor.id,
+        '$tableRoot.$tableId.forceClearReason': reason,
+        '$tableRoot.$tableId.dirtyAt': FieldValue.serverTimestamp(),
         'lastPosTableOperationId': cleanOperationId,
         // Robust reset: remove seating holds and QR active session references
-        'Tables.$tableId.seatingHoldId': FieldValue.delete(),
-        'Tables.$tableId.seatingHoldBy': FieldValue.delete(),
-        'Tables.$tableId.seatingHoldByUid': FieldValue.delete(),
-        'Tables.$tableId.seatingHoldAt': FieldValue.delete(),
-        'Tables.$tableId.seatingHoldExpiresAt': FieldValue.delete(),
-        'Tables.$tableId.qrSessionActive': FieldValue.delete(),
-        'Tables.$tableId.qrSessionId': FieldValue.delete(),
-        'Tables.$tableId.qrSessionExpiresAt': FieldValue.delete(),
+        '$tableRoot.$tableId.seatingHoldId': FieldValue.delete(),
+        '$tableRoot.$tableId.seatingHoldBy': FieldValue.delete(),
+        '$tableRoot.$tableId.seatingHoldByUid': FieldValue.delete(),
+        '$tableRoot.$tableId.seatingHoldAt': FieldValue.delete(),
+        '$tableRoot.$tableId.seatingHoldExpiresAt': FieldValue.delete(),
+        '$tableRoot.$tableId.qrSessionActive': FieldValue.delete(),
+        '$tableRoot.$tableId.qrSessionId': FieldValue.delete(),
+        '$tableRoot.$tableId.qrSessionExpiresAt': FieldValue.delete(),
       });
 
       final txResult = {
@@ -2351,7 +2407,6 @@ class PosFirestoreMutationService {
             [
               cleanBranchId,
               cleanTableId,
-              actor.uid.isNotEmpty ? actor.uid : actor.id,
             ].join('_'),
           ),
         );
@@ -2364,64 +2419,35 @@ class PosFirestoreMutationService {
         'Too many wrong PIN attempts. Wait a few minutes and try again.',
       );
     }
-
-    final branchRef =
-        _db.collection(AppConstants.collectionBranch).doc(cleanBranchId);
-    final branchSnap = await branchRef.get();
-    final branchData = branchSnap.data();
-    if (branchData == null) {
-      throw StateError('Branch was not found. Refresh POS and try again.');
-    }
-
-    final tableRoot = _tableRootKey(branchData);
-    final rawTables = branchData[tableRoot];
-    final tableData = rawTables is Map && rawTables[cleanTableId] is Map
-        ? Map<String, dynamic>.from(rawTables[cleanTableId] as Map)
-        : const <String, dynamic>{};
-    final salt =
-        (tableData['forceClearPinSalt'] ?? branchData['posForceClearPinSalt'])
-            ?.toString()
-            .trim();
-    final expectedHash =
-        (tableData['forceClearPinHash'] ?? branchData['posForceClearPinHash'])
-            ?.toString()
-            .trim();
-    if (salt == null ||
-        salt.isEmpty ||
-        expectedHash == null ||
-        expectedHash.isEmpty) {
-      throw StateError(
-        'Force Clear PIN is not configured. Set it in Table/POS settings first.',
-      );
-    }
-
-    final actualHash = _forceClearPinHash(
-      branchId: cleanBranchId,
-      salt: salt,
-      pin: cleanPin,
-    );
-    if (actualHash != expectedHash) {
-      final previousFailures =
-          (attemptData['failedAttempts'] as num?)?.toInt() ?? 0;
-      final nextFailures = previousFailures + 1;
-      await attemptRef.set({
+    try {
+      final callable = FirebaseFunctions.instance.httpsCallable('verifyForceClearPin');
+      final result = await callable.call(<String, dynamic>{
+        'pin': cleanPin,
         'branchId': cleanBranchId,
         'tableId': cleanTableId,
-        'actorId': actor.id,
-        'actorUid': actor.uid,
-        'failedAttempts': nextFailures,
-        'lastFailedAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-        if (nextFailures >= _forceClearMaxFailedAttempts)
-          'lockedUntil':
-              Timestamp.fromDate(now.add(_forceClearPinLockDuration)),
-      }, SetOptions(merge: true));
-      if (nextFailures >= _forceClearMaxFailedAttempts) {
-        throw StateError(
-          'Too many wrong PIN attempts. Wait a few minutes and try again.',
-        );
+      });
+      final data = result.data as Map;
+      if (data['success'] != true) {
+        throw StateError(data['message']?.toString() ?? 'Invalid Force Clear PIN.');
       }
-      throw StateError('Force Clear PIN is incorrect.');
+    } catch (e) {
+      if (e is StateError) {
+        final previousFailures = (attemptData['failedAttempts'] as num?)?.toInt() ?? 0;
+        final nextFailures = previousFailures + 1;
+        await attemptRef.set({
+          'branchId': cleanBranchId,
+          'tableId': cleanTableId,
+          'actorId': actor.id,
+          'actorUid': actor.uid,
+          'failedAttempts': nextFailures,
+          'lastFailedAt': FieldValue.serverTimestamp(),
+          'updatedAt': FieldValue.serverTimestamp(),
+          if (nextFailures >= _forceClearMaxFailedAttempts)
+            'lockedUntil': Timestamp.fromDate(now.add(_forceClearPinLockDuration)),
+        }, SetOptions(merge: true));
+        rethrow;
+      }
+      throw StateError('Server error verifying PIN: $e');
     }
 
     await attemptRef.set({
@@ -2690,7 +2716,8 @@ class PosFirestoreMutationService {
     final totalDue = _roundMoney(
       dues.fold<double>(0, (runningTotal, amount) => runningTotal + amount),
     );
-    if ((payment.appliedAmount - totalDue).abs() > _currencyEpsilon) {
+    final diff = (payment.appliedAmount - totalDue).abs();
+    if (diff > 0.05) {
       throw StateError(
         'Collected payment does not match the current bill total.',
       );
@@ -2847,8 +2874,9 @@ class PosFirestoreMutationService {
     required Map<String, dynamic> result,
     bool offlineQueued = false,
     String? conflictReason,
+    Timestamp? clientCreatedAt,
   }) {
-    final now = Timestamp.fromDate(DateTime.now());
+    final now = clientCreatedAt ?? Timestamp.fromDate(DateTime.now());
     return {
       'operationId': _operationDocId(operationId),
       'type': type,
@@ -2972,6 +3000,7 @@ class PosFirestoreMutationService {
       'offlineUpdated': offline,
       'offlineSyncStatus': offline ? 'pending_upload' : 'synced',
       'inventoryDeductionStatus': data['inventoryDeductionStatus'] ?? 'pending',
+      if (offline) 'requiresOfflinePaymentReconciliation': true,
     };
     if (walletHoldIds.isNotEmpty) {
       update.addAll({
@@ -3116,6 +3145,23 @@ class PosFirestoreMutationService {
         };
       default:
         final normalized = AppConstants.normalizeStatus(action);
+        
+        // INTERCEPT: If the kitchen taps "Served" on a non-DineIn order (Delivery/Takeaway),
+        // we only advance the internal kitchen progress (orderStatus) to 'served' 
+        // to clear it from the KDS, but we leave the global 'status' intact so it 
+        // doesn't break the dispatcher/driver workflow!
+        final isDineIn = AppConstants.normalizeOrderType(
+          (data['Order_type'] ?? data['orderType'] ?? '').toString()
+        ) == AppConstants.orderTypeDineIn;
+
+        if (normalized == AppConstants.statusServed && !isDineIn) {
+          return <String, dynamic>{
+            'orderStatus': AppConstants.statusServed,
+            'lastUpdated': now,
+            'timestamps.kds_handed_over': now,
+          };
+        }
+
         final update = <String, dynamic>{
           'status': normalized,
           'orderStatus': PosOrderLifecycle.normalizeOrderStage(normalized),
@@ -3152,6 +3198,21 @@ class PosFirestoreMutationService {
             update['items'] = resetItems;
             update['completedItems'] = <int>[];
             update['completedItemLineIds'] = <String>[];
+          } else {
+            final orderType = (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '').toString();
+            final riderId = (data['riderId'] ?? '').toString();
+            final bool hasAutoAssignStarted = data['autoAssignStarted'] != null;
+            final usesAggregatorRider = data['usingAggregatorRider'] == true || 
+                data['aggregatorRiderMode'] == 'aggregator' || 
+                data['riderMode'] == 'aggregator';
+            
+            if (AppConstants.normalizeOrderType(orderType) == AppConstants.orderTypeDelivery && 
+                riderId.isEmpty && 
+                !usesAggregatorRider && 
+                !hasAutoAssignStarted) {
+              update['autoAssignStarted'] = now;
+              update['lastAssignmentUpdate'] = now;
+            }
           }
         }
         if (normalized == AppConstants.statusServed) {
@@ -3208,6 +3269,7 @@ class PosFirestoreMutationService {
     required PosMutationActor actor,
     required Map<String, dynamic> payload,
     required Map<String, dynamic> result,
+    Timestamp? clientCreatedAt,
   }) {
     tx.set(
       opRef,
@@ -3220,6 +3282,7 @@ class PosFirestoreMutationService {
         actor: actor,
         payload: payload,
         result: result,
+        clientCreatedAt: clientCreatedAt,
       ),
       SetOptions(merge: true),
     );
@@ -3301,18 +3364,14 @@ class PosFirestoreMutationService {
         tableId;
     return {
       'lastPosTableOperationId': _operationDocId(operationId),
-      'Tables': {
-        tableId: {
-          'status': 'occupied',
-          'occupiedSource': 'pos_order',
-          'currentOrderId': orderId,
-          'activeOrderIds': <String>[orderId],
-          'tableName': tableName,
-          'lastTableReconcileReason': reason,
-          'lastTableReconciledBy': actor.id,
-          'offlineUpdated': true,
-        }
-      }
+      'Tables.$tableId.status': 'occupied',
+      'Tables.$tableId.occupiedSource': 'pos_order',
+      'Tables.$tableId.currentOrderId': orderId,
+      'Tables.$tableId.activeOrderIds': FieldValue.arrayUnion([orderId]),
+      'Tables.$tableId.tableName': tableName,
+      'Tables.$tableId.lastTableReconcileReason': reason,
+      'Tables.$tableId.lastTableReconciledBy': actor.id,
+      'Tables.$tableId.offlineUpdated': true,
     };
   }
 
@@ -3682,6 +3741,12 @@ class PosFirestoreMutationService {
         PosOrderLifecycle.isCompleted(data)) {
       return false;
     }
+    
+    final orderStatus = AppConstants.normalizeStatus(data['status']?.toString());
+    final isDeliveryPastPickup = AppConstants.normalizeOrderType(data['Order_type']?.toString() ?? data['orderType']?.toString() ?? '') == 'delivery' &&
+        ['pickedup', 'delivered', 'rider_assigned', 'needs_rider_assignment'].contains(orderStatus);
+    if (isDeliveryPastPickup) return false;
+    
     return true;
   }
 
@@ -3740,6 +3805,18 @@ class PosFirestoreMutationService {
     if (error is AssertionError) return false;
     final text = error.toString().toLowerCase();
 
+    if (text.contains('permission-denied') ||
+        text.contains('permission denied') ||
+        text.contains('unauthenticated')) {
+      return false;
+    }
+    if (error is FirebaseException &&
+        (error.code == 'permission-denied' ||
+            error.code == 'unauthenticated' ||
+            error.code == 'invalid-argument')) {
+      return false;
+    }
+
     // Do not fall back for local validation/state errors
     if (error is StateError) {
       if (text.contains('select a branch') ||
@@ -3752,9 +3829,8 @@ class PosFirestoreMutationService {
     }
     if (error is ArgumentError) return false;
 
-    // All other exceptions (FirebaseException, TimeoutException, network errors,
-    // auth refreshes, database contention, etc.) should fall back to the offline
-    // batch write ledger to preserve the sale.
+    // All other exceptions (TimeoutException, network errors, auth refreshes,
+    // database contention, etc.) should fall back to the offline batch write ledger.
     return true;
   }
 

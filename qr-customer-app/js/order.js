@@ -152,8 +152,9 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
     try {
         const submittedItemCount = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
-        // DEV MODE: Mock success
-        if (window.AppState.params.token === 'dev-token') {
+        const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+        // DEV MODE: Mock success (only when running on localhost)
+        if (isLocalHost && window.AppState.params.token === 'dev-token') {
             await new Promise(r => setTimeout(r, 800)); // simulate lag
             
             // Add a mock order to our liveOrders local cache
@@ -180,6 +181,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
 
             showToast('🎉 Mock Order placed! (Dev Mode)', 'success', 3000);
             window.AppState.cart = [];
+            try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
             updateCartUI();
             
             const overlay = document.getElementById('order-placed-overlay');
@@ -223,8 +225,9 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
             deviceId: getDeviceId(),
         });
 
-        // Clear local cart & notes
+        // Clear local cart & notes & local backup
         window.AppState.cart = [];
+        try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
         window.AppState.hasUnsavedCartChanges = false;
         window.AppState.pendingCartOperationId = null;
 	        window.AppState.lastAcknowledgedCartOperationId =

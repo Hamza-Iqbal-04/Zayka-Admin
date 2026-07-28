@@ -7,8 +7,7 @@ import 'package:flutter/material.dart';
 import '../constants.dart';
 import '../services/orders/order_mutation_service.dart';
 
-/// Result type for manual rider assignment
-enum RiderAssignmentResult {
+enum RiderAssignmentType {
   success,
   timeout,
   orderNotFound,
@@ -19,45 +18,70 @@ enum RiderAssignmentResult {
   unknownError,
 }
 
-/// Extension to get error message from RiderAssignmentResult
-extension RiderAssignmentResultExtension on RiderAssignmentResult {
+/// Result type for manual rider assignment
+class RiderAssignmentResult {
+  final RiderAssignmentType type;
+  final String? customMessage;
+
+  const RiderAssignmentResult(this.type, [this.customMessage]);
+
+  static const success = RiderAssignmentResult(RiderAssignmentType.success);
+  static const timeout = RiderAssignmentResult(RiderAssignmentType.timeout);
+  static const orderNotFound = RiderAssignmentResult(RiderAssignmentType.orderNotFound);
+  static const riderNotFound = RiderAssignmentResult(RiderAssignmentType.riderNotFound);
+  static const riderUnavailable = RiderAssignmentResult(RiderAssignmentType.riderUnavailable);
+  static const orderAlreadyCompleted = RiderAssignmentResult(RiderAssignmentType.orderAlreadyCompleted);
+  static const externalAggregatorRider = RiderAssignmentResult(RiderAssignmentType.externalAggregatorRider);
+  static const unknownError = RiderAssignmentResult(RiderAssignmentType.unknownError);
+
+  bool get isSuccess => type == RiderAssignmentType.success;
+
   String get message {
-    switch (this) {
-      case RiderAssignmentResult.success:
+    if (customMessage != null && customMessage!.trim().isNotEmpty) {
+      return customMessage!.trim();
+    }
+    switch (type) {
+      case RiderAssignmentType.success:
         return 'Rider assigned successfully';
-      case RiderAssignmentResult.timeout:
+      case RiderAssignmentType.timeout:
         return 'Request timed out. Please check and retry.';
-      case RiderAssignmentResult.orderNotFound:
+      case RiderAssignmentType.orderNotFound:
         return 'Order not found';
-      case RiderAssignmentResult.riderNotFound:
+      case RiderAssignmentType.riderNotFound:
         return 'Rider not found';
-      case RiderAssignmentResult.riderUnavailable:
+      case RiderAssignmentType.riderUnavailable:
         return 'This rider is already assigned, offline, inactive, or not available. Choose another rider or use force assign.';
-      case RiderAssignmentResult.orderAlreadyCompleted:
+      case RiderAssignmentType.orderAlreadyCompleted:
         return 'Order is already completed. Assignment blocked.';
-      case RiderAssignmentResult.externalAggregatorRider:
+      case RiderAssignmentType.externalAggregatorRider:
         return 'This aggregator order uses the aggregator rider. Rider assignment is handled by the third party.';
-      case RiderAssignmentResult.unknownError:
+      case RiderAssignmentType.unknownError:
         return 'Failed to assign rider. Please try again.';
     }
   }
 
-  bool get isSuccess => this == RiderAssignmentResult.success;
-
   Color get backgroundColor {
-    switch (this) {
-      case RiderAssignmentResult.success:
+    switch (type) {
+      case RiderAssignmentType.success:
         return Colors.green;
-      case RiderAssignmentResult.timeout:
-        return Colors.orange;
-      case RiderAssignmentResult.riderUnavailable:
-        return Colors.orange;
-      case RiderAssignmentResult.externalAggregatorRider:
+      case RiderAssignmentType.timeout:
+      case RiderAssignmentType.riderUnavailable:
+      case RiderAssignmentType.externalAggregatorRider:
         return Colors.orange;
       default:
         return Colors.red;
     }
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RiderAssignmentResult &&
+          runtimeType == other.runtimeType &&
+          type == other.type;
+
+  @override
+  int get hashCode => type.hashCode;
 }
 
 class RiderAssignmentService {
@@ -75,13 +99,58 @@ class RiderAssignmentService {
         action: 'start_auto',
         orderId: orderId,
       );
-      return result['skipped'] != true && result['alreadyHandled'] != true;
+      final bool started =
+          result['skipped'] != true && result['alreadyHandled'] != true;
+      if (!started || result['noRiders'] == true) {
+        await _fallbackToNeedsAssignment(
+          orderId,
+          reason: result['reason']?.toString() ?? 'Auto-assign unavailable',
+        );
+      }
+      return started;
     } on TimeoutException {
       debugPrint("Timeout starting auto-assignment for order $orderId");
+      await _fallbackToNeedsAssignment(
+        orderId,
+        reason: 'Auto-assignment request timed out',
+      );
       return false;
     } catch (e, stack) {
       AppLogger.error('Error starting auto-assignment', error: e, stackTrace: stack, context: {'orderId': orderId});
+      await _fallbackToNeedsAssignment(
+        orderId,
+        reason: 'Auto-assignment failed: $e',
+      );
       return false;
+    }
+  }
+
+  static Future<void> _fallbackToNeedsAssignment(
+    String orderId, {
+    String? reason,
+  }) async {
+    try {
+      final docRef =
+          _firestore.collection(AppConstants.collectionOrders).doc(orderId);
+      final snap = await docRef.get();
+      if (!snap.exists) return;
+      final data = snap.data() ?? {};
+      final String currentStatus = (data['status'] ?? '').toString();
+      final String riderId = (data['riderId'] ?? '').toString();
+
+      // Only set to needs_rider_assignment if rider is not assigned and order is active
+      if (riderId.isEmpty && !AppConstants.isTerminalStatus(currentStatus)) {
+        await docRef.update({
+          'status': AppConstants.statusNeedsAssignment,
+          'orderStatus': AppConstants.statusNeedsAssignment,
+          'assignmentNotes': reason ?? 'Auto-assignment unavailable',
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+      }
+    } catch (e) {
+      debugPrint(
+        '⚠️ RiderAssignmentService: Fallback to needs_rider_assignment failed: $e',
+      );
     }
   }
 
@@ -109,8 +178,9 @@ class RiderAssignmentService {
       return RiderAssignmentResult.success;
     } on TimeoutException {
       return RiderAssignmentResult.timeout;
-    } catch (e, stack) {
+    } catch (e) {
       final errorStr = e.toString();
+      final cleanMsg = errorStr.replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
       if (errorStr.contains('Order was not found') ||
           errorStr.contains('order_not_found')) {
         return RiderAssignmentResult.orderNotFound;
@@ -128,7 +198,7 @@ class RiderAssignmentService {
         return RiderAssignmentResult.externalAggregatorRider;
       }
       debugPrint("Manual assignment error: $e");
-      return RiderAssignmentResult.unknownError;
+      return RiderAssignmentResult(RiderAssignmentType.unknownError, cleanMsg);
     }
   }
 

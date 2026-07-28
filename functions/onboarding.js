@@ -597,7 +597,7 @@ exports.onboardClient = async (request) => {
  * HTTPS Callable: Update subscription and features for an active client
  */
 exports.updateClientSubscription = async (request) => {
-  const staff = await assertAuthorizedRole(request.auth, ['devadmin']);
+  const staff = await assertAuthorizedRole(request.auth, ['devadmin', 'dev_admin', 'super_admin']);
 
   const data = request.data || {};
   const projectId = (data.projectId || "").toString().trim().toLowerCase();
@@ -605,6 +605,7 @@ exports.updateClientSubscription = async (request) => {
   const tier = (data.tier || "").toString().trim();
   const subscriptionExpiresMs = parseInt(data.subscriptionExpiresMs, 10);
   const status = (data.status || "active").toString().trim();
+  const industry = (data.industry || "").toString().trim();
   const customFeatureMap = data.customFeatureMap; // Optional custom module overrides
 
   if (!projectId || !clientId || !tier || isNaN(subscriptionExpiresMs)) {
@@ -651,6 +652,15 @@ exports.updateClientSubscription = async (request) => {
       updatedBy:           staff.name || staff.email || 'platform-ops',
     }, { merge: true });
 
+    if (industry) {
+      await clientDb.collection('config').doc('app_config').set({
+        industryType: industry,
+        industry: industry,
+        industrySetAt: admin.firestore.FieldValue.serverTimestamp(),
+        industrySetBy: staff.name || staff.email || 'platform-ops',
+      }, { merge: true });
+    }
+
     // ─── Update Registry atomically (clients + both index docs in one transaction) ───
     // Fix #6: previously these were 3 separate writes — now atomic.
     const crypto = require('crypto');
@@ -661,6 +671,9 @@ exports.updateClientSubscription = async (request) => {
       lastUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
       lastUpdatedBy: staff.name || staff.email || 'platform-ops',
     };
+    if (industry) {
+      registryUpdate.industry = industry;
+    }
     if (customFeatureMap && typeof customFeatureMap === 'object') {
       registryUpdate.customFeatureOverrides = customFeatureMap;
     }

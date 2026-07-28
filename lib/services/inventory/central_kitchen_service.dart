@@ -9,6 +9,7 @@ import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../exceptions/inventory_exceptions.dart';
+import 'dish_stock_service.dart';
 import 'offline_inventory_queue.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -342,11 +343,14 @@ class CentralKitchenService {
         ? destinationBranchName.trim()
         : (destinationData['name'] ?? destinationBranchId).toString();
 
-    if (transferType == AppConstants.transferTypeBranchRequest &&
-        !sourceIsCentralKitchen &&
-        !destinationIsCentralKitchen) {
-      throw Exception(
-          'Regular branch stock requests must be sourced from a central kitchen.');
+    if (transferType == AppConstants.transferTypeBranchRequest) {
+      if (!sourceIsCentralKitchen) {
+        throw Exception(
+            'Branch requests must be sourced from a central kitchen.');
+      }
+      if (destinationIsCentralKitchen) {
+        throw Exception('Branch requests must be sent to a regular branch.');
+      }
     }
 
     // Validate all items — each item must be either ingredient or dish
@@ -414,6 +418,9 @@ class CentralKitchenService {
             'quantity': (item['quantity'] as num?)?.toDouble() ?? 0,
             'unit': item['unit'] ?? 'portions',
             'pricePerUnit': (item['pricePerUnit'] as num?)?.toDouble() ?? 0,
+            'purpose': (item['purpose'] ?? DishStockService.purposePosOrOnline).toString(),
+            if (item['linkedBulkOrderId'] != null && item['linkedBulkOrderId'].toString().isNotEmpty)
+              'linkedBulkOrderId': item['linkedBulkOrderId'].toString(),
           };
         }
         return {
@@ -757,11 +764,23 @@ class CentralKitchenService {
         });
       }
 
-      // ── WRITE: Dish items — log dish movement only (no stock deduction) ──
+      // ── WRITE: Dish items — update portion stock in-transit & log movement ──
       for (final item in dishItems) {
         final qty = (item['quantity'] as num).toDouble();
         final menuItemId = (item['menuItemId'] ?? '').toString();
         final itemName = (item['itemName'] ?? '').toString();
+        final purpose = (item['purpose'] ?? DishStockService.purposePosOrOnline).toString();
+        final linkedBulkOrderId = item['linkedBulkOrderId']?.toString();
+
+        DishStockService.dispatchPortions(
+          transaction,
+          menuItemId: menuItemId,
+          sourceBranchId: sourceBranchId,
+          destBranchId: destBranchId,
+          quantity: qty,
+          purpose: purpose,
+          linkedBulkOrderId: linkedBulkOrderId,
+        );
 
         // Log dish dispatch from source
         final dishOutRef = _movementsCol.doc();
@@ -777,6 +796,8 @@ class CentralKitchenService {
           'movementType': 'dish_transfer_out',
           'itemType': AppConstants.transferItemTypeDish,
           'quantity': -qty,
+          'purpose': purpose,
+          if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
           'referenceId': transferId,
           'transferId': transferId,
           'transferNumber': data['transferNumber'],
@@ -801,6 +822,8 @@ class CentralKitchenService {
           'movementType': 'dish_transfer_in_transit',
           'itemType': AppConstants.transferItemTypeDish,
           'quantity': qty,
+          'purpose': purpose,
+          if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
           'referenceId': transferId,
           'transferId': transferId,
           'transferNumber': data['transferNumber'],
@@ -1005,6 +1028,19 @@ class CentralKitchenService {
         final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
         final menuItemId = (item['menuItemId'] ?? '').toString();
         final itemName = (item['itemName'] ?? '').toString();
+        final purpose = (item['purpose'] ?? DishStockService.purposePosOrOnline).toString();
+        final linkedBulkOrderId = item['linkedBulkOrderId']?.toString();
+
+        DishStockService.receivePortions(
+          transaction,
+          menuItemId: menuItemId,
+          destBranchId: destBranchId,
+          quantity: qty,
+          purpose: purpose,
+          linkedBulkOrderId: linkedBulkOrderId,
+          ensureBranchLinked: true,
+        );
+
         final dishInRef = _movementsCol.doc();
         transaction.set(dishInRef, {
           'branchIds': [destBranchId],
@@ -1018,6 +1054,8 @@ class CentralKitchenService {
           'movementType': 'dish_transfer_in',
           'itemType': AppConstants.transferItemTypeDish,
           'quantity': qty,
+          'purpose': purpose,
+          if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
           'referenceId': transferId,
           'transferId': transferId,
           'transferNumber': data['transferNumber'],
@@ -1196,11 +1234,37 @@ class CentralKitchenService {
             'counterpartBranchName': data['destinationBranchName'],
             'reason':
                 'Transfer #${data['transferNumber']} cancelled - stock restored',
-            if (batchAllocations.isNotEmpty)
-              'batchAllocations': batchAllocations,
-            'recordedBy': cancelledBy,
-            'createdAt': FieldValue.serverTimestamp(),
           });
+        }
+      }
+
+      // Rollback dish items if in-transit
+      if (status == AppConstants.transferStatusInTransit) {
+        final dishItems = items.where((item) {
+          final t = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+          return t == AppConstants.transferItemTypeDish;
+        }).toList();
+
+        for (final item in dishItems) {
+          final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
+          final menuItemId = (item['menuItemId'] ?? '').toString();
+          final purpose = (item['purpose'] ?? DishStockService.purposePosOrOnline).toString();
+          final linkedBulkOrderId = item['linkedBulkOrderId']?.toString();
+
+          if (menuItemId.isNotEmpty && qty > 0) {
+            final docRef = _menuItemsCol.doc(menuItemId);
+            if (purpose == DishStockService.purposeBulkOrder && linkedBulkOrderId != null && linkedBulkOrderId.isNotEmpty) {
+              transaction.update(docRef, {
+                'branchPortionInTransit.$destBranchId.$purpose.$linkedBulkOrderId': FieldValue.increment(-qty),
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            } else {
+              transaction.update(docRef, {
+                'branchPortionInTransit.$destBranchId.$purpose': FieldValue.increment(-qty),
+                'updatedAt': FieldValue.serverTimestamp(),
+              });
+            }
+          }
         }
       }
 

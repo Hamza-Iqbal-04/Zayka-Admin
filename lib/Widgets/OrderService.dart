@@ -824,7 +824,9 @@ class OrderService {
 
             if (newStatus == AppConstants.statusDelivered) {
               final String orderType =
-                  (data['Order_type'] as String?)?.toLowerCase() ?? '';
+                  (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '')
+                      .toString()
+                      .toLowerCase();
               final String? riderId = data['riderId'] as String?;
 
               if (orderType == 'delivery' &&
@@ -908,6 +910,39 @@ class OrderService {
               stackTrace: stack,
               context: {'orderId': orderId},
             );
+          }
+
+          // Trigger auto-assignment for delivery orders entering preparing status
+          if (newStatus == AppConstants.statusPreparing) {
+            try {
+              final snap = await orderRef.get();
+              if (snap.exists) {
+                final orderData = snap.data() ?? {};
+                final orderType = (orderData['Order_type'] ??
+                        orderData['orderType'] ??
+                        orderData['type'] ??
+                        '')
+                    .toString();
+                final riderId = (orderData['riderId'] ?? '').toString();
+                final aggregatorCharge = AggregatorService.calculateOrderCharge(
+                  orderData,
+                  configs: aggregatorConfigs,
+                );
+                if (AppConstants.isDeliveryOrder(orderType) &&
+                    aggregatorCharge.requiresOwnRider &&
+                    riderId.isEmpty) {
+                  unawaited(
+                    RiderAssignmentService.autoAssignRider(
+                      orderId: sanitizedOrderId,
+                    ),
+                  );
+                }
+              }
+            } catch (e) {
+              debugPrint(
+                '⚠️ OrderService: Failed to auto-trigger rider assignment: $e',
+              );
+            }
           }
         }
         break; // Success, exit retry loop

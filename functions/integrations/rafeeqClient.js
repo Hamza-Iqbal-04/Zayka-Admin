@@ -1,12 +1,15 @@
 "use strict";
 
 const { defineSecret } = require("firebase-functions/params");
+const { getFirestore } = require("firebase-admin/firestore");
 
 const RAFEEQ_CLIENT_ID = defineSecret("RAFEEQ_CLIENT_ID");
 const RAFEEQ_CLIENT_SECRET = defineSecret("RAFEEQ_CLIENT_SECRET");
 
+const RAFEEQ_CREDENTIALS_DOC = "_system/rafeeq_credentials";
+
 const RAFEEQ_QA_BASE_URL = "https://qa-api-pickanddrop.rafeeq.xyz";
-const RAFEEQ_DEFAULT_QA_LOCATION_ID = "24086";
+const RAFEEQ_DEFAULT_QA_LOCATION_ID = "24115";
 const DEFAULT_TIMEOUT_MS = 10000;
 const RAFEEQ_HEADER_CLIENT_ID = "r_client_id";
 const RAFEEQ_HEADER_CLIENT_SECRET = "r_client_secret";
@@ -94,7 +97,54 @@ function loadRafeeqCredentials() {
         hasClientId: clientId.length > 0,
         hasClientSecret: clientSecret.length > 0,
         isComplete: clientId.length > 0 && clientSecret.length > 0,
+        source: "secret_manager",
     };
+}
+
+/**
+ * Async version: tries Secret Manager first, then falls back to Firestore-stored
+ * credentials (set via the admin UI with setRafeeqApiKeys callable).
+ */
+async function loadRafeeqCredentialsAsync() {
+    const secretCreds = loadRafeeqCredentials();
+    if (secretCreds.isComplete) {
+        return secretCreds;
+    }
+    // Fallback: read from Firestore _system/rafeeq_credentials
+    try {
+        const db = getFirestore();
+        const snap = await db.doc(RAFEEQ_CREDENTIALS_DOC).get();
+        if (snap.exists) {
+            const data = snap.data() || {};
+            const clientId = cleanString(data.clientId);
+            const clientSecret = cleanString(data.clientSecret);
+            if (clientId && clientSecret) {
+                return {
+                    clientId,
+                    clientSecret,
+                    hasClientId: true,
+                    hasClientSecret: true,
+                    isComplete: true,
+                    source: "firestore_ui",
+                };
+            }
+            // Partial credentials in Firestore
+            const combined = {
+                clientId: clientId || secretCreds.clientId,
+                clientSecret: clientSecret || secretCreds.clientSecret,
+            };
+            return {
+                ...combined,
+                hasClientId: combined.clientId.length > 0,
+                hasClientSecret: combined.clientSecret.length > 0,
+                isComplete: combined.clientId.length > 0 && combined.clientSecret.length > 0,
+                source: "firestore_ui_partial",
+            };
+        }
+    } catch (err) {
+        // Firestore unavailable, fall through to incomplete secrets
+    }
+    return secretCreds;
 }
 
 function getIntegrationConfig(rawConfig = {}) {
@@ -121,6 +171,18 @@ function getIntegrationConfig(rawConfig = {}) {
             : {},
         dispatchMode: cleanString(apiIntegration.dispatchMode || "manual") || "manual",
         vehicleChoice: Number.isFinite(vehicleChoice) && vehicleChoice > 0 ? vehicleChoice : 1,
+        // Per-branch overrides — each key is a branchId
+        branchVehicleChoices: apiIntegration.branchVehicleChoices && typeof apiIntegration.branchVehicleChoices === "object"
+            ? { ...apiIntegration.branchVehicleChoices }
+            : {},
+        branchDispatchModes: apiIntegration.branchDispatchModes && typeof apiIntegration.branchDispatchModes === "object"
+            ? { ...apiIntegration.branchDispatchModes }
+            : {},
+        // Per-branch wallet billing toggle
+        branchWalletBillingEnabled: apiIntegration.branchWalletBillingEnabled && typeof apiIntegration.branchWalletBillingEnabled === "object"
+            ? { ...apiIntegration.branchWalletBillingEnabled }
+            : {},
+        walletBillingEnabled: apiIntegration.walletBillingEnabled !== false,
     };
 }
 
@@ -131,6 +193,26 @@ function resolveLocationId(config, branchIds = []) {
         if (locationId) return locationId;
     }
     return cleanString(config.defaultLocationId);
+}
+
+/** Returns the vehicle choice for the first matching branch, or falls back to global default. */
+function resolveVehicleChoice(config, branchIds = []) {
+    const branchChoices = config.branchVehicleChoices || {};
+    for (const branchId of branchIds) {
+        const v = Number(branchChoices[branchId]);
+        if (Number.isFinite(v) && v > 0) return v;
+    }
+    return Number(config.vehicleChoice) || 1;
+}
+
+/** Returns the dispatch mode for the first matching branch, or falls back to global default. */
+function resolveDispatchMode(config, branchIds = []) {
+    const branchModes = config.branchDispatchModes || {};
+    for (const branchId of branchIds) {
+        const mode = cleanString(branchModes[branchId]);
+        if (mode === "manual" || mode === "on_prepared") return mode;
+    }
+    return cleanString(config.dispatchMode) || "manual";
 }
 
 function parseResponseBody(text) {
@@ -256,12 +338,17 @@ module.exports = {
     RAFEEQ_CLIENT_SECRET,
     RAFEEQ_QA_BASE_URL,
     RAFEEQ_DEFAULT_QA_LOCATION_ID,
+    RAFEEQ_CREDENTIALS_DOC,
     RafeeqApiError,
     createRafeeqClient,
     getIntegrationConfig,
     loadRafeeqCredentials,
+    loadRafeeqCredentialsAsync,
     normalizeBaseUrl,
     normalizeEnvironment,
     publicConfigSnapshot,
     resolveLocationId,
+    resolveVehicleChoice,
+    resolveDispatchMode,
 };
+

@@ -26,6 +26,9 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   DateTime? _lastPopupShownTime;
 
   // --- STATE VARIABLES ---
+  bool _dbIsOpen = false;
+  bool _manuallyOpened = false;
+  bool _manuallyClosed = false;
   bool _isManualOpen = false;
   bool _isScheduleOpen = false;
   bool _isLoading = false;
@@ -42,9 +45,13 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   bool get isLoading => _isLoading;
   String? get restaurantId => _restaurantId;
   String? get restaurantName => _restaurantName;
-  bool get isManualOpen => _isManualOpen;
+  bool get isManualOpen => _manuallyOpened || (_dbIsOpen && !_isScheduleOpen);
   bool get isScheduleOpen => _isScheduleOpen;
-  bool get isOpen => _isManualOpen; // ✅ FIXED: Manual override takes precedence
+  bool get isOpen {
+    if (_manuallyClosed) return false;
+    if (_manuallyOpened) return true;
+    return _dbIsOpen || _isScheduleOpen;
+  }
   Duration? get timeUntilClose => _timeUntilClose;
   DateTime? get nextStatusTransitionAt => _nextStatusTransitionAt;
   String? get statusReason => _statusReason;
@@ -127,7 +134,10 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         .listen((doc) {
       if (doc.exists) {
         final data = doc.data()!;
-        _isManualOpen = data['isOpen'] ?? false;
+        _dbIsOpen = data['isOpen'] == true;
+        _manuallyOpened = data['manuallyOpened'] == true;
+        _manuallyClosed = data['manuallyClosed'] == true;
+        _isManualOpen = _manuallyOpened || _manuallyClosed;
         _isScheduleOpen = data['isScheduledOpen'] ?? _isScheduleOpen;
         _restaurantName = data['name'] ?? _restaurantName;
         _timezone = data['timezone'] ?? 'UTC';
@@ -137,6 +147,9 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
 
         // Note: We do NOT reset popup tracking here as it's tied to the closing event.
       } else {
+        _dbIsOpen = false;
+        _manuallyOpened = false;
+        _manuallyClosed = false;
         _isManualOpen = false;
       }
 
@@ -147,10 +160,35 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void _recalculateScheduleStatus() {
-    if (_nextStatusTransitionAt != null && _isManualOpen) {
+    // 1. Update _isScheduleOpen fallback locally if not provided directly
+    if (_workingHours.isNotEmpty) {
+      try {
+        final location = tz.getLocation(_timezone);
+        final now = tz.TZDateTime.now(location);
+        bool openNow = _checkDaySchedule(now, 0) || _checkDaySchedule(now, -1);
+
+        if (_isScheduleOpen != openNow) {
+          _isScheduleOpen = openNow;
+          if (openNow) {
+            _lastPopupShownTime = null;
+          }
+          notifyListeners();
+        }
+      } catch (e) {
+        debugPrint("⚠️ Schedule Error: $e");
+      }
+    }
+
+    // 2. Regardless of manual or schedule, if we are OPEN, we calculate countdown to next transition
+    if (isOpen && _nextStatusTransitionAt != null) {
       final difference = _nextStatusTransitionAt!.difference(DateTime.now());
-      if (difference.inSeconds > 0 &&
-          difference <= _closingWarningThreshold) {
+      
+      // Reset popup logic: If user extended time (difference > 5 mins), allow popup again later
+      if (difference.inMinutes > 5) {
+        _lastPopupShownTime = null;
+      }
+
+      if (difference.inSeconds > 0 && difference <= _closingWarningThreshold) {
         _timeUntilClose = difference;
         if (difference <= _closingPopupThreshold &&
             _lastPopupShownTime != _nextStatusTransitionAt) {
@@ -161,96 +199,10 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         _timeUntilClose = null;
       }
       notifyListeners();
-      return;
-    }
-
-    if (_workingHours.isEmpty) {
-      if (_isScheduleOpen != true) {
-        _isScheduleOpen = true;
-        notifyListeners();
-      }
-      return;
-    }
-
-    try {
-      final location = tz.getLocation(_timezone);
-      final now = tz.TZDateTime.now(location);
-
-      bool openNow = _checkDaySchedule(now, 0) || _checkDaySchedule(now, -1);
-
-      if (_isScheduleOpen != openNow) {
-        _isScheduleOpen = openNow;
-        // Only reset popup tracking if the schedule effectively changes (e.g. new shift started)
-        if (openNow) {
-          _lastPopupShownTime = null;
-        }
-        notifyListeners();
-      }
-
-      // Only calculate countdown if we are effectively OPEN (Manual + Schedule)
-      if (openNow && _isManualOpen) {
-        _calculateTimeUntilClose(now);
-      } else {
+    } else {
+      if (_timeUntilClose != null) {
         _timeUntilClose = null;
         notifyListeners();
-      }
-    } catch (e) {
-      debugPrint("⚠️ Schedule Error: $e");
-      if (!_isScheduleOpen) {
-        _isScheduleOpen = true;
-        notifyListeners();
-      }
-    }
-  }
-
-  void _calculateTimeUntilClose(tz.TZDateTime now) {
-    tz.TZDateTime? closingTime;
-
-    for (int dayOffset in [0, -1]) {
-      final checkDate = now.add(Duration(days: dayOffset));
-      final dayName = _getDayName(checkDate.weekday);
-      final dayData = _workingHours[dayName];
-      if (dayData == null || dayData['isOpen'] != true) continue;
-
-      final List slots = dayData['slots'] ?? [];
-      for (var slot in slots) {
-        final times =
-            _parseSlotTimes(now, checkDate, slot['open'], slot['close']);
-        if (times != null &&
-            now.isAfter(times['open']!) &&
-            now.isBefore(times['close']!)) {
-          closingTime = times['close'];
-          break;
-        }
-      }
-      if (closingTime != null) break;
-    }
-
-    if (closingTime != null) {
-      final difference = closingTime.difference(now);
-
-      // Reset popup logic: If user extended time (difference > 5 mins), allow popup again later
-      if (difference.inMinutes > 5) {
-        _lastPopupShownTime = null;
-      }
-
-      // Update Banner (Show if within threshold)
-      if (difference <= _closingWarningThreshold && difference.inSeconds > 0) {
-        _timeUntilClose = difference;
-        notifyListeners();
-      } else {
-        if (_timeUntilClose != null) {
-          _timeUntilClose = null;
-          notifyListeners();
-        }
-      }
-
-      // Trigger Popup (Show if within popup threshold)
-      if (difference <= _closingPopupThreshold &&
-          difference.inSeconds > 0 &&
-          _lastPopupShownTime != closingTime) {
-        _lastPopupShownTime = closingTime;
-        _closingPopupController.add(true);
       }
     }
   }

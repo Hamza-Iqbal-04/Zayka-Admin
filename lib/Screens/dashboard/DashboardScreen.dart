@@ -29,6 +29,8 @@ import '../../utils/currency_formatter.dart';
 import '../../utils/order_address_formatter.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/core/industry_context_service.dart';
+import '../../Models/industry_model.dart';
 
 class DashboardScreen extends StatefulWidget {
   final AppTabNavigator onTabChange;
@@ -106,7 +108,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           children: [
             QoreMobileHeader(
               title: 'Dashboard',
-              subtitle: 'Live restaurant snapshot',
+              subtitle: 'Live ${context.watch<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} snapshot',
               icon: Icons.dashboard_rounded,
               actions: [
                 IconButton(
@@ -133,8 +135,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
               surfaceColor: colors.surface,
               textColor: colors.textPrimary,
             ),
-            const QoreMobileSectionTitle(
-              title: 'Recent Orders',
+            QoreMobileSectionTitle(
+              title: 'Recent ${context.watch<IndustryContextService>().strings.orders}',
               subtitle: 'Current shift activity',
               icon: Icons.receipt_long_outlined,
             ),
@@ -176,6 +178,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildEnhancedStatCardsGrid(BuildContext context) {
+    final industryCtx = context.watch<IndustryContextService>();
+    final industry = industryCtx.currentIndustry;
+    final strings = industryCtx.strings;
+
     return QoreMobileStatGrid(
       children: [
         // 1. Today's Orders
@@ -184,7 +190,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           builder: (context, snapshot) {
             final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
             return _EnhancedStatCard(
-              title: "Today's Orders",
+              title: "Today's ${strings.orders}",
               value: count.toString(),
               icon: Icons.shopping_bag_outlined,
               color: Colors.blueAccent,
@@ -192,17 +198,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
             );
           },
         ),
-        // 2. Active Riders
+        // 2. Active Riders / Open Orders
         _buildStatCardWrapper(
-          stream: _getActiveRidersStream(context),
+          stream: industry.supportsDelivery ? _getActiveRidersStream(context) : _getTodayOrdersStream(context),
           builder: (context, snapshot) {
             final count = snapshot.hasData ? snapshot.data!.docs.length : 0;
             return _EnhancedStatCard(
-              title: 'Active Riders',
+              title: industry.supportsDelivery ? 'Active Riders' : 'Open ${strings.orders}',
               value: count.toString(),
-              icon: Icons.delivery_dining_outlined,
+              icon: industry.supportsDelivery ? Icons.delivery_dining_outlined : Icons.receipt_long_outlined,
               color: Colors.green,
-              onTap: () => _navigateToRiders(context),
+              onTap: () => industry.supportsDelivery ? _navigateToRiders(context) : _navigateToOrders(context),
             );
           },
         ),

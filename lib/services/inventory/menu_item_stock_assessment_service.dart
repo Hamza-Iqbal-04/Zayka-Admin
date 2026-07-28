@@ -8,6 +8,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../constants.dart';
 import '../ingredients/ingredient_service.dart';
+import 'dish_stock_service.dart';
 
 enum MenuItemStockSeverity { ok, low, out }
 
@@ -172,6 +173,9 @@ class MenuItemStockAssessmentService {
   ) {
     final cleanBranchId = branchId.trim();
     if (cleanBranchId.isEmpty) return false;
+    if (DishStockService.getSellableStockFromData(data, cleanBranchId) > 0) {
+      return false; // Pre-made dish portions are available from Central Kitchen transfer
+    }
     return computedIngredientOutOfStockBranches(data).contains(cleanBranchId);
   }
 
@@ -181,6 +185,9 @@ class MenuItemStockAssessmentService {
   ) {
     final cleanBranchId = branchId.trim();
     if (cleanBranchId.isEmpty) return false;
+    if (DishStockService.getSellableStockFromData(data, cleanBranchId) > 0) {
+      return false; // Pre-made dish portions are available from Central Kitchen transfer
+    }
     if (isComputedIngredientOutOfStockForBranch(data, cleanBranchId)) {
       return true;
     }
@@ -247,6 +254,11 @@ class MenuItemStockAssessmentService {
   ) {
     final cleanBranchId = branchId.trim();
     if (cleanBranchId.isEmpty) return false;
+
+    // Overriding factor: if Central Kitchen transferred portions, it's explicitly available for POS
+    if (DishStockService.getSellableStockFromData(data, cleanBranchId) > 0) {
+      return false;
+    }
 
     if (hasExplicitManualOutOfStockField(data)) {
       return manualOutOfStockBranches(data).contains(cleanBranchId);

@@ -27,10 +27,16 @@ bool _isDeliveryOrderPaymentCaptured(Map<String, dynamic> data) {
   final paymentStatus = data['paymentStatus']?.toString().toLowerCase();
   final status =
       AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
+  final orderStatus = data['orderStatus']?.toString().toLowerCase();
   return data['isPaid'] == true ||
       paymentStatus == 'paid' ||
       status == AppConstants.statusPaid ||
-      status == AppConstants.statusCollected;
+      status == AppConstants.statusCollected ||
+      status == AppConstants.statusDelivered ||
+      status == 'completed' ||
+      status == 'settled' ||
+      status == 'closed' ||
+      orderStatus == 'completed';
 }
 
 const int _staleWarningMinutes = 120;
@@ -185,6 +191,7 @@ String _orderSourceLabel(
 enum DeliveryPlatform {
   all,
   needsAttention,
+  pos,
   snoonu,
   talabat,
   rafeeq,
@@ -202,6 +209,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return 'All';
       case DeliveryPlatform.needsAttention:
         return 'Needs Attention';
+      case DeliveryPlatform.pos:
+        return 'POS';
       case DeliveryPlatform.snoonu:
         return 'Snoonu';
       case DeliveryPlatform.talabat:
@@ -227,6 +236,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return const Color(0xFF8AB4F8);
       case DeliveryPlatform.needsAttention:
         return const Color(0xFFE53935);
+      case DeliveryPlatform.pos:
+        return const Color(0xFF673AB7);
       case DeliveryPlatform.snoonu:
         return const Color(0xFF00C853);
       case DeliveryPlatform.talabat:
@@ -252,6 +263,8 @@ extension DeliveryPlatformExt on DeliveryPlatform {
         return Icons.delivery_dining;
       case DeliveryPlatform.needsAttention:
         return Icons.warning_amber_rounded;
+      case DeliveryPlatform.pos:
+        return Icons.point_of_sale;
       case DeliveryPlatform.snoonu:
         return Icons.electric_moped;
       case DeliveryPlatform.talabat:
@@ -1055,7 +1068,7 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   bool _isActiveOrder(Map<String, dynamic> data) {
     final status =
         AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
-    final orderType = (data['Order_type'] ?? '').toString();
+    final orderType = _orderType(data);
     final source = AggregatorService.sourceFromOrder(data);
     final isAggregatorOrder = AggregatorService.isAggregatorOrderData(
       data,
@@ -1087,6 +1100,11 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
           break;
         case DeliveryPlatform.rafeeq:
           if (source != 'rafeeq') return false;
+          break;
+        case DeliveryPlatform.pos:
+          if (source != AppConstants.orderSourcePos && source != 'pos') {
+            return false;
+          }
           break;
         case DeliveryPlatform.needsAttention:
         case DeliveryPlatform.all:
@@ -1133,7 +1151,9 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
     // often end as "delivered" instead of "paid" because collection happens
     // with the third party, so they must not disappear from this panel.
     if (_isDeliveryOrderPaymentCaptured(data) ||
-        (isAggregatorOrder && status == AppConstants.statusDelivered)) {
+        (isAggregatorOrder && status == AppConstants.statusDelivered) ||
+        source == AppConstants.orderSourcePos ||
+        source == 'pos') {
       return true;
     }
 
@@ -2157,13 +2177,18 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       statusColor = Colors.blue;
       statusIcon =
           usesAggregatorRider ? Icons.handshake_outlined : Icons.kitchen;
-    } else if (usesAggregatorRider &&
-        !isRafeeqApiActive &&
-        data['status'] == AppConstants.statusPrepared) {
-      nextStatus = AppConstants.statusDelivered;
-      statusLabel = 'MARK DELIVERED';
-      statusColor = Colors.green.shade700;
-      statusIcon = Icons.done_all;
+    } else if (data['status'] == AppConstants.statusPrepared) {
+      if (usesAggregatorRider && !isRafeeqApiActive) {
+        nextStatus = AppConstants.statusDelivered;
+        statusLabel = 'MARK DELIVERED';
+        statusColor = Colors.green.shade700;
+        statusIcon = Icons.done_all;
+      } else if (!usesAggregatorRider) {
+        nextStatus = AppConstants.statusPickedUp;
+        statusLabel = 'HAND TO RIDER';
+        statusColor = Colors.orange;
+        statusIcon = Icons.local_shipping;
+      }
     }
 
     return Container(
@@ -2423,6 +2448,11 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
     setState(() => _isUpdating = true);
 
     try {
+      final currentOrderStatus = PosOrderLifecycle.normalizeOrderStage(data['orderStatus']?.toString());
+      if (currentOrderStatus == AppConstants.statusPending || currentOrderStatus == AppConstants.statusPreparing) {
+        throw Exception('Cannot mark as complete while the kitchen is still actively preparing this order.');
+      }
+
       await posService.resolveStaleOrder(
         orderId: doc.id,
         data: data,
@@ -2459,6 +2489,14 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
         if (_isTerminalOrderData(data)) {
           throw Exception('Order is already closed and cannot be updated.');
         }
+
+        final currentOrderStatus = PosOrderLifecycle.normalizeOrderStage(data['orderStatus']?.toString());
+        if (newStatus == AppConstants.statusDelivered || newStatus == 'completed') {
+           if (currentOrderStatus == AppConstants.statusPending || currentOrderStatus == AppConstants.statusPreparing) {
+              throw Exception('Cannot mark as delivered while the kitchen is still actively preparing this order.');
+           }
+        }
+
         final updates = <String, dynamic>{
           'status': newStatus,
           'orderStatus': newStatus,

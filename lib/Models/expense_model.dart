@@ -229,11 +229,12 @@ class ExpenseModel {
       attachments; // e.g., [{"url": "...", "name": "receipt.pdf", "ext": "pdf"}]
   final String? vendorName; // Who you pay this to
   final String? vendorContact; // Optional vendor info
-
-  // For reporting
-  final List<String> tags; // Custom tags for filtering
-  final bool isRecurring; // Computed from frequency
+  final List<String> tags;
+  final bool isRecurring;
   final Map<String, dynamic> extraFields;
+
+  // Purchased ingredients (optional)
+  final List<ExpensePurchasedIngredient> purchasedIngredients;
 
   ExpenseModel({
     required this.id,
@@ -259,6 +260,7 @@ class ExpenseModel {
     this.vendorContact,
     this.tags = const [],
     required this.isRecurring,
+    this.purchasedIngredients = const [],
     this.extraFields = const {},
   });
 
@@ -318,6 +320,8 @@ class ExpenseModel {
       tags: (data['tags'] as List? ?? []).map((e) => e.toString()).toList(),
       isRecurring: (data['isRecurring'] as bool?) ??
           frequency != ExpenseFrequency.oneTime,
+      purchasedIngredients:
+          _parsePurchasedIngredients(data['purchasedIngredients']),
       extraFields: extraFields,
     );
   }
@@ -349,6 +353,8 @@ class ExpenseModel {
       'vendorContact': vendorContact,
       'tags': tags,
       'isRecurring': isRecurring,
+      'purchasedIngredients':
+          purchasedIngredients.map((e) => e.toMap()).toList(),
     };
   }
 
@@ -376,6 +382,7 @@ class ExpenseModel {
     String? vendorContact,
     List<String>? tags,
     bool? isRecurring,
+    List<ExpensePurchasedIngredient>? purchasedIngredients,
     Map<String, dynamic>? extraFields,
   }) {
     return ExpenseModel(
@@ -402,6 +409,8 @@ class ExpenseModel {
       vendorContact: vendorContact ?? this.vendorContact,
       tags: tags ?? this.tags,
       isRecurring: isRecurring ?? this.isRecurring,
+      purchasedIngredients:
+          purchasedIngredients ?? this.purchasedIngredients,
       extraFields: extraFields ?? this.extraFields,
     );
   }
@@ -429,6 +438,7 @@ class ExpenseModel {
     'vendorContact',
     'tags',
     'isRecurring',
+    'purchasedIngredients',
   };
 
   static ExpenseCategory _categoryFromString(dynamic val) {
@@ -510,6 +520,16 @@ class ExpenseModel {
   static DateTime? _latestPaymentDate(List<ExpensePayment> payments) {
     if (payments.isEmpty) return null;
     return payments.map((p) => p.paidAt).reduce((a, b) => a.isAfter(b) ? a : b);
+  }
+
+  static List<ExpensePurchasedIngredient> _parsePurchasedIngredients(
+      dynamic value) {
+    if (value is! List) return [];
+    return value
+        .whereType<Map>()
+        .map((e) =>
+            ExpensePurchasedIngredient.fromMap(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   static List<Map<String, dynamic>> _mapListFromValue(dynamic value) {
@@ -597,3 +617,68 @@ class ExpensePayment {
     );
   }
 }
+
+class ExpensePurchasedIngredient {
+  final String ingredientId;
+  final String ingredientName;
+  final String unit;
+  final double quantity;
+  final double? unitCost;
+  final DateTime? expiryDate;
+  final String? batchNumber;
+
+  ExpensePurchasedIngredient({
+    required this.ingredientId,
+    required this.ingredientName,
+    required this.unit,
+    required this.quantity,
+    this.unitCost,
+    this.expiryDate,
+    this.batchNumber,
+  });
+
+  factory ExpensePurchasedIngredient.fromMap(Map<String, dynamic> data) {
+    return ExpensePurchasedIngredient(
+      ingredientId: data['ingredientId']?.toString() ?? '',
+      ingredientName: data['ingredientName']?.toString() ?? '',
+      unit: data['unit']?.toString() ?? '',
+      quantity: ExpenseModel._doubleFromValue(data['quantity']) ?? 0.0,
+      unitCost: ExpenseModel._doubleFromValue(data['unitCost']),
+      expiryDate: ExpenseModel._dateFromValue(data['expiryDate']),
+      batchNumber: data['batchNumber']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'ingredientId': ingredientId,
+      'ingredientName': ingredientName,
+      'unit': unit,
+      'quantity': quantity,
+      if (unitCost != null) 'unitCost': unitCost,
+      if (expiryDate != null) 'expiryDate': Timestamp.fromDate(expiryDate!),
+      if (batchNumber != null) 'batchNumber': batchNumber,
+    };
+  }
+
+  ExpensePurchasedIngredient copyWith({
+    String? ingredientId,
+    String? ingredientName,
+    String? unit,
+    double? quantity,
+    double? unitCost,
+    DateTime? expiryDate,
+    String? batchNumber,
+  }) {
+    return ExpensePurchasedIngredient(
+      ingredientId: ingredientId ?? this.ingredientId,
+      ingredientName: ingredientName ?? this.ingredientName,
+      unit: unit ?? this.unit,
+      quantity: quantity ?? this.quantity,
+      unitCost: unitCost ?? this.unitCost,
+      expiryDate: expiryDate ?? this.expiryDate,
+      batchNumber: batchNumber ?? this.batchNumber,
+    );
+  }
+}
+

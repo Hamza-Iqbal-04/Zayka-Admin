@@ -1709,6 +1709,22 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
       if (currentHasIncompatibleItems) {
         _items.clear();
       }
+      if (nextType == AppConstants.transferTypeBranchRequest) {
+        if (_sourceBranchId != null) {
+          final src = _branchById(_sourceBranchId);
+          if (src != null && src['isCentralKitchen'] != true) {
+            _sourceBranchId = null;
+            _sourceBranchName = null;
+          }
+        }
+        if (_destBranchId != null) {
+          final dst = _branchById(_destBranchId);
+          if (dst != null && dst['isCentralKitchen'] == true) {
+            _destBranchId = null;
+            _destBranchName = null;
+          }
+        }
+      }
     });
   }
 
@@ -1763,6 +1779,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final userScope = context.watch<UserScopeService>();
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final isDark = theme.brightness == Brightness.dark;
@@ -1771,12 +1788,65 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         : Colors.black.withOpacity(0.06);
     final dialogWidth =
         (MediaQuery.of(context).size.width - 48).clamp(320.0, 560.0);
-    final sourceOptions = _branches
-        .where((b) => (b['id'] ?? '').toString() != _destBranchId)
-        .toList();
-    final destOptions = _branches
-        .where((b) => (b['id'] ?? '').toString() != _sourceBranchId)
-        .toList();
+
+    final isBranchRequest = _transferType == AppConstants.transferTypeBranchRequest;
+
+    final sourceOptions = _branches.where((b) {
+      final id = (b['id'] ?? '').toString();
+      if (id == _destBranchId) return false;
+      if (isBranchRequest) {
+        return b['isCentralKitchen'] == true;
+      }
+      return true;
+    }).toList();
+
+    final destOptions = _branches.where((b) {
+      final id = (b['id'] ?? '').toString();
+      if (id == _sourceBranchId) return false;
+      if (isBranchRequest) {
+        return b['isCentralKitchen'] != true;
+      }
+      return true;
+    }).toList();
+
+    // Auto-select source if exactly 1 Central Kitchen exists for Branch Request
+    if (isBranchRequest &&
+        (_sourceBranchId == null ||
+            _safeBranchValue(_sourceBranchId, sourceOptions) == null)) {
+      if (sourceOptions.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _sourceBranchId != sourceOptions.first['id']) {
+            setState(() {
+              _sourceBranchId = sourceOptions.first['id'] as String?;
+              _sourceBranchName = sourceOptions.first['name']?.toString();
+            });
+          }
+        });
+      }
+    }
+
+    // Auto-select destination for non-SuperAdmin user assigned to a single branch
+    if (!userScope.isSuperAdmin &&
+        userScope.branchIds.isNotEmpty &&
+        (_destBranchId == null ||
+            _safeBranchValue(_destBranchId, destOptions) == null)) {
+      final userBranchId = userScope.branchIds.first;
+      final matchingDest = destOptions.firstWhere(
+        (b) => (b['id'] ?? '').toString() == userBranchId,
+        orElse: () => <String, dynamic>{},
+      );
+      if (matchingDest.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _destBranchId != userBranchId) {
+            setState(() {
+              _destBranchId = userBranchId;
+              _destBranchName = matchingDest['name']?.toString();
+            });
+          }
+        });
+      }
+    }
+
     final safeSourceBranchId = _safeBranchValue(_sourceBranchId, sourceOptions);
     final safeDestBranchId = _safeBranchValue(_destBranchId, destOptions);
     final routeInvalid = safeSourceBranchId == null ||
@@ -2227,6 +2297,66 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                                   color: theme.textTheme.bodySmall?.color)),
                         ]),
                         _buildStockStatus(item, theme),
+                        if (isDish) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: DropdownButtonFormField<String>(
+                                  value: item.purpose,
+                                  decoration: InputDecoration(
+                                    labelText: 'Purpose',
+                                    labelStyle: const TextStyle(fontSize: 11),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                    isDense: true,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                  ),
+                                  style: const TextStyle(fontSize: 12),
+                                  items: const [
+                                    DropdownMenuItem(
+                                      value: 'pos_sale',
+                                      child: Text('🛒 POS / Online Sale', style: TextStyle(fontSize: 12)),
+                                    ),
+                                    DropdownMenuItem(
+                                      value: 'bulk_order',
+                                      child: Text('🎉 Bulk Order Reserved', style: TextStyle(fontSize: 12)),
+                                    ),
+                                  ],
+                                  onChanged: (val) {
+                                    if (val != null) {
+                                      setState(() {
+                                        item.purpose = val;
+                                        if (val != 'bulk_order') {
+                                          item.linkedBulkOrderId = null;
+                                        }
+                                      });
+                                    }
+                                  },
+                                ),
+                              ),
+                              if (item.purpose == 'bulk_order') ...[
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  flex: 3,
+                                  child: TextFormField(
+                                    initialValue: item.linkedBulkOrderId ?? '',
+                                    onChanged: (val) => item.linkedBulkOrderId = val.trim(),
+                                    decoration: InputDecoration(
+                                      labelText: 'Bulk Order ID (Optional)',
+                                      labelStyle: const TextStyle(fontSize: 11),
+                                      hintText: 'Order # or ID',
+                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    ),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   );
@@ -2361,6 +2491,18 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
       _showError('Source and destination branches must be different.');
       return;
     }
+    final userScope = context.read<UserScopeService>();
+    if (!userScope.isSuperAdmin && userScope.branchIds.isNotEmpty) {
+      final userBranches = userScope.branchIds.toSet();
+      final hasSourceAccess = userBranches.contains(_sourceBranchId);
+      final hasDestAccess = userBranches.contains(_destBranchId);
+      if (!hasSourceAccess && !hasDestAccess) {
+        _showError(
+          'You can only create transfers involving a branch you manage.',
+        );
+        return;
+      }
+    }
     if (_items.isEmpty) {
       _showError('Add at least one item with a valid quantity.');
       return;
@@ -2441,6 +2583,9 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
               'quantity': i.quantity,
               'unit': i.unit,
               'pricePerUnit': i.pricePerUnit,
+              'purpose': i.purpose,
+              if (i.linkedBulkOrderId != null && i.linkedBulkOrderId!.isNotEmpty)
+                'linkedBulkOrderId': i.linkedBulkOrderId,
             };
           }
           return {
@@ -2484,6 +2629,8 @@ class _TransferItem {
   String unit;
   double costPerUnit;
   double pricePerUnit;
+  String purpose;
+  String? linkedBulkOrderId;
 
   _TransferItem({String? itemType})
       : itemType = itemType ?? AppConstants.transferItemTypeIngredient,
@@ -2493,5 +2640,6 @@ class _TransferItem {
             ? 'portions'
             : 'pieces',
         costPerUnit = 0,
-        pricePerUnit = 0;
+        pricePerUnit = 0,
+        purpose = 'pos_sale';
 }

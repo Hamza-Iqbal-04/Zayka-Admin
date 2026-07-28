@@ -25,6 +25,9 @@ import '../../utils/currency_formatter.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/feature_access_matrix.dart';
+import '../inventory/bulk_upload_studio.dart';
+import '../../services/inventory/bulk_import_service.dart';
+import '../../Widgets/BranchFilterService.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -117,6 +120,11 @@ class _InventoryScreenState extends State<InventoryScreen>
         backgroundColor: Colors.white,
         elevation: 0,
         actions: [
+          IconButton(
+            icon: Icon(Icons.cloud_upload_rounded, color: Theme.of(context).colorScheme.primary),
+            onPressed: () => _handleBulkUpload(context),
+            tooltip: 'Bulk Upload Studio',
+          ),
           if (!_showAiTrendingTab || _tabController.index != 2)
             Container(
               margin: const EdgeInsets.only(right: 16),
@@ -231,6 +239,30 @@ class _InventoryScreenState extends State<InventoryScreen>
       context: context,
       builder: (context) => const _MenuItemDialog(),
     );
+  }
+
+  Future<void> _handleBulkUpload(BuildContext context) async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchNames = <String, String>{};
+    for (final id in userScope.branchIds) {
+      branchNames[id] = branchFilter.getBranchName(id);
+    }
+    final result = await showBulkUploadStudio(
+      context,
+      service: BulkImportService(),
+      availableBranchIds: userScope.branchIds,
+      branchNames: branchNames,
+    );
+    if (result != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Bulk import complete: ${result.menuItemsCreated + result.menuItemsUpdated} items, ${result.ingredientsCreated + result.ingredientsUpdated} ingredients imported!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
   }
 }
 

@@ -12,6 +12,8 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/feature_access_matrix.dart';
+import '../inventory/bulk_upload_studio.dart';
+import '../../services/inventory/bulk_import_service.dart';
 
 class MenuManagementScreenLarge extends StatefulWidget {
   const MenuManagementScreenLarge({super.key});
@@ -219,8 +221,24 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               ),
             ),
           ],
-          const SizedBox(width: 16),
-          if (_selectedCategoryId != null && !_showTrending)
+          const SizedBox(width: 12),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.cloud_upload_rounded),
+            label: const Text('Bulk Upload Studio'),
+            onPressed: () => _handleBulkUpload(context),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primary.withOpacity(isDark ? 0.16 : 0.08),
+              foregroundColor: primary,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: primary.withOpacity(0.3))),
+            ),
+          ),
+          if (_selectedCategoryId != null && !_showTrending) ...[
+            const SizedBox(width: 12),
             ElevatedButton.icon(
               icon: const Icon(Icons.add),
               label: const Text('Add Item'),
@@ -238,9 +256,34 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                     borderRadius: BorderRadius.circular(12)),
               ),
             ),
+          ],
         ],
       ),
     );
+  }
+
+  Future<void> _handleBulkUpload(BuildContext context) async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchNames = <String, String>{};
+    for (final id in userScope.branchIds) {
+      branchNames[id] = branchFilter.getBranchName(id);
+    }
+    final result = await showBulkUploadStudio(
+      context,
+      service: BulkImportService(),
+      availableBranchIds: userScope.branchIds,
+      branchNames: branchNames,
+    );
+    if (result != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              'Bulk import complete: ${result.menuItemsCreated + result.menuItemsUpdated} items, ${result.ingredientsCreated + result.ingredientsUpdated} ingredients imported!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
   }
 }
 

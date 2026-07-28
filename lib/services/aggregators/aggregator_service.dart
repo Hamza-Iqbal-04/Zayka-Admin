@@ -60,7 +60,7 @@ class RafeeqApiIntegrationConfig {
   static const String qaEnvironment = 'qa';
   static const String productionEnvironment = 'production';
   static const String qaBaseUrl = 'https://qa-api-pickanddrop.rafeeq.xyz';
-  static const String qaLocationId = '24086';
+  static const String qaLocationId = '24115';
 
   final bool enabled;
   final String provider;
@@ -72,6 +72,10 @@ class RafeeqApiIntegrationConfig {
   final int vehicleChoice;
   final bool walletBillingEnabled;
   final double lowBalanceThreshold;
+  // Per-branch overrides (key = branchId)
+  final Map<String, int> branchVehicleChoices;
+  final Map<String, String> branchDispatchModes; // manual | on_prepared
+  final Map<String, bool> branchWalletBillingEnabled;
 
   const RafeeqApiIntegrationConfig({
     required this.enabled,
@@ -84,6 +88,9 @@ class RafeeqApiIntegrationConfig {
     required this.vehicleChoice,
     this.walletBillingEnabled = true,
     this.lowBalanceThreshold = 50.0,
+    this.branchVehicleChoices = const {},
+    this.branchDispatchModes = const {},
+    this.branchWalletBillingEnabled = const {},
   });
 
   factory RafeeqApiIntegrationConfig.disabled() {
@@ -98,6 +105,9 @@ class RafeeqApiIntegrationConfig {
       vehicleChoice: 1,
       walletBillingEnabled: true,
       lowBalanceThreshold: 50.0,
+      branchVehicleChoices: {},
+      branchDispatchModes: {},
+      branchWalletBillingEnabled: {},
     );
   }
 
@@ -129,6 +139,9 @@ class RafeeqApiIntegrationConfig {
       lowBalanceThreshold: data['lowBalanceThreshold'] is num 
           ? (data['lowBalanceThreshold'] as num).toDouble() 
           : 50.0,
+      branchVehicleChoices: _intMap(data['branchVehicleChoices']),
+      branchDispatchModes: _dispatchModeMap(data['branchDispatchModes']),
+      branchWalletBillingEnabled: _boolMap(data['branchWalletBillingEnabled']),
     );
   }
 
@@ -151,6 +164,13 @@ class RafeeqApiIntegrationConfig {
       'vehicleChoice': vehicleChoice <= 0 ? 1 : vehicleChoice,
       'walletBillingEnabled': walletBillingEnabled,
       'lowBalanceThreshold': lowBalanceThreshold,
+      'branchVehicleChoices': branchVehicleChoices
+          .map((k, v) => MapEntry(k, v <= 0 ? 1 : v))
+          ..removeWhere((_, v) => v <= 0),
+      'branchDispatchModes': branchDispatchModes
+          .map((k, v) => MapEntry(k, _normalizeRafeeqDispatchMode(v)))
+          ..removeWhere((_, v) => v.isEmpty),
+      'branchWalletBillingEnabled': branchWalletBillingEnabled,
       'credentialsStorage': 'firebase_functions_secrets',
       'seedSafety': 'qa_only_never_production',
     };
@@ -167,6 +187,9 @@ class RafeeqApiIntegrationConfig {
     int? vehicleChoice,
     bool? walletBillingEnabled,
     double? lowBalanceThreshold,
+    Map<String, int>? branchVehicleChoices,
+    Map<String, String>? branchDispatchModes,
+    Map<String, bool>? branchWalletBillingEnabled,
   }) {
     return RafeeqApiIntegrationConfig(
       enabled: enabled ?? this.enabled,
@@ -179,6 +202,9 @@ class RafeeqApiIntegrationConfig {
       vehicleChoice: vehicleChoice ?? this.vehicleChoice,
       walletBillingEnabled: walletBillingEnabled ?? this.walletBillingEnabled,
       lowBalanceThreshold: lowBalanceThreshold ?? this.lowBalanceThreshold,
+      branchVehicleChoices: branchVehicleChoices ?? this.branchVehicleChoices,
+      branchDispatchModes: branchDispatchModes ?? this.branchDispatchModes,
+      branchWalletBillingEnabled: branchWalletBillingEnabled ?? this.branchWalletBillingEnabled,
     );
   }
 }
@@ -419,12 +445,9 @@ class AggregatorConfig {
     this.updatedAt,
   });
 
-  factory AggregatorConfig.fromFirestore(
-    DocumentSnapshot<Map<String, dynamic>> doc,
-  ) {
-    final data = doc.data() ?? {};
+  factory AggregatorConfig.fromMap(String id, Map<String, dynamic> data) {
     final name =
-        _string(data['name']).isNotEmpty ? _string(data['name']) : doc.id;
+        _string(data['name']).isNotEmpty ? _string(data['name']) : id;
     final rawSource = _string(data['sourceKey']).isNotEmpty
         ? _string(data['sourceKey'])
         : _string(data['source']).isNotEmpty
@@ -432,7 +455,7 @@ class AggregatorConfig {
             : name;
 
     return AggregatorConfig(
-      id: doc.id,
+      id: id,
       name: name,
       sourceKey: AggregatorService.normalizeSource(rawSource),
       isActive: data['isActive'] != false,
@@ -448,20 +471,19 @@ class AggregatorConfig {
       branchRates: _branchRates(data['branchRates']),
       apiIntegration: AggregatorService.normalizeSource(rawSource) == 'rafeeq'
           ? RafeeqApiIntegrationConfig.fromMap(data['apiIntegration'])
-          : data['apiIntegration'] is Map
-              ? RafeeqApiIntegrationConfig.fromMap(data['apiIntegration'])
-              : null,
-      senditIntegration: AggregatorService.normalizeSource(rawSource) == 'sendit'
-          ? SenditIntegrationConfig.fromMap(data['senditIntegration'])
-          : data['senditIntegration'] is Map
-              ? SenditIntegrationConfig.fromMap(data['senditIntegration'])
-              : null,
-      orderApiConfig: data['orderApiConfig'] is Map
-          ? AggregatorApiConfig.fromMap(data['orderApiConfig'])
-          : null,
+          : RafeeqApiIntegrationConfig.disabled(),
+      senditIntegration: SenditIntegrationConfig.fromMap(data['senditIntegration']),
+      orderApiConfig: AggregatorApiConfig.fromMap(data['orderApiConfig']),
       createdAt: _date(data['createdAt']),
       updatedAt: _date(data['updatedAt']),
     );
+  }
+
+  factory AggregatorConfig.fromFirestore(
+    DocumentSnapshot<Map<String, dynamic>> doc,
+  ) {
+    final data = doc.data() ?? {};
+    return AggregatorConfig.fromMap(doc.id, data);
   }
 
   factory AggregatorConfig.fallback({
@@ -1256,3 +1278,28 @@ String _normalizeConnectionStatus(dynamic value) {
   };
   return valid.contains(raw) ? raw : AggregatorApiConfig.statusNotConfigured;
 }
+
+Map<String, int> _intMap(dynamic value) {
+  if (value is! Map) return const {};
+  final parsed = <String, int>{};
+  value.forEach((key, v) {
+    final k = key.toString();
+    if (k.isEmpty) return;
+    final n = v is num ? v.toInt() : int.tryParse(v.toString());
+    if (n != null && n > 0) parsed[k] = n;
+  });
+  return parsed;
+}
+
+Map<String, String> _dispatchModeMap(dynamic value) {
+  if (value is! Map) return const {};
+  final parsed = <String, String>{};
+  value.forEach((key, v) {
+    final k = key.toString();
+    if (k.isEmpty) return;
+    final mode = _normalizeRafeeqDispatchMode(v);
+    parsed[k] = mode;
+  });
+  return parsed;
+}
+

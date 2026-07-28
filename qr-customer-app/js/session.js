@@ -6,6 +6,17 @@ let orderUnsubscribes = [];
 const trackedOrderIds = new Set();
 const liveOrders = {};         // orderId → latest order data
 
+// Minimal HTML escaping helper fallback for session.js
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 // Helper to merge two carts (local and server) silently and return the result
 function mergeCarts(cartA, cartB) {
     const merged = [];
@@ -30,12 +41,11 @@ function mergeCarts(cartA, cartB) {
         merged.push({ ...item });
     });
 
-    // Merge server items
+    // Merge server items (server/recent quantity wins)
     (cartB || []).forEach(serverItem => {
         const localMatch = merged.find(localItem => itemsMatch(localItem, serverItem));
         if (localMatch) {
-            // Respect the higher/latest quantity
-            localMatch.quantity = Math.max(localMatch.quantity || 1, serverItem.quantity || 1);
+            localMatch.quantity = serverItem.quantity || localMatch.quantity || 1;
         } else {
             merged.push({ ...serverItem });
         }
@@ -48,49 +58,49 @@ function mergeCarts(cartA, cartB) {
 window.AppState = window.AppState || {};
 window.AppState.hasUnsavedCartChanges = false;
 window.AppState.ownCartOperationIds = window.AppState.ownCartOperationIds || [];
+window.AppState.ownCartOperationTimestamps = window.AppState.ownCartOperationTimestamps || {};
 
 function rememberOwnCartOperation(operationId) {
     const clean = (operationId || '').toString().trim();
     if (!clean) return;
     const ids = window.AppState.ownCartOperationIds || [];
     if (!ids.includes(clean)) ids.push(clean);
-    window.AppState.ownCartOperationIds = ids.slice(-12);
+    window.AppState.ownCartOperationIds = ids.slice(-30);
+    window.AppState.ownCartOperationTimestamps[clean] = Date.now();
+
+    // Prune timestamps older than 60s
+    const now = Date.now();
+    Object.keys(window.AppState.ownCartOperationTimestamps).forEach(k => {
+        if (now - window.AppState.ownCartOperationTimestamps[k] > 60000) {
+            delete window.AppState.ownCartOperationTimestamps[k];
+        }
+    });
 }
 
 function isKnownOwnCartOperation(operationId) {
     const clean = (operationId || '').toString().trim();
     if (!clean) return false;
-    return (window.AppState.ownCartOperationIds || []).includes(clean);
+    if ((window.AppState.ownCartOperationIds || []).includes(clean)) return true;
+    return !!window.AppState.ownCartOperationTimestamps[clean];
 }
 
 function isCartEqual(cartA, cartB) {
     if (!Array.isArray(cartA) || !Array.isArray(cartB)) return false;
     if (cartA.length !== cartB.length) return false;
 
-    const getModString = (mods) => {
-        if (!Array.isArray(mods)) return '';
-        return mods.map(m => `${m.name || m.name_ar || ''}:${m.price || 0}`).sort().join('|');
+    const getItemKey = (item) => {
+        const id = item.itemId || item.id || '';
+        const note = (item.specialInstructions || item.notes || '').trim();
+        const mods = Array.isArray(item.modifiers || item.addons)
+            ? (item.modifiers || item.addons).map(m => `${m.name || m.name_ar || ''}:${m.price || 0}`).sort().join('|')
+            : '';
+        return `${id}:${item.quantity}:${note}:${mods}`;
     };
 
-    for (let i = 0; i < cartA.length; i++) {
-        const itemA = cartA[i];
-        const itemB = cartB[i];
-        if (!itemA || !itemB) return false;
+    const keysA = cartA.map(getItemKey).sort();
+    const keysB = cartB.map(getItemKey).sort();
 
-        const idA = itemA.itemId || itemA.id || '';
-        const idB = itemB.itemId || itemB.id || '';
-        if (idA !== idB) return false;
-        if (itemA.quantity !== itemB.quantity) return false;
-
-        const noteA = itemA.specialInstructions || itemA.notes || '';
-        const noteB = itemB.specialInstructions || itemB.notes || '';
-        if (noteA.trim() !== noteB.trim()) return false;
-
-        const modsA = getModString(itemA.modifiers || itemA.addons);
-        const modsB = getModString(itemB.modifiers || itemB.addons);
-        if (modsA !== modsB) return false;
-    }
-    return true;
+    return keysA.every((key, idx) => key === keysB[idx]);
 }
 
 let pendingServerCart = null;
@@ -128,7 +138,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (ignoreBtn) {
         ignoreBtn.addEventListener('click', () => {
             dismissCartConflictBanner();
-            window.AppState.hasUnsavedCartChanges = false;
             if (typeof _doSyncCart === 'function') {
                 _doSyncCart();
             }
@@ -194,6 +203,30 @@ async function hydrateInitialOrders(orderIds) {
                 .catch(err => console.warn(`[QR] hydrateInitialOrders: failed to fetch order ${id}:`, err))
         );
         await Promise.all(promises);
+
+        // Check if all orders are already closed post-hydration (H6 fix for page refresh)
+        if (!paymentAnimationTriggered && allSessionOrdersClosedForCustomer()) {
+            const session = window.AppState.session;
+            const hasAnySuccessfulOrder = (orderIds || []).some(id => {
+                const o = liveOrders[id];
+                if (!o) return false;
+                const oStatus = getNormalizedOrderStatus(o);
+                const oPayment = String(o.paymentStatus || '').toLowerCase();
+                return oPayment === 'paid' || ['completed', 'delivered', 'served'].includes(oStatus);
+            });
+            if (hasAnySuccessfulOrder && session) {
+                paymentAnimationTriggered = true;
+                showPaymentAnimation(() => {
+                    functions.httpsCallable('closeQrSession')({
+                        sessionId: session.id,
+                        deviceId: localStorage.getItem('qr_device_id') || '',
+                        reason: 'payment_collected',
+                    }).catch(e => console.warn('Auto-close error:', e));
+                    tearDownListeners();
+                    showScreen('closed');
+                });
+            }
+        }
     } catch (e) {
         console.warn('[QR] hydrateInitialOrders: batch fetch failed:', e);
     } finally {
@@ -272,14 +305,7 @@ function startSessionListener(sessionId) {
                         if (typeof renderMenu === 'function') {
                             renderMenu(document.getElementById('menu-search')?.value || '', true);
                         }
-                    } else if (cur !== 'cart' && cur !== 'tracker') {
-                        window.AppState.cart = serverCart;
-                        window.AppState.hasUnsavedCartChanges = false;
-                        updateCartUI();
-                        if (typeof renderMenu === 'function') {
-                            renderMenu(document.getElementById('menu-search')?.value || '', true);
-                        }
-                        dismissCartConflictBanner();
+                    } else if (cur !== 'cart' && cur !== 'checkout' && cur !== 'tracker') {
                         if (window.AppState.hasUnsavedCartChanges && isExternalCartUpdate) {
                             const merged = mergeCarts(localCart, serverCart);
                             window.AppState.cart = merged;
@@ -294,6 +320,7 @@ function startSessionListener(sessionId) {
                             }
                         } else {
                             window.AppState.cart = serverCart;
+                            window.AppState.hasUnsavedCartChanges = false;
                             updateCartUI();
                             if (typeof renderMenu === 'function') {
                                 renderMenu(document.getElementById('menu-search')?.value || '', true);
@@ -303,9 +330,14 @@ function startSessionListener(sessionId) {
                                 showToast('🛒 Table cart updated by another guest.', 'info', 3000);
                             }
                         }
+                    } else if (isExternalCartUpdate && localCart.length > 0) {
+                        showCartConflictBanner(serverCart);
                     }
                 }
             }
+
+            // Reset session reconnect attempts on successful snapshot
+            _sessionReconnectAttempt = 0;
 
             // Show/hide "View Orders" button
             const ordBtn = document.getElementById('view-orders-btn');
@@ -352,14 +384,16 @@ function startSessionListener(sessionId) {
 
         }, err => {
             console.error('Session listener error:', err);
-            // Attempt to reconnect after error
+            // Exponential backoff reconnect
             if (!paymentAnimationTriggered) {
+                _sessionReconnectAttempt++;
+                const delay = Math.min(60000, 3000 * Math.pow(2, Math.min(4, _sessionReconnectAttempt - 1)));
+                console.log(`[QR] Reconnecting session listener in ${delay}ms (attempt ${_sessionReconnectAttempt})...`);
                 setTimeout(() => {
                     if (window.AppState.session?.id) {
-                        console.log('[QR] Reconnecting session listener...');
                         startSessionListener(window.AppState.session.id);
                     }
-                }, 3000);
+                }, delay);
             }
         });
 }
@@ -495,16 +529,20 @@ function startOrderListener(orderId) {
                 }
             }
 
+            // Reset order reconnect attempts on snapshot success
+            _orderReconnectAttempts[orderId] = 0;
             renderTrackerOrders();
         }, err => {
             console.error(`Order listener error (${orderId}):`, err);
-            // Reconnect order listener
+            const attempts = (_orderReconnectAttempts[orderId] || 0) + 1;
+            _orderReconnectAttempts[orderId] = attempts;
+            const delay = Math.min(60000, 3000 * Math.pow(2, Math.min(4, attempts - 1)));
+            console.log(`[QR] Reconnecting order listener for ${orderId} in ${delay}ms (attempt ${attempts})...`);
             setTimeout(() => {
                 if (trackedOrderIds.has(orderId) && !paymentAnimationTriggered) {
-                    console.log(`[QR] Reconnecting order listener for ${orderId}...`);
                     startOrderListener(orderId);
                 }
-            }, 3000);
+            }, delay);
         });
 
     orderUnsubscribes.push(unsub);
@@ -704,8 +742,9 @@ function renderTrackerOrders() {
         overallStatus = 'cancelled';
     }
 
-    // DEV MODE: Add Simulate Payment Button
-    if (window.AppState.params.token === 'dev-token' && orderIds.length > 0) {
+    // DEV MODE: Add Simulate Payment Button (only on localhost)
+    const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isLocalHost && window.AppState.params.token === 'dev-token' && orderIds.length > 0) {
         html += `<div style="margin-top:24px; padding:16px; background:var(--bg-main); border-radius:var(--radius-md); border:1px dashed var(--border); text-align:center;">
             <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">🛠️ Dev Tool: Test your payment UI</p>
             <button class="primary-btn" onclick="showPaymentAnimation(() => showScreen('closed'))">
@@ -736,19 +775,44 @@ function updateBillRequestedUI(show) {
     const badge = document.getElementById('bill-requested-badge');
     const billBtn = document.getElementById('request-bill-btn');
     if (badge) badge.style.display = show ? 'flex' : 'none';
-    if (billBtn && show) {
-        billBtn.disabled = true;
-        billBtn.querySelector('span').textContent = 'Bill Requested';
-        billBtn.classList.add('service-btn-active');
-    } else if (billBtn && !show) {
-        billBtn.classList.remove('service-btn-active');
+    if (billBtn) {
+        if (show) {
+            billBtn.disabled = true;
+            if (billBtn.querySelector('span')) {
+                billBtn.querySelector('span').textContent = window.t('billRequestedToast') || 'Bill Requested';
+            }
+            billBtn.classList.add('service-btn-active');
+        } else {
+            billBtn.disabled = false;
+            billBtn.style.opacity = '1';
+            billBtn.classList.remove('service-btn-active', 'service-btn-cooldown');
+            if (billBtn.querySelector('span')) {
+                billBtn.querySelector('span').textContent = window.t('requestBill') || 'Request Bill';
+            }
+        }
     }
 }
 
-// ─── Service Requests (Robust) ────────────────────────────────────────────────
+// Helper for persisting service request cooldowns across page reloads (keyed by sessionId)
+function getStoredServiceCooldown(type) {
+    try {
+        const sessionId = window.AppState.session?.id || 'default';
+        const val = sessionStorage.getItem(`qr_svc_cooldown_${sessionId}_${type}`);
+        return val ? parseInt(val, 10) || 0 : 0;
+    } catch (_) {
+        return 0;
+    }
+}
+function setStoredServiceCooldown(type, timestamp) {
+    try {
+        const sessionId = window.AppState.session?.id || 'default';
+        sessionStorage.setItem(`qr_svc_cooldown_${sessionId}_${type}`, String(timestamp));
+    } catch (_) {}
+}
+
 const serviceRequestState = {
-    call_waiter:  { lastSentAt: 0, cooldownTimer: null, inFlight: false },
-    request_bill: { lastSentAt: 0, cooldownTimer: null, inFlight: false },
+    call_waiter:  { lastSentAt: getStoredServiceCooldown('call_waiter'), cooldownTimer: null, inFlight: false },
+    request_bill: { lastSentAt: getStoredServiceCooldown('request_bill'), cooldownTimer: null, inFlight: false },
 };
 
 async function requestService(type) {
@@ -811,7 +875,7 @@ async function requestService(type) {
     const btnId = type === 'call_waiter' ? 'call-waiter-btn' : 'request-bill-btn';
     const btn   = document.getElementById(btnId);
     const spanEl = btn?.querySelector('span');
-    const originalText = type === 'call_waiter' ? 'Call Waiter' : 'Request Bill';
+    const originalText = type === 'call_waiter' ? (window.t('callWaiter') || 'Call Waiter') : (window.t('requestBill') || 'Request Bill');
 
     // Visual loading state
     state.inFlight = true;
@@ -839,6 +903,7 @@ async function requestService(type) {
         }
 
         state.lastSentAt = Date.now();
+        setStoredServiceCooldown(type, state.lastSentAt);
         showToast(
             type === 'call_waiter'
                 ? (window.t('waiterCalled') || '🔔 A waiter has been notified!')
@@ -891,7 +956,7 @@ function startServiceCooldown(type, btnId, cooldownMs) {
 
     const state = serviceRequestState[type];
     const spanEl = btn.querySelector('span');
-    const originalText = type === 'call_waiter' ? 'Call Waiter' : 'Request Bill';
+    const originalText = type === 'call_waiter' ? (window.t('callWaiter') || 'Call Waiter') : (window.t('requestBill') || 'Request Bill');
 
     // Clear any existing timer
     if (state.cooldownTimer) clearInterval(state.cooldownTimer);
@@ -1070,13 +1135,17 @@ window.reorderPreviousItems = function() {
         return;
     }
 
-    // Map fields back to cart item format
+    // Map fields back to cart item format using current menu prices if available (H1 fix)
+    const menuItems = (window.AppState.menu && Array.isArray(window.AppState.menu.items)) ? window.AppState.menu.items : [];
     const newCart = itemsToReorder.map(item => {
+        const itemId = item.itemId || item.id;
+        const menuItem = menuItems.find(m => m.id === itemId);
+        const currentPrice = menuItem ? (menuItem.discountedPrice || menuItem.price || menuItem.basePrice || 0) : (item.price || 0);
         return {
-            itemId: item.itemId || item.id,
-            name: item.name || '',
-            name_ar: item.name_ar || '',
-            price: item.price || 0,
+            itemId: itemId,
+            name: item.name || (menuItem ? menuItem.name : ''),
+            name_ar: item.name_ar || (menuItem ? menuItem.name_ar : ''),
+            price: currentPrice,
             quantity: item.quantity || 1,
             specialInstructions: item.specialInstructions || item.notes || '',
             modifiers: item.modifiers || item.addons || [],
@@ -1116,7 +1185,7 @@ function initPullToRefresh() {
     }
 
     trackerScreen.addEventListener('touchstart', (e) => {
-        if (window.scrollY === 0) {
+        if (trackerScreen.scrollTop === 0) {
             touchStartY = e.touches[0].clientY;
             isDragging = true;
         }
