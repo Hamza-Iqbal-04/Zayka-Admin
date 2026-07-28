@@ -223,7 +223,7 @@ Future<FirebaseOptions?> _fetchHostingFirebaseConfig() async {
     final client = http.Client();
     try {
       final response = await client
-          .get(Uri.parse('/__/firebase/init.json'))
+          .get(Uri.base.resolve('/__/firebase/init.json'))
           .timeout(const Duration(seconds: 3));
       if (response.statusCode != 200) {
         debugPrint(

@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 class AICacheService {
   static const String _briefingPrefix = 'ai_briefing_';
@@ -13,14 +13,17 @@ class AICacheService {
   static const Duration trendingTtl = Duration(days: 7);
   static const Duration anomalyTtl = Duration(hours: 24);
   static const Duration chatTtl = Duration(hours: 24); // New Chat TTL
+  
+  CollectionReference get _cacheCollection => FirebaseFirestore.instance.collection('ai_cache');
 
   Future<void> setCache(String key, dynamic data, Duration ttl) async {
-    final prefs = await SharedPreferences.getInstance();
     final cacheEntry = {
       'data': data,
       'expiry': DateTime.now().add(ttl).toIso8601String(),
     };
-    await prefs.setString(key, jsonEncode(cacheEntry));
+    await _cacheCollection.doc(key).set({
+      'jsonPayload': jsonEncode(cacheEntry)
+    });
   }
 
   Future<dynamic> getCache(String key) async {
@@ -29,15 +32,19 @@ class AICacheService {
   }
 
   Future<Map<String, dynamic>?> getCacheWithExpiry(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    final jsonString = prefs.getString(key);
-    if (jsonString == null) return null;
-
     try {
+      final doc = await _cacheCollection.doc(key).get();
+      if (!doc.exists) return null;
+      
+      final data = doc.data() as Map<String, dynamic>?;
+      if (data == null || !data.containsKey('jsonPayload')) return null;
+      
+      final jsonString = data['jsonPayload'] as String;
       final cacheEntry = jsonDecode(jsonString);
       final expiry = DateTime.parse(cacheEntry['expiry']);
+      
       if (DateTime.now().isAfter(expiry)) {
-        await prefs.remove(key); // Expired
+        await _cacheCollection.doc(key).delete(); // Expired
         return null;
       }
       return {
@@ -45,14 +52,13 @@ class AICacheService {
         'expiry': expiry,
       };
     } catch (e) {
-      await prefs.remove(key); // Corrupted cache
+      await _cacheCollection.doc(key).delete(); // Corrupted cache
       return null;
     }
   }
 
   Future<void> invalidate(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(key);
+    await _cacheCollection.doc(key).delete();
   }
 
   // --- Key Generators ---
@@ -99,6 +105,7 @@ class AICacheService {
     final data = await getCache(getAnomalyKey(branchIdsHash));
     return data is List ? data : null;
   }
+  
   Future<void> setChatResponse(String query, String response) =>
       setCache(getChatKey(query), response, chatTtl);
 
@@ -108,14 +115,24 @@ class AICacheService {
   }
       
   Future<void> setLastTrendingGenerationTime(String cacheKey) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('${cacheKey}_last_gen', DateTime.now().toIso8601String());
+    await _cacheCollection.doc('${cacheKey}_last_gen').set({
+      'jsonPayload': DateTime.now().toIso8601String()
+    });
   }
 
   Future<DateTime?> getLastTrendingGenerationTime(String cacheKey) async {
-    final prefs = await SharedPreferences.getInstance();
-    final str = prefs.getString('${cacheKey}_last_gen');
-    return str != null ? DateTime.tryParse(str) : null;
+    try {
+      final doc = await _cacheCollection.doc('${cacheKey}_last_gen').get();
+      if (!doc.exists) return null;
+      
+      final data = doc.data() as Map<String, dynamic>?;
+      if (data == null || !data.containsKey('jsonPayload')) return null;
+      
+      final str = data['jsonPayload'] as String;
+      return DateTime.tryParse(str);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> invalidateReorder(String branchId) => invalidate(getReorderKey(branchId));
