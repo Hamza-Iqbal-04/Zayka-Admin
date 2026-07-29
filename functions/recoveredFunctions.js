@@ -1897,8 +1897,9 @@ function registerRecoveredFunctions(exports, ctx) {
             const order = orderSnap.data() || {};
             const branchId = primaryBranchFromData(order, ctx.normalizeIdList);
             assertBranchAccess(ctx, staffData, [branchId], "riderAssignmentAction");
+            let lockResult;
             if (action === "manual_assign" || action === "start_auto" || action === "restart_auto") {
-                assertDeliveryOwnershipLock(order, (msg) => makeHttpsError(ctx, "failed-precondition", msg, "assignment_locked"));
+                lockResult = assertDeliveryOwnershipLock(order, (msg) => makeHttpsError(ctx, "failed-precondition", msg, "assignment_locked"));
             } else if (isTerminalOrder(order)) {
                 throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
             }
@@ -1906,6 +1907,12 @@ function registerRecoveredFunctions(exports, ctx) {
                 lastAssignmentUpdate: ctx.FieldValue.serverTimestamp(),
                 assignmentUpdatedBy: actor.email || actor.name,
             };
+            
+            if (lockResult && lockResult.isStaleSenditLock) {
+                update.senditDispatching = false;
+                update.senditStartedAt = ctx.FieldValue.delete();
+            }
+            
             if (action === "manual_assign") {
                 const riderId = cleanString(request.data?.riderId, 180);
                 if (!riderId) throw makeHttpsError(ctx, "invalid-argument", "Choose a rider.", "rider_not_found");
@@ -1936,6 +1943,8 @@ function registerRecoveredFunctions(exports, ctx) {
             } else if (action === "cancel_auto") {
                 update.autoAssignStarted = ctx.FieldValue.delete();
                 update.assignmentStatus = "cancelled";
+                update.senditDispatching = false;
+                update.senditStartedAt = ctx.FieldValue.delete();
                 update.assignmentCancelledAt = ctx.FieldValue.serverTimestamp();
                 update.assignmentCancelledBy = actor.email || actor.name;
             } else {

@@ -2226,7 +2226,7 @@ function assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig
     if (normalizeOrderType(orderData?.Order_type || orderData?.orderType) !== ORDER_TYPE.DELIVERY) {
         throw new HttpsError("failed-precondition", "Rafeeq last-mile delivery can only be created for delivery orders");
     }
-    assertDeliveryOwnershipLock(orderData);
+    return assertDeliveryOwnershipLock(orderData, (msg) => new HttpsError("failed-precondition", msg));
 }
 
 async function assertAggregatorRafeeqDispatch(orderId, orderData) {
@@ -2269,7 +2269,7 @@ async function createRafeeqDeliveryForOrder({
             throw new HttpsError("not-found", "Order not found");
         }
         const orderData = snap.data() || {};
-        assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig);
+        const lockResult = assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig);
 
         if (integrationConfig.walletBillingEnabled !== false) {
             const bId = primaryBranchId(orderData) || cleanRafeeqString(orderData.branchId || orderData.branch_id);
@@ -2300,7 +2300,7 @@ async function createRafeeqDeliveryForOrder({
             throw error;
         }
 
-        transaction.update(orderRef, {
+        let rafeeqUpdate = {
             "externalDelivery.provider": "rafeeq",
             "externalDelivery.status": "requesting",
             "externalDelivery.requestedAt": FieldValue.serverTimestamp(),
@@ -2313,7 +2313,14 @@ async function createRafeeqDeliveryForOrder({
             "externalDelivery.error": null,
             rafeeqStatus: "requesting",
             updatedAt: FieldValue.serverTimestamp(),
-        });
+        };
+        
+        if (lockResult && lockResult.isStaleSenditLock) {
+            rafeeqUpdate.senditDispatching = false;
+            rafeeqUpdate.senditStartedAt = FieldValue.delete();
+        }
+
+        transaction.update(orderRef, rafeeqUpdate);
 
         return {
             alreadyCreated: false,
@@ -3400,9 +3407,11 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                 logger.log(`🚀 [${orderId}] Routing order to Sendit dispatch system`);
 
                 // 1. Stamp deliveryProvider on the Admin order so re-triggers are blocked by GUARD 4
-                if (afterData.deliveryProvider !== 'sendit') {
+                if (afterData.deliveryProvider !== 'sendit' || !afterData.senditDispatching) {
                     await db.collection('Orders').doc(orderId).update({
                         deliveryProvider: 'sendit',
+                        senditDispatching: true,
+                        senditStartedAt: FieldValue.serverTimestamp(),
                         _cloudFunctionUpdate: true,
                     });
                 }
@@ -4670,6 +4679,8 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                     await orderRef.update({
                         status: STATUS.RIDER_ASSIGNED,
                         riderId: senditOrderData.riderId,
+                        senditDispatching: false,
+                        senditStartedAt: FieldValue.delete(),
                         'timestamps.riderAssigned': senditOrderData.riderAssignedAt || FieldValue.serverTimestamp(),
                         _cloudFunctionUpdate: true
                     });
@@ -4687,6 +4698,8 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                 await orderRef.update({
                     status: STATUS.RIDER_ASSIGNED,
                     riderId: assignDataSendit.riderId,
+                    senditDispatching: false,
+                    senditStartedAt: FieldValue.delete(),
                     'timestamps.riderAssigned': assignDataSendit.respondedAt || FieldValue.serverTimestamp(),
                     _cloudFunctionUpdate: true
                 });
@@ -5179,8 +5192,9 @@ exports.handleRiderAcceptance = onDocumentUpdated(
                     const orderStatus = normalizeStatus(orderData.status);
 
                     // Enforce Unified Delivery Ownership Lock
+                    let lockResult;
                     try {
-                        assertDeliveryOwnershipLock(orderData, (msg) => new Error(msg));
+                        lockResult = assertDeliveryOwnershipLock(orderData, (msg) => new Error(msg));
                     } catch (lockError) {
                         logger.warn(`[${orderId}] Delivery Ownership Lock Failed: ${lockError.message}`);
                         throw lockError;
@@ -5199,13 +5213,20 @@ exports.handleRiderAcceptance = onDocumentUpdated(
                     }
 
                     // Update order with rider assignment
-                    transaction.update(orderRef, {
+                    let updateObj = {
                         'riderId': riderId,
                         'status': finalStatus,
                         'timestamps.riderAssigned': FieldValue.serverTimestamp(),
                         'autoAssignStarted': FieldValue.delete(),
                         'assignmentNotes': FieldValue.delete()
-                    });
+                    };
+                    
+                    if (lockResult && lockResult.isStaleSenditLock) {
+                        updateObj.senditDispatching = false;
+                        updateObj.senditStartedAt = FieldValue.delete();
+                    }
+                    
+                    transaction.update(orderRef, updateObj);
 
                     // Update rider - mark as busy with this order
                     transaction.update(riderRef, {
@@ -5487,6 +5508,8 @@ async function markOrderForManualAssignment(orderId, reason, riderToUnlock = nul
             'status': STATUS.NEEDS_ASSIGNMENT,
             'assignmentNotes': reason,
             'autoAssignStarted': FieldValue.delete(),
+            'senditDispatching': false,
+            'senditStartedAt': FieldValue.delete(),
         });
         logger.log(`[${orderId}] ✅ Order marked for manual assignment`);
     } catch (err) {

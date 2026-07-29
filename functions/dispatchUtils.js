@@ -38,6 +38,21 @@ function assertDeliveryOwnershipLock(orderData, errorFactory = (msg) => new Http
     if (extStatus === "requesting") {
         throw errorFactory("External delivery is currently being requested.");
     }
+    
+    // Check Sendit Active Dispatch
+    if (orderData.senditDispatching === true && !orderData.riderId) {
+        const startedAt = orderData.senditStartedAt;
+        if (startedAt) {
+            const ageMinutes = (Date.now() - (startedAt.toMillis ? startedAt.toMillis() : startedAt)) / 60000;
+            // 15 minute safeguard: If Sendit is completely dead, inform caller to clear the stale lock
+            if (ageMinutes > 15) {
+                return { isStaleSenditLock: true };
+            }
+        }
+        throw errorFactory("Order is actively being processed by Sendit Last Mile. Cancel or wait for it to fail before assigning manually.");
+    }
+
+    return { isStaleSenditLock: false };
 }
 
 module.exports = {
