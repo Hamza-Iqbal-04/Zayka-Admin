@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 
@@ -54,6 +55,13 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
     final canRefresh = externalId.isNotEmpty && status != 'cancelled';
     final canCancel = externalId.isNotEmpty &&
         !const {'completed', 'cancelled', 'cancel_requested'}.contains(status);
+
+    final externalDelivery = (widget.orderData['externalDelivery'] as Map?)?.cast<String, dynamic>() ?? {};
+    final extDriver = (externalDelivery['driver'] as Map?)?.cast<String, dynamic>() ?? {};
+    final lat = extDriver['latitude'];
+    final lng = extDriver['longitude'];
+    final coordinates = (lat != null && lng != null && lat.toString().isNotEmpty) ? '$lat, $lng' : '';
+    final vehicle = (extDriver['vehicle'] ?? '').toString();
 
     if (widget.compact) {
       return Wrap(
@@ -132,6 +140,26 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
               ),
             ),
           ],
+          if (vehicle.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Vehicle: $vehicle',
+              style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color,
+                fontSize: 12,
+              ),
+            ),
+          ],
+          if (coordinates.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Coordinates: $coordinates',
+              style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color,
+                fontSize: 12,
+              ),
+            ),
+          ],
           if (error.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
@@ -143,6 +171,8 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
               ),
             ),
           ],
+          const SizedBox(height: 12),
+          _buildTimestamps(externalDelivery, theme),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -163,6 +193,14 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
                   action: 'sync',
                   color: color,
                   onPressed: _syncDelivery,
+                ),
+              if (externalId.isNotEmpty)
+                _actionButton(
+                  label: 'View Timeline',
+                  icon: Icons.history,
+                  action: 'timeline',
+                  color: Colors.blueGrey,
+                  onPressed: _showTimeline,
                 ),
               if (canCancel)
                 _actionButton(
@@ -247,6 +285,89 @@ class _RafeeqDeliveryStatusCardState extends State<RafeeqDeliveryStatusCard> {
       style: ElevatedButton.styleFrom(
         backgroundColor: color,
         foregroundColor: Colors.white,
+      ),
+    );
+  }
+
+  Widget _buildTimestamps(Map<String, dynamic> externalDelivery, ThemeData theme) {
+    final Map<String, dynamic> stamps = {
+      'Assigned': externalDelivery['driverAssignedAt'],
+      'Arrived': externalDelivery['driverArrivedAt'],
+      'Started': externalDelivery['deliveryStartedAt'],
+      'Delivered': externalDelivery['deliveredAt'],
+      'Cancelled': externalDelivery['cancelledAt'],
+    };
+
+    final children = <Widget>[];
+    for (final entry in stamps.entries) {
+      if (entry.value != null) {
+        children.add(Text(
+          '${entry.key}: ${_formatTs(entry.value)}',
+          style: TextStyle(fontSize: 11, color: theme.textTheme.bodySmall?.color),
+        ));
+      }
+    }
+    
+    if (children.isEmpty) return const SizedBox.shrink();
+
+    return Wrap(
+      spacing: 12,
+      runSpacing: 4,
+      children: children,
+    );
+  }
+
+  String _formatTs(dynamic ts) {
+    if (ts == null) return '';
+    if (ts is Timestamp) {
+      final date = ts.toDate();
+      return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    }
+    return '';
+  }
+
+  void _showTimeline() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delivery Timeline'),
+        content: SizedBox(
+          width: 400,
+          height: 500,
+          child: StreamBuilder<QuerySnapshot>(
+            stream: FirebaseFirestore.instance
+                .collection('Orders')
+                .doc(widget.orderId)
+                .collection('RafeeqEvents')
+                .orderBy('timestamp', descending: true)
+                .snapshots(),
+            builder: (ctx, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+              if (!snapshot.hasData || snapshot.data!.docs.isEmpty) return const Center(child: Text('No events yet.'));
+              final docs = snapshot.data!.docs;
+              return ListView.builder(
+                itemCount: docs.length,
+                itemBuilder: (ctx, i) {
+                  final data = docs[i].data() as Map<String, dynamic>;
+                  final type = data['type'] ?? 'Unknown';
+                  final source = data['source'] ?? '';
+                  final ts = _formatTs(data['timestamp']);
+                  return ListTile(
+                    title: Text(type.toString().toUpperCase(), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                    subtitle: Text('Source: $source', style: const TextStyle(fontSize: 11)),
+                    trailing: Text(ts, style: const TextStyle(fontSize: 12)),
+                  );
+                },
+              );
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
       ),
     );
   }

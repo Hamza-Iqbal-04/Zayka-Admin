@@ -12,6 +12,7 @@ const {
     evaluateBranchSchedule,
     getNextScheduleTransition,
 } = require("./scheduleUtils");
+const { assertDeliveryOwnershipLock } = require("./dispatchUtils");
 const {
     RAFEEQ_CLIENT_ID,
     RAFEEQ_CLIENT_SECRET,
@@ -2178,6 +2179,18 @@ function rafeeqStatusUpdateFields({
         updatedAt: now,
     };
 
+    // TEMPORARY COMPATIBILITY LAYER:
+    // Map external delivery fields back to root so older apps can read them.
+    if (driver.name) {
+        fields.driverName = driver.name;
+        fields.riderName = driver.name;
+    }
+    const lat = parseFloat(driver.latitude);
+    const lng = parseFloat(driver.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        fields.driverCurrentLocation = new GeoPoint(lat, lng);
+    }
+
     if (canonicalStatus === "completed") {
         fields.status = STATUS.DELIVERED;
         fields.orderStatus = STATUS.DELIVERED;
@@ -2213,10 +2226,7 @@ function assertRafeeqDispatchPreconditions(orderId, orderData, integrationConfig
     if (normalizeOrderType(orderData?.Order_type || orderData?.orderType) !== ORDER_TYPE.DELIVERY) {
         throw new HttpsError("failed-precondition", "Rafeeq last-mile delivery can only be created for delivery orders");
     }
-    const status = normalizeStatus(orderData?.status || orderData?.orderStatus || STATUS.PENDING);
-    if (isTerminalStatus(status)) {
-        throw new HttpsError("failed-precondition", "This order is already closed and cannot be sent to Rafeeq");
-    }
+    assertDeliveryOwnershipLock(orderData);
 }
 
 async function assertAggregatorRafeeqDispatch(orderId, orderData) {
@@ -2275,19 +2285,8 @@ async function createRafeeqDeliveryForOrder({
             }
         }
 
-        const externalDelivery = orderData.externalDelivery || {};
-        const existingExternalId = cleanRafeeqString(externalDelivery.externalOrderId || orderData.rafeeqOrderId);
-        if (existingExternalId) {
-            return {
-                alreadyCreated: true,
-                externalOrderId: existingExternalId,
-                status: cleanRafeeqString(externalDelivery.status) || "created",
-                orderData,
-            };
-        }
-        if (cleanRafeeqString(externalDelivery.status) === "requesting") {
-            throw new HttpsError("aborted", "Rafeeq delivery creation is already in progress for this order");
-        }
+        // Ownership lock is asserted in assertRafeeqDispatchPreconditions, 
+        // so no duplicate external delivery or internal rider can exist at this point.
 
         let payload;
         try {
@@ -2392,6 +2391,62 @@ async function createRafeeqDeliveryForOrder({
     }
 }
 
+async function applyRafeeqUpdateTx({ orderRef, canonicalStatus, orderResult = null, trackResult = null, webhookPayload = null, source }) {
+    return await db.runTransaction(async (transaction) => {
+        const doc = await transaction.get(orderRef);
+        if (!doc.exists) throw new HttpsError("not-found", "Order not found");
+        
+        const data = doc.data();
+        const external = data.externalDelivery || {};
+        
+        // Determine incoming timestamp (fallback to now)
+        let incomingTime = Date.now();
+        if (webhookPayload && webhookPayload.timestamp) {
+            incomingTime = new Date(webhookPayload.timestamp).getTime();
+        } else {
+            // Extract accepted_at, pickedup_at, delivered_at if available in orderResult
+            const orderInfo = flattenRafeeqObject(orderResult);
+            if (canonicalStatus === "completed" && orderInfo.delivered_at) incomingTime = new Date(orderInfo.delivered_at).getTime();
+            else if (canonicalStatus === "picked_up" && orderInfo.pickedup_at) incomingTime = new Date(orderInfo.pickedup_at).getTime();
+            else if (canonicalStatus === "driver_assigned" && orderInfo.accepted_at) incomingTime = new Date(orderInfo.accepted_at).getTime();
+        }
+
+        const lastEventTime = external.lastEventTimestamp ? external.lastEventTimestamp.toDate().getTime() : 0;
+        
+        // Idempotency and ordering protection
+        if (incomingTime < lastEventTime) {
+            logger.warn(`[Rafeeq] Ignored out-of-order event for ${doc.id}`);
+            return { status: canonicalStatus, ignored: "out_of_order" };
+        }
+        
+        // Basic duplicate protection
+        const payloadStr = JSON.stringify({ orderResult, trackResult, webhookPayload });
+        if (incomingTime === lastEventTime && external.lastPayloadHash === payloadStr) {
+            return { status: canonicalStatus, ignored: "duplicate" };
+        }
+
+        const updates = rafeeqStatusUpdateFields({ canonicalStatus, orderResult, trackResult, webhookPayload, source });
+        updates["externalDelivery.lastEventTimestamp"] = new Date(incomingTime);
+        updates["externalDelivery.lastPayloadHash"] = payloadStr;
+        
+        transaction.update(orderRef, updates);
+        
+        const eventRef = orderRef.collection("RafeeqEvents").doc();
+        transaction.set(eventRef, safeFirestoreValue({
+            type: `tx_${canonicalStatus}`,
+            source,
+            externalOrderId: external.externalOrderId || data.rafeeqOrderId,
+            orderResult,
+            trackResult,
+            webhookPayload,
+            createdAt: FieldValue.serverTimestamp(),
+            timestamp: new Date(incomingTime),
+        }));
+        
+        return { status: canonicalStatus, applied: true };
+    });
+}
+
 async function syncRafeeqDeliveryForOrder({
     orderId,
     orderRef,
@@ -2427,14 +2482,10 @@ async function syncRafeeqDeliveryForOrder({
         trackResult,
         fallback: cleanRafeeqString(externalDelivery.status) || "created",
     });
-    await orderRef.update(rafeeqStatusUpdateFields({
+    
+    await applyRafeeqUpdateTx({
+        orderRef,
         canonicalStatus,
-        orderResult,
-        trackResult,
-        source: syncSource,
-    }));
-    await appendRafeeqEvent(orderRef, `sync_${canonicalStatus}`, {
-        externalOrderId,
         orderResult,
         trackResult,
         source: syncSource,
@@ -2697,15 +2748,18 @@ exports.rafeeqWebhook = onRequest({ region: GCP_LOCATION }, async (req, res) => 
             webhookPayload: payload,
             fallback: "created",
         });
-        await orderRef.update({
-            ...rafeeqStatusUpdateFields({
-                canonicalStatus,
-                webhookPayload: payload,
-                source: "webhook",
-            }),
-            "externalDelivery.lastWebhookAt": FieldValue.serverTimestamp(),
+        
+        const txResult = await applyRafeeqUpdateTx({
+            orderRef,
+            canonicalStatus,
+            webhookPayload: payload,
+            source: "webhook",
         });
-        await appendRafeeqEvent(orderRef, `webhook_${canonicalStatus}`, payload);
+
+        if (txResult.ignored) {
+            res.status(202).json({ ok: true, ignored: txResult.ignored });
+            return;
+        }
         res.status(200).json({ ok: true, status: canonicalStatus });
     } catch (error) {
         logger.error("[Rafeeq] Webhook processing failed", {
@@ -5124,14 +5178,12 @@ exports.handleRiderAcceptance = onDocumentUpdated(
                     const orderData = orderDoc.data();
                     const orderStatus = normalizeStatus(orderData.status);
 
-                    // EDGE CASE: Prevent acceptance if order was manually assigned or cancelled
-                    if (orderData.riderId && orderData.riderId !== riderId) {
-                        logger.warn(`[${orderId}] Already assigned to ${orderData.riderId}, rejecting ${riderId}`);
-                        throw new Error("Already Assigned to another rider");
-                    }
-                    if (orderStatus === STATUS.CANCELLED) {
-                        logger.warn(`[${orderId}] Order was cancelled`);
-                        throw new Error("Order was cancelled");
+                    // Enforce Unified Delivery Ownership Lock
+                    try {
+                        assertDeliveryOwnershipLock(orderData, (msg) => new Error(msg));
+                    } catch (lockError) {
+                        logger.warn(`[${orderId}] Delivery Ownership Lock Failed: ${lockError.message}`);
+                        throw lockError;
                     }
 
                     // Determine final status

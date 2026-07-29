@@ -4,6 +4,7 @@ const { DateTime } = require("luxon");
 const { resolveLocationId, resolveVehicleChoice } = require("./rafeeqClient");
 
 const QATAR_ZONE = "Asia/Qatar";
+const RAFEEQ_ADDRESS_SHORTNAME_MAX = 50;
 
 class RafeeqPayloadValidationError extends Error {
     constructor(message, missingFields = []) {
@@ -53,15 +54,24 @@ function extractCustomer(orderData) {
     const customer = orderData?.customer && typeof orderData.customer === "object"
         ? orderData.customer
         : {};
+    let rawName = cleanString(
+        customer.name ||
+        customer.customerName ||
+        orderData.customerName ||
+        orderData.CustomerName ||
+        orderData.name ||
+        "Customer"
+    );
+
+    // Rafeeq QA compatibility workaround: 
+    // The Rafeeq backend crashes in findOrCreateCustomer if the name lacks a space (e.g. splitting fails).
+    // Append a placeholder surname if only one word is provided.
+    if (rawName && !rawName.includes(" ")) {
+        rawName += " .";
+    }
+
     return {
-        name: cleanString(
-            customer.name ||
-            customer.customerName ||
-            orderData.customerName ||
-            orderData.CustomerName ||
-            orderData.name ||
-            "Customer"
-        ),
+        name: rawName,
         mobile_number: normalizePhone(
             customer.mobile_number ||
             customer.phone ||
@@ -116,6 +126,15 @@ function extractAddress(orderData) {
         : cleanString(orderData?.addressLine || orderData?.customerAddress || address.fullAddress);
     const coordinates = extractCoordinates(address, orderData);
 
+    let rawAddressName = cleanString(address.name || address.label || flatAddress || "Delivery Address");
+    
+    // Rafeeq QA compatibility workaround:
+    // Truncate address name to prevent ER_DATA_TOO_LONG crash in Rafeeq backend.
+    // Update this limit if Rafeeq publishes an official column limit.
+    if (rawAddressName.length > RAFEEQ_ADDRESS_SHORTNAME_MAX) {
+        rawAddressName = rawAddressName.substring(0, RAFEEQ_ADDRESS_SHORTNAME_MAX);
+    }
+
     return {
         apartment: cleanString(address.apartment || address.apartmentNo || address.flat || address.unit),
         latitude: coordinates.latitude,
@@ -124,7 +143,7 @@ function extractAddress(orderData) {
         floor: cleanString(address.floor || address.floorNo),
         zone: cleanString(address.zone || address.zoneNo),
         street: cleanString(address.street || address.streetNo),
-        name: cleanString(address.name || address.label || flatAddress || "Delivery Address"),
+        name: rawAddressName,
         type: cleanString(address.type || "normal") || "normal",
     };
 }

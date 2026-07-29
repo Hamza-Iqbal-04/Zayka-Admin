@@ -3,6 +3,7 @@ const PDFDocument = require("pdfkit");
 const ExcelJS = require("exceljs");
 const { CloudTasksClient } = require("@google-cloud/tasks");
 const { getNextScheduleTransition, evaluateBranchSchedule, validateTimezone } = require("./scheduleUtils");
+const { assertDeliveryOwnershipLock } = require("./dispatchUtils");
 
 const ACTIVE_ORDER_STATUSES = new Set([
     "pending",
@@ -1896,7 +1897,11 @@ function registerRecoveredFunctions(exports, ctx) {
             const order = orderSnap.data() || {};
             const branchId = primaryBranchFromData(order, ctx.normalizeIdList);
             assertBranchAccess(ctx, staffData, [branchId], "riderAssignmentAction");
-            if (isTerminalOrder(order)) throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
+            if (action === "manual_assign" || action === "start_auto" || action === "restart_auto") {
+                assertDeliveryOwnershipLock(order, (msg) => makeHttpsError(ctx, "failed-precondition", msg, "assignment_locked"));
+            } else if (isTerminalOrder(order)) {
+                throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
+            }
             const update = {
                 lastAssignmentUpdate: ctx.FieldValue.serverTimestamp(),
                 assignmentUpdatedBy: actor.email || actor.name,

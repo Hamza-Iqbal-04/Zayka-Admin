@@ -1332,6 +1332,8 @@ class _BranchDialogState extends State<BranchDialog> {
       _streetArCtrl; // <-- ADDED ARABIC CONTROLLERS
   late TextEditingController _freeDeliveryRangeCtrl, _noDeliveryRangeCtrl;
   late List<String> _offerCarousel;
+  String _attendanceValidationMode = 'No Restriction';
+  late TextEditingController _geofenceRadiusCtrl, _geofenceGraceBandCtrl, _maxGpsAccuracyCtrl;
   bool _isOpen = true;
   bool _isCentralKitchen = false;
   bool _isLoading = false;
@@ -1365,6 +1367,10 @@ class _BranchDialogState extends State<BranchDialog> {
         text: (data['freeDeliveryRange'] as num?)?.toString() ?? '0');
     _noDeliveryRangeCtrl = TextEditingController(
         text: (data['noDeliveryRange'] as num?)?.toString() ?? '0');
+    _attendanceValidationMode = data['attendanceValidationMode'] ?? 'No Restriction';
+    _geofenceRadiusCtrl = TextEditingController(text: (data['geofenceRadius'] as num?)?.toString() ?? '100');
+    _geofenceGraceBandCtrl = TextEditingController(text: (data['geofenceGraceBand'] as num?)?.toString() ?? '50');
+    _maxGpsAccuracyCtrl = TextEditingController(text: (data['maxGpsAccuracy'] as num?)?.toString() ?? '50');
     _brandCtrl = TextEditingController(text: data['brand'] ?? '');
 
     final address = data['address'] as Map<String, dynamic>? ?? {};
@@ -1521,6 +1527,9 @@ class _BranchDialogState extends State<BranchDialog> {
     _latCtrl.dispose();
     _lngCtrl.dispose();
     _brandCtrl.dispose();
+    _geofenceRadiusCtrl.dispose();
+    _geofenceGraceBandCtrl.dispose();
+    _maxGpsAccuracyCtrl.dispose();
 
     // <-- DISPOSE NEW ARABIC CONTROLLERS
     _cityArCtrl.dispose();
@@ -1589,6 +1598,10 @@ class _BranchDialogState extends State<BranchDialog> {
         'brand': _brandCtrl.text.trim(),
         'isOpen': _isOpen,
         'isCentralKitchen': _isCentralKitchen,
+        'attendanceValidationMode': _attendanceValidationMode,
+        'geofenceRadius': double.tryParse(_geofenceRadiusCtrl.text) ?? 100,
+        'geofenceGraceBand': double.tryParse(_geofenceGraceBandCtrl.text) ?? 50,
+        'maxGpsAccuracy': double.tryParse(_maxGpsAccuracyCtrl.text) ?? 50,
         'address': {
           'city': _cityCtrl.text.trim(),
           'street': _streetCtrl.text.trim(),
@@ -2309,6 +2322,92 @@ class _BranchDialogState extends State<BranchDialog> {
                                     );
                                   }).toList(),
                                 ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      // Attendance & Geofencing Card
+                      Card(
+                        elevation: 2,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Attendance & Geofencing',
+                                  style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF8AB4F8))),
+                              const SizedBox(height: 12),
+                              DropdownButtonFormField<String>(
+                                value: _attendanceValidationMode,
+                                decoration: InputDecoration(
+                                  labelText: 'Attendance Validation Mode',
+                                  border: OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(12.0)),
+                                  prefixIcon: const Icon(
+                                      Icons.policy_outlined,
+                                      color: Color(0xFF8AB4F8)),
+                                ),
+                                items: const [
+                                  DropdownMenuItem(value: 'No Restriction', child: Text('No Restriction')),
+                                  DropdownMenuItem(value: 'GPS Geofence', child: Text('GPS Geofence (Strict)')),
+                                  DropdownMenuItem(value: 'GPS Geofence + Manager Override', child: Text('Geofence + Manager Override')),
+                                  DropdownMenuItem(value: 'Manager Approval Only', child: Text('Manager Approval Only')),
+                                ],
+                                onChanged: (val) {
+                                  if (val != null) setState(() => _attendanceValidationMode = val);
+                                },
+                              ),
+                              if (_attendanceValidationMode == 'GPS Geofence' || _attendanceValidationMode == 'GPS Geofence + Manager Override') ...[
+                                const SizedBox(height: 16),
+                                TextFormField(
+                                  controller: _geofenceRadiusCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: 'Geofence Radius (meters)',
+                                    border: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12.0)),
+                                    prefixIcon: const Icon(
+                                        Icons.radar,
+                                        color: Color(0xFF8AB4F8)),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                TextFormField(
+                                  controller: _geofenceGraceBandCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: 'Grace Band (meters)',
+                                    border: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12.0)),
+                                    prefixIcon: const Icon(
+                                        Icons.settings_overscan,
+                                        color: Color(0xFF8AB4F8)),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                TextFormField(
+                                  controller: _maxGpsAccuracyCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: 'Max GPS Accuracy (meters) - Default: 50',
+                                    border: OutlineInputBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(12.0)),
+                                    prefixIcon: const Icon(
+                                        Icons.gps_fixed,
+                                        color: Color(0xFF8AB4F8)),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
