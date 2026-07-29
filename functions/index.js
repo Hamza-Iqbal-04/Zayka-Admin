@@ -10700,3 +10700,13 @@ exports.onOrderWritten = onOrderWritten;
 exports.backfillDashboardStats = backfillDashboardStats;
 exports.getDashboardStats = getDashboardStats;
 
+// --- MYFATOORAH PAYMENT FUNCTIONS ---
+require("./paymentFunctions").registerPaymentFunctions(exports, {
+    onCall,
+    onRequest,
+    HttpsError,
+    logger,
+    GCP_LOCATION,
+    db,
+    FieldValue,
+});
