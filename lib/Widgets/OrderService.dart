@@ -931,11 +931,9 @@ class OrderService {
                 if (AppConstants.isDeliveryOrder(orderType) &&
                     aggregatorCharge.requiresOwnRider &&
                     riderId.isEmpty) {
-                  unawaited(
-                    RiderAssignmentService.autoAssignRider(
-                      orderId: sanitizedOrderId,
-                    ),
-                  );
+                  // Fix: DO NOT call autoAssignRider here.
+                  // The Cloud Function startAssignmentWorkflowV2 handles assignment
+                  // automatically upon status changes. Client-side triggers cause races.
                 }
               }
             } catch (e) {

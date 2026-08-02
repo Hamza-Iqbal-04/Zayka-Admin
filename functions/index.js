@@ -3251,7 +3251,11 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         const beforeData = event.data.before.data();
         const afterData = event.data.after.data();
         const orderId = event.params.orderId;
-        logger.log(`[${orderId}] startAssignmentWorkflowV2 v4 — code loaded`);
+        // ── DIAG: full trigger fingerprint for every invocation ──────────────
+        const _diagInvocationTs = new Date().toISOString();
+        const statusBecamePreparing = beforeData.status !== 'preparing' && afterData.status === 'preparing';
+        const manualTrigger = !beforeData.autoAssignStarted && afterData.autoAssignStarted;
+        logger.log(`[${orderId}] DIAG_INVOKE ts=${_diagInvocationTs} beforeStatus=${beforeData.status ?? 'undefined'} afterStatus=${afterData.status ?? 'undefined'} statusBecamePreparing=${statusBecamePreparing} manualTrigger=${manualTrigger} _cloudFunctionUpdate=${afterData._cloudFunctionUpdate ?? false} riderId=${afterData.riderId ?? ''} autoAssignStartedBefore=${!!beforeData.autoAssignStarted} autoAssignStartedAfter=${!!afterData.autoAssignStarted}`);
 
         // --- GUARD 1: Only Delivery Orders ---
         const rawOrderType = afterData.Order_type || afterData.orderType || afterData.type || '';
@@ -3269,43 +3273,41 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         }
 
         if (orderType !== ORDER_TYPE.DELIVERY) {
+            logger.log(`[${orderId}] DIAG_EXIT guard=1_not_delivery rawOrderType=${rawOrderType} resolvedOrderType=${orderType}`);
             return null;
         }
 
         // --- GUARD 1B: Only aggregator-rider orders skip own-rider auto-assignment.
-        // Aggregator orders configured as "own rider" should use the normal rider
-        // assignment workflow.
         if (await aggregatorUsesAggregatorRider(afterData)) {
-            logger.log(`[${orderId}] ⏩ Skipping auto-assignment for aggregator-rider source ${afterData.source || afterData.aggregatorSource || 'unknown'}`);
+            logger.log(`[${orderId}] DIAG_EXIT guard=1b_aggregator_rider source=${afterData.source || afterData.aggregatorSource || 'unknown'}`);
             return null;
         }
 
         // --- GUARD 2: Skip Exchange Orders ---
         if (afterData.isExchange === true) {
-            logger.log(`[${orderId}] ⏩ Skipping auto-assignment for EXCHANGE order`);
+            logger.log(`[${orderId}] DIAG_EXIT guard=2_exchange_order`);
             return null;
         }
 
         // --- GUARD 3: Already has rider ---
         if (afterData.riderId && afterData.riderId !== '') {
+            logger.log(`[${orderId}] DIAG_EXIT guard=3_rider_already_set riderId=${afterData.riderId}`);
             return null;
         }
 
         // --- GUARD 4: Skip Cloud Function self-writes (prevents re-trigger loop) ---
         if (afterData._cloudFunctionUpdate === true) {
+            logger.log(`[${orderId}] DIAG_EXIT guard=4_cloud_function_self_write`);
             return null;
         }
 
         // --- TRIGGER CONDITIONS ---
-        // 1. Status just changed TO 'preparing' (admin accepts order)
-        // 2. OR 'autoAssignStarted' was just set (manual trigger from Admin UI)
-        const statusBecamePreparing = beforeData.status !== 'preparing' && afterData.status === 'preparing';
-        const manualTrigger = !beforeData.autoAssignStarted && afterData.autoAssignStarted;
-
         if (!statusBecamePreparing && !manualTrigger) {
+            logger.log(`[${orderId}] DIAG_EXIT guard=5_no_trigger_condition statusBecamePreparing=${statusBecamePreparing} manualTrigger=${manualTrigger}`);
             return null;
         }
 
+        logger.log(`[${orderId}] DIAG_PROCEED trigger=${statusBecamePreparing ? 'status_change' : 'manual'} ts=${_diagInvocationTs}`);
         logger.log(`🚀 [${orderId}] STARTING AUTO-ASSIGNMENT WORKFLOW (trigger: ${statusBecamePreparing ? 'status_change' : 'manual'})`);
 
         let lockedRiderId = null; // Track rider we lock for cleanup on error
@@ -3315,6 +3317,7 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             // STEP 1: DEDUPLICATION - Check if assignment already in progress
             // ============================================================
             const existingAssignment = await db.collection('rider_assignments').doc(orderId).get();
+            logger.log(`[${orderId}] DIAG_STEP1 riderAssignmentDocExists=${existingAssignment.exists} status=${existingAssignment.exists ? existingAssignment.data().status : 'none'}`);
             if (existingAssignment.exists) {
                 const existingData = existingAssignment.data();
                 // Only block if actively pending or searching
@@ -3324,16 +3327,20 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     const ageMinutes = (Date.now() - createdAt.getTime()) / 60000;
 
                     if (ageMinutes < 5) {
+                        logger.log(`[${orderId}] DIAG_EXIT guard=step1_dedup_active ageMinutes=${ageMinutes.toFixed(2)} existingStatus=${existingData.status}`);
                         logger.log(`[${orderId}] ⚠️ Active assignment exists (age: ${ageMinutes.toFixed(1)}min) - skipping`);
                         return null;
                     } else {
                         // Stale assignment - clean it up and proceed
+                        logger.warn(`[${orderId}] DIAG_STEP1 stale_assignment ageMinutes=${ageMinutes.toFixed(2)} cleaning_and_retrying`);
                         logger.warn(`[${orderId}] ♻️ Cleaning stale assignment (age: ${ageMinutes.toFixed(1)}min)`);
                         if (existingData.riderId && existingData.riderId !== 'RETRY_SEARCH') {
                             await unlockRider(existingData.riderId, orderId);
                         }
                         await db.collection('rider_assignments').doc(orderId).delete();
                     }
+                } else {
+                    logger.log(`[${orderId}] DIAG_STEP1 existing_doc_non_blocking status=${existingData.status} proceeding`);
                 }
             }
 
@@ -5903,6 +5910,7 @@ async function findNextRider(assignmentData, orderId, branchId) {
         // Process found riders
         const riders = [];
         const skippedRiders = [];
+        const _diagSkipReasons = { outside_branch: 0, not_driver: 0, already_tried: 0, not_online: 0, not_available: 0, has_assigned_order: 0, has_conflicting_offer: 0 };
 
         candidateDocs.forEach(doc => {
             const driverData = doc.data();
@@ -5921,16 +5929,19 @@ async function findNextRider(assignmentData, orderId, branchId) {
             const hasAssignedOrder = driverData.assignedOrderId && driverData.assignedOrderId !== '';
 
             if (!belongsToBranch) {
+                _diagSkipReasons.outside_branch++;
                 skippedRiders.push({ id: doc.id, reason: 'outside branch scope' });
                 return;
             }
             if (!isDriver) {
+                _diagSkipReasons.not_driver++;
                 skippedRiders.push({ id: doc.id, reason: 'not a driver' });
                 return;
             }
 
             // Skip already tried riders
             if (triedRiders.includes(doc.id)) {
+                _diagSkipReasons.already_tried++;
                 skippedRiders.push({ id: doc.id, reason: 'already tried' });
                 return;
             }
@@ -5941,10 +5952,12 @@ async function findNextRider(assignmentData, orderId, branchId) {
             if (usedFallbackQuery) {
                 // Fallback results need ALL checks since the query was less restrictive
                 if (!isOnline) {
+                    _diagSkipReasons.not_online++;
                     skippedRiders.push({ id: doc.id, reason: `status=${driverData.status || 'unknown'}` });
                     return;
                 }
                 if (!isAvailable) {
+                    _diagSkipReasons.not_available++;
                     skippedRiders.push({ id: doc.id, reason: `isAvailable=${driverData.isAvailable}` });
                     return;
                 }
@@ -5952,10 +5965,12 @@ async function findNextRider(assignmentData, orderId, branchId) {
 
             // These checks apply to ALL query paths (primary + fallback)
             if (hasAssignedOrder) {
+                _diagSkipReasons.has_assigned_order++;
                 skippedRiders.push({ id: doc.id, reason: `assignedOrderId=${driverData.assignedOrderId}` });
                 return;
             }
             if (hasConflictingOffer) {
+                _diagSkipReasons.has_conflicting_offer++;
                 skippedRiders.push({ id: doc.id, reason: `currentOfferOrderId=${driverData.currentOfferOrderId}` });
                 return;
             }
@@ -5978,6 +5993,18 @@ async function findNextRider(assignmentData, orderId, branchId) {
             const dist = _calculateDistance(branchLoc.latitude, branchLoc.longitude, loc.latitude, loc.longitude);
             riders.push({ riderId: doc.id, distance: dist });
         });
+
+        logger.log(`[${orderId}] DIAG_FIND_RIDER ` +
+            `initial=${candidateDocs.length} ` +
+            `outside_branch=${_diagSkipReasons.outside_branch} ` +
+            `not_driver=${_diagSkipReasons.not_driver} ` +
+            `already_tried=${_diagSkipReasons.already_tried} ` +
+            `not_online=${_diagSkipReasons.not_online} ` +
+            `not_available=${_diagSkipReasons.not_available} ` +
+            `has_assigned_order=${_diagSkipReasons.has_assigned_order} ` +
+            `has_conflicting_offer=${_diagSkipReasons.has_conflicting_offer} ` +
+            `eligible=${riders.length}`
+        );
 
         if (skippedRiders.length > 0) {
             logger.log(`[${orderId}] Skipped ${skippedRiders.length} riders after eligibility checks`);
@@ -6160,14 +6187,17 @@ async function sendAssignmentFCM(riderId, orderId, orderData) {
             await db.collection('rider_assignments').doc(orderId).update({
                 notificationSent: true
             });
+            logger.log(`[${orderId}] DIAG_FCM_SUCCESS riderId=${riderId} msgId=${response}`);
             logger.log(`[${orderId}] ✅ FCM SENT via V1 API to ${driverData.name || 'Rider'} (MsgID: ${response})`);
             return true;
         } else {
+            logger.warn(`[${orderId}] DIAG_FCM_FAIL riderId=${riderId} reason=empty_response`);
             logger.warn(`[${orderId}] ⚠️ FCM Send returned empty response`);
             return false;
         }
 
     } catch (err) {
+        logger.error(`[${orderId}] DIAG_FCM_ERROR riderId=${riderId} error=${err.code || err.message}`);
         logger.error(`[${orderId}] 🔥 FCM FAILURE for rider ${riderId}:`, err);
 
         // Handle invalid token cleanup

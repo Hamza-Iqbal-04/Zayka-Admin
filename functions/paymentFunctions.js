@@ -17,7 +17,7 @@ function posPaymentMoney(value) {
 function registerPaymentFunctions(exports, context) {
     const { onCall, onRequest, HttpsError, logger, GCP_LOCATION, db, FieldValue } = context;
 
-    exports.customerMyFatoorahInitiatePayment = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    exports.customerMyFatoorahInitiatePayment = onCall({ region: GCP_LOCATION, maxInstances: 5, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
         if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
         
         const invoiceAmount = posPaymentMoney(request.data?.invoiceAmount);
@@ -33,7 +33,7 @@ function registerPaymentFunctions(exports, context) {
         return { paymentMethods: data.PaymentMethods || [] };
     });
 
-    exports.customerMyFatoorahExecutePayment = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    exports.customerMyFatoorahExecutePayment = onCall({ region: GCP_LOCATION, maxInstances: 5, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
         if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
 
         const orderId = request.data?.orderId || request.data?.customerReference;
@@ -91,7 +91,7 @@ function registerPaymentFunctions(exports, context) {
         };
     });
 
-    exports.customerMyFatoorahGetPaymentStatus = onCall({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
+    exports.customerMyFatoorahGetPaymentStatus = onCall({ region: GCP_LOCATION, maxInstances: 5, secrets: MYFATOORAH_SECRET_OPTIONS }, async (request) => {
         if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required.');
         
         const paymentId = firstNonEmpty(request.data?.paymentId);
@@ -112,7 +112,7 @@ function registerPaymentFunctions(exports, context) {
         };
     });
 
-    exports.myFatoorahWebhook = onRequest({ region: GCP_LOCATION, secrets: MYFATOORAH_SECRET_OPTIONS }, async (req, res) => {
+    exports.myFatoorahWebhook = onRequest({ region: GCP_LOCATION, maxInstances: 10, secrets: MYFATOORAH_SECRET_OPTIONS }, async (req, res) => {
         if (req.method !== 'POST') {
             return res.status(405).send('Method Not Allowed');
         }

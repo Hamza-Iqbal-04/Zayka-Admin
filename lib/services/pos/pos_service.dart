@@ -1857,12 +1857,10 @@ class PosService extends ChangeNotifier {
           riderId.isEmpty && 
           !usesAggregatorRider && 
           !hasAutoAssignStarted) {
-         unawaited(
-           RiderAssignmentService.autoAssignRider(orderId: orderId).catchError((e) {
-             debugPrint('⚠️ POS transitionKdsOrder: autoAssignRider failed: $e');
-             return false;
-           })
-         );
+         // Fix: DO NOT call autoAssignRider here.
+         // The Cloud Function startAssignmentWorkflowV2 will automatically 
+         // detect the status change to 'preparing' and start the assignment.
+         // Calling it here causes a double-trigger race condition.
       }
     }
 
