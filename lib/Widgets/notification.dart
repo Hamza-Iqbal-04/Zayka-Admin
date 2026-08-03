@@ -22,6 +22,7 @@ import '../utils/responsive_helper.dart';
 import '../Widgets/Permissions.dart';
 import 'PrintingService.dart';
 import 'BranchFilterService.dart';
+import '../services/print/printer_config_service.dart';
 
 class OrderItem {
   final String name;
@@ -46,7 +47,6 @@ class OrderNotificationService with ChangeNotifier {
   static const String _vibrateKey = 'notification_vibrate_enabled';
   static const List<String> _alertStatuses = [
     'pending',
-    'pending_payment',
     'placed',
     'new',
   ];
@@ -645,9 +645,21 @@ class OrderNotificationService with ChangeNotifier {
 
       final printContext = _navigatorKey?.currentContext;
       if (printContext == null || !printContext.mounted) return;
-      await PrintingService.printReceipt(printContext, orderDoc)
-          .timeout(const Duration(seconds: 25));
-      debugPrint("✅ Printed accepted order $orderId");
+
+      final config = PrinterConfigService.instance;
+      // 1. Auto-print KOT to Kitchen Printer (defaults to true)
+      if (config.autoPrintKotOnAccept) {
+        await PrintingService.printKOT(printContext, orderDoc)
+            .timeout(const Duration(seconds: 25));
+        debugPrint("✅ Auto-printed KOT for accepted order $orderId");
+      }
+
+      // 2. Auto-print Receipt to Receipt Printer (defaults to false on accept, only if explicitly enabled)
+      if (config.autoPrintReceiptOnAccept) {
+        await PrintingService.printReceipt(printContext, orderDoc)
+            .timeout(const Duration(seconds: 25));
+        debugPrint("✅ Auto-printed Receipt for accepted order $orderId");
+      }
     } catch (printError) {
       debugPrint("⚠️ Accepted order print skipped safely: $printError");
     }
@@ -1011,7 +1023,6 @@ class NewOrderDialogState extends State<NewOrderDialog>
 
       // ✅ Order was accepted/cancelled by someone else — close gracefully
       if (status != 'pending' &&
-          status != 'pending_payment' &&
           status != 'placed' &&
           status != 'new') {
         if (!_isClosing) {

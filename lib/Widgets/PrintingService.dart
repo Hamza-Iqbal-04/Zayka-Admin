@@ -13,7 +13,27 @@ import 'TimeUtils.dart';
 import '../constants.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/bulk_order_model.dart';
+import '../services/print/printer_config_service.dart';
 import '../utils/order_address_formatter.dart';
+
+/// Internal job definition for FIFO sequential printing
+class _PrintJob {
+  final String id;
+  final String jobName;
+  final PrinterSlot slot;
+  final Future<Uint8List> Function(PdfPageFormat format) onLayout;
+  final BuildContext? context;
+  final Completer<void> completer;
+
+  _PrintJob({
+    required this.id,
+    required this.jobName,
+    required this.slot,
+    required this.onLayout,
+    required this.context,
+    required this.completer,
+  });
+}
 
 /// Helper class to track cache expiration for branch data
 class _CachedBranch {
@@ -46,6 +66,187 @@ class PrintingService {
   static final Map<String, _CachedBranch> _branchCache = {};
   static final Map<String, _CachedSourceConfig> _sourceConfigCache = {};
   static final Map<String, pw.ImageProvider> _receiptImageCache = {};
+
+  // ── Sequential FIFO Print Queue ─────────────────────────────────────────────
+  static final List<_PrintJob> _printQueue = [];
+  static bool _isQueueProcessing = false;
+
+  /// Internal dispatcher: Enqueues jobs into FIFO queue for serialized, thread-safe execution
+  static Future<void> _dispatchPrintJob({
+    required BuildContext? context,
+    required String jobName,
+    required PrinterSlot slot,
+    required Future<Uint8List> Function(PdfPageFormat format) onLayout,
+  }) {
+    final completer = Completer<void>();
+    final job = _PrintJob(
+      id: '${DateTime.now().microsecondsSinceEpoch}',
+      jobName: jobName,
+      slot: slot,
+      onLayout: onLayout,
+      context: context,
+      completer: completer,
+    );
+    _printQueue.add(job);
+    _processPrintQueue();
+    return completer.future;
+  }
+
+  static void _processPrintQueue() async {
+    if (_isQueueProcessing) return;
+    _isQueueProcessing = true;
+
+    while (_printQueue.isNotEmpty) {
+      final job = _printQueue.removeAt(0);
+      try {
+        await _executeSinglePrintJob(job);
+        if (!job.completer.isCompleted) {
+          job.completer.complete();
+        }
+      } catch (e, st) {
+        debugPrint('❌ [PrintingService] Print job ${job.jobName} failed: $e\n$st');
+        if (!job.completer.isCompleted) {
+          job.completer.completeError(e, st);
+        }
+      } finally {
+        // Hardware settle delay between jobs (allows physical thermal paper cutter to reset cleanly)
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+    }
+
+    _isQueueProcessing = false;
+  }
+
+  static Future<void> _executeSinglePrintJob(_PrintJob job) async {
+    final config = PrinterConfigService.instance;
+    final isSilent = config.isSilentEnabled(job.slot);
+    final isConfigured = config.isConfigured(job.slot);
+
+    if (isSilent && isConfigured) {
+      final targetPrinter = await config.resolvePrinter(job.slot);
+      if (targetPrinter != null) {
+        debugPrint('🖨️ [PrintingService] Silent printing to ${targetPrinter.name} (${job.slot.name})');
+        final success = await Printing.directPrintPdf(
+          printer: targetPrinter,
+          onLayout: job.onLayout,
+          name: job.jobName,
+        );
+        if (!success) {
+          debugPrint('⚠️ [PrintingService] directPrintPdf returned false for ${targetPrinter.name}');
+        }
+        return;
+      } else {
+        // Configured printer is missing / offline - DO NOT fall back to printers.first
+        final configuredName = config.getPrinterName(job.slot) ?? 'Configured Printer';
+        final slotLabel = job.slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
+        debugPrint('⚠️ [PrintingService] $slotLabel Printer "$configuredName" is offline or not found.');
+        _notifyPrinterOffline(job.context, slotLabel, configuredName, job.jobName, job.onLayout);
+        return;
+      }
+    }
+
+    // Interactive fallback: Shows system print dialog
+    debugPrint('🖨️ [PrintingService] Interactive layout print: ${job.jobName}');
+    await Printing.layoutPdf(
+      name: job.jobName,
+      onLayout: job.onLayout,
+    );
+  }
+
+  static void _notifyPrinterOffline(
+    BuildContext? context,
+    String slotLabel,
+    String configuredName,
+    String jobName,
+    Future<Uint8List> Function(PdfPageFormat format) onLayout,
+  ) {
+    if (context != null && context.mounted) {
+      try {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.print_disabled_rounded, color: Colors.amberAccent, size: 20),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '$slotLabel Printer "$configuredName" is offline or not found.',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFF1E293B),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 8),
+            action: SnackBarAction(
+              label: 'Print Dialog',
+              textColor: Colors.amberAccent,
+              onPressed: () {
+                Printing.layoutPdf(name: jobName, onLayout: onLayout);
+              },
+            ),
+          ),
+        );
+      } catch (e) {
+        debugPrint('⚠️ [PrintingService] Could not show snackbar: $e');
+      }
+    }
+  }
+
+  /// Test print for a given printer slot
+  static Future<void> testPrint(BuildContext context, PrinterSlot slot) async {
+    final slotLabel = slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
+    await _dispatchPrintJob(
+      context: context,
+      jobName: 'Test_Print_$slotLabel.pdf',
+      slot: slot,
+      onLayout: (PdfPageFormat format) async {
+        final pdf = pw.Document();
+        final pageFormat = PrinterConfigService.instance.pdfPageFormat;
+        pdf.addPage(
+          pw.Page(
+            pageFormat: pageFormat,
+            margin: const pw.EdgeInsets.all(12),
+            build: (pw.Context ctx) {
+              return pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
+                children: [
+                  pw.Text('QORE POS TEST PRINT',
+                      style: pw.TextStyle(
+                          fontSize: 14, fontWeight: pw.FontWeight.bold)),
+                  pw.SizedBox(height: 4),
+                  pw.Text('--- $slotLabel Printer ---',
+                      style: const pw.TextStyle(fontSize: 10)),
+                  pw.SizedBox(height: 8),
+                  pw.Divider(thickness: 1),
+                  pw.SizedBox(height: 8),
+                  pw.Text('Status: Connected & Ready',
+                      style: pw.TextStyle(
+                          fontSize: 11, fontWeight: pw.FontWeight.bold)),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                      'Time: ${DateFormat('dd/MM/yyyy hh:mm:ss a').format(DateTime.now())}',
+                      style: const pw.TextStyle(fontSize: 8)),
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                      'Format: ${PrinterConfigService.instance.paperSize == ThermalPaperSize.roll58 ? "58mm Roll" : "80mm Roll"}',
+                      style: const pw.TextStyle(fontSize: 8)),
+                  pw.SizedBox(height: 12),
+                  pw.Divider(thickness: 1),
+                  pw.SizedBox(height: 6),
+                  pw.Text('*** TEST OK ***',
+                      style: pw.TextStyle(
+                          fontSize: 10, fontWeight: pw.FontWeight.bold)),
+                ],
+              );
+            },
+          ),
+        );
+        return pdf.save();
+      },
+    );
+  }
 
   static Future<void> _loadAssets() async {
     // 1. Load Arabic Font (supports Arabic text)
@@ -322,8 +523,10 @@ class PrintingService {
           ? null
           : await _networkReceiptImage(receipt.sourceLogoUrl);
 
-      await Printing.layoutPdf(
-        name: 'Order_${_safeFilePart(receipt.orderNumber)}_receipt.pdf',
+      await _dispatchPrintJob(
+        context: context,
+        jobName: 'Order_${_safeFilePart(receipt.orderNumber)}_receipt.pdf',
+        slot: PrinterSlot.receipt,
         onLayout: (PdfPageFormat format) async {
           final arabicFont = _cachedArabicFont;
           final regularFont = _cachedRegularFont;
@@ -1776,10 +1979,17 @@ class PrintingService {
       pw.Font? regularFont = _cachedRegularFont;
       pw.Font? arabicFont = _cachedArabicFont;
 
-      await Printing.layoutPdf(onLayout: (PdfPageFormat format) async {
-        final Map<String, dynamic> order =
-            Map<String, dynamic>.from(orderDoc.data() as Map);
+      final Map<String, dynamic> order =
+          Map<String, dynamic>.from(orderDoc.data() as Map);
+      final String dailyOrderNumber =
+          OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
+              .replaceAll('#', '');
 
+      await _dispatchPrintJob(
+          context: context,
+          jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT.pdf',
+          slot: PrinterSlot.kitchen,
+          onLayout: (PdfPageFormat format) async {
         final List<dynamic> rawItems = (order['items'] ?? []) as List<dynamic>;
         final List<dynamic> rawCancelled =
             (order['cancelledItems'] ?? []) as List<dynamic>;
@@ -1817,9 +2027,6 @@ class PrintingService {
         final String formattedTime =
             orderDate != null ? DateFormat('hh:mm a').format(orderDate) : "N/A";
 
-        final String dailyOrderNumber =
-            OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
-                .replaceAll('#', '');
         final String orderType = (order['Order_type'] ?? 'Unknown')
             .toString()
             .toUpperCase()
@@ -2024,8 +2231,10 @@ class PrintingService {
 
       final pw.ImageProvider? logoImage = await _branchLogoImage(branchData);
 
-      await Printing.layoutPdf(
-          name: 'Bulk_Order_Receipt_${order.eventName.replaceAll(' ', '_')}',
+      await _dispatchPrintJob(
+          context: context,
+          jobName: 'Bulk_Order_Receipt_${order.eventName.replaceAll(' ', '_')}',
+          slot: PrinterSlot.receipt,
           onLayout: (PdfPageFormat format) async {
             final String formattedDate =
                 DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
@@ -2283,8 +2492,10 @@ class PrintingService {
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
 
-      await Printing.layoutPdf(
-          name: 'Bulk_Order_KOT_${order.eventName.replaceAll(' ', '_')}',
+      await _dispatchPrintJob(
+          context: context,
+          jobName: 'Bulk_Order_KOT_${order.eventName.replaceAll(' ', '_')}',
+          slot: PrinterSlot.kitchen,
           onLayout: (PdfPageFormat format) async {
             final pdf = pw.Document();
             final pw.TextStyle fontLarge = pw.TextStyle(
@@ -2405,8 +2616,10 @@ class PrintingService {
               _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
           : null;
 
-      await Printing.layoutPdf(
-          name: "QR_${tableName.replaceAll(' ', '_')}",
+      await _dispatchPrintJob(
+          context: context,
+          jobName: "QR_${tableName.replaceAll(' ', '_')}",
+          slot: PrinterSlot.receipt,
           onLayout: (PdfPageFormat format) async {
             final pdf = pw.Document();
             pdf.addPage(pw.Page(

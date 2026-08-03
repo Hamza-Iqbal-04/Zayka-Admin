@@ -70,13 +70,27 @@ function registerPaymentFunctions(exports, context) {
             throw new HttpsError('invalid-argument', 'Invoice value must be greater than zero.');
         }
 
+        let customerMobile = firstNonEmpty(request.data?.customerMobile);
+        let mobileCountryCode = undefined;
+        if (customerMobile) {
+            customerMobile = customerMobile.replace(/\s+/g, '');
+            if (customerMobile.startsWith('+974')) {
+                mobileCountryCode = '974';
+                customerMobile = customerMobile.substring(4);
+            } else if (customerMobile.startsWith('+')) {
+                mobileCountryCode = customerMobile.substring(1, 4); // Strip the +
+                customerMobile = customerMobile.substring(4);
+            }
+        }
+
         const data = await myFatoorahRequest('/v2/ExecutePayment', {
             PaymentMethodId: paymentMethodId,
             InvoiceValue: invoiceValue,
             DisplayCurrencyIso: firstNonEmpty(request.data?.displayCurrencyIso, 'KWD'),
             CustomerName: firstNonEmpty(request.data?.customerName, 'Customer'),
             CustomerEmail: firstNonEmpty(request.data?.customerEmail),
-            CustomerMobile: firstNonEmpty(request.data?.customerMobile),
+            MobileCountryCode: mobileCountryCode,
+            CustomerMobile: customerMobile,
             CustomerReference: orderId, // THIS IS CRITICAL FOR WEBHOOK IDEMPOTENCY
             CallBackUrl: firstNonEmpty(request.data?.callbackUrl),
             ErrorUrl: firstNonEmpty(request.data?.errorUrl),

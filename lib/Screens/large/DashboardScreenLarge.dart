@@ -1540,8 +1540,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           ? 0
           : docs.where((d) {
               final st = SafeFirestoreValue.text(d.data()['status']);
-              return st == AppConstants.statusPending ||
-                  st == 'pending_payment';
+              return st == AppConstants.statusPending;
             }).length,
     );
 

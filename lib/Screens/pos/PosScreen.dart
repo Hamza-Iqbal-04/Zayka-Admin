@@ -18,16 +18,18 @@ import '../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
-
+import '../../services/orders/order_mutation_service.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/menu_item_stock_assessment_service.dart';
+import '../../services/print/printer_config_service.dart';
 import '../../Widgets/PrintingService.dart';
 import '../core/ConnectionUtils.dart';
 import 'PosProductTile.dart';
 import 'PosCartPanel.dart';
+import '../settings/PrinterSettingsDialog.dart';
 import 'pos_payment_dialog.dart';
 import 'pos_register_dialog.dart';
 import 'DeliveryOrdersPanel.dart';
@@ -582,7 +584,7 @@ class _PosScreenState extends State<PosScreen> {
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(
-                key: ValueKey('pos-subview-${_viewMode.name}'),
+                key: ValueKey('pos-subview-${_viewMode?.name ?? 'pos'}'),
                 child: _buildPosSubview(context, activeBranchId),
               ),
             ),
@@ -1282,10 +1284,70 @@ class _PosScreenState extends State<PosScreen> {
             return const SizedBox.shrink();
           },
         ),
+      const SizedBox(width: 12),
+      if (_viewMode == PosViewMode.dineIn &&
+          isSpecificBranchSelected &&
+          _isPosSubFeatureEnabled('table_reservations'))
+        ElevatedButton.icon(
+          onPressed: () {
+            final branchFilter = context.read<BranchFilterService>();
+            final userScope = context.read<UserScopeService>();
+            final pos = context.read<PosService>();
+            final branchId = pos.activeBranchId ??
+                branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+                '';
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => TableReservationPanel(
+                  onSeatReservation: (tableId, tableName, partySize) {
+                    setState(() => _viewMode = PosViewMode.pos);
+                    final pos = context.read<PosService>();
+                    pos.loadTableContext(
+                      tableId,
+                      tableName,
+                      guestCount: partySize,
+                      branchIds: [branchId],
+                    );
+                  },
+                ),
+              ),
+            );
+          },
+          icon: const Icon(Icons.event_available_rounded, size: 18),
+          label: const Text(
+            'Table Reservations',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          ),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.teal,
+            foregroundColor: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            elevation: 0,
+          ),
+        ),
       if (_viewMode == PosViewMode.pos &&
           isSpecificBranchSelected &&
           _isPosSubFeatureEnabled('cash_register'))
         _buildRegisterButton(context),
+      Tooltip(
+        message: 'Printer Settings',
+        child: InkWell(
+          onTap: () => PrinterSettingsDialog.show(context),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: colors.border),
+            ),
+            child: Icon(Icons.print_rounded, size: 18, color: colors.textSecondary),
+          ),
+        ),
+      ),
     ];
 
     return Container(
@@ -2816,20 +2878,6 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
 
-    if (pos.orderType == PosOrderType.delivery) {
-      if ((pos.customerPhone ?? '').trim().isEmpty || (pos.deliveryAddress ?? '').trim().isEmpty) {
-        if (mounted) {
-          _showPosMessage(
-            'Please enter customer phone and delivery address before placing delivery order',
-            isError: true,
-          );
-        }
-        return;
-      }
-    }
-
-    final isDeliveryOrder = pos.orderType == PosOrderType.delivery;
-
     try {
       await pos.submitOrder(
         userScope: userScope,
@@ -2839,11 +2887,7 @@ class _PosScreenState extends State<PosScreen> {
 
       if (mounted) {
         _searchFocus.unfocus();
-        if (isDeliveryOrder) {
-          _showPosMessage('Delivery order placed! Collect payment upon delivery.', isError: false);
-        } else {
-          _showPosMessage('Order sent to kitchen!', isError: false);
-        }
+        _showPosMessage('Order sent to kitchen!', isError: false);
         if (wasOffline) {
           ScaffoldMessenger.of(this.context).showSnackBar(
             SnackBar(
@@ -2898,18 +2942,6 @@ class _PosScreenState extends State<PosScreen> {
           );
         }
         return;
-      }
-
-      if (pos.orderType == PosOrderType.delivery) {
-        if ((pos.customerPhone ?? '').trim().isEmpty || (pos.deliveryAddress ?? '').trim().isEmpty) {
-          if (mounted) {
-            _showPosMessage(
-              'Please enter customer phone and delivery address before processing payment.',
-              isError: true,
-            );
-          }
-          return;
-        }
       }
 
       // Re-read active table orders immediately before payment so stale table
@@ -3005,6 +3037,15 @@ class _PosScreenState extends State<PosScreen> {
   Future<void> _showPaymentSuccessPrompt(String orderId) async {
     if (!mounted) return;
     try {
+      final config = PrinterConfigService.instance;
+      // If silent printing is enabled and auto-print on payment is enabled, print directly without modal dialog
+      if (config.autoPrintReceiptOnPayment &&
+          config.isSilentEnabled(PrinterSlot.receipt) &&
+          config.isConfigured(PrinterSlot.receipt)) {
+        unawaited(_printReceipt(orderId));
+        return;
+      }
+
       await showDialog<void>(
         context: context,
         barrierDismissible: false,

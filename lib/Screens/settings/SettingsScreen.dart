@@ -28,11 +28,10 @@ import 'IngredientsAndRecipesScreen.dart';
 import 'AggregatorSettingsScreen.dart';
 import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
+import 'PrinterSettingsDialog.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../kiosk/kiosk_launch_dialog.dart';
-import '../../services/core/industry_context_service.dart';
-import '../../Models/industry_model.dart'; // âœ… Customer Kiosk
+import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -216,8 +215,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (isAdmin && settingEnabled('timing_management'))
                       _SettingsItem(
                         icon: Icons.access_time_rounded,
-                        title: context.watch<IndustryContextService>().strings.timings,
-                        subtitle: 'Manage ${context.watch<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} opening hours',
+                        title: 'Restaurant Timings',
+                        subtitle: 'Manage opening hours',
                         iconColor: Colors.orange,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -273,8 +272,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         settingEnabled('table_management'))
                       _SettingsItem(
                         icon: Icons.table_restaurant_rounded,
-                        title: '${context.watch<IndustryContextService>().strings.table} Management',
-                        subtitle: 'Manage ${context.watch<IndustryContextService>().currentIndustry.businessLabel.toLowerCase()} ${context.watch<IndustryContextService>().strings.table.toLowerCase()}s',
+                        title: 'Table Management',
+                        subtitle: 'Manage restaurant tables',
                         iconColor: Colors.teal,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -320,8 +319,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     if (isAdmin && settingEnabled('ingredients_recipes'))
                       _SettingsItem(
                         icon: Icons.blender_outlined,
-                        title: '${context.watch<IndustryContextService>().strings.inventoryItems} & Recipes',
-                        subtitle: 'Manage ${context.watch<IndustryContextService>().strings.inventoryItems.toLowerCase()}, costs & recipes',
+                        title: 'Ingredients & Recipes',
+                        subtitle: 'Manage ingredients, costs & recipes',
                         iconColor: Colors.deepOrange,
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
@@ -418,6 +417,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             WidgetStateProperty.all(Colors.transparent),
                       ),
                     ),
+                  _SettingsItem(
+                    icon: Icons.print_rounded,
+                    title: 'Thermal Printers',
+                    subtitle: 'Receipt & Kitchen KOT printer routing',
+                    iconColor: const Color(0xFF3B82F6),
+                    onTap: () => PrinterSettingsDialog.show(context),
+                  ),
                   _SettingsItem(
                     icon: Icons.notifications_outlined,
                     title: 'Notifications',

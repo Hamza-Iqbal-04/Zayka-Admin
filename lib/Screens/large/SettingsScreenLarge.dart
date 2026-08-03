@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/core/global_search_service.dart';
 import '../../services/core/app_feature_service.dart';
@@ -24,6 +24,7 @@ import '../management/TableManagement.dart';
 import 'BranchManagementScreenLarge.dart';
 import '../settings/ThemeSettingsScreen.dart'; // âœ… Added
 import '../settings/AggregatorSettingsScreen.dart';
+import '../settings/PrinterSettingsDialog.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
@@ -751,6 +752,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   ],
                   _buildSidebarSectionHeader('Preferences', isDark),
                   _buildDarkModeToggle(isDark),
+                  _buildSettingsNavItem(
+                    icon: Icons.print_rounded,
+                    label: 'Thermal Printers',
+                    id: 'printers',
+                    isSelected: false,
+                    isDark: isDark,
+                    iconColor: const Color(0xFF3B82F6),
+                    onTap: () => PrinterSettingsDialog.show(context),
+                  ),
                   _buildSettingsNavItem(
                     icon: Icons.notifications_outlined,
                     label: 'Notifications',
