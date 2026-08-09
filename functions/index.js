@@ -10144,13 +10144,12 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             return;
         }
 
-        const duplicateSnap = await db.collection("Orders")
-            .where("source", "==", sourceKey)
-            .where("externalOrderId", "==", extId)
-            .limit(1)
-            .get();
+        const docId = `${sourceKey}_${extId}`;
+        const orderRef = db.collection("Orders").doc(docId);
 
-        if (!duplicateSnap.empty) {
+        const duplicateSnap = await orderRef.get();
+
+        if (duplicateSnap.exists) {
             res.status(200).json({ ok: true, message: "duplicate_ignored" });
             return;
         }
@@ -10163,8 +10162,17 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         };
 
-        const orderRef = await db.collection("Orders").add(orderDoc);
-        logger.info(`[WebhookIngestion] Saved order ${extId} from webhook to doc ${orderRef.id}`);
+        try {
+            await orderRef.create(orderDoc);
+            logger.info(`[WebhookIngestion] Saved order ${extId} from webhook to doc ${orderRef.id}`);
+        } catch (err) {
+            if (err.code === 6 || (err.message && err.message.includes("ALREADY_EXISTS"))) {
+                logger.info(`[WebhookIngestion] Order ${extId} already exists (concurrent request ignored)`);
+                res.status(200).json({ ok: true, message: "duplicate_ignored" });
+                return;
+            }
+            throw err;
+        }
 
         res.status(200).json({ ok: true, orderId: orderRef.id });
     } catch (error) {

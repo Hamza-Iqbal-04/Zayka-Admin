@@ -275,7 +275,8 @@ async function _writeBatch(newOrders) {
         const batch = db.batch();
 
         for (const { mapped } of chunk) {
-            const docRef = db.collection("Orders").doc();
+            const docId = `${mapped.source}_${mapped.externalOrderId}`;
+            const docRef = db.collection("Orders").doc(docId);
             const orderDoc = {
                 ...mapped,
                 createdAt: admin.firestore.FieldValue.serverTimestamp(),

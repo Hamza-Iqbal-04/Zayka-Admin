@@ -2016,6 +2016,15 @@ class _AggregatorSetupPanelState extends State<_AggregatorSetupPanel> {
         }
       }
 
+      if (_apiEnabled && branchStoreIds.isEmpty && _storeIdCtrl.text.trim().isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('At least one Store ID or Default Store ID must be mapped before activating the API.')),
+          );
+        }
+        return false;
+      }
+
       final orderApi = AggregatorApiConfig(
         enabled: _apiEnabled,
         apiKey: _apiKeyCleared
