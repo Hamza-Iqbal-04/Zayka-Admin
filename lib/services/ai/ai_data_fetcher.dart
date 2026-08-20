@@ -37,6 +37,7 @@ class AIDataFetcher {
 
     double totalRevenue = 0.0;
     int orderCount = 0;
+    int cancelledCount = 0;
     Map<String, int> itemCounts = {};
     Map<String, int> channelCounts = {};
 
@@ -49,7 +50,10 @@ class AIDataFetcher {
           (data['paymentStatus'] ?? '').toString().toLowerCase();
 
       // EXCLUDE Cancelled and Refunded immediately
-      if (rootStatus == 'cancelled' || rootStatus == 'refunded') continue;
+      if (rootStatus == 'cancelled' || rootStatus == 'refunded') {
+        cancelledCount++;
+        continue;
+      }
 
       // ONLY count successful terminal states
       final isBillable = rootStatus == 'delivered' ||
@@ -126,6 +130,7 @@ class AIDataFetcher {
 
     return {
       'orders': orderCount,
+      'cancelledOrders': cancelledCount,
       'revenue': totalRevenue,
       'topItems': topItems,
       'channels': channelCounts,
@@ -276,9 +281,12 @@ class AIDataFetcher {
           .get();
     } catch (e) {
       debugPrint('⚠️ [AI DATA FETCHER] Index/query fallback for stock movements: $e');
-      // Resilient fallback: Query without inequality filter and filter client-side
+      // Resilient fallback: Query by createdAt only and filter branchIds client-side
       try {
-        snapshot = await query.limit(500).get();
+        snapshot = await _db.collection(AppConstants.collectionStockMovements)
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
+          .orderBy('createdAt', descending: true)
+          .get();
       } catch (e2) {
         debugPrint('❌ [AI DATA FETCHER] Stock movements query failed: $e2');
         return {};
@@ -296,6 +304,27 @@ class AIDataFetcher {
       if (ts is Timestamp) {
         if (ts.toDate().isBefore(startTime)) continue;
       }
+
+      // Client-side branch validation for fallback
+      final docBranchIds = data['branchIds'] is List
+          ? (data['branchIds'] as List).map((e) => e.toString().toLowerCase()).toList()
+          : <String>[];
+      final docBranchId = data['branchId']?.toString().toLowerCase();
+      
+      bool branchMatch = false;
+      if (branchIds.isEmpty) {
+        branchMatch = true;
+      } else {
+        final normalizedFilterIds = branchIds.map((e) => e.toLowerCase()).toList();
+        if (docBranchIds.any((id) => normalizedFilterIds.contains(id))) {
+          branchMatch = true;
+        } else if (docBranchId != null && normalizedFilterIds.contains(docBranchId)) {
+          branchMatch = true;
+        }
+      }
+      
+      if (!branchMatch) continue;
+
 
       // Deductions, order usage, or waste represent consumption
       if (['deduction', 'order_deduction', 'waste'].contains(type) &&

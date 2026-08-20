@@ -502,7 +502,7 @@ Question: "$question"
       "category": "extract exact category word from question or null", 
       "sort_by": "price|popularity|null",
       "sort_order": "lowest|highest|null",
-      "target_date": "YYYY-MM-DD or 'yesterday' or 'today' or 'this_month' or 'last_month'"
+      "target_date": "YYYY-MM-DD (must use this for specific days like '17th of this month') or 'yesterday' or 'today' or 'this_month' or 'last_month'"
     }
 
     Classification rules:
@@ -542,6 +542,7 @@ Question: "$question"
     - "cheapest starter" → {"intent": "menu_query", "category": "starter", "sort_by": "price", "sort_order": "lowest"}
     - "most expensive main course" → {"intent": "menu_query", "category": "main course", "sort_by": "price", "sort_order": "highest"}
     - "what were sales on 3rd april" → {"intent": "revenue_analysis", "target_date": "2026-04-03"}
+    - "orders on 17th of this month" → {"intent": "revenue_analysis", "target_date": "YYYY-MM-DD"} // dynamically parsed using Current Date
     - "what was best selling items yesterday" → {"intent": "revenue_analysis", "target_date": "yesterday"}
     - "which items are close to expiry" → {"intent": "expiry_query"}
     - "do we have anything expired" → {"intent": "expiry_query"}
@@ -564,7 +565,7 @@ Question: "$question"
     final aiResponse =
         await geminiService.callGemini(prompt, priority: GeminiPriority.low);
 
-    if (aiResponse == "THROTTLED") return {'intent': 'unknown'};
+    if (aiResponse == "THROTTLED") return {'intent': 'unknown', 'throttled': true};
 
     try {
       // More robust JSON extraction
@@ -626,7 +627,8 @@ Question: "$question"
       return '''
 Date Context: $date
 Total Revenue: QAR $revenue
-Total Orders: $orders
+Total Orders: $orders (Completed/Paid)
+Cancelled Orders: ${relevantData['cancelled_orders'] ?? 0}
 Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
 ''';
     }
@@ -735,7 +737,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       buffer.writeln('\n=== Cash Flow ===');
       buffer.writeln('- Beginning Cash: QAR ${cf['beginningCashBalance']}');
       buffer.writeln('- Ending Cash: QAR ${cf['endingCashBalance']}');
-      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Loyalty: ${cf['walletCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
+      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Loyalty: ${cf['walletCollections'] ?? 0}, Aggregators: QAR ${cf['aggregatorCollections']})');
       buffer.writeln('- Cash Outflow: QAR ${cf['totalOperatingCashOutflow']}');
       buffer.writeln('- Net Operations Cash: QAR ${cf['netCashFromOperations']}');
 
@@ -764,6 +766,9 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       final intent = classification['intent']?.toString() ?? 'unknown';
 
       // Fallbacks / Validations
+      if (classification['throttled'] == true) {
+        return "System is currently busy or rate-limited. Please try again in a moment.";
+      }
       if (intent == 'unknown') {
         return _intelligentFallback(question);
       }
@@ -794,15 +799,20 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
         DateTime? targetDate;
         final dateStr = classification['target_date']?.toString();
 
+        DateTime now = DateTime.now();
+        if (now.hour < 6) {
+          now = now.subtract(const Duration(days: 1));
+        }
+
         if (dateStr == 'yesterday') {
-          targetDate = DateTime.now().subtract(const Duration(days: 1));
+          targetDate = now.subtract(const Duration(days: 1));
         } else if (dateStr == 'today') {
-          targetDate = DateTime.now();
+          targetDate = now;
         } else if (dateStr != null && dateStr != 'null') {
           try {
             targetDate = DateTime.parse(dateStr);
           } catch (e) {
-            targetDate = DateTime.now().subtract(const Duration(days: 1));
+            targetDate = now.subtract(const Duration(days: 1));
           }
         }
 
@@ -811,6 +821,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
         relevantData = {
           'revenue': stats['revenue'],
           'orders': stats['orders'],
+          'cancelled_orders': stats['cancelledOrders'] ?? 0,
           'top_items': stats['topItems'],
           'date': dateStr ?? 'yesterday'
         };
@@ -940,7 +951,8 @@ Rules:
 1. ONLY mention items and stats from the data above. Do not guess or make up other numbers.
 2. Be conversational, direct, and professional.
 3. If the user asks about best selling items, list the top selling items from the data.
-4. Keep response under 2-3 sentences.
+4. If there are cancelled orders, explicitly mention them so the user understands the discrepancy (e.g. "You had 7 orders, but 2 were cancelled, leaving 5 successful orders").
+5. Keep response under 3-4 sentences.
 ''';
       } else if (intent == 'expiry_query') {
         prompt = '''

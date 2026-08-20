@@ -470,10 +470,17 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       final dateWindow = _dateWindow(_selectedDateRange);
       final dateStr = DateFormat('yyyy-MM-dd').format(dateWindow.start);
       final targetBranchIds = currentFilterBranchIds.isEmpty ? currentBranchIds : currentFilterBranchIds;
-      _dashboardStatsStream = DashboardStatsService().streamDashboardStats(
-        branchIds: targetBranchIds,
-        dateStr: dateStr,
-      );
+      
+      final isSingleDay = _selectedDateRange == _DashboardDateRange.today || 
+                          _selectedDateRange == _DashboardDateRange.yesterday;
+      if (isSingleDay) {
+        _dashboardStatsStream = DashboardStatsService().streamDashboardStats(
+          branchIds: targetBranchIds,
+          dateStr: dateStr,
+        );
+      } else {
+        _dashboardStatsStream = null;
+      }
 
       _lastBranchIds = List.from(currentBranchIds);
       _lastFilterBranchIds = List.from(currentFilterBranchIds);

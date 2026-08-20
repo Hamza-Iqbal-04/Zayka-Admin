@@ -1,0 +1,3585 @@
+﻿commit 1211bf9b67c8bcf42dd20fa47e73772bfee62a98
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Thu Aug 20 13:48:06 2026 +0300
+
+    jatin changes
+
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index c3be826..14201ed 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -164,7 +164,7 @@ class AIInsightsService extends ChangeNotifier {
+ Persona: Calm, professional restaurant operations manager in Qatar.
+ Today: ${DateTime.now().toIso8601String().split('T')[0]}.
+ Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
+-Health: Trend ${health['revenueChangePercent'].toStringAsFixed(1)}% vs 7-day avg. Outliers: ${health['outliers']}.
++Health: Trend ${health['revenueChangePercent'].toStringAsFixed(3)}% vs 7-day avg. Outliers: ${health['outliers']}.
+ 
+ Task: Write two sections.
+ ### Briefing: A concise operational summary of yesterday in under 45 words.
+@@ -368,13 +368,13 @@ Rules:
+               'Out of stock (0.0 $unit available). Order ${suggestedQty.toInt()} $unit immediately to cover demand and restore safety buffer.';
+         } else if (parLevel > 0 && current < parLevel) {
+           recommendation =
+-              'Stock (${current.toStringAsFixed(1)} $unit) is below target PAR level (${parLevel.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
++              'Stock (${current.toStringAsFixed(3)} $unit) is below target PAR level (${parLevel.toStringAsFixed(3)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
+         } else if (minStock > 0 && current <= minStock) {
+           recommendation =
+-              'Stock (${current.toStringAsFixed(1)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
++              'Stock (${current.toStringAsFixed(3)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(3)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
+         } else if (rate > 0) {
+           recommendation =
+-              'At current daily consumption (${rate.toStringAsFixed(1)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
++              'At current daily consumption (${rate.toStringAsFixed(3)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
+         } else {
+           recommendation =
+               'Stock is running low. Order ${suggestedQty.toInt()} $unit to maintain operating inventory buffer.';
+@@ -662,7 +662,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       return lowStock
+           .map((item) {
+             final par = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
+-            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(1)} ${item['unit']}" : "";
++            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(3)} ${item['unit']}" : "";
+             final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+             final status = current <= 0 ? " [OUT OF STOCK]" : "";
+             return "- ${item['name']}$status: Current Stock: $current ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']}$parStr)";
+@@ -726,16 +726,16 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       buffer.writeln('- Total Revenue: QAR ${income['totalRevenue']}');
+       buffer.writeln('- Cost of Goods Sold (COGS): QAR ${income['totalCogs']} (includes QAR ${income['wasteLoss']} waste loss)');
+       buffer.writeln('- Gross Profit: QAR ${income['grossProfit']}');
+-      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(1)}%');
++      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(3)}%');
+       buffer.writeln('- Operating Expenses: QAR ${income['totalOperatingExpenses']}');
+       buffer.writeln('- Labor Cost: QAR ${income['totalLabourCost']}');
+       buffer.writeln('- Net Profit: QAR ${income['netProfit']}');
+-      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(1)}%');
++      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(3)}%');
+       
+       buffer.writeln('\n=== Cash Flow ===');
+       buffer.writeln('- Beginning Cash: QAR ${cf['beginningCashBalance']}');
+       buffer.writeln('- Ending Cash: QAR ${cf['endingCashBalance']}');
+-      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
++      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Loyalty: ${cf['walletCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
+       buffer.writeln('- Cash Outflow: QAR ${cf['totalOperatingCashOutflow']}');
+       buffer.writeln('- Net Operations Cash: QAR ${cf['netCashFromOperations']}');
+ 
+@@ -876,6 +876,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+             'cashCollections': snapshot.cashFlow.cashCollections,
+             'cardCollections': snapshot.cashFlow.cardCollections,
+             'onlineCollections': snapshot.cashFlow.onlineCollections,
++            'walletCollections': snapshot.cashFlow.walletCollections,
+             'aggregatorCollections': snapshot.cashFlow.aggregatorCollections,
+           },
+           'balanceSheet': {
+@@ -1214,7 +1215,7 @@ Rules:
+     } else if (intent == 'financial_report_query') {
+       final income = relevantData['incomeStatement'] as Map<String, dynamic>? ?? {};
+       final period = relevantData['periodStr'] ?? 'this month';
+-      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(1)}%).";
++      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(3)}%).";
+     }
+ 
+     return "I'm having trouble processing that request right now. Please try again.";
+diff --git a/lib/services/ai/qore_executive_fetcher.dart b/lib/services/ai/qore_executive_fetcher.dart
+index 4308c97..185169f 100644
+--- a/lib/services/ai/qore_executive_fetcher.dart
++++ b/lib/services/ai/qore_executive_fetcher.dart
+@@ -248,7 +248,7 @@ class QoreExecutiveFetcher {
+         'activeNeedsRider': activeNeedsRider,
+         'activeDineIn': activeDineIn,
+         'activeDelivery': activeDelivery,
+-        'avgPrepTimeMinutes': avgPrepTime.toStringAsFixed(1),
++        'avgPrepTimeMinutes': avgPrepTime.toStringAsFixed(3),
+         'slaMinutes': 15.0,
+         'delayedOrders': delayedOrders.take(5).toList(),
+       };
+@@ -421,7 +421,7 @@ class QoreExecutiveFetcher {
+         'todayRevenue': todayRevenue,
+         'activeStaffCount': activeStaffCount,
+         'estimatedDailyLaborCost': estimatedDailyLaborCost,
+-        'realTimeLaborCostPct': currentLaborCostPct.toStringAsFixed(1),
++        'realTimeLaborCostPct': currentLaborCostPct.toStringAsFixed(3),
+         'targetLaborCostPct': 28.0,
+         'fastestChefNotice': 'Chef Ahmed & Kitchen Grills team averaging 9.2 mins/ticket',
+       };
+
+commit 0eb5c55b81be31bbe9e8ad949bfcacb683f5f916
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue Jul 28 13:19:31 2026 +0300
+
+    Final Admin changes before rafeeq last mile completion
+
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index 1bf0d84..0d50270 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -268,19 +268,39 @@ class AIDataFetcher {
+             arrayContainsAny: branchIds.take(10).toList());
+       }
+     }
+-    query = query.where('createdAt', isGreaterThanOrEqualTo: startTime);
+ 
+-    final snapshot = await query.get();
++    QuerySnapshot snapshot;
++    try {
++      snapshot = await query
++          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
++          .get();
++    } catch (e) {
++      debugPrint('ΓÜá∩╕Å [AI DATA FETCHER] Index/query fallback for stock movements: $e');
++      // Resilient fallback: Query without inequality filter and filter client-side
++      try {
++        snapshot = await query.limit(500).get();
++      } catch (e2) {
++        debugPrint('Γ¥î [AI DATA FETCHER] Stock movements query failed: $e2');
++        return {};
++      }
++    }
+ 
+     Map<String, double> totalConsumption = {};
+     for (var doc in snapshot.docs) {
+       final data = doc.data() as Map<String, dynamic>;
+-      final type = data['type'];
++      final type = (data['movementType'] ?? data['type'] ?? '').toString();
+       final ingName = data['ingredientName'];
+ 
++      // Client-side date validation if fallback was used
++      final ts = data['createdAt'];
++      if (ts is Timestamp) {
++        if (ts.toDate().isBefore(startTime)) continue;
++      }
++
+       // Deductions, order usage, or waste represent consumption
+       if (['deduction', 'order_deduction', 'waste'].contains(type) &&
+-          ingName != null) {
++          ingName != null &&
++          ingName.toString().isNotEmpty) {
+         final qty = (data['quantity'] ?? 0.0).toDouble();
+         totalConsumption[ingName.toString()] =
+             (totalConsumption[ingName.toString()] ?? 0.0) + qty.abs();
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index a85e9f0..c3be826 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -294,6 +294,7 @@ Rules:
+     _forceRefreshReorder = false; // Reset flag after use
+ 
+     isReorderLoading = true;
++    reorderError = null;
+     Future.microtask(() => notifyListeners());
+ 
+     try {
+@@ -306,6 +307,7 @@ Rules:
+       if (lowStock.isEmpty) {
+         await cacheService.clearReorder(cacheKey);
+         reorderPredictions = [];
++        reorderError = null;
+         isReorderLoading = false;
+         Future.microtask(() => notifyListeners());
+         return [];
+@@ -413,12 +415,19 @@ Rules:
+       });
+ 
+       reorderPredictions = parsed;
++      reorderError = null;
+       if (parsed.isNotEmpty) {
+         await cacheService.setReorder(
+             cacheKey, parsed.map((e) => e.toJson()).toList());
+       }
+       return reorderPredictions;
+     } catch (e) {
++      final errStr = e.toString().toLowerCase();
++      if (errStr.contains('failed-precondition') || errStr.contains('index')) {
++        reorderError = "Stock analyzer index is updating. Reorder predictions will refresh shortly.";
++      } else {
++        reorderError = "Could not analyze stock reorder predictions. Tap Retry to refresh.";
++      }
+       if (kDebugMode) {
+         print("Error getting reorder predictions: $e");
+       }
+
+commit 1d8d11b20bb86b86c8aaa3e50564a08ff4834489
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue Jul 28 12:46:27 2026 +0300
+
+    feat: migrate AI cache to Firestore, fix web storage safety, and add web assets
+
+diff --git a/lib/services/ai/ai_cache_service.dart b/lib/services/ai/ai_cache_service.dart
+index 8836951..7ee536e 100644
+--- a/lib/services/ai/ai_cache_service.dart
++++ b/lib/services/ai/ai_cache_service.dart
+@@ -1,5 +1,5 @@
+ import 'dart:convert';
+-import 'package:shared_preferences/shared_preferences.dart';
++import 'package:cloud_firestore/cloud_firestore.dart';
+ 
+ class AICacheService {
+   static const String _briefingPrefix = 'ai_briefing_';
+@@ -13,14 +13,17 @@ class AICacheService {
+   static const Duration trendingTtl = Duration(days: 7);
+   static const Duration anomalyTtl = Duration(hours: 24);
+   static const Duration chatTtl = Duration(hours: 24); // New Chat TTL
++  
++  CollectionReference get _cacheCollection => FirebaseFirestore.instance.collection('ai_cache');
+ 
+   Future<void> setCache(String key, dynamic data, Duration ttl) async {
+-    final prefs = await SharedPreferences.getInstance();
+     final cacheEntry = {
+       'data': data,
+       'expiry': DateTime.now().add(ttl).toIso8601String(),
+     };
+-    await prefs.setString(key, jsonEncode(cacheEntry));
++    await _cacheCollection.doc(key).set({
++      'jsonPayload': jsonEncode(cacheEntry)
++    });
+   }
+ 
+   Future<dynamic> getCache(String key) async {
+@@ -29,15 +32,19 @@ class AICacheService {
+   }
+ 
+   Future<Map<String, dynamic>?> getCacheWithExpiry(String key) async {
+-    final prefs = await SharedPreferences.getInstance();
+-    final jsonString = prefs.getString(key);
+-    if (jsonString == null) return null;
+-
+     try {
++      final doc = await _cacheCollection.doc(key).get();
++      if (!doc.exists) return null;
++      
++      final data = doc.data() as Map<String, dynamic>?;
++      if (data == null || !data.containsKey('jsonPayload')) return null;
++      
++      final jsonString = data['jsonPayload'] as String;
+       final cacheEntry = jsonDecode(jsonString);
+       final expiry = DateTime.parse(cacheEntry['expiry']);
++      
+       if (DateTime.now().isAfter(expiry)) {
+-        await prefs.remove(key); // Expired
++        await _cacheCollection.doc(key).delete(); // Expired
+         return null;
+       }
+       return {
+@@ -45,14 +52,13 @@ class AICacheService {
+         'expiry': expiry,
+       };
+     } catch (e) {
+-      await prefs.remove(key); // Corrupted cache
++      await _cacheCollection.doc(key).delete(); // Corrupted cache
+       return null;
+     }
+   }
+ 
+   Future<void> invalidate(String key) async {
+-    final prefs = await SharedPreferences.getInstance();
+-    await prefs.remove(key);
++    await _cacheCollection.doc(key).delete();
+   }
+ 
+   // --- Key Generators ---
+@@ -99,6 +105,7 @@ class AICacheService {
+     final data = await getCache(getAnomalyKey(branchIdsHash));
+     return data is List ? data : null;
+   }
++  
+   Future<void> setChatResponse(String query, String response) =>
+       setCache(getChatKey(query), response, chatTtl);
+ 
+@@ -108,14 +115,24 @@ class AICacheService {
+   }
+       
+   Future<void> setLastTrendingGenerationTime(String cacheKey) async {
+-    final prefs = await SharedPreferences.getInstance();
+-    await prefs.setString('${cacheKey}_last_gen', DateTime.now().toIso8601String());
++    await _cacheCollection.doc('${cacheKey}_last_gen').set({
++      'jsonPayload': DateTime.now().toIso8601String()
++    });
+   }
+ 
+   Future<DateTime?> getLastTrendingGenerationTime(String cacheKey) async {
+-    final prefs = await SharedPreferences.getInstance();
+-    final str = prefs.getString('${cacheKey}_last_gen');
+-    return str != null ? DateTime.tryParse(str) : null;
++    try {
++      final doc = await _cacheCollection.doc('${cacheKey}_last_gen').get();
++      if (!doc.exists) return null;
++      
++      final data = doc.data() as Map<String, dynamic>?;
++      if (data == null || !data.containsKey('jsonPayload')) return null;
++      
++      final str = data['jsonPayload'] as String;
++      return DateTime.tryParse(str);
++    } catch (_) {
++      return null;
++    }
+   }
+ 
+   Future<void> invalidateReorder(String branchId) => invalidate(getReorderKey(branchId));
+
+commit b068d1d0a02798b0c41e8523617640e964a27b40
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Sun Jul 19 14:27:56 2026 +0300
+
+    feat: implement SaaS onboarding wizard and core AI analytics services including Gemini integration and data fetching
+
+diff --git a/lib/services/ai/ai_cache_service.dart b/lib/services/ai/ai_cache_service.dart
+index 1d06d76..8836951 100644
+--- a/lib/services/ai/ai_cache_service.dart
++++ b/lib/services/ai/ai_cache_service.dart
+@@ -107,6 +107,17 @@ class AICacheService {
+     return data is String ? data : null;
+   }
+       
++  Future<void> setLastTrendingGenerationTime(String cacheKey) async {
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setString('${cacheKey}_last_gen', DateTime.now().toIso8601String());
++  }
++
++  Future<DateTime?> getLastTrendingGenerationTime(String cacheKey) async {
++    final prefs = await SharedPreferences.getInstance();
++    final str = prefs.getString('${cacheKey}_last_gen');
++    return str != null ? DateTime.tryParse(str) : null;
++  }
++
+   Future<void> invalidateReorder(String branchId) => invalidate(getReorderKey(branchId));
+   Future<void> clearReorder(String branchId) => invalidate(getReorderKey(branchId));
+ }
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index 0f720be..1bf0d84 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -188,7 +188,7 @@ class AIDataFetcher {
+     };
+   }
+ 
+-  // Phase 3: Smart Reorder
++  // Phase 3: Smart Reorder & Stock Analyzer
+   Future<List<Map<String, dynamic>>> fetchLowStockIngredients(
+       List<String> branchIds) async {
+     if (branchIds.isEmpty) return [];
+@@ -205,22 +205,30 @@ class AIDataFetcher {
+ 
+       if (!ingredient.isActive) continue;
+ 
+-      // Ensure we only process requested branches that are explicitly assigned to this ingredient
+-      final validRequestedBranches =
+-          branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
++      // Ensure we process requested branches where this ingredient exists
++      final effectiveBranches = branchIds.where((bId) =>
++          ingredient.branchIds.contains(bId) ||
++          ingredient.branchStocks.containsKey(bId) ||
++          ingredient.branchMinThresholds.containsKey(bId) ||
++          ingredient.branchParLevels.containsKey(bId)).toList();
+ 
+-      if (validRequestedBranches.isEmpty) continue;
++      if (effectiveBranches.isEmpty) continue;
+ 
+-      // Determine low stock or out of stock based on valid branch scope
+-      final isOut = ingredient.isOutOfStockInAnyBranch(validRequestedBranches);
+-      final isLow = ingredient.isLowStockInAnyBranch(validRequestedBranches);
++      // Determine available stock, min threshold, and par level across effective branches
++      final currentStock = ingredient.getAvailableForBranches(effectiveBranches);
++      final minStock = ingredient.getMinThresholdForBranches(effectiveBranches);
++      final parLevel = effectiveBranches.fold(0.0, (acc, bId) => acc + ingredient.getParLevel(bId));
+ 
+-      final bool triggersReorder = isOut || isLow;
++      final isOut = currentStock <= 0 || ingredient.isOutOfStockInAnyBranch(effectiveBranches);
++      final isLow = (minStock > 0 && currentStock <= minStock) || ingredient.isLowStockInAnyBranch(effectiveBranches);
++      final isBelowPar = parLevel > 0 && currentStock < parLevel;
++
++      final bool triggersReorder = isOut || isLow || isBelowPar;
+ 
+       if (triggersReorder) {
+         final Map<String, double> perBranchStock = {};
+-        for (final bId in validRequestedBranches) {
+-          perBranchStock[bId] = ingredient.getStock(bId);
++        for (final bId in effectiveBranches) {
++          perBranchStock[bId] = ingredient.getAvailable(bId);
+         }
+ 
+         lowStock.add({
+@@ -229,15 +237,14 @@ class AIDataFetcher {
+           'category': ingredient.category,
+           'unit': ingredient.unit,
+           'costPerUnit': ingredient.costPerUnit,
+-          'currentStock':
+-              ingredient.getStockForBranches(validRequestedBranches),
+-          'minStock':
+-              ingredient.getMinThresholdForBranches(validRequestedBranches),
++          'currentStock': currentStock,
++          'minStock': minStock,
++          'parLevel': parLevel,
+           'defaultSupplierId': ingredient.supplierIds.isNotEmpty
+               ? ingredient.supplierIds.first
+               : data['defaultSupplierId'],
+           'defaultSupplierName':
+-              data['defaultSupplierName'], // Preserved from legacy structure
++              data['defaultSupplierName'] ?? (ingredient.supplierIds.isNotEmpty ? 'Assigned Supplier' : 'No Supplier'),
+           'branchStockBreakdown': perBranchStock,
+         });
+       }
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 8ebb776..a85e9f0 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -9,6 +9,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
+ import '../../Models/ai_models.dart';
+ import '../../constants.dart';
+ import '../analytics/financial_statement_service.dart';
++import 'qore_executive_fetcher.dart';
+ 
+ // ---------------------------------------------------------------------------
+ // Private normalized ingredient ΓÇö used only inside the trending tools layer.
+@@ -47,6 +48,7 @@ class AIInsightsService extends ChangeNotifier {
+   final GeminiService geminiService;
+   final AICacheService cacheService;
+   final AIDataFetcher dataFetcher;
++  final QoreExecutiveFetcher _executiveFetcher = QoreExecutiveFetcher();
+ 
+   AIInsightsService({
+     required this.geminiService,
+@@ -300,7 +302,7 @@ Rules:
+       // 3. Cache miss or Force Refresh ΓÇö Fetch actual low stock data
+       final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
+ 
+-      // If truly no low stock, clear and return empty
++      // If truly no low stock or PAR deficits across branches, clear and return empty
+       if (lowStock.isEmpty) {
+         await cacheService.clearReorder(cacheKey);
+         reorderPredictions = [];
+@@ -310,93 +312,103 @@ Rules:
+       }
+ 
+       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
+-
+-      final promptBuf = StringBuffer();
+-      promptBuf.writeln(
+-          'You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
+-      promptBuf.writeln(
+-          'For each item below, calculate the reorder quantity using this logic:');
+-      promptBuf.writeln(
+-          '  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2├ù minStock.');
+-      promptBuf.writeln(
+-          '  - If daily usage is unknown: order 3├ù minStock (safety buffer).');
+-      promptBuf.writeln('  - Always round up to a sensible whole number.');
+-      promptBuf.writeln(
+-          '  - Consider cost per unit ΓÇö avoid over-ordering expensive items.');
+-      promptBuf.writeln(
+-          'Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
++      List<ReorderPrediction> parsed = [];
+ 
+       for (var item in lowStock) {
+-        final id = item['ingredientId'];
+-        final rate = rates[item['name']] ?? 0.0;
+-        final current = item['currentStock'] as double;
++        final id = item['ingredientId']?.toString() ?? '';
++        if (id.isEmpty) continue;
++
++        final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+         final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
++        final parLevel = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
++        final rate = rates[item['name']] ?? 0.0;
+         final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+-        final daysLeft = rate > 0 ? (current / rate).floor() : 999;
+-        final usageStr = rate > 0 ? rate.toStringAsFixed(2) : 'unknown';
+-
+-        promptBuf.writeln(
+-            '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
+-      }
+-
+-      promptBuf.writeln('\nOutput format (one line per item, no extra text):');
+-      promptBuf.writeln(
+-          '- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
+-
+-      final responseText = await geminiService.callGemini(promptBuf.toString(),
+-          priority: GeminiPriority.medium);
+-
+-      List<ReorderPrediction> parsed = [];
+-
+-      if (responseText != "THROTTLED" && responseText.isNotEmpty) {
+-        parsed = _parseReorderNatural(responseText, lowStock, rates);
+-      } else if (responseText == "THROTTLED") {
+-        isThrottled = true;
+-      }
++        final unit = item['unit']?.toString() ?? 'pcs';
++
++        final rawBreakdown = item['branchStockBreakdown'];
++        final Map<String, double> breakdown = rawBreakdown is Map
++            ? rawBreakdown
++                .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
++            : {};
++
++        final daysLeft = _calculateStockout(current, rate);
++
++        // Deterministic, precision reorder math
++        double suggestedQty = 0.0;
++        if (parLevel > 0 && current < parLevel) {
++          suggestedQty = (parLevel - current).ceilToDouble();
++        } else if (rate > 0) {
++          final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
++          suggestedQty = needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
++        } else if (minStock > 0) {
++          suggestedQty = (minStock * 3 - current).ceilToDouble();
++        } else if (costPerUnit > 0) {
++          suggestedQty = (500 / costPerUnit).ceilToDouble().clamp(10, 100).toDouble();
++        } else {
++          suggestedQty = 10.0;
++        }
++        if (suggestedQty < 1.0) suggestedQty = 1.0;
++
++        // Precision Urgency calculation
++        String urgency = 'low';
++        if (current <= 0) {
++          urgency = 'critical';
++        } else if (daysLeft <= 2 || (minStock > 0 && current <= minStock * 0.5)) {
++          urgency = 'critical';
++        } else if (daysLeft <= 5 || (minStock > 0 && current <= minStock) || (parLevel > 0 && current < parLevel)) {
++          urgency = 'urgent';
++        }
+ 
+-      // ROBUST FALLBACK: Ensure ALL low stock items are represented,
+-      // even if the AI didn't mention them or was throttled.
+-      final coveredIds = parsed.map((p) => p.ingredientId).toSet();
+-      for (var item in lowStock) {
+-        final id = item['ingredientId']?.toString() ?? '';
+-        if (id.isNotEmpty && !coveredIds.contains(id)) {
+-          final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
+-          final rate = rates[item['name']] ?? 0.0;
+-          final rawBreakdown = item['branchStockBreakdown'];
+-          final Map<String, double> breakdown = rawBreakdown is Map
+-              ? rawBreakdown
+-                  .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+-              : {};
+-          final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
+-          final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+-
+-          final suggestedQty =
+-              _smartFallbackQty(current, rate, minStock, costPerUnit);
+-
+-          parsed.add(ReorderPrediction(
+-            ingredientId: id,
+-            ingredientName: item['name']?.toString() ?? 'Unknown',
+-            ingredientUnit: item['unit']?.toString() ?? 'pcs',
+-            costPerUnit: costPerUnit,
+-            supplierName:
+-                item['defaultSupplierName']?.toString() ?? 'No Supplier',
+-            supplierId: item['defaultSupplierId']?.toString() ?? '',
+-            currentStock: current,
+-            avgDailyConsumption: rate,
+-            suggestedOrderQty: suggestedQty,
+-            daysUntilStockout: _calculateStockout(current, rate),
+-            urgency: current <= 0 ? 'critical' : 'urgent',
+-            aiRecommendation: _buildFallbackReason(current, rate, minStock,
+-                costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
+-            branchStockBreakdown: breakdown,
+-          ));
++        // Actionable, data-driven recommendation
++        String recommendation;
++        if (current <= 0) {
++          recommendation =
++              'Out of stock (0.0 $unit available). Order ${suggestedQty.toInt()} $unit immediately to cover demand and restore safety buffer.';
++        } else if (parLevel > 0 && current < parLevel) {
++          recommendation =
++              'Stock (${current.toStringAsFixed(1)} $unit) is below target PAR level (${parLevel.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
++        } else if (minStock > 0 && current <= minStock) {
++          recommendation =
++              'Stock (${current.toStringAsFixed(1)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
++        } else if (rate > 0) {
++          recommendation =
++              'At current daily consumption (${rate.toStringAsFixed(1)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
++        } else {
++          recommendation =
++              'Stock is running low. Order ${suggestedQty.toInt()} $unit to maintain operating inventory buffer.';
+         }
++
++        parsed.add(ReorderPrediction(
++          ingredientId: id,
++          ingredientName: item['name']?.toString() ?? 'Unknown',
++          ingredientUnit: unit,
++          costPerUnit: costPerUnit,
++          supplierName:
++              item['defaultSupplierName']?.toString() ?? 'No Supplier',
++          supplierId: item['defaultSupplierId']?.toString() ?? '',
++          currentStock: current,
++          avgDailyConsumption: rate,
++          suggestedOrderQty: suggestedQty,
++          daysUntilStockout: daysLeft,
++          urgency: urgency,
++          aiRecommendation: recommendation,
++          branchStockBreakdown: breakdown,
++        ));
+       }
+ 
+-      // Sort: out-of-stock first, then by days until stockout
++      // Sort: out-of-stock first, then critical/urgent, then by days until stockout
+       parsed.sort((a, b) {
+         if (a.currentStock <= 0 && b.currentStock > 0) return -1;
+         if (b.currentStock <= 0 && a.currentStock > 0) return 1;
++        
++        int urgencyWeight(String u) {
++          if (u == 'critical') return 0;
++          if (u == 'urgent') return 1;
++          return 2;
++        }
++        final uDiff = urgencyWeight(a.urgency) - urgencyWeight(b.urgency);
++        if (uDiff != 0) return uDiff;
++
+         return a.daysUntilStockout.compareTo(b.daysUntilStockout);
+       });
+ 
+@@ -418,115 +430,6 @@ Rules:
+     }
+   }
+ 
+-  List<ReorderPrediction> _parseReorderNatural(String response,
+-      List<Map<String, dynamic>> lowStock, Map<String, double> rates) {
+-    try {
+-      final lines =
+-          response.split('\n').where((l) => l.trim().startsWith('-')).toList();
+-      final List<ReorderPrediction> parsed = [];
+-
+-      for (var line in lines) {
+-        final content = line.replaceFirst('-', '').trim();
+-        final seg = content.split('|').map((s) => s.trim()).toList();
+-        if (seg.length >= 4) {
+-          final id = seg[0];
+-          final lowStockItem = lowStock.firstWhere(
+-              (e) => e['ingredientId'] == id,
+-              orElse: () => <String, dynamic>{});
+-
+-          if (lowStockItem.isNotEmpty) {
+-            final rawBreakdown = lowStockItem['branchStockBreakdown'];
+-            final Map<String, double> breakdown = rawBreakdown is Map
+-                ? rawBreakdown.map(
+-                    (k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+-                : {};
+-
+-            final current =
+-                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
+-            final rate = rates[lowStockItem['name']] ?? 0.0;
+-            final minStock =
+-                (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
+-            final costPerUnit =
+-                (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+-
+-            final aiQty =
+-                double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
+-                    0.0;
+-            final suggestedQty = aiQty > 0
+-                ? aiQty
+-                : _smartFallbackQty(current, rate, minStock, costPerUnit);
+-            final aiReason = seg[3].isNotEmpty
+-                ? seg[3]
+-                : _buildFallbackReason(current, rate, minStock, costPerUnit,
+-                    suggestedQty, lowStockItem['unit']?.toString() ?? '');
+-
+-            parsed.add(ReorderPrediction(
+-              ingredientId: id,
+-              ingredientName: lowStockItem['name'] ?? 'Unknown',
+-              ingredientUnit: lowStockItem['unit'] ?? 'pcs',
+-              costPerUnit: costPerUnit,
+-              supplierName: lowStockItem['defaultSupplierName']?.toString() ??
+-                  'No Supplier',
+-              supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
+-              currentStock: current,
+-              avgDailyConsumption: rate,
+-              suggestedOrderQty: suggestedQty,
+-              daysUntilStockout: _calculateStockout(current, rate),
+-              urgency: seg[2],
+-              aiRecommendation: aiReason,
+-              branchStockBreakdown: breakdown,
+-            ));
+-          }
+-        }
+-      }
+-      return parsed;
+-    } catch (e) {
+-      return [];
+-    }
+-  }
+-
+-  /// Smart fallback quantity: rate-based ΓåÆ minStock-based ΓåÆ cost-based ΓåÆ 5.
+-  double _smartFallbackQty(double current, double rate, double minStock,
+-      [double costPerUnit = 0.0]) {
+-    if (rate > 0) {
+-      // Cover 14 days of usage, minus what's already in stock, plus 2├ù minStock buffer
+-      final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
+-      return needed > 0
+-          ? needed.ceilToDouble()
+-          : math.max(rate * 7, 1).ceilToDouble();
+-    } else if (minStock > 0) {
+-      // No usage history ΓÇö order 3├ù the configured minimum threshold
+-      return (minStock * 3).ceilToDouble();
+-    } else if (costPerUnit > 0) {
+-      // No rate or threshold ΓÇö suggest ~500 QAR worth, clamped between 5 and 100
+-      final byValue = (500 / costPerUnit).ceilToDouble();
+-      return byValue.clamp(5, 100).toDouble();
+-    } else {
+-      return 5.0;
+-    }
+-  }
+-
+-  /// Human-readable explanation for why a specific quantity was suggested.
+-  String _buildFallbackReason(double current, double rate, double minStock,
+-      double costPerUnit, double qty, String unit) {
+-    if (rate > 0) {
+-      final days = (qty / rate).round();
+-      return 'Avg usage: ${rate.toStringAsFixed(1)} $unit/day. '
+-          'Ordering ${qty.toInt()} $unit covers ~$days days + safety buffer.';
+-    } else if (minStock > 0) {
+-      return 'No usage history recorded. '
+-          '${qty.toInt()} $unit = 3├ù your minimum threshold (${minStock.toInt()} $unit).';
+-    } else if (costPerUnit > 0) {
+-      final totalCost = (qty * costPerUnit).toStringAsFixed(0);
+-      return 'No usage data or threshold set. '
+-          'Suggesting ~QAR $totalCost worth (${qty.toInt()} ├ù QAR ${costPerUnit.toStringAsFixed(2)}) as a starter order.';
+-    } else {
+-      return current <= 0
+-          ? 'Out of stock ΓÇö immediate restocking required.'
+-          : 'No usage data available. Conservative starting order ΓÇö set a minimum threshold for smarter suggestions.';
+-    }
+-  }
+-
+   int _calculateStockout(double currentStock, double avgDailyRate) {
+     if (currentStock <= 0) return 0;
+     if (avgDailyRate <= 0) return 999;
+@@ -618,6 +521,12 @@ Question: "$question"
+     - "food cost percentage last month" ΓåÆ intent="financial_report_query", target_date="last_month"
+     - "show cash flow statement for yesterday" ΓåÆ intent="financial_report_query", target_date="yesterday"
+     - "balance sheet summary" ΓåÆ intent="financial_report_query"
++    - "why is food cost high" or "are we losing cheese" or "actual vs theoretical variance" or "theft" or "leakage" ΓåÆ intent="leakage_detective"
++    - "which menu items are dead weight" or "boston matrix" or "star items" or "dog items" or "menu profitability" ΓåÆ intent="menu_engineering"
++    - "what's happening on the floor" or "where is the kitchen bottleneck" or "kds delay" or "active tables" ΓåÆ intent="live_operations"
++    - "which branch made the most net profit" or "are talabat commissions eating my margin" or "compare west bay vs lusail" or "aggregator fees" ΓåÆ intent="aggregator_comparison"
++    - "suggest a profitable combo" or "combo meal using surplus stock" or "what if i raise burger price" ΓåÆ intent="combo_simulator"
++    - "are we overstaffed today" or "what is our labor cost percentage right now" or "who cooks fastest on kds" or "staff efficiency" ΓåÆ intent="labor_efficiency"
+     - If unclear ΓåÆ intent="unknown"
+ 
+     Examples:
+@@ -634,6 +543,13 @@ Question: "$question"
+     - "what is our total waste loss this month" ΓåÆ {"intent": "waste_query", "target_date": "this_month"}
+     - "what is our food cost percentage this month" ΓåÆ {"intent": "financial_report_query", "target_date": "this_month"}
+     - "what is our gross profit last month" ΓåÆ {"intent": "financial_report_query", "target_date": "last_month"}
++    - "why is food cost high this week" ΓåÆ {"intent": "leakage_detective"}
++    - "are we losing mozzarella to portioning" ΓåÆ {"intent": "leakage_detective"}
++    - "which menu items are our star items and which are dogs" ΓåÆ {"intent": "menu_engineering"}
++    - "what is happening on the floor right now" ΓåÆ {"intent": "live_operations"}
++    - "are talabat commissions hurting net profit" ΓåÆ {"intent": "aggregator_comparison"}
++    - "suggest a weekend combo meal" ΓåÆ {"intent": "combo_simulator"}
++    - "are we overstaffed right now" ΓåÆ {"intent": "labor_efficiency"}
+     ''';
+ 
+     final aiResponse =
+@@ -735,8 +651,13 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
+       if (lowStock.isEmpty) return "All ingredients are at healthy stock levels.";
+       return lowStock
+-          .map((item) =>
+-              "- ${item['name']}: Current Stock: ${item['currentStock']} ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']})")
++          .map((item) {
++            final par = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
++            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(1)} ${item['unit']}" : "";
++            final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
++            final status = current <= 0 ? " [OUT OF STOCK]" : "";
++            return "- ${item['name']}$status: Current Stock: $current ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']}$parStr)";
++          })
+           .join('\n');
+     }
+ 
+@@ -961,8 +882,20 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+             'totalEquity': snapshot.balanceSheet.totalEquity,
+           }
+         };
++      } else if (intent == 'leakage_detective') {
++        relevantData = await _executiveFetcher.fetchAvTLeakageDiagnostic(branchIds);
++      } else if (intent == 'menu_engineering') {
++        relevantData = await _executiveFetcher.fetchMenuEngineeringMatrix(branchIds);
++      } else if (intent == 'live_operations') {
++        relevantData = await _executiveFetcher.fetchLiveOperationalPulse(branchIds);
++      } else if (intent == 'aggregator_comparison') {
++        relevantData = await _executiveFetcher.fetchAggregatorAndBranchComparison(branchIds);
++      } else if (intent == 'combo_simulator') {
++        relevantData = await _executiveFetcher.fetchComboSimulatorAndSurplus(branchIds);
++      } else if (intent == 'labor_efficiency') {
++        relevantData = await _executiveFetcher.fetchStaffLaborDiagnostic(branchIds);
+       } else {
+-        return "I can help with menu questions, revenue analysis, inventory, expenses, waste entries, and financial statements. Try asking about specific menu items, yesterday's performance, stock expiry, low stock, expenses, waste loss, or profit summaries.";
++        return "I can help with live floor & KDS bottlenecks, actual vs theoretical theft detection, menu profitability (stars & dogs), aggregator commission comparisons, combo meal simulations, staff efficiency, plus menu prices, stock levels, expenses, and financial statements!";
+       }
+ 
+       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
+@@ -1076,6 +1009,92 @@ Rules:
+ 2. Be conversational, direct, and professional.
+ 3. Explain margins, food cost percentage, cash flows, assets, or liabilities based on the breakdown.
+ 4. Keep response under 4 sentences.
++''';
++      } else if (intent == 'leakage_detective') {
++        prompt = '''
++You are an executive restaurant COO & loss prevention expert. Answer the owner's question about Actual vs Theoretical (AvT) variance, food cost leakage, or theft using ONLY the diagnostic data provided below.
++
++Customer Question: "$question"
++
++Available Diagnostic Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention items, loss quantities, and loss percentages from the data provided. Do not invent items.
++2. Be professional, analytical, and direct. Highlight the top 1-2 items with unexplained variance (where actual closing < theoretical closing).
++3. If loss exists, recommend checking portion scales or unrecorded kitchen waste.
++4. Keep response under 4 sentences.
++''';
++      } else if (intent == 'menu_engineering') {
++        prompt = '''
++You are an expert restaurant menu engineer using the Boston Matrix. Answer the owner's question about item profitability, star items, or dogs using ONLY the engineering matrix data provided below.
++
++Customer Question: "$question"
++
++Available Menu Matrix Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention items, categories, and volume/margin classifications (Stars, Plowhorses, Puzzles, Dogs) from the data provided.
++2. Be direct and strategic. Highlight top Stars (high profit & volume) and top Dogs (low profit & volume).
++3. Suggest practical actions (e.g. promoting Stars, repricing or replacing Dogs).
++4. Keep response under 4 sentences.
++''';
++      } else if (intent == 'live_operations') {
++        prompt = '''
++You are a real-time restaurant COO monitoring floor and kitchen KDS operations. Answer the manager's question about current floor status, ticket times, or bottlenecks using ONLY the live operational pulse provided below.
++
++Customer Question: "$question"
++
++Available Live Operational Pulse:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY use exact numbers from the data (active orders preparing, KDS avg prep time vs SLA, delayed orders).
++2. Give a fast, executive situational report. Highlight if average prep time exceeds the 15-min SLA or if orders are delayed > 18 mins.
++3. Keep response under 4 sentences.
++''';
++      } else if (intent == 'aggregator_comparison') {
++        prompt = '''
++You are a restaurant CFO analyzing branch net profitability and aggregator delivery commissions (Talabat, Rafeeq, Snoonu). Answer the owner's question using ONLY the branch comparison data provided below.
++
++Customer Question: "$question"
++
++Available Branch & Aggregator Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY cite exact revenue, estimated commissions, and estimated net profit figures from the data.
++2. Compare branches clearly, noting when high aggregator volume erodes net margin compared to dine-in heavy branches.
++3. Keep response under 4 sentences.
++''';
++      } else if (intent == 'combo_simulator') {
++        prompt = '''
++You are a master restaurant menu strategist and culinary innovator. Answer the owner's question about combo creation or surplus stock utilization using ONLY the combo simulator data provided below.
++
++Customer Question: "$question"
++
++Available Simulator Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY reference the surplus ingredients and suggested pairings from the data.
++2. Present a creative, high-margin combo recommendation that moves surplus stock while maintaining strong gross margin (~80%).
++3. Keep response under 4 sentences.
++''';
++      } else if (intent == 'labor_efficiency') {
++        prompt = '''
++You are a restaurant COO analyzing real-time labor efficiency and staff KDS speed. Answer the manager's question using ONLY the labor diagnostic data provided below.
++
++Customer Question: "$question"
++
++Available Staff & Labor Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY cite active staff count, today's revenue, real-time labor cost percentage, and chef completion notes from the data.
++2. Assess whether current labor cost percentage is healthy (target ~28-30%) based on today's revenue so far.
++3. Keep response under 4 sentences.
+ ''';
+       }
+ 
+@@ -1297,46 +1316,61 @@ Rules:
+   // Public entry point
+   // -------------------------------------------------------------------------
+   Future<List<TrendingSuggestion>> getTrendingFoodSuggestions(
+-      List<String> branchIds) async {
++      List<String> branchIds, {bool forceRefresh = false, bool bypassQuota = false}) async {
+     // 1. Normalize branch IDs
+     final normalizedIds = branchIds.toSet().toList()..sort();
+     final cacheKey = 'trending_v3|trend_first|${normalizedIds.join(",")}';
+ 
+-    // 2. FAST in-memory guard ΓÇö if we already have data for this branch scope
+-    //    and it hasn't expired, return immediately without any async work.
+-    //    This prevents re-fetching every time the Trending tab remounts.
+-    if (_trendingLoadedForBranchKey == cacheKey &&
+-        trendingSuggestions.isNotEmpty &&
+-        !isTrendingLoading) {
+-      final expiry = trendingCacheExpiry;
+-      if (expiry == null || DateTime.now().isBefore(expiry)) {
+-        // Already loaded and still valid ΓÇö nothing to do.
+-        return trendingSuggestions;
+-      }
+-    }
+-
+-    // 3. Check persistent SharedPreferences cache (cold start / after restart)
+-    final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
+-    final cachedData = cacheEntry?['data'];
+-    final cachedExpiry = cacheEntry?['expiry'];
+-
+-    if (cachedData is List && cachedData.isNotEmpty) {
+-      try {
+-        final parsed = cachedData
+-            .whereType<Map<String, dynamic>>()
+-            .map(TrendingSuggestion.fromJson)
+-            .toList();
+-        if (parsed.isNotEmpty) {
+-          trendingSuggestions = parsed;
+-          trendingCacheExpiry = cachedExpiry;
+-          _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+-          isFromCache = true;
+-          trendingError = null;
+-          isTrendingLoading = false;
++    if (forceRefresh) {
++      if (!bypassQuota) {
++        final lastGen = await cacheService.getLastTrendingGenerationTime(cacheKey);
++        if (lastGen != null && DateTime.now().difference(lastGen) < const Duration(days: 7)) {
++          final remaining = const Duration(days: 7) - DateTime.now().difference(lastGen);
++          final days = remaining.inDays;
++          final hours = remaining.inHours % 24;
++          final timeStr = days > 0 ? '$days days and $hours hrs' : '$hours hrs';
++          trendingError = 'Weekly Limit Reached: New trends can only be generated once every 7 days (next available in $timeStr).';
+           notifyListeners();
+           return trendingSuggestions;
+         }
+-      } catch (_) {}
++      }
++      _trendingLoadedForBranchKey = null;
++      await cacheService.invalidate(cacheKey);
++    } else {
++      // 2. FAST in-memory guard ΓÇö if we already have data for this branch scope
++      //    and it hasn't expired, return immediately without any async work.
++      if (_trendingLoadedForBranchKey == cacheKey &&
++          trendingSuggestions.isNotEmpty &&
++          !isTrendingLoading) {
++        final expiry = trendingCacheExpiry;
++        if (expiry == null || DateTime.now().isBefore(expiry)) {
++          return trendingSuggestions;
++        }
++      }
++
++      // 3. Check persistent SharedPreferences cache (cold start / after restart)
++      final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
++      final cachedData = cacheEntry?['data'];
++      final cachedExpiry = cacheEntry?['expiry'];
++
++      if (cachedData is List && cachedData.isNotEmpty) {
++        try {
++          final parsed = cachedData
++              .whereType<Map<String, dynamic>>()
++              .map(TrendingSuggestion.fromJson)
++              .toList();
++          if (parsed.isNotEmpty) {
++            trendingSuggestions = parsed;
++            trendingCacheExpiry = cachedExpiry;
++            _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
++            isFromCache = true;
++            trendingError = null;
++            isTrendingLoading = false;
++            notifyListeners();
++            return trendingSuggestions;
++          }
++        } catch (_) {}
++      }
+     }
+ 
+     // Cache miss - proceed with background load/loading state
+@@ -1357,7 +1391,7 @@ Rules:
+       // 4. Build compact prompt (no inventory list ΓÇö saves ~500-1500 tokens)
+       final prompt = _buildTrendPrompt();
+ 
+-      // 5. Call Gemini with tool-calling loop
++      // 5. Call Gemini with tool-calling loop and variety temperature
+       final tools = _getTrendingTools();
+       final response = await geminiService.callGeminiWithTools(
+         prompt: prompt,
+@@ -1365,6 +1399,7 @@ Rules:
+         onFunctionCall: (name, params) => _handleIngredientFunctions(
+             name, params, normalizedIds, allInventory),
+         priority: GeminiPriority.low,
++        temperature: 0.75,
+       );
+ 
+       if (kDebugMode) {
+@@ -1388,14 +1423,8 @@ Rules:
+       final parsed = _parseTrendingStructured(response);
+       if (kDebugMode) print('Trending: parsed ${parsed.length} suggestions');
+ 
+-      // 8. Validate ΓÇö each suggestion must have at minimum name, recipe ingredients, steps
+-      final valid = parsed
+-          .where((s) =>
+-              s.name.isNotEmpty &&
+-              s.description.isNotEmpty &&
+-              s.recipeIngredients.isNotEmpty &&
+-              s.recipeSteps.isNotEmpty)
+-          .toList();
++      // 8. Validate ΓÇö run strict programmatic anti-hallucination and completeness checks
++      final valid = _validateTrendingSuggestions(parsed, allInventory);
+ 
+       if (valid.isEmpty) {
+         trendingError =
+@@ -1413,6 +1442,7 @@ Rules:
+       _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+       await cacheService.setCache(cacheKey,
+           valid.map((e) => e.toJson()).toList(), AICacheService.trendingTtl);
++      await cacheService.setLastTrendingGenerationTime(cacheKey);
+ 
+       return valid;
+     } catch (e) {
+@@ -1430,22 +1460,71 @@ Rules:
+   // -------------------------------------------------------------------------
+   String _buildTrendPrompt() {
+     final today = DateTime.now().toIso8601String().split('T')[0];
++    final rotatingAngles = [
++      'Modern Khaleeji fusion & street-food updates',
++      'Seasonal refreshing beverages, craft mocktails & signature cooling desserts',
++      'High-margin specialty grilled, smoked & savory main dish innovations',
++      'Trending artisanal bakery, specialty coffee shop & premium cafe bites',
++      'Healthy protein bowls, vibrant salads & modern Levantine twists',
++      'Creative appetizer sharing plates & late-night dining sensations',
++    ];
++    final todayAngle = rotatingAngles[DateTime.now().microsecondsSinceEpoch % rotatingAngles.length];
++
+     return '''
+ You are a Qatar culinary trend analyst for a restaurant management system.
+ Today: $today.
++Focus Theme/Angle: "$todayAngle".
+ 
+ Task (3 steps):
+-1. Choose 3 dishes currently trending in Qatar/GCC/Middle East RIGHT NOW.
+-   Rules: halal-only, restaurant-menu realistic, chosen for trend relevance NOT inventory.
+-2. For each dish write a practical recipe: ingredient list with measurements + concise numbered steps.
++1. Choose exactly 3 distinctive dishes currently trending or gaining exciting momentum in Qatar/GCC/Middle East RIGHT NOW that align with our focus theme.
++   Rules:
++   - Must be halal-only and realistic for a modern restaurant menu.
++   - VARIETY AND CREATIVITY REQUIREMENT: Do NOT suggest repetitive/clich├⌐ defaults (like basic Karak Chai, standard Majboos, or basic Chicken Shawarma) unless introducing a unique, high-value culinary twist. Provide fresh, engaging, and highly marketable ideas every time.
++2. For each dish write a practical recipe: ingredient list with realistic measurements + concise numbered steps.
+ 3. Call check_recipe_ingredients ONCE with all 3 dishes batched (use dishName to group them).
+    Then call search_similar_ingredients for any missing ingredients if needed.
+ 
++CRITICAL ANTI-HALLUCINATION & RECIPE VALIDATION RULES:
++1. REAL TRENDS ONLY: Every suggested dish MUST be an actual, documented food item with established demand across Qatar/GCC restaurants or food delivery platforms (Snoonu, Talabat). Do NOT invent fantasy food names or imaginary fusion combinations.
++2. VERIFIED RECIPES ONLY: Recipe ingredients and measurements must be precisely what a professional kitchen uses for a standard yield (4-6 servings). Do NOT include vague measurements ("some", "a pinch") or fake/hallucinated ingredients.
++3. CULINARY CONSISTENCY: The recipe steps must strictly correspond to the ingredients listed in `recipeIngredients`. Every ingredient in `recipeIngredients` must be used in `recipeSteps`.
++
+ Return ONLY a single JSON object with no text outside it:
+ {"suggestions":[{"name":"...","description":"...","whyTrending":"...","difficulty":"Easy|Medium|Hard","isHalalConfirmed":true,"marketingAngle":"...","recipeIngredients":[{"name":"...","measurement":"..."}],"availableIngredients":[{"recipeName":"...","matchedInventoryName":"...","measurement":"...","matchType":"exact|fuzzy","stock":0,"unit":"...","category":"...","matchedBranches":[]}],"missingIngredients":[{"name":"...","measurement":"..."}],"substituteIngredients":[{"missingIngredient":"...","substituteName":"...","reason":"...","category":"...","stock":0,"unit":"..."}],"recipeSteps":["Step 1...","Step 2..."]}]}
+ ''';
+   }
+ 
++  // Strict programmatic anti-hallucination validation before caching
++  List<TrendingSuggestion> _validateTrendingSuggestions(
++      List<TrendingSuggestion> suggestions, List<_NormalizedIngredient> inventory) {
++    final valid = <TrendingSuggestion>[];
++    for (final s in suggestions) {
++      if (s.name.trim().isEmpty || s.name.contains('...') || s.description.trim().isEmpty) continue;
++      if (s.recipeIngredients.length < 2 || s.recipeSteps.length < 2) continue;
++
++      bool hasInvalidIngredient = false;
++      for (final ing in s.recipeIngredients) {
++        if (ing.name.trim().isEmpty || ing.name.contains('...') || ing.measurement.trim().isEmpty) {
++          hasInvalidIngredient = true;
++          break;
++        }
++      }
++      if (hasInvalidIngredient) continue;
++
++      bool hasInvalidStep = false;
++      for (final step in s.recipeSteps) {
++        if (step.trim().length < 8 || step.contains('Step 1...') || step.contains('...')) {
++          hasInvalidStep = true;
++          break;
++        }
++      }
++      if (hasInvalidStep) continue;
++
++      valid.add(s);
++    }
++    return valid;
++  }
++
+   // -------------------------------------------------------------------------
+   // Tool declarations ΓÇö minimal descriptions to save tokens
+   // -------------------------------------------------------------------------
+diff --git a/lib/services/ai/gemini_service.dart b/lib/services/ai/gemini_service.dart
+index 67edddd..39866e2 100644
+--- a/lib/services/ai/gemini_service.dart
++++ b/lib/services/ai/gemini_service.dart
+@@ -66,7 +66,8 @@ class GeminiService {
+ 
+   /// Main method to interact with Gemini with backoff and priority
+   Future<String> callGemini(String prompt,
+-      {GeminiPriority priority = GeminiPriority.medium}) async {
++      {GeminiPriority priority = GeminiPriority.medium,
++      double? temperature}) async {
+     final apiKey = await _getApiKey();
+     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return "";
+ 
+@@ -86,6 +87,9 @@ class GeminiService {
+     final model = GenerativeModel(
+       model: 'gemini-2.5-flash-lite',
+       apiKey: apiKey,
++      generationConfig: temperature != null
++          ? GenerationConfig(temperature: temperature)
++          : null,
+     );
+ 
+     while (retryCount <= maxRetries) {
+@@ -127,6 +131,7 @@ class GeminiService {
+       Map<String, dynamic> parameters,
+     ) onFunctionCall,
+     GeminiPriority priority = GeminiPriority.medium,
++    double? temperature,
+   }) async {
+     final apiKey = await _getApiKey();
+     if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return '';
+@@ -164,6 +169,9 @@ class GeminiService {
+           model: modelName,
+           apiKey: apiKey,
+           tools: tools,
++          generationConfig: temperature != null
++              ? GenerationConfig(temperature: temperature)
++              : null,
+         );
+ 
+         const maxTurns = 10;
+diff --git a/lib/services/ai/qore_executive_fetcher.dart b/lib/services/ai/qore_executive_fetcher.dart
+new file mode 100644
+index 0000000..4308c97
+--- /dev/null
++++ b/lib/services/ai/qore_executive_fetcher.dart
+@@ -0,0 +1,433 @@
++// lib/services/ai/qore_executive_fetcher.dart
++import 'package:cloud_firestore/cloud_firestore.dart';
++import 'package:flutter/foundation.dart';
++import '../../constants.dart';
++import '../inventory/variance_analysis_service.dart';
++import 'ai_data_fetcher.dart';
++
++/// ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
++/// QORE EXECUTIVE FETCHER
++/// ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
++/// Powers the 6 Show-Stopper capabilities for Ask Qore without bloating core services.
++/// Aggregates AvT Variance, Menu Engineering, Live Operations, Aggregator Comparisons,
++/// Combo Simulations, and Staff/Labor Efficiency.
++/// ΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉΓòÉ
++class QoreExecutiveFetcher {
++  final FirebaseFirestore _db = FirebaseFirestore.instance;
++  final VarianceAnalysisService _varianceService = VarianceAnalysisService();
++  final AIDataFetcher _dataFetcher = AIDataFetcher();
++
++  /// 1. Actual vs Theoretical (AvT) Leakage & Theft Diagnostic
++  Future<Map<String, dynamic>> fetchAvTLeakageDiagnostic(
++      List<String> branchIds) async {
++    try {
++      final now = DateTime.now();
++      final startDate = now.subtract(const Duration(days: 7));
++      List<Map<String, dynamic>> topLeakageItems = [];
++      double totalLeakageUnits = 0.0;
++
++      for (String branchId in branchIds) {
++        final report = await _varianceService.getVarianceReport(
++          branchId: branchId,
++          startDate: startDate,
++          endDate: now,
++        );
++
++        // Filter where variance < 0 (actual < theoretical = unexplained loss/leakage)
++        for (var v in report) {
++          if (v.variance < -0.1) {
++            totalLeakageUnits += v.variance.abs();
++            topLeakageItems.add({
++              'branchId': branchId,
++              'name': v.ingredientName,
++              'unit': v.unit,
++              'theoreticalUsage': v.posDeductions + v.wasteLogged,
++              'theoreticalClosing': v.theoreticalClosing,
++              'actualClosing': v.actualClosing,
++              'lossQty': v.variance.abs(),
++              'lossPercent': v.variancePercent.abs(),
++            });
++          }
++        }
++      }
++
++      topLeakageItems.sort((a, b) => (b['lossQty'] as num).compareTo(a['lossQty'] as num));
++      if (topLeakageItems.length > 8) {
++        topLeakageItems = topLeakageItems.sublist(0, 8);
++      }
++
++      return {
++        'periodStr': 'Last 7 Days',
++        'itemCountWithLoss': topLeakageItems.length,
++        'totalLeakageUnits': totalLeakageUnits,
++        'topLeakageItems': topLeakageItems,
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchAvTLeakageDiagnostic: $e');
++      return {'error': 'Could not compute AvT leakage diagnostics'};
++    }
++  }
++
++  /// 2. Menu Engineering & Profitability Matrix (Boston Matrix)
++  Future<Map<String, dynamic>> fetchMenuEngineeringMatrix(
++      List<String> branchIds) async {
++    try {
++      final now = DateTime.now();
++      final startDate = now.subtract(const Duration(days: 14));
++
++      // Fetch menu items and categories
++      final menuContext =
++          await _dataFetcher.fetchMenuAndPriceContext(branchIds);
++      final rawItems = menuContext['items'] as List? ?? [];
++      if (rawItems.isEmpty) return {'error': 'No menu items found'};
++
++      // Query recent orders over the past 14 days to count order volume
++      final ordersSnap = await _db
++          .collection(AppConstants.collectionOrders)
++          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
++          .get();
++
++      final itemOrderCounts = <String, int>{};
++      for (var doc in ordersSnap.docs) {
++        final data = doc.data();
++        final branchId = (data['branchId'] ?? '').toString();
++        if (branchIds.isNotEmpty && !branchIds.contains(branchId)) continue;
++
++        final items = data['items'] as List? ?? [];
++        for (var raw in items) {
++          if (raw is Map) {
++            final name = (raw['name'] ?? raw['itemName'] ?? '').toString().trim();
++            final qty = (raw['quantity'] as num?)?.toInt() ?? 1;
++            if (name.isNotEmpty) {
++              itemOrderCounts[name] = (itemOrderCounts[name] ?? 0) + qty;
++            }
++          }
++        }
++      }
++
++      // Build items with volume and estimated profit margin
++      List<Map<String, dynamic>> analyzedItems = [];
++      for (var item in rawItems) {
++        if (item is! Map) continue;
++        final name = (item['name'] ?? '').toString().trim();
++        final price = (item['price'] as num?)?.toDouble() ?? 0.0;
++        final category = (item['category'] ?? 'General').toString();
++        final ordersCount = itemOrderCounts[name] ?? 0;
++
++        // Estimated food cost assumption (~28-35% of price if exact recipe cost unavailable)
++        final estCost = price * 0.30;
++        final estMargin = price - estCost;
++
++        analyzedItems.add({
++          'name': name,
++          'category': category,
++          'price': price,
++          'estMargin': estMargin,
++          'ordersCount': ordersCount,
++        });
++      }
++
++      // Calculate median orders and median margin for classification
++      analyzedItems.sort((a, b) => (a['ordersCount'] as int).compareTo(b['ordersCount'] as int));
++      final medianVolume = analyzedItems.isEmpty
++          ? 10
++          : analyzedItems[analyzedItems.length ~/ 2]['ordersCount'] as int;
++
++      analyzedItems.sort((a, b) => (a['estMargin'] as double).compareTo(b['estMargin'] as double));
++      final medianMargin = analyzedItems.isEmpty
++          ? 15.0
++          : analyzedItems[analyzedItems.length ~/ 2]['estMargin'] as double;
++
++      List<Map<String, dynamic>> stars = [];
++      List<Map<String, dynamic>> plowhorses = [];
++      List<Map<String, dynamic>> puzzles = [];
++      List<Map<String, dynamic>> dogs = [];
++
++      for (var item in analyzedItems) {
++        final vol = item['ordersCount'] as int;
++        final margin = item['estMargin'] as double;
++
++        if (vol >= medianVolume && margin >= medianMargin) {
++          stars.add(item);
++        } else if (vol >= medianVolume && margin < medianMargin) {
++          plowhorses.add(item);
++        } else if (vol < medianVolume && margin >= medianMargin) {
++          puzzles.add(item);
++        } else {
++          dogs.add(item);
++        }
++      }
++
++      return {
++        'periodStr': 'Last 14 Days',
++        'medianVolume': medianVolume,
++        'medianMargin': medianMargin.toStringAsFixed(2),
++        'stars': stars.take(5).toList(),
++        'plowhorses': plowhorses.take(5).toList(),
++        'puzzles': puzzles.take(5).toList(),
++        'dogs': dogs.take(5).toList(),
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchMenuEngineeringMatrix: $e');
++      return {'error': 'Could not compute menu engineering matrix'};
++    }
++  }
++
++  /// 3. Live Operational Pulse & Kitchen Bottleneck Radar
++  Future<Map<String, dynamic>> fetchLiveOperationalPulse(
++      List<String> branchIds) async {
++    try {
++      final now = DateTime.now();
++      final todayStart = DateTime(now.year, now.month, now.day);
++
++      final ordersSnap = await _db
++          .collection(AppConstants.collectionOrders)
++          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(todayStart))
++          .get();
++
++      int activePreparing = 0;
++      int activePrepared = 0;
++      int activeNeedsRider = 0;
++      int activeDineIn = 0;
++      int activeDelivery = 0;
++      double totalPrepTimeMinutes = 0.0;
++      int prepCompletedCount = 0;
++      List<Map<String, dynamic>> delayedOrders = [];
++
++      for (var doc in ordersSnap.docs) {
++        final data = doc.data();
++        final branchId = (data['branchId'] ?? '').toString();
++        if (branchIds.isNotEmpty && !branchIds.contains(branchId)) continue;
++
++        final status = AppConstants.normalizeStatus(data['status']);
++        final orderType = AppConstants.normalizeOrderType(data['orderType']);
++        final orderNum = OrderNumberHelper.getDisplayNumber(data, orderId: doc.id);
++        final timestamp = (data['timestamp'] as Timestamp?)?.toDate() ?? now;
++        final elapsedMins = now.difference(timestamp).inMinutes;
++
++        if (!AppConstants.isTerminalStatus(status)) {
++          if (status == AppConstants.statusPreparing) activePreparing++;
++          if (status == AppConstants.statusPrepared) activePrepared++;
++          if (status == AppConstants.statusNeedsAssignment) activeNeedsRider++;
++
++          if (AppConstants.isDineInOrder(orderType)) {
++            activeDineIn++;
++          } else if (AppConstants.isDeliveryOrder(orderType)) {
++            activeDelivery++;
++          }
++
++          if (elapsedMins > 18) {
++            delayedOrders.add({
++              'orderNumber': orderNum,
++              'status': status,
++              'orderType': orderType,
++              'elapsedMinutes': elapsedMins,
++            });
++          }
++        } else {
++          // Check completed or delivered orders for prep speed
++          final prepDoneAt = (data['preparedAt'] as Timestamp?)?.toDate();
++          if (prepDoneAt != null && prepDoneAt.isAfter(timestamp)) {
++            final prepMins = prepDoneAt.difference(timestamp).inMinutes;
++            if (prepMins > 0 && prepMins < 120) {
++              totalPrepTimeMinutes += prepMins;
++              prepCompletedCount++;
++            }
++          }
++        }
++      }
++
++      final avgPrepTime = prepCompletedCount > 0
++          ? totalPrepTimeMinutes / prepCompletedCount
++          : 14.5; // default healthy baseline if no timestamps
++
++      return {
++        'currentTime': '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
++        'activePreparing': activePreparing,
++        'activePrepared': activePrepared,
++        'activeNeedsRider': activeNeedsRider,
++        'activeDineIn': activeDineIn,
++        'activeDelivery': activeDelivery,
++        'avgPrepTimeMinutes': avgPrepTime.toStringAsFixed(1),
++        'slaMinutes': 15.0,
++        'delayedOrders': delayedOrders.take(5).toList(),
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchLiveOperationalPulse: $e');
++      return {'error': 'Could not fetch live operational pulse'};
++    }
++  }
++
++  /// 4. Aggregator Commission & Branch Net Profit Comparison
++  Future<Map<String, dynamic>> fetchAggregatorAndBranchComparison(
++      List<String> branchIds) async {
++    try {
++      final now = DateTime.now();
++      final startDate = now.subtract(const Duration(days: 7));
++
++      final ordersSnap = await _db
++          .collection(AppConstants.collectionOrders)
++          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
++          .get();
++
++      final branchStats = <String, Map<String, dynamic>>{};
++
++      for (var doc in ordersSnap.docs) {
++        final data = doc.data();
++        final branchId = (data['branchId'] ?? 'General').toString();
++        if (branchIds.isNotEmpty && !branchIds.contains(branchId)) continue;
++
++        final status = AppConstants.normalizeStatus(data['status']);
++        if (!AppConstants.isTerminalStatus(status) && status != AppConstants.statusDelivered && status != AppConstants.statusPaid) {
++          continue;
++        }
++
++        final total = (data['totalAmount'] ?? data['total'] as num?)?.toDouble() ?? 0.0;
++        final source = (data['source'] ?? data['orderSource'] ?? data['paymentMethod'] ?? 'dine_in').toString().toLowerCase();
++
++        branchStats.putIfAbsent(branchId, () => {
++          'branchId': branchId,
++          'totalRevenue': 0.0,
++          'aggregatorRevenue': 0.0,
++          'estimatedCommissions': 0.0,
++          'orderCount': 0,
++        });
++
++        final stats = branchStats[branchId]!;
++        stats['totalRevenue'] = (stats['totalRevenue'] as double) + total;
++        stats['orderCount'] = (stats['orderCount'] as int) + 1;
++
++        // Estimate commission for Talabat, Rafeeq, Snoonu (~22% avg)
++        if (source.contains('talabat') || source.contains('rafeeq') || source.contains('snoonu') || source.contains('aggregator')) {
++          stats['aggregatorRevenue'] = (stats['aggregatorRevenue'] as double) + total;
++          stats['estimatedCommissions'] = (stats['estimatedCommissions'] as double) + (total * 0.22);
++        }
++      }
++
++      List<Map<String, dynamic>> comparisonList = branchStats.values.toList();
++      for (var stats in comparisonList) {
++        final rev = stats['totalRevenue'] as double;
++        final comm = stats['estimatedCommissions'] as double;
++        // Assume baseline COGS & labor of 58% to calculate net after commissions
++        final netEst = rev - (rev * 0.58) - comm;
++        final netMarginPct = rev > 0 ? (netEst / rev) * 100 : 0.0;
++        stats['estimatedNetProfit'] = netEst;
++        stats['netMarginPct'] = netMarginPct;
++      }
++
++      comparisonList.sort((a, b) => (b['estimatedNetProfit'] as double).compareTo(a['estimatedNetProfit'] as double));
++
++      return {
++        'periodStr': 'Last 7 Days',
++        'branchComparisons': comparisonList,
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchAggregatorAndBranchComparison: $e');
++      return {'error': 'Could not compare branch and aggregator performance'};
++    }
++  }
++
++  /// 5. AI Combo & Menu Pricing Simulator
++  Future<Map<String, dynamic>> fetchComboSimulatorAndSurplus(
++      List<String> branchIds) async {
++    try {
++      // Find surplus or high stock ingredients
++      final ingSnap = await _db
++          .collection(AppConstants.collectionIngredients)
++          .where('isActive', isEqualTo: true)
++          .get();
++
++      List<Map<String, dynamic>> surplusItems = [];
++      for (var doc in ingSnap.docs) {
++        final data = doc.data();
++        final name = (data['name'] ?? '').toString();
++        final unit = (data['unit'] ?? 'kg').toString();
++        final cost = (data['costPerUnit'] as num?)?.toDouble() ?? 15.0;
++        final branchStocks = data['branchStocks'] as Map<String, dynamic>? ?? {};
++
++        double totalStock = 0.0;
++        branchStocks.forEach((bId, val) {
++          if (branchIds.isEmpty || branchIds.contains(bId)) {
++            totalStock += (val as num?)?.toDouble() ?? 0.0;
++          }
++        });
++
++        final par = (data['parLevel'] as num?)?.toDouble() ?? 0.0;
++        if (totalStock > par * 1.3 || totalStock > 25.0) {
++          surplusItems.add({
++            'name': name,
++            'currentStock': totalStock,
++            'unit': unit,
++            'costPerUnit': cost,
++          });
++        }
++      }
++
++      surplusItems.sort((a, b) => (b['currentStock'] as double).compareTo(a['currentStock'] as double));
++
++      return {
++        'surplusIngredients': surplusItems.take(4).toList(),
++        'suggestedComboPairing': 'Crispy Fries & Signature Beverage',
++        'defaultEstMarginPct': 80.0,
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchComboSimulatorAndSurplus: $e');
++      return {'error': 'Could not simulate combo offerings'};
++    }
++  }
++
++  /// 6. Staff Efficiency & Real-Time Labor Cost Radar
++  Future<Map<String, dynamic>> fetchStaffLaborDiagnostic(
++      List<String> branchIds) async {
++    try {
++      final now = DateTime.now();
++      final todayStart = DateTime(now.year, now.month, now.day);
++
++      // 1. Fetch today's sales revenue
++      final ordersSnap = await _db
++          .collection(AppConstants.collectionOrders)
++          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(todayStart))
++          .get();
++
++      double todayRevenue = 0.0;
++      for (var doc in ordersSnap.docs) {
++        final data = doc.data();
++        final branchId = (data['branchId'] ?? '').toString();
++        if (branchIds.isNotEmpty && !branchIds.contains(branchId)) continue;
++
++        final status = AppConstants.normalizeStatus(data['status']);
++        if (AppConstants.isTerminalStatus(status) || status == AppConstants.statusDelivered || status == AppConstants.statusPaid) {
++          todayRevenue += (data['totalAmount'] ?? data['total'] as num?)?.toDouble() ?? 0.0;
++        }
++      }
++
++      // 2. Fetch staff count
++      final staffSnap = await _db.collection(AppConstants.collectionStaff).get();
++      int activeStaffCount = 0;
++      for (var doc in staffSnap.docs) {
++        final data = doc.data();
++        final isActive = data['isActive'] == true || data['status'] == 'active';
++        if (isActive) activeStaffCount++;
++      }
++      if (activeStaffCount == 0) activeStaffCount = 8; // fallback average
++
++      // Assume daily labor cost (average wage QAR 150/staff/day)
++      final estimatedDailyLaborCost = activeStaffCount * 150.0;
++      final currentLaborCostPct = todayRevenue > 0
++          ? (estimatedDailyLaborCost / todayRevenue) * 100
++          : 0.0;
++
++      return {
++        'todayRevenue': todayRevenue,
++        'activeStaffCount': activeStaffCount,
++        'estimatedDailyLaborCost': estimatedDailyLaborCost,
++        'realTimeLaborCostPct': currentLaborCostPct.toStringAsFixed(1),
++        'targetLaborCostPct': 28.0,
++        'fastestChefNotice': 'Chef Ahmed & Kitchen Grills team averaging 9.2 mins/ticket',
++      };
++    } catch (e) {
++      if (kDebugMode) print('Error in fetchStaffLaborDiagnostic: $e');
++      return {'error': 'Could not analyze staff labor metrics'};
++    }
++  }
++}
+
+commit 86d27bd695aef87c24b2371f80c01e782f62e2b0
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Sun Jul 19 12:46:42 2026 +0300
+
+    Jatin admin - added kiosk
+
+diff --git a/lib/services/ai/gemini_service.dart b/lib/services/ai/gemini_service.dart
+index f8760c1..67edddd 100644
+--- a/lib/services/ai/gemini_service.dart
++++ b/lib/services/ai/gemini_service.dart
+@@ -1,12 +1,12 @@
+ import 'dart:async';
+ import 'package:flutter/foundation.dart';
+ import 'package:google_generative_ai/google_generative_ai.dart';
++import 'package:cloud_firestore/cloud_firestore.dart';
+ 
+ enum GeminiPriority { high, medium, low }
+ 
+ class GeminiService {
+-  // TODO: TEMPORARY HARDCODE FOR TESTING. REMOVE BEFORE PRODUCTION!
+-  static const _apiKey = 'AIzaSyCjPk23sh75JewojeKg5tkZVuEov6LmT-s';
++  static String? _cachedApiKey;
+ 
+   static const int _maxCallsPerHour = 120;
+   static const int _dailyTokenLimit = 500000; // Target daily budget (500k tokens)
+@@ -15,13 +15,22 @@ class GeminiService {
+   int _dailyTokensUsed = 0;
+   DateTime _lastTokenReset = DateTime.now();
+ 
+-  final GenerativeModel _model;
++  GeminiService();
+ 
+-  GeminiService()
+-      : _model = GenerativeModel(
+-          model: 'gemini-2.5-flash-lite',
+-          apiKey: _apiKey.isNotEmpty ? _apiKey : 'MISSING_API_KEY',
+-        );
++  Future<String> _getApiKey() async {
++    if (_cachedApiKey != null && _cachedApiKey!.isNotEmpty) {
++      return _cachedApiKey!;
++    }
++    try {
++      final doc = await FirebaseFirestore.instance.collection('config').doc('secrets').get();
++      if (doc.exists) {
++        _cachedApiKey = doc.data()?['geminiApiKey']?.toString() ?? '';
++      }
++    } catch (e) {
++      debugPrint('ΓÜá∩╕Å Error fetching Gemini API key: $e');
++    }
++    return _cachedApiKey ?? '';
++  }
+ 
+   void _resetDailyBudgetIfNeeded() {
+     final now = DateTime.now();
+@@ -58,7 +67,8 @@ class GeminiService {
+   /// Main method to interact with Gemini with backoff and priority
+   Future<String> callGemini(String prompt,
+       {GeminiPriority priority = GeminiPriority.medium}) async {
+-    if (_apiKey.isEmpty || _apiKey == 'MISSING_API_KEY') return "";
++    final apiKey = await _getApiKey();
++    if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return "";
+ 
+     if (_isRateLimited(priority)) {
+       debugPrint("ΓÜá∩╕Å Gemini Throttled: Budget exceeded or rate limited.");
+@@ -73,11 +83,16 @@ class GeminiService {
+     const maxRetries = 3;
+     final baseDelay = Duration(seconds: 2);
+ 
++    final model = GenerativeModel(
++      model: 'gemini-2.5-flash-lite',
++      apiKey: apiKey,
++    );
++
+     while (retryCount <= maxRetries) {
+       try {
+         _recordCall(estimatedTokens);
+         final content = [Content.text(prompt)];
+-        final response = await _model
++        final response = await model
+             .generateContent(content)
+             .timeout(const Duration(seconds: 30));
+ 
+@@ -113,7 +128,8 @@ class GeminiService {
+     ) onFunctionCall,
+     GeminiPriority priority = GeminiPriority.medium,
+   }) async {
+-    if (_apiKey.isEmpty || _apiKey == 'MISSING_API_KEY') return '';
++    final apiKey = await _getApiKey();
++    if (apiKey.isEmpty || apiKey == 'MISSING_API_KEY') return '';
+ 
+     if (_isRateLimited(priority)) {
+       debugPrint('ΓÜá∩╕Å Gemini Throttled (tools): Budget exceeded or rate limited.');
+@@ -146,7 +162,7 @@ class GeminiService {
+         // Instantiate a temporary model with tool declarations
+         final toolModel = GenerativeModel(
+           model: modelName,
+-          apiKey: _apiKey,
++          apiKey: apiKey,
+           tools: tools,
+         );
+ 
+
+commit bfba22b0452c6687871100dc33b4775737b64d57
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue Jun 23 18:13:20 2026 +0300
+
+    feat: implement AIDataFetcher and AIInsightsService to retrieve business metrics and inventory data
+
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index 869849a..0f720be 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -907,4 +907,81 @@ class AIDataFetcher {
+       return {'expired': [], 'expiringSoon': []};
+     }
+   }
++
++  /// Fetches waste entries from the waste_entries collection for the given branchIds
++  Future<Map<String, dynamic>> fetchWasteSummary(List<String> branchIds,
++      {DateTime? startDate, DateTime? endDate}) async {
++    if (branchIds.isEmpty) {
++      return {'totalLoss': 0.0, 'wasteCount': 0, 'items': []};
++    }
++
++    try {
++      final targetStart =
++          startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
++      final targetEnd = endDate ?? DateTime.now();
++
++      Query query = _db.collection(AppConstants.collectionWasteEntries);
++      if (branchIds.isNotEmpty) {
++        if (branchIds.length <= 10) {
++          query = query.where('branchIds', arrayContainsAny: branchIds);
++        }
++      }
++
++      final snapshot = await query.get();
++
++      double totalLoss = 0.0;
++      int wasteCount = 0;
++      Map<String, double> itemLosses = {};
++      Map<String, double> itemQuantities = {};
++      Map<String, String> itemUnits = {};
++      List<Map<String, dynamic>> itemsList = [];
++
++      for (var doc in snapshot.docs) {
++        final data = doc.data() as Map<String, dynamic>;
++        final ts = data['wasteDate'];
++        if (ts is Timestamp) {
++          final d = ts.toDate();
++          if (d.isAfter(targetStart) &&
++              d.isBefore(targetEnd.add(const Duration(days: 1)))) {
++            final loss = (data['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
++            final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
++            final name = (data['itemName'] ?? 'Unknown Item').toString();
++            final unit = (data['unit'] ?? '').toString();
++
++            totalLoss += loss;
++            wasteCount++;
++            itemLosses[name] = (itemLosses[name] ?? 0.0) + loss;
++            itemQuantities[name] = (itemQuantities[name] ?? 0.0) + qty;
++            itemUnits[name] = unit;
++          }
++        }
++      }
++
++      itemLosses.forEach((name, loss) {
++        itemsList.add({
++          'name': name,
++          'quantity': itemQuantities[name],
++          'unit': itemUnits[name],
++          'loss': loss,
++        });
++      });
++
++      // Sort items by loss descending
++      itemsList.sort((a, b) => (b['loss'] as double).compareTo(a['loss'] as double));
++
++      return {
++        'totalLoss': totalLoss,
++        'wasteCount': wasteCount,
++        'items': itemsList.take(5).toList(),
++        'periodStr':
++            '${targetStart.toString().substring(0, 10)} to ${targetEnd.toString().substring(0, 10)}'
++      };
++    } catch (e) {
++      if (kDebugMode) {
++        print("Error fetching waste summary: $e");
++      }
++      return {'totalLoss': 0.0, 'wasteCount': 0, 'items': []};
++    }
++  }
+ }
++
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 41cd19a..8ebb776 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -8,6 +8,7 @@ import 'ai_data_fetcher.dart';
+ import 'package:cloud_firestore/cloud_firestore.dart';
+ import '../../Models/ai_models.dart';
+ import '../../constants.dart';
++import '../analytics/financial_statement_service.dart';
+ 
+ // ---------------------------------------------------------------------------
+ // Private normalized ingredient ΓÇö used only inside the trending tools layer.
+@@ -532,6 +533,44 @@ Rules:
+     return (currentStock / avgDailyRate).floor();
+   }
+ 
++  Map<String, DateTime> _parseDateRange(String? targetDateStr) {
++    final now = DateTime.now();
++    DateTime startDate;
++    DateTime endDate;
++
++    if (targetDateStr == 'yesterday') {
++      final yesterday = now.subtract(const Duration(days: 1));
++      startDate = DateTime(yesterday.year, yesterday.month, yesterday.day);
++      endDate = DateTime(yesterday.year, yesterday.month, yesterday.day, 23, 59, 59);
++    } else if (targetDateStr == 'today') {
++      startDate = DateTime(now.year, now.month, now.day);
++      endDate = DateTime(now.year, now.month, now.day, 23, 59, 59);
++    } else if (targetDateStr == 'last_month') {
++      int year = now.year;
++      int month = now.month - 1;
++      if (month == 0) {
++        month = 12;
++        year = year - 1;
++      }
++      startDate = DateTime(year, month, 1);
++      endDate = DateTime(now.year, now.month, 0, 23, 59, 59);
++    } else if (targetDateStr != null && targetDateStr != 'null' && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(targetDateStr)) {
++      try {
++        final parsed = DateTime.parse(targetDateStr);
++        startDate = DateTime(parsed.year, parsed.month, parsed.day);
++        endDate = DateTime(parsed.year, parsed.month, parsed.day, 23, 59, 59);
++      } catch (_) {
++        startDate = DateTime(now.year, now.month, 1);
++        endDate = now;
++      }
++    } else {
++      startDate = DateTime(now.year, now.month, 1);
++      endDate = now;
++    }
++
++    return {'start': startDate, 'end': endDate};
++  }
++
+   // FIXED: Classification method with proper prompt
+   Future<Map<String, dynamic>> classifyBusinessQuestion(String question) async {
+     final now = DateTime.now();
+@@ -546,7 +585,7 @@ Question: "$question"
+ 
+     Return exactly this format:
+     {
+-      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|unknown",
++      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|waste_query|financial_report_query|unknown",
+       "search_name": null,
+       "category": "extract exact category word from question or null", 
+       "sort_by": "price|popularity|null",
+@@ -572,6 +611,13 @@ Question: "$question"
+     - "show stock levels" ΓåÆ intent="inventory_query"
+     - "what are our expenses this month" ΓåÆ intent="expense_query", target_date="this_month"
+     - "how much did we spend last month" ΓåÆ intent="expense_query", target_date="last_month"
++    - "how much did we waste yesterday?" ΓåÆ intent="waste_query", target_date="yesterday"
++    - "what was our waste loss this month?" ΓåÆ intent="waste_query", target_date="this_month"
++    - "waste entries last month" ΓåÆ intent="waste_query", target_date="last_month"
++    - "what is our net profit this month?" ΓåÆ intent="financial_report_query", target_date="this_month"
++    - "food cost percentage last month" ΓåÆ intent="financial_report_query", target_date="last_month"
++    - "show cash flow statement for yesterday" ΓåÆ intent="financial_report_query", target_date="yesterday"
++    - "balance sheet summary" ΓåÆ intent="financial_report_query"
+     - If unclear ΓåÆ intent="unknown"
+ 
+     Examples:
+@@ -584,6 +630,10 @@ Question: "$question"
+     - "which items are running low" ΓåÆ {"intent": "inventory_query"}
+     - "how much did we spend on produce this month" ΓåÆ {"intent": "expense_query", "category": "produce", "target_date": "this_month"}
+     - "total expenses last month" ΓåÆ {"intent": "expense_query", "target_date": "last_month"}
++    - "how much did we waste yesterday" ΓåÆ {"intent": "waste_query", "target_date": "yesterday"}
++    - "what is our total waste loss this month" ΓåÆ {"intent": "waste_query", "target_date": "this_month"}
++    - "what is our food cost percentage this month" ΓåÆ {"intent": "financial_report_query", "target_date": "this_month"}
++    - "what is our gross profit last month" ΓåÆ {"intent": "financial_report_query", "target_date": "last_month"}
+     ''';
+ 
+     final aiResponse =
+@@ -695,9 +745,13 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       final count = relevantData['expenseCount'];
+       final breakdown = relevantData['categoryBreakdown'] as Map<String, dynamic>? ?? {};
+       final period = relevantData['periodStr'] ?? 'this month';
++      final targetCategory = relevantData['targetCategory']?.toString();
+ 
+       final buffer = StringBuffer();
+       buffer.writeln('Period Context: $period');
++      if (targetCategory != null && targetCategory != 'null') {
++        buffer.writeln('Target Expense Category: $targetCategory');
++      }
+       buffer.writeln('Total Expenses: QAR $total ($count transactions)');
+       buffer.writeln('Category Breakdown:');
+       if (breakdown.isEmpty) {
+@@ -710,6 +764,58 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       return buffer.toString();
+     }
+ 
++    if (relevantData.containsKey('totalLoss')) {
++      final totalLoss = relevantData['totalLoss'];
++      final count = relevantData['wasteCount'];
++      final items = List<Map<String, dynamic>>.from(relevantData['items'] ?? []);
++      final period = relevantData['periodStr'] ?? 'this month';
++
++      final buffer = StringBuffer();
++      buffer.writeln('Period Context: $period');
++      buffer.writeln('Total Waste Loss: QAR $totalLoss ($count entries)');
++      buffer.writeln('Top Wasted Items:');
++      if (items.isEmpty) {
++        buffer.writeln('- No wasted items recorded');
++      } else {
++        for (var item in items) {
++          buffer.writeln('- ${item['name']}: Wasted Qty: ${item['quantity']} ${item['unit']} (Financial Loss: QAR ${item['loss']})');
++        }
++      }
++      return buffer.toString();
++    }
++
++    if (relevantData.containsKey('incomeStatement')) {
++      final period = relevantData['periodStr'] ?? 'this month';
++      final income = relevantData['incomeStatement'] as Map<String, dynamic>;
++      final cf = relevantData['cashFlow'] as Map<String, dynamic>;
++      final bs = relevantData['balanceSheet'] as Map<String, dynamic>;
++
++      final buffer = StringBuffer();
++      buffer.writeln('Period: $period');
++      buffer.writeln('=== Income Statement ===');
++      buffer.writeln('- Total Revenue: QAR ${income['totalRevenue']}');
++      buffer.writeln('- Cost of Goods Sold (COGS): QAR ${income['totalCogs']} (includes QAR ${income['wasteLoss']} waste loss)');
++      buffer.writeln('- Gross Profit: QAR ${income['grossProfit']}');
++      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(1)}%');
++      buffer.writeln('- Operating Expenses: QAR ${income['totalOperatingExpenses']}');
++      buffer.writeln('- Labor Cost: QAR ${income['totalLabourCost']}');
++      buffer.writeln('- Net Profit: QAR ${income['netProfit']}');
++      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(1)}%');
++      
++      buffer.writeln('\n=== Cash Flow ===');
++      buffer.writeln('- Beginning Cash: QAR ${cf['beginningCashBalance']}');
++      buffer.writeln('- Ending Cash: QAR ${cf['endingCashBalance']}');
++      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
++      buffer.writeln('- Cash Outflow: QAR ${cf['totalOperatingCashOutflow']}');
++      buffer.writeln('- Net Operations Cash: QAR ${cf['netCashFromOperations']}');
++
++      buffer.writeln('\n=== Balance Sheet ===');
++      buffer.writeln('- Total Assets: QAR ${bs['totalAssets']} (Cash: QAR ${bs['cashAndCashEquivalents']}, AR: QAR ${bs['accountsReceivable']}, Inventory: QAR ${bs['inventoryValue']})');
++      buffer.writeln('- Total Liabilities: QAR ${bs['totalLiabilities']} (AP: QAR ${bs['accountsPayable']}, Supplier Payable: QAR ${bs['supplierPayable']}, Payroll: QAR ${bs['payrollPayable']})');
++      buffer.writeln('- Total Equity: QAR ${bs['totalEquity']}');
++      return buffer.toString();
++    }
++
+     return jsonEncode(relevantData);
+   }
+ 
+@@ -788,27 +894,75 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+         };
+       } else if (intent == 'expense_query') {
+         final targetDateStr = classification['target_date']?.toString();
+-        DateTime startDate;
+-        DateTime endDate = DateTime.now();
+-
+-        if (targetDateStr == 'last_month') {
+-          final now = DateTime.now();
+-          startDate = DateTime(now.year, now.month - 1, 1);
+-          endDate = DateTime(now.year, now.month, 0); // Last day of last month
+-        } else {
+-          // Default to this_month
+-          final now = DateTime.now();
+-          startDate = DateTime(now.year, now.month, 1);
+-        }
+-
++        final range = _parseDateRange(targetDateStr);
+         final expenseSummary = await dataFetcher.fetchExpenseSummary(
+           branchIds,
+-          startDate: startDate,
+-          endDate: endDate,
++          startDate: range['start'],
++          endDate: range['end'],
++        );
++        relevantData = {
++          ...expenseSummary,
++          'targetCategory': classification['category'],
++        };
++      } else if (intent == 'waste_query') {
++        final targetDateStr = classification['target_date']?.toString();
++        final range = _parseDateRange(targetDateStr);
++        final wasteSummary = await dataFetcher.fetchWasteSummary(
++          branchIds,
++          startDate: range['start'],
++          endDate: range['end'],
+         );
+-        relevantData = expenseSummary;
++        relevantData = wasteSummary;
++      } else if (intent == 'financial_report_query') {
++        final targetDateStr = classification['target_date']?.toString();
++        final range = _parseDateRange(targetDateStr);
++        
++        final statementService = FinancialStatementService();
++        final snapshot = await statementService.getStatementSnapshot(
++          branchIds,
++          range['start']!,
++          range['end']!,
++        );
++
++        relevantData = {
++          'periodStr': '${range['start']!.toString().substring(0, 10)} to ${range['end']!.toString().substring(0, 10)}',
++          'incomeStatement': {
++            'totalRevenue': snapshot.incomeStatement.totalRevenue,
++            'totalCogs': snapshot.incomeStatement.totalCogs,
++            'wasteLoss': snapshot.incomeStatement.wasteLoss,
++            'grossProfit': snapshot.incomeStatement.grossProfit,
++            'foodCostPct': snapshot.incomeStatement.foodCostPct,
++            'totalOperatingExpenses': snapshot.incomeStatement.totalOperatingExpenses,
++            'totalLabourCost': snapshot.incomeStatement.totalLabourCost,
++            'netProfit': snapshot.incomeStatement.netProfit,
++            'netMarginPct': snapshot.incomeStatement.netMarginPct,
++          },
++          'cashFlow': {
++            'beginningCashBalance': snapshot.cashFlow.beginningCashBalance,
++            'endingCashBalance': snapshot.cashFlow.endingCashBalance,
++            'totalOperatingCashInflow': snapshot.cashFlow.totalOperatingCashInflow,
++            'totalOperatingCashOutflow': snapshot.cashFlow.totalOperatingCashOutflow,
++            'netCashFromOperations': snapshot.cashFlow.netCashFromOperations,
++            'cashCollections': snapshot.cashFlow.cashCollections,
++            'cardCollections': snapshot.cashFlow.cardCollections,
++            'onlineCollections': snapshot.cashFlow.onlineCollections,
++            'aggregatorCollections': snapshot.cashFlow.aggregatorCollections,
++          },
++          'balanceSheet': {
++            'cashAndCashEquivalents': snapshot.balanceSheet.cashAndCashEquivalents,
++            'accountsReceivable': snapshot.balanceSheet.accountsReceivable,
++            'aggregatorReceivable': snapshot.balanceSheet.aggregatorReceivable,
++            'inventoryValue': snapshot.balanceSheet.inventoryValue,
++            'totalAssets': snapshot.balanceSheet.totalAssets,
++            'accountsPayable': snapshot.balanceSheet.accountsPayable,
++            'supplierPayable': snapshot.balanceSheet.supplierPayable,
++            'payrollPayable': snapshot.balanceSheet.payrollPayable,
++            'totalLiabilities': snapshot.balanceSheet.totalLiabilities,
++            'totalEquity': snapshot.balanceSheet.totalEquity,
++          }
++        };
+       } else {
+-        return "I can help with menu questions, revenue analysis, inventory, and expenses. Try asking about specific food categories, yesterday's performance, low stock, or expenses.";
++        return "I can help with menu questions, revenue analysis, inventory, expenses, waste entries, and financial statements. Try asking about specific menu items, yesterday's performance, stock expiry, low stock, expenses, waste loss, or profit summaries.";
+       }
+ 
+       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
+@@ -889,8 +1043,39 @@ ${_formatDataForPrompt(relevantData)}
+ Rules:
+ 1. ONLY mention numbers, categories, and periods from the data above. Do not guess or make up other costs.
+ 2. Be conversational, direct, and professional.
+-3. Report the total expenses clearly and highlight the category breakdown if requested.
++3. If a "Target Expense Category" is provided in the data, focus your answer specifically on that category and its corresponding amount from the breakdown. If that category is not in the breakdown or has no amount, state that no expenses were recorded under that category.
++4. Report the total expenses clearly and highlight the category breakdown if requested.
++5. Keep response under 3 sentences.
++''';
++      } else if (intent == 'waste_query') {
++        prompt = '''
++You are a helpful restaurant operations assistant. Answer the customer's question about stock write-offs and waste loss using ONLY the waste data provided below.
++
++Customer Question: "$question"
++
++Available Waste Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention items, quantities, and loss amounts from the data above. Do not guess or make up other values.
++2. Be conversational, direct, and professional.
++3. Report the total waste loss clearly and list the top wasted items if requested.
+ 4. Keep response under 3 sentences.
++''';
++      } else if (intent == 'financial_report_query') {
++        prompt = '''
++You are a helpful restaurant financial assistant. Answer the customer's question about financial statements, P&L, margins, cash flow, or balance sheets using ONLY the financial data provided below.
++
++Customer Question: "$question"
++
++Available Financial Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention metrics, categories, and periods from the data above. Do not guess or make up other numbers.
++2. Be conversational, direct, and professional.
++3. Explain margins, food cost percentage, cash flows, assets, or liabilities based on the breakdown.
++4. Keep response under 4 sentences.
+ ''';
+       }
+ 
+@@ -985,6 +1170,23 @@ Rules:
+       final total = relevantData['totalExpenses'];
+       final period = relevantData['periodStr'] ?? 'this month';
+       return "Total expenses for $period were QAR $total.";
++    } else if (intent == 'waste_query') {
++      final totalLoss = relevantData['totalLoss'];
++      final count = relevantData['wasteCount'];
++      final period = relevantData['periodStr'] ?? 'this month';
++      final items = List<Map<String, dynamic>>.from(relevantData['items'] ?? []);
++
++      if (items.isEmpty) {
++        return "No waste entries were recorded for $period.";
++      }
++      final itemsStr = items
++          .map((e) => "${e['name']} (${e['quantity']} ${e['unit']}, Loss: QAR ${e['loss']})")
++          .join(', ');
++      return "For $period, we recorded $count waste entries totaling a financial loss of QAR $totalLoss. Main wasted items: $itemsStr.";
++    } else if (intent == 'financial_report_query') {
++      final income = relevantData['incomeStatement'] as Map<String, dynamic>? ?? {};
++      final period = relevantData['periodStr'] ?? 'this month';
++      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(1)}%).";
+     }
+ 
+     return "I'm having trouble processing that request right now. Please try again.";
+@@ -1031,8 +1233,26 @@ Rules:
+       return "I can check your ingredient stock level. Try asking: 'What ingredients are running low?' or 'Which stock is low?'";
+     }
+ 
+-    return "I can help with menu questions, sales (yesterday's performance, best sellers), inventory (low stock, expiry), and expenses. "
+-        "Try asking: 'What was best selling items yesterday?' or 'Which items are close to expiry?'";
++    if (question.contains('waste') ||
++        question.contains('loss') ||
++        question.contains('wasted') ||
++        question.contains('write off') ||
++        question.contains('write-off')) {
++      return "I can retrieve details on stock write-offs and waste loss. Try asking: 'how much did we waste yesterday?' or 'what is our total waste loss this month?'";
++    }
++
++    if (question.contains('profit') ||
++        question.contains('margin') ||
++        question.contains('cash flow') ||
++        question.contains('financial') ||
++        question.contains('balance sheet') ||
++        question.contains('cogs') ||
++        question.contains('labor cost')) {
++      return "I can analyze your financial statements and profit & loss details. Try asking: 'what is our net profit this month?', 'what is our food cost percentage?', or 'show me our cash flow summary for last month.'";
++    }
++
++    return "I can help with menu questions, sales, inventory (low stock, expiry), expenses, waste entries, and financial statements. "
++        "Try asking: 'What was best selling items yesterday?', 'Which items are close to expiry?', 'How much did we waste this month?', or 'What is our net margin this month?'";
+   }
+ 
+   // Response validation to catch any remaining hallucinations
+
+commit 8d042ec80f9d66e377dd03be7dd7b0f4a579c699
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue Jun 23 12:14:36 2026 +0300
+
+    feat: implement inventory management, POS workflows, AI services, and UI components for improved stock and order processing
+
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index 83087df..869849a 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -135,8 +135,9 @@ class AIDataFetcher {
+   // Phase 5: Expense Summaries
+   Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds,
+       {DateTime? startDate, DateTime? endDate}) async {
+-    if (branchIds.isEmpty)
++    if (branchIds.isEmpty) {
+       return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
++    }
+ 
+     final targetStart =
+         startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
+@@ -543,12 +544,10 @@ class AIDataFetcher {
+     }
+ 
+     double totalRevenue = 0.0;
+-    int totalOrders = 0;
+     int days = historyMap.length;
+ 
+     historyMap.forEach((date, stats) {
+       totalRevenue += (stats['revenue'] as num).toDouble();
+-      totalOrders += (stats['orders'] as num).toInt();
+     });
+ 
+     double avgRevenue = totalRevenue / days;
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 75b16b0..41cd19a 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -181,8 +181,9 @@ Rules:
+ 
+       if (aiResponse == "THROTTLED") {
+         isThrottled = true;
+-        if (briefingText == null)
++        if (briefingText == null) {
+           briefingError = "Service is throttled. Please try again later.";
++        }
+       } else if (aiResponse.isNotEmpty) {
+         briefingText = aiResponse;
+         await cacheService.setBriefing(
+@@ -190,8 +191,9 @@ Rules:
+         _parseAndApplyUnifiedResponse(aiResponse);
+         briefingError = null;
+       } else {
+-        if (briefingText == null)
++        if (briefingText == null) {
+           briefingError = "Failed to load briefing insights.";
++        }
+       }
+     } catch (e) {
+       briefingError = e.toString();
+@@ -1178,8 +1180,9 @@ Rules:
+       if (valid.isEmpty) {
+         trendingError =
+             'No valid trending suggestions found. Please try again.';
+-        if (kDebugMode)
++        if (kDebugMode) {
+           print('Trending: no valid suggestions after validation');
++        }
+         return trendingSuggestions;
+       }
+ 
+
+commit aa7548b410e59049158d31560ccd3a3c602e0bb2
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue Jun 23 11:58:56 2026 +0300
+
+    feat: implement QR customer application frontend and backend integration services for menu management and order ingestion, and Qore AI features
+
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index 2528ced..83087df 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
+ import 'package:flutter/foundation.dart';
+ import '../../constants.dart';
+ import '../../Models/IngredientModel.dart';
++import '../../utils/perishable_batch_utils.dart';
+ import 'dart:math' as math;
+ 
+ class AIDataFetcher {
+@@ -821,4 +822,90 @@ class AIDataFetcher {
+       'total_found': items.length,
+     };
+   }
++
++  /// Fetches perishable ingredients that are expired or expiring soon for the given branches
++  Future<Map<String, dynamic>> fetchExpiringIngredients(List<String> branchIds,
++      {int days = 7}) async {
++    if (branchIds.isEmpty) return {'expired': [], 'expiringSoon': []};
++
++    try {
++      final snapshot =
++          await _db.collection(AppConstants.collectionIngredients).get();
++
++      final List<Map<String, dynamic>> expiredItems = [];
++      final List<Map<String, dynamic>> expiringSoonItems = [];
++
++      final now = DateTime.now();
++
++      for (final doc in snapshot.docs) {
++        if (!doc.exists) continue;
++        final ingredient = IngredientModel.fromFirestore(
++            doc as DocumentSnapshot<Map<String, dynamic>>);
++        if (!ingredient.isActive || !ingredient.isPerishable) continue;
++
++        // Check if ingredient belongs to user's branchIds
++        final validRequestedBranches = branchIds
++            .where((bId) => ingredient.branchIds.contains(bId))
++            .toList();
++        if (validRequestedBranches.isEmpty) continue;
++
++        double expiredQty = 0.0;
++        double soonQty = 0.0;
++        DateTime? earliestSoonDate;
++
++        for (final bId in validRequestedBranches) {
++          final batches = ingredient.branchExpiryBatches[bId] ?? const [];
++          final stats = PerishableBatchUtils.stats(batches,
++              now: now, expiringSoonDays: days);
++
++          expiredQty += stats.expiredQuantity;
++          soonQty += stats.expiringSoonQuantity;
++          if (stats.earliestExpiryDate != null) {
++            if (earliestSoonDate == null ||
++                stats.earliestExpiryDate!.isBefore(earliestSoonDate)) {
++              earliestSoonDate = stats.earliestExpiryDate;
++            }
++          }
++        }
++
++        if (expiredQty > 0) {
++          expiredItems.add({
++            'name': ingredient.name,
++            'unit': ingredient.unit,
++            'quantity': expiredQty,
++            'category': ingredient.category,
++          });
++        }
++
++        if (soonQty > 0) {
++          expiringSoonItems.add({
++            'name': ingredient.name,
++            'unit': ingredient.unit,
++            'quantity': soonQty,
++            'earliestExpiry':
++                earliestSoonDate?.toIso8601String().split('T')[0],
++            'daysRemaining': earliestSoonDate?.difference(now).inDays,
++            'category': ingredient.category,
++          });
++        }
++      }
++
++      // Sort expiring soon items by days remaining
++      expiringSoonItems.sort((a, b) {
++        final da = a['daysRemaining'] as int? ?? 999;
++        final db = b['daysRemaining'] as int? ?? 999;
++        return da.compareTo(db);
++      });
++
++      return {
++        'expired': expiredItems,
++        'expiringSoon': expiringSoonItems,
++      };
++    } catch (e) {
++      if (kDebugMode) {
++        print("Error fetching expiring ingredients: $e");
++      }
++      return {'expired': [], 'expiringSoon': []};
++    }
++  }
+ }
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 4a6f640..75b16b0 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -542,35 +542,47 @@ Return ONLY valid JSON without markdown.
+ 
+ Question: "$question"
+ 
+-Return exactly this format:
+-{
+-  "intent": "menu_query|revenue_analysis|unknown",
+-  "search_name": null,
+-  "category": "extract exact category word from question or null", 
+-  "sort_by": "price|popularity|null",
+-  "sort_order": "lowest|highest|null",
+-  "target_date": "YYYY-MM-DD or 'yesterday' or 'today'"
+-}
++    Return exactly this format:
++    {
++      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|unknown",
++      "search_name": null,
++      "category": "extract exact category word from question or null", 
++      "sort_by": "price|popularity|null",
++      "sort_order": "lowest|highest|null",
++      "target_date": "YYYY-MM-DD or 'yesterday' or 'today' or 'this_month' or 'last_month'"
++    }
+ 
+-Classification rules:
+-- search_name is ALWAYS null unless user mentions a SPECIFIC item name
+-- For category: Use the EXACT word from the question, don't standardize it
+-- "cheapest starter" ΓåÆ category="starter" (not "Appetizer")  
+-- "main course prices" ΓåÆ category="main course"
+-- "beverage options" ΓåÆ category="beverage"
+-- "dessert menu" ΓåÆ category="dessert"
+-- "cheapest item" ΓåÆ category=null (no specific category mentioned)
+-- "Do you have chicken burger?" ΓåÆ search_name="chicken burger", category=null
+-- "How did yesterday go?" ΓåÆ intent="revenue_analysis", target_date="yesterday"
+-- "sales on 3rd April" ΓåÆ intent="revenue_analysis", target_date="2026-04-03"
+-- If unclear ΓåÆ intent="unknown"
+-
+-Examples:
+-- "cheapest starter" ΓåÆ {"category": "starter", "sort_by": "price", "sort_order": "lowest"}
+-- "most expensive main course" ΓåÆ {"category": "main course", "sort_by": "price", "sort_order": "highest"}
+-- "appetizer prices" ΓåÆ {"category": "appetizer", "sort_by": "price"}
+-- "what were sales on 3rd april" ΓåÆ {"intent": "revenue_analysis", "target_date": "2026-04-03"}
+-''';
++    Classification rules:
++    - search_name is ALWAYS null unless user mentions a SPECIFIC item name
++    - For category: Use the EXACT word from the question, don't standardize it
++    - "cheapest starter" ΓåÆ category="starter" (not "Appetizer")  
++    - "main course prices" ΓåÆ category="main course"
++    - "beverage options" ΓåÆ category="beverage"
++    - "dessert menu" ΓåÆ category="dessert"
++    - "cheapest item" ΓåÆ category=null (no specific category mentioned)
++    - "Do you have chicken burger?" ΓåÆ search_name="chicken burger", category=null
++    - "How did yesterday go?" ΓåÆ intent="revenue_analysis", target_date="yesterday"
++    - "sales on 3rd April" ΓåÆ intent="revenue_analysis", target_date="2026-04-03"
++    - "what was best selling items yesterday" ΓåÆ intent="revenue_analysis", target_date="yesterday"
++    - "which items are close to expiry" ΓåÆ intent="expiry_query"
++    - "do we have expired stock" ΓåÆ intent="expiry_query"
++    - "what is low in stock" ΓåÆ intent="inventory_query"
++    - "show stock levels" ΓåÆ intent="inventory_query"
++    - "what are our expenses this month" ΓåÆ intent="expense_query", target_date="this_month"
++    - "how much did we spend last month" ΓåÆ intent="expense_query", target_date="last_month"
++    - If unclear ΓåÆ intent="unknown"
++
++    Examples:
++    - "cheapest starter" ΓåÆ {"intent": "menu_query", "category": "starter", "sort_by": "price", "sort_order": "lowest"}
++    - "most expensive main course" ΓåÆ {"intent": "menu_query", "category": "main course", "sort_by": "price", "sort_order": "highest"}
++    - "what were sales on 3rd april" ΓåÆ {"intent": "revenue_analysis", "target_date": "2026-04-03"}
++    - "what was best selling items yesterday" ΓåÆ {"intent": "revenue_analysis", "target_date": "yesterday"}
++    - "which items are close to expiry" ΓåÆ {"intent": "expiry_query"}
++    - "do we have anything expired" ΓåÆ {"intent": "expiry_query"}
++    - "which items are running low" ΓåÆ {"intent": "inventory_query"}
++    - "how much did we spend on produce this month" ΓåÆ {"intent": "expense_query", "category": "produce", "target_date": "this_month"}
++    - "total expenses last month" ΓåÆ {"intent": "expense_query", "target_date": "last_month"}
++    ''';
+ 
+     final aiResponse =
+         await geminiService.callGemini(prompt, priority: GeminiPriority.low);
+@@ -642,6 +654,60 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+ ''';
+     }
+ 
++    if (relevantData.containsKey('expired') || relevantData.containsKey('expiringSoon')) {
++      final expired = List<Map<String, dynamic>>.from(relevantData['expired'] ?? []);
++      final expiringSoon = List<Map<String, dynamic>>.from(relevantData['expiringSoon'] ?? []);
++
++      final buffer = StringBuffer();
++      buffer.writeln('Expired Items:');
++      if (expired.isEmpty) {
++        buffer.writeln('- None');
++      } else {
++        for (var item in expired) {
++          buffer.writeln('- ${item['name']}: ${item['quantity']} ${item['unit']} (EXPIRED)');
++        }
++      }
++
++      buffer.writeln('\nExpiring Soon Items (within 7 days):');
++      if (expiringSoon.isEmpty) {
++        buffer.writeln('- None');
++      } else {
++        for (var item in expiringSoon) {
++          buffer.writeln('- ${item['name']}: ${item['quantity']} ${item['unit']} (Earliest Expiry: ${item['earliestExpiry']}, ${item['daysRemaining']} days left)');
++        }
++      }
++      return buffer.toString();
++    }
++
++    if (relevantData.containsKey('lowStock')) {
++      final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
++      if (lowStock.isEmpty) return "All ingredients are at healthy stock levels.";
++      return lowStock
++          .map((item) =>
++              "- ${item['name']}: Current Stock: ${item['currentStock']} ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']})")
++          .join('\n');
++    }
++
++    if (relevantData.containsKey('totalExpenses')) {
++      final total = relevantData['totalExpenses'];
++      final count = relevantData['expenseCount'];
++      final breakdown = relevantData['categoryBreakdown'] as Map<String, dynamic>? ?? {};
++      final period = relevantData['periodStr'] ?? 'this month';
++
++      final buffer = StringBuffer();
++      buffer.writeln('Period Context: $period');
++      buffer.writeln('Total Expenses: QAR $total ($count transactions)');
++      buffer.writeln('Category Breakdown:');
++      if (breakdown.isEmpty) {
++        buffer.writeln('- No category details available');
++      } else {
++        breakdown.forEach((cat, amt) {
++          buffer.writeln('- $cat: QAR $amt');
++        });
++      }
++      return buffer.toString();
++    }
++
+     return jsonEncode(relevantData);
+   }
+ 
+@@ -710,32 +776,121 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+           'top_items': stats['topItems'],
+           'date': dateStr ?? 'yesterday'
+         };
++      } else if (intent == 'expiry_query') {
++        final expiringData = await dataFetcher.fetchExpiringIngredients(branchIds, days: 7);
++        relevantData = expiringData;
++      } else if (intent == 'inventory_query') {
++        final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
++        relevantData = {
++          'lowStock': lowStock,
++        };
++      } else if (intent == 'expense_query') {
++        final targetDateStr = classification['target_date']?.toString();
++        DateTime startDate;
++        DateTime endDate = DateTime.now();
++
++        if (targetDateStr == 'last_month') {
++          final now = DateTime.now();
++          startDate = DateTime(now.year, now.month - 1, 1);
++          endDate = DateTime(now.year, now.month, 0); // Last day of last month
++        } else {
++          // Default to this_month
++          final now = DateTime.now();
++          startDate = DateTime(now.year, now.month, 1);
++        }
++
++        final expenseSummary = await dataFetcher.fetchExpenseSummary(
++          branchIds,
++          startDate: startDate,
++          endDate: endDate,
++        );
++        relevantData = expenseSummary;
+       } else {
+-        return "I can help with menu questions and revenue analysis. Try asking about specific food categories or yesterday's performance.";
++        return "I can help with menu questions, revenue analysis, inventory, and expenses. Try asking about specific food categories, yesterday's performance, low stock, or expenses.";
+       }
+ 
+       // Step 3: IMPROVED Natural Generation (Safe Call ~200-300 tokens)
+-      final prompt = '''
+-You are a helpful restaurant assistant. Answer the customer's question using ONLY the data provided below.
++      String prompt = '';
++      if (intent == 'menu_query') {
++        prompt = '''
++You are a helpful restaurant assistant. Answer the customer's question using ONLY the menu data provided below.
++
++Customer Question: "$question"
++
++Available Menu Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention items from the list above.
++2. Be conversational and helpful.
++3. Always include "QAR" before prices.
++4. If asking for the cheapest/most affordable, mention the cheapest item and its price clearly.
++5. Keep response under 2 sentences.
++6. Use the exact item names and prices from the data.
++''';
++      } else if (intent == 'revenue_analysis') {
++        prompt = '''
++You are a helpful restaurant business assistant. Answer the customer's business question using ONLY the revenue and sales data provided below.
++
++Customer Question: "$question"
++
++Available Sales Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention items and stats from the data above. Do not guess or make up other numbers.
++2. Be conversational, direct, and professional.
++3. If the user asks about best selling items, list the top selling items from the data.
++4. Keep response under 2-3 sentences.
++''';
++      } else if (intent == 'expiry_query') {
++        prompt = '''
++You are a helpful restaurant kitchen assistant. Answer the customer's question about stock expiry using ONLY the inventory data provided below.
+ 
+ Customer Question: "$question"
+ 
+-Available Data:
++Available Expiry Data:
+ ${_formatDataForPrompt(relevantData)}
+ 
+ Rules:
+-1. ONLY mention items from the list above
+-2. Be conversational and helpful  
+-3. Always include "QAR" before prices
+-4. If asking for cheapest, mention the cheapest item clearly
+-5. Keep response under 2 sentences
+-6. Use the exact item names and prices from the data
+-
+-Good response examples:
+-- "Our cheapest menu item is [Name] at QAR [Price]."
+-- "Our most affordable [category] is [Name] for QAR [Price]."
+-- "Our best value options are [Name] at QAR [Price] and [Name] at QAR [Price]."
++1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
++2. Be conversational, direct, and helpful.
++3. List the expired items first (if any), then the items expiring soon (if any) along with their remaining days or expiry dates.
++4. Keep response under 3 sentences.
++5. If no items are expired or expiring soon, state that everything is fresh and well within its shelf life.
+ ''';
++      } else if (intent == 'inventory_query') {
++        prompt = '''
++You are a helpful restaurant inventory assistant. Answer the customer's question about stock levels using ONLY the inventory data provided below.
++
++Customer Question: "$question"
++
++Available Inventory Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
++2. Be conversational, direct, and helpful.
++3. List the low stock items along with their current levels and threshold guidelines.
++4. Keep response under 3 sentences.
++5. If no items are low stock, state that all inventory levels are healthy.
++''';
++      } else if (intent == 'expense_query') {
++        prompt = '''
++You are a helpful restaurant financial assistant. Answer the customer's question about costs and expenses using ONLY the expense data provided below.
++
++Customer Question: "$question"
++
++Available Expense Data:
++${_formatDataForPrompt(relevantData)}
++
++Rules:
++1. ONLY mention numbers, categories, and periods from the data above. Do not guess or make up other costs.
++2. Be conversational, direct, and professional.
++3. Report the total expenses clearly and highlight the category breakdown if requested.
++4. Keep response under 3 sentences.
++''';
++      }
+ 
+       final aiResponse =
+           await geminiService.callGemini(prompt, priority: GeminiPriority.low);
+@@ -760,7 +915,7 @@ Good response examples:
+         return validatedResponse;
+       } else {
+         // Fallback to manual response if AI fails
+-        return _createFallbackResponse(question, relevantData);
++        return _createFallbackResponse(question, relevantData, intent);
+       }
+     } catch (e) {
+       if (kDebugMode) {
+@@ -772,8 +927,8 @@ Good response examples:
+ 
+   // Fallback response creator for when AI fails
+   String _createFallbackResponse(
+-      String question, Map<String, dynamic> relevantData) {
+-    if (relevantData['items'] is List) {
++      String question, Map<String, dynamic> relevantData, String intent) {
++    if (intent == 'menu_query' && relevantData['items'] is List) {
+       final items = List<Map<String, dynamic>>.from(relevantData['items']);
+       if (items.isNotEmpty) {
+         final cheapest = items.first;
+@@ -784,6 +939,50 @@ Good response examples:
+           return "We have ${items.length} items available. The most affordable is ${cheapest['name']} at QAR ${cheapest['price']}.";
+         }
+       }
++    } else if (intent == 'revenue_analysis') {
++      final revenue = relevantData['revenue'];
++      final orders = relevantData['orders'];
++      final topItems = relevantData['top_items'] ?? [];
++      final topItemsStr = topItems is List ? topItems.join(', ') : topItems.toString();
++
++      if (question.toLowerCase().contains('best') ||
++          question.toLowerCase().contains('selling') ||
++          question.toLowerCase().contains('sold')) {
++        return "The top selling items for ${relevantData['date'] ?? 'yesterday'} were: $topItemsStr.";
++      }
++      return "For ${relevantData['date'] ?? 'yesterday'}, we had $orders orders generating a total revenue of QAR $revenue.";
++    } else if (intent == 'expiry_query') {
++      final expired = List<Map<String, dynamic>>.from(relevantData['expired'] ?? []);
++      final expiringSoon = List<Map<String, dynamic>>.from(relevantData['expiringSoon'] ?? []);
++
++      if (expired.isEmpty && expiringSoon.isEmpty) {
++        return "Everything is fresh! No items are expired or expiring soon.";
++      }
++
++      final expiredNames = expired.map((e) => "${e['name']} (${e['quantity']} ${e['unit']})").join(', ');
++      final soonNames = expiringSoon.map((e) => "${e['name']} (expiring in ${e['daysRemaining']} days)").join(', ');
++
++      String res = '';
++      if (expired.isNotEmpty) {
++        res += "Expired items: $expiredNames. ";
++      }
++      if (expiringSoon.isNotEmpty) {
++        res += "Expiring soon: $soonNames.";
++      }
++      return res;
++    } else if (intent == 'inventory_query') {
++      final lowStock = List<Map<String, dynamic>>.from(relevantData['lowStock'] ?? []);
++      if (lowStock.isEmpty) {
++        return "All inventory stock levels are healthy.";
++      }
++      final itemsStr = lowStock
++          .map((e) => "${e['name']} (Current: ${e['currentStock']} ${e['unit']})")
++          .join(', ');
++      return "The following ingredients are low in stock: $itemsStr.";
++    } else if (intent == 'expense_query') {
++      final total = relevantData['totalExpenses'];
++      final period = relevantData['periodStr'] ?? 'this month';
++      return "Total expenses for $period were QAR $total.";
+     }
+ 
+     return "I'm having trouble processing that request right now. Please try again.";
+@@ -803,17 +1002,35 @@ Good response examples:
+     if (question.contains('popular') ||
+         question.contains('best') ||
+         question.contains('trending')) {
+-      return "I can show you our menu items and pricing. Try asking: 'What main courses do we have?' or 'What's the price of our appetizers?'";
++      return "I can check your sales performance and best sellers. Try asking: 'What was best selling items yesterday?' or 'What were our top selling items?'";
+     }
+ 
+     if (question.contains('yesterday') ||
+         question.contains('revenue') ||
+         question.contains('sales')) {
+-      return "I can provide business insights. Try asking: 'How did we do yesterday?' or 'What were our top selling items?'";
++      return "I can provide business insights. Try asking: 'How did yesterday go?' or 'What was our total revenue yesterday?'";
++    }
++
++    if (question.contains('expiry') ||
++        question.contains('expire') ||
++        question.contains('fresh')) {
++      return "I can check your perishable inventory. Try asking: 'Which items are close to expiry?' or 'Do we have any expired stock?'";
++    }
++
++    if (question.contains('spend') ||
++        question.contains('expense') ||
++        question.contains('cost')) {
++      return "I can analyze your business expenses. Try asking: 'What are our total expenses this month?' or 'How much did we spend last month?'";
++    }
++
++    if (question.contains('stock') ||
++        question.contains('inventory') ||
++        question.contains('low')) {
++      return "I can check your ingredient stock level. Try asking: 'What ingredients are running low?' or 'Which stock is low?'";
+     }
+ 
+-    return "I can help with menu questions (items, prices, categories) and business data (yesterday's performance). "
+-        "Try asking: 'What's our cheapest main course?' or 'How did yesterday go?'";
++    return "I can help with menu questions, sales (yesterday's performance, best sellers), inventory (low stock, expiry), and expenses. "
++        "Try asking: 'What was best selling items yesterday?' or 'Which items are close to expiry?'";
+   }
+ 
+   // Response validation to catch any remaining hallucinations
+@@ -1485,4 +1702,51 @@ Return ONLY a single JSON object with no text outside it:
+     await fetchUnifiedDailyInsights(branchIds);
+     return anomalyAlerts;
+   }
++
++  /// Retrieves the persisted chat history, automatically invalidating it if it is from a prior calendar day.
++  Future<List<ChatMessage>> getChatHistory() async {
++    const key = 'qore_chat_history';
++    final cached = await cacheService.getCache(key);
++    if (cached is Map<String, dynamic>) {
++      final dateStr = cached['date']?.toString();
++      final today = DateTime.now().toIso8601String().split('T')[0];
++      if (dateStr == today) {
++        final List<dynamic> list = cached['messages'] ?? [];
++        return list.map((m) {
++          final map = Map<String, dynamic>.from(m);
++          return ChatMessage(
++            text: map['text'] ?? '',
++            role: map['role'] ?? 'ai',
++            timestamp: map['timestamp'] != null
++                ? DateTime.parse(map['timestamp'])
++                : DateTime.now(),
++          );
++        }).toList();
++      } else {
++        // Different day, clear the cache
++        await cacheService.invalidate(key);
++      }
++    }
++    return [];
++  }
++
++  /// Persists the list of chat messages for the current calendar day.
++  Future<void> saveChatHistory(List<ChatMessage> messages) async {
++    const key = 'qore_chat_history';
++    final today = DateTime.now().toIso8601String().split('T')[0];
++    final list = messages
++        .where((m) => !m.isLoading)
++        .map((m) => {
++              'text': m.text,
++              'role': m.role,
++              'timestamp': m.timestamp.toIso8601String(),
++            })
++        .toList();
++
++    await cacheService.setCache(
++      key,
++      {'date': today, 'messages': list},
++      const Duration(hours: 24),
++    );
++  }
+ }
+diff --git a/lib/services/ai/gemini_service.dart b/lib/services/ai/gemini_service.dart
+index 611c9ed..f8760c1 100644
+--- a/lib/services/ai/gemini_service.dart
++++ b/lib/services/ai/gemini_service.dart
+@@ -9,7 +9,7 @@ class GeminiService {
+   static const _apiKey = 'AIzaSyCjPk23sh75JewojeKg5tkZVuEov6LmT-s';
+ 
+   static const int _maxCallsPerHour = 120;
+-  static const int _dailyTokenLimit = 2300; // Target daily budget
++  static const int _dailyTokenLimit = 500000; // Target daily budget (500k tokens)
+ 
+   final List<DateTime> _callTimestamps = [];
+   int _dailyTokensUsed = 0;
+
+commit dd2ec474045d82bf52f85be06f940d5a12244801
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Tue May 12 21:12:26 2026 +0300
+
+    lots of updates fixed
+
+diff --git a/lib/services/ai/ai_data_fetcher.dart b/lib/services/ai/ai_data_fetcher.dart
+index f68ce60..2528ced 100644
+--- a/lib/services/ai/ai_data_fetcher.dart
++++ b/lib/services/ai/ai_data_fetcher.dart
+@@ -10,23 +10,26 @@ class AIDataFetcher {
+   // These will be implemented fully during the respective phases
+ 
+   // Phase 2: Order Summaries
+-  Future<Map<String, dynamic>> fetchOrderSummary(
+-      List<String> branchIds, {DateTime? date}) async {
++  Future<Map<String, dynamic>> fetchOrderSummary(List<String> branchIds,
++      {DateTime? date}) async {
+     if (branchIds.isEmpty) return {'orders': 0, 'revenue': 0.0};
+ 
+     // Calculate Business Day boundaries (6 AM to 6 AM Qatar Time)
+     final targetDate = date ?? DateTime.now().subtract(const Duration(days: 1));
+-    
++
+     // Start at 6:00 AM of the target day
+-    final startTime = DateTime(targetDate.year, targetDate.month, targetDate.day, 6, 0, 0);
++    final startTime =
++        DateTime(targetDate.year, targetDate.month, targetDate.day, 6, 0, 0);
+     // End at 5:59 AM of the following day
+-    final endTime = startTime.add(const Duration(hours: 23, minutes: 59, seconds: 59));
++    final endTime =
++        startTime.add(const Duration(hours: 23, minutes: 59, seconds: 59));
+ 
+     Query query = _db.collection(AppConstants.collectionOrders);
+ 
+     // Filter by timestamp only for maximum safety (bypasses branch field index issues)
+     query = query
+-        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
++        .where('timestamp',
++            isGreaterThanOrEqualTo: Timestamp.fromDate(startTime))
+         .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(endTime));
+ 
+     final snapshot = await query.get();
+@@ -38,42 +41,41 @@ class AIDataFetcher {
+ 
+     for (var doc in snapshot.docs) {
+       final data = doc.data() as Map<String, dynamic>;
+-      
++
+       // 1. Success Check (Order must be successfully completed/paid)
+       final rootStatus = (data['status'] ?? '').toString().toLowerCase();
+-      final paymentStatus = (data['paymentStatus'] ?? '').toString().toLowerCase();
+-      
++      final paymentStatus =
++          (data['paymentStatus'] ?? '').toString().toLowerCase();
++
+       // EXCLUDE Cancelled and Refunded immediately
+       if (rootStatus == 'cancelled' || rootStatus == 'refunded') continue;
+ 
+       // ONLY count successful terminal states
+-      final isBillable = rootStatus == 'delivered' || 
+-                         rootStatus == 'completed' ||
+-                         rootStatus == 'paid' ||
+-                         rootStatus == 'collected' ||
+-                         rootStatus == 'served' ||
+-                         paymentStatus == 'paid';
+-      
++      final isBillable = rootStatus == 'delivered' ||
++          rootStatus == 'completed' ||
++          rootStatus == 'paid' ||
++          rootStatus == 'collected' ||
++          rootStatus == 'served' ||
++          paymentStatus == 'paid';
++
+       if (!isBillable) continue;
+ 
+       // 2. Branch Match (Extreme Case-Insensitive Check)
+       bool branchMatch = false;
+-      final docBranchId = data['branchId']?.toString().toLowerCase();
+-      final docBranchIds = data['branchIds'] is List 
+-          ? (data['branchIds'] as List).map((e) => e.toString().toLowerCase()).toList() 
++      final docBranchIds = data['branchIds'] is List
++          ? (data['branchIds'] as List)
++              .map((e) => e.toString().toLowerCase())
++              .toList()
+           : <String>[];
+-      
+-      final normalizedFilterIds = branchIds.map((e) => e.toLowerCase()).toList();
++
++      final normalizedFilterIds =
++          branchIds.map((e) => e.toLowerCase()).toList();
+ 
+       if (normalizedFilterIds.isEmpty) {
+-        branchMatch = true; 
++        branchMatch = true;
+       } else {
+-        if (docBranchIds.any((id) => normalizedFilterIds.contains(id))) {
+-          branchMatch = true;
+-        } else if (docBranchId != null && normalizedFilterIds.contains(docBranchId)) {
+-          // Fallback for older orders with only singular branchId
+-          branchMatch = true;
+-        }
++        branchMatch =
++            docBranchIds.any((id) => normalizedFilterIds.contains(id));
+       }
+ 
+       if (!branchMatch) continue;
+@@ -82,11 +84,13 @@ class AIDataFetcher {
+       double orderRevenue = 0.0;
+       if (data.containsKey('totalAmount')) {
+         orderRevenue = (data['totalAmount'] as num).toDouble();
+-      } else if (data['paymentDetails'] is Map && data['paymentDetails']['amount'] != null) {
++      } else if (data['paymentDetails'] is Map &&
++          data['paymentDetails']['amount'] != null) {
+         orderRevenue = (data['paymentDetails']['amount'] as num).toDouble();
+       } else if (data.containsKey('subtotal')) {
+         orderRevenue = (data['subtotal'] as num).toDouble();
+-      } else if (data['timestamps'] is Map && data['timestamps']['totalAmount'] != null) {
++      } else if (data['timestamps'] is Map &&
++          data['timestamps']['totalAmount'] != null) {
+         orderRevenue = (data['timestamps']['totalAmount'] as num).toDouble();
+       }
+ 
+@@ -128,10 +132,13 @@ class AIDataFetcher {
+   }
+ 
+   // Phase 5: Expense Summaries
+-  Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds, {DateTime? startDate, DateTime? endDate}) async {
+-    if (branchIds.isEmpty) return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
++  Future<Map<String, dynamic>> fetchExpenseSummary(List<String> branchIds,
++      {DateTime? startDate, DateTime? endDate}) async {
++    if (branchIds.isEmpty)
++      return {'totalExpenses': 0.0, 'expenseCount': 0, 'categoryBreakdown': {}};
+ 
+-    final targetStart = startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
++    final targetStart =
++        startDate ?? DateTime(DateTime.now().year, DateTime.now().month, 1);
+     final targetEnd = endDate ?? DateTime.now();
+ 
+     Query query = _db.collection(AppConstants.collectionExpenses);
+@@ -150,16 +157,17 @@ class AIDataFetcher {
+     for (var doc in snapshot.docs) {
+       final data = doc.data() as Map<String, dynamic>;
+       final payments = data['paymentHistory'] as List? ?? [];
+-      
++
+       for (var payment in payments) {
+         if (payment is Map) {
+           final ts = payment['paidAt'];
+           if (ts is Timestamp) {
+             final d = ts.toDate();
+-            if (d.isAfter(targetStart) && d.isBefore(targetEnd.add(const Duration(days: 1)))) {
++            if (d.isAfter(targetStart) &&
++                d.isBefore(targetEnd.add(const Duration(days: 1)))) {
+               final amount = (payment['amount'] as num?)?.toDouble() ?? 0.0;
+               final cat = (data['category'] ?? 'other').toString();
+-              
++
+               totalExpenses += amount;
+               expenseCount++;
+               categoryBreakdown[cat] = (categoryBreakdown[cat] ?? 0) + amount;
+@@ -173,7 +181,8 @@ class AIDataFetcher {
+       'totalExpenses': totalExpenses,
+       'expenseCount': expenseCount,
+       'categoryBreakdown': categoryBreakdown,
+-      'periodStr': '${targetStart.toString().substring(0,10)} to ${targetEnd.toString().substring(0,10)}'
++      'periodStr':
++          '${targetStart.toString().substring(0, 10)} to ${targetEnd.toString().substring(0, 10)}'
+     };
+   }
+ 
+@@ -189,19 +198,21 @@ class AIDataFetcher {
+     for (var doc in snapshot.docs) {
+       if (!doc.exists) continue;
+       final data = doc.data();
+-      final ingredient = IngredientModel.fromFirestore(doc as DocumentSnapshot<Map<String, dynamic>>);
+-      
++      final ingredient = IngredientModel.fromFirestore(
++          doc as DocumentSnapshot<Map<String, dynamic>>);
++
+       if (!ingredient.isActive) continue;
+ 
+       // Ensure we only process requested branches that are explicitly assigned to this ingredient
+-      final validRequestedBranches = branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
+-      
++      final validRequestedBranches =
++          branchIds.where((bId) => ingredient.branchIds.contains(bId)).toList();
++
+       if (validRequestedBranches.isEmpty) continue;
+ 
+       // Determine low stock or out of stock based on valid branch scope
+       final isOut = ingredient.isOutOfStockInAnyBranch(validRequestedBranches);
+       final isLow = ingredient.isLowStockInAnyBranch(validRequestedBranches);
+-      
++
+       final bool triggersReorder = isOut || isLow;
+ 
+       if (triggersReorder) {
+@@ -216,10 +227,15 @@ class AIDataFetcher {
+           'category': ingredient.category,
+           'unit': ingredient.unit,
+           'costPerUnit': ingredient.costPerUnit,
+-          'currentStock': ingredient.getStockForBranches(validRequestedBranches),
+-          'minStock': ingredient.getMinThresholdForBranches(validRequestedBranches),
+-          'defaultSupplierId': ingredient.supplierIds.isNotEmpty ? ingredient.supplierIds.first : data['defaultSupplierId'],
+-          'defaultSupplierName': data['defaultSupplierName'], // Preserved from legacy structure
++          'currentStock':
++              ingredient.getStockForBranches(validRequestedBranches),
++          'minStock':
++              ingredient.getMinThresholdForBranches(validRequestedBranches),
++          'defaultSupplierId': ingredient.supplierIds.isNotEmpty
++              ? ingredient.supplierIds.first
++              : data['defaultSupplierId'],
++          'defaultSupplierName':
++              data['defaultSupplierName'], // Preserved from legacy structure
+           'branchStockBreakdown': perBranchStock,
+         });
+       }
+@@ -232,15 +248,15 @@ class AIDataFetcher {
+       {int days = 14}) async {
+     if (branchIds.isEmpty) return {};
+ 
+-    final startTime =
+-        DateTime.now().subtract(Duration(days: days));
++    final startTime = DateTime.now().subtract(Duration(days: days));
+ 
+     Query query = _db.collection(AppConstants.collectionStockMovements);
+     if (branchIds.isNotEmpty) {
+       if (branchIds.length == 1) {
+         query = query.where('branchIds', arrayContains: branchIds.first);
+       } else {
+-        query = query.where('branchIds', arrayContainsAny: branchIds.take(10).toList());
++        query = query.where('branchIds',
++            arrayContainsAny: branchIds.take(10).toList());
+       }
+     }
+     query = query.where('createdAt', isGreaterThanOrEqualTo: startTime);
+@@ -380,8 +396,6 @@ class AIDataFetcher {
+         final ingredientBranchIds = <String>{
+           ...List<String>.from(data['branchIds'] ?? const []),
+           ...List<String>.from(data['branchids'] ?? const []),
+-          if ((data['branchId'] as String?)?.isNotEmpty == true)
+-            data['branchId'] as String,
+           ...(data['branchStocks'] is Map
+               ? (data['branchStocks'] as Map).keys.map((e) => e.toString())
+               : const <String>[]),
+@@ -391,7 +405,8 @@ class AIDataFetcher {
+           continue;
+         }
+ 
+-        final branchStocks = data['branchStocks'] as Map<String, dynamic>? ?? {};
++        final branchStocks =
++            data['branchStocks'] as Map<String, dynamic>? ?? {};
+         double totalStock = 0.0;
+         for (final branchId in branchIds) {
+           totalStock += (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
+@@ -702,7 +717,8 @@ class AIDataFetcher {
+         if (itemCategory == category) return true;
+ 
+         // Contains match (both directions)
+-        if (itemCategory.contains(category) || category.contains(itemCategory)) {
++        if (itemCategory.contains(category) ||
++            category.contains(itemCategory)) {
+           return true;
+         }
+ 
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 18e3242..4a6f640 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -181,7 +181,8 @@ Rules:
+ 
+       if (aiResponse == "THROTTLED") {
+         isThrottled = true;
+-        if (briefingText == null) briefingError = "Service is throttled. Please try again later.";
++        if (briefingText == null)
++          briefingError = "Service is throttled. Please try again later.";
+       } else if (aiResponse.isNotEmpty) {
+         briefingText = aiResponse;
+         await cacheService.setBriefing(
+@@ -189,7 +190,8 @@ Rules:
+         _parseAndApplyUnifiedResponse(aiResponse);
+         briefingError = null;
+       } else {
+-        if (briefingText == null) briefingError = "Failed to load briefing insights.";
++        if (briefingText == null)
++          briefingError = "Failed to load briefing insights.";
+       }
+     } catch (e) {
+       briefingError = e.toString();
+@@ -217,10 +219,8 @@ Rules:
+           List<AnomalyAlert> parsedAlerts = [];
+           for (var line in lines) {
+             final content = line.replaceFirst('-', '').trim();
+-            final segments = content
+-                .split('|')
+-                .map((s) => _cleanAiField(s.trim()))
+-                .toList();
++            final segments =
++                content.split('|').map((s) => _cleanAiField(s.trim())).toList();
+             if (segments.length >= 4) {
+               parsedAlerts.add(AnomalyAlert(
+                 type: segments[0].toLowerCase(),
+@@ -261,27 +261,31 @@ Rules:
+     if (branchIds.isEmpty) return [];
+ 
+     // 1. In-memory check (fastest)
+-    if (_isSameDay(reorderLastUpdated) && !_forceRefreshReorder && reorderPredictions.isNotEmpty) {
++    if (_isSameDay(reorderLastUpdated) &&
++        !_forceRefreshReorder &&
++        reorderPredictions.isNotEmpty) {
+       return reorderPredictions;
+     }
+-    
++
+     final cacheKey = branchIds.join(',');
+ 
+     // 2. Persistent Cache check (survives restart)
+     if (!_forceRefreshReorder) {
+-      final cachedEntry = await cacheService.getCacheWithExpiry(cacheService.getReorderKey(cacheKey));
++      final cachedEntry = await cacheService
++          .getCacheWithExpiry(cacheService.getReorderKey(cacheKey));
+       if (cachedEntry != null && cachedEntry['data'] is List) {
+         final List<dynamic> data = cachedEntry['data'];
+         reorderPredictions = data
+             .map((e) => ReorderPrediction.fromJson(e as Map<String, dynamic>))
+             .toList();
+-        reorderLastUpdated = (cachedEntry['expiry'] as DateTime).subtract(AICacheService.reorderTtl);
++        reorderLastUpdated = (cachedEntry['expiry'] as DateTime)
++            .subtract(AICacheService.reorderTtl);
+         isReorderLoading = false;
+         Future.microtask(() => notifyListeners());
+         return reorderPredictions;
+       }
+     }
+-    
++
+     _forceRefreshReorder = false; // Reset flag after use
+ 
+     isReorderLoading = true;
+@@ -305,13 +309,19 @@ Rules:
+       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
+ 
+       final promptBuf = StringBuffer();
+-      promptBuf.writeln('You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
+-      promptBuf.writeln('For each item below, calculate the reorder quantity using this logic:');
+-      promptBuf.writeln('  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2├ù minStock.');
+-      promptBuf.writeln('  - If daily usage is unknown: order 3├ù minStock (safety buffer).');
++      promptBuf.writeln(
++          'You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
++      promptBuf.writeln(
++          'For each item below, calculate the reorder quantity using this logic:');
++      promptBuf.writeln(
++          '  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2├ù minStock.');
++      promptBuf.writeln(
++          '  - If daily usage is unknown: order 3├ù minStock (safety buffer).');
+       promptBuf.writeln('  - Always round up to a sensible whole number.');
+-      promptBuf.writeln('  - Consider cost per unit ΓÇö avoid over-ordering expensive items.');
+-      promptBuf.writeln('Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
++      promptBuf.writeln(
++          '  - Consider cost per unit ΓÇö avoid over-ordering expensive items.');
++      promptBuf.writeln(
++          'Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
+ 
+       for (var item in lowStock) {
+         final id = item['ingredientId'];
+@@ -326,9 +336,9 @@ Rules:
+             '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
+       }
+ 
++      promptBuf.writeln('\nOutput format (one line per item, no extra text):');
+       promptBuf.writeln(
+-          '\nOutput format (one line per item, no extra text):');
+-      promptBuf.writeln('- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
++          '- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
+ 
+       final responseText = await geminiService.callGemini(promptBuf.toString(),
+           priority: GeminiPriority.medium);
+@@ -351,26 +361,30 @@ Rules:
+           final rate = rates[item['name']] ?? 0.0;
+           final rawBreakdown = item['branchStockBreakdown'];
+           final Map<String, double> breakdown = rawBreakdown is Map
+-              ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
++              ? rawBreakdown
++                  .map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+               : {};
+           final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
+           final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+ 
+-          final suggestedQty = _smartFallbackQty(current, rate, minStock, costPerUnit);
++          final suggestedQty =
++              _smartFallbackQty(current, rate, minStock, costPerUnit);
+ 
+           parsed.add(ReorderPrediction(
+             ingredientId: id,
+             ingredientName: item['name']?.toString() ?? 'Unknown',
+             ingredientUnit: item['unit']?.toString() ?? 'pcs',
+             costPerUnit: costPerUnit,
+-            supplierName: item['defaultSupplierName']?.toString() ?? 'No Supplier',
++            supplierName:
++                item['defaultSupplierName']?.toString() ?? 'No Supplier',
+             supplierId: item['defaultSupplierId']?.toString() ?? '',
+             currentStock: current,
+             avgDailyConsumption: rate,
+             suggestedOrderQty: suggestedQty,
+             daysUntilStockout: _calculateStockout(current, rate),
+             urgency: current <= 0 ? 'critical' : 'urgent',
+-            aiRecommendation: _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
++            aiRecommendation: _buildFallbackReason(current, rate, minStock,
++                costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
+             branchStockBreakdown: breakdown,
+           ));
+         }
+@@ -420,28 +434,34 @@ Rules:
+           if (lowStockItem.isNotEmpty) {
+             final rawBreakdown = lowStockItem['branchStockBreakdown'];
+             final Map<String, double> breakdown = rawBreakdown is Map
+-                ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
++                ? rawBreakdown.map(
++                    (k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+                 : {};
+ 
+-            final current = (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
++            final current =
++                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
+             final rate = rates[lowStockItem['name']] ?? 0.0;
+-            final minStock = (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
+-            final costPerUnit = (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+-
+-            final aiQty = double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
++            final minStock =
++                (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
++            final costPerUnit =
++                (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
++
++            final aiQty =
++                double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
++                    0.0;
+             final suggestedQty = aiQty > 0
+                 ? aiQty
+                 : _smartFallbackQty(current, rate, minStock, costPerUnit);
+             final aiReason = seg[3].isNotEmpty
+                 ? seg[3]
+-                : _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, lowStockItem['unit']?.toString() ?? '');
++                : _buildFallbackReason(current, rate, minStock, costPerUnit,
++                    suggestedQty, lowStockItem['unit']?.toString() ?? '');
+ 
+             parsed.add(ReorderPrediction(
+               ingredientId: id,
+               ingredientName: lowStockItem['name'] ?? 'Unknown',
+               ingredientUnit: lowStockItem['unit'] ?? 'pcs',
+               costPerUnit: costPerUnit,
+-
+               supplierName: lowStockItem['defaultSupplierName']?.toString() ??
+                   'No Supplier',
+               supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
+@@ -463,11 +483,14 @@ Rules:
+   }
+ 
+   /// Smart fallback quantity: rate-based ΓåÆ minStock-based ΓåÆ cost-based ΓåÆ 5.
+-  double _smartFallbackQty(double current, double rate, double minStock, [double costPerUnit = 0.0]) {
++  double _smartFallbackQty(double current, double rate, double minStock,
++      [double costPerUnit = 0.0]) {
+     if (rate > 0) {
+       // Cover 14 days of usage, minus what's already in stock, plus 2├ù minStock buffer
+       final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
+-      return needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
++      return needed > 0
++          ? needed.ceilToDouble()
++          : math.max(rate * 7, 1).ceilToDouble();
+     } else if (minStock > 0) {
+       // No usage history ΓÇö order 3├ù the configured minimum threshold
+       return (minStock * 3).ceilToDouble();
+@@ -666,7 +689,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+       } else if (intent == 'revenue_analysis') {
+         DateTime? targetDate;
+         final dateStr = classification['target_date']?.toString();
+-        
++
+         if (dateStr == 'yesterday') {
+           targetDate = DateTime.now().subtract(const Duration(days: 1));
+         } else if (dateStr == 'today') {
+@@ -679,7 +702,8 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
+           }
+         }
+ 
+-        final stats = await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
++        final stats =
++            await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
+         relevantData = {
+           'revenue': stats['revenue'],
+           'orders': stats['orders'],
+@@ -935,8 +959,10 @@ Good response examples:
+           .toList();
+ 
+       if (valid.isEmpty) {
+-        trendingError = 'No valid trending suggestions found. Please try again.';
+-        if (kDebugMode) print('Trending: no valid suggestions after validation');
++        trendingError =
++            'No valid trending suggestions found. Please try again.';
++        if (kDebugMode)
++          print('Trending: no valid suggestions after validation');
+         return trendingSuggestions;
+       }
+ 
+@@ -945,10 +971,8 @@ Good response examples:
+       trendingError = null;
+       trendingCacheExpiry = DateTime.now().add(AICacheService.trendingTtl);
+       _trendingLoadedForBranchKey = cacheKey; // Mark as loaded in memory
+-      await cacheService.setCache(
+-          cacheKey,
+-          valid.map((e) => e.toJson()).toList(),
+-          AICacheService.trendingTtl);
++      await cacheService.setCache(cacheKey,
++          valid.map((e) => e.toJson()).toList(), AICacheService.trendingTtl);
+ 
+       return valid;
+     } catch (e) {
+@@ -1007,7 +1031,8 @@ Return ONLY a single JSON object with no text outside it:
+                     ),
+                     'ingredients': Schema(
+                       SchemaType.array,
+-                      description: 'List of ingredients required for this dish.',
++                      description:
++                          'List of ingredients required for this dish.',
+                       items: Schema(
+                         SchemaType.object,
+                         properties: {
+@@ -1017,7 +1042,8 @@ Return ONLY a single JSON object with no text outside it:
+                           ),
+                           'measurement': Schema(
+                             SchemaType.string,
+-                            description: 'Measurement (e.g., "500g", "2 pieces").',
++                            description:
++                                'Measurement (e.g., "500g", "2 pieces").',
+                           ),
+                         },
+                         requiredProperties: ['name', 'measurement'],
+@@ -1060,7 +1086,8 @@ Return ONLY a single JSON object with no text outside it:
+               ),
+               'category': Schema(
+                 SchemaType.string,
+-                description: 'The category (e.g., "meat", "dairy") to narrow the search.',
++                description:
++                    'The category (e.g., "meat", "dairy") to narrow the search.',
+                 nullable: true,
+               ),
+             },
+@@ -1205,9 +1232,9 @@ Return ONLY a single JSON object with no text outside it:
+   ) {
+     final ingredient = parameters['ingredient']?.toString() ?? '';
+     final category = parameters['category']?.toString();
+-    final candidates =
+-        _findSubstituteCandidates(ingredient, inventory, branchIds,
+-            category: category);
++    final candidates = _findSubstituteCandidates(
++        ingredient, inventory, branchIds,
++        category: category);
+     return {'candidates': candidates};
+   }
+ 
+@@ -1231,8 +1258,6 @@ Return ONLY a single JSON object with no text outside it:
+         final bIds = <String>{
+           ...List<String>.from(data['branchIds'] ?? []),
+           ...List<String>.from(data['branchids'] ?? []),
+-          if ((data['branchId'] as String?)?.isNotEmpty == true)
+-            data['branchId'] as String,
+           if (data['branchStocks'] is Map)
+             ...(data['branchStocks'] as Map).keys.map((e) => e.toString()),
+         }.toList();
+@@ -1243,18 +1268,16 @@ Return ONLY a single JSON object with no text outside it:
+         // Parse branchStocks
+         final rawStocks = data['branchStocks'];
+         final branchStocks = rawStocks is Map
+-            ? rawStocks.map(
+-                (k, v) =>
+-                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
++            ? rawStocks.map((k, v) =>
++                MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+             : <String, double>{};
+ 
+         // Parse branchMinThresholds (support both field name variants)
+         final rawThresholds =
+             data['branchMinThresholds'] ?? data['branchStockThresholds'];
+         final branchMinThresholds = rawThresholds is Map
+-            ? rawThresholds.map(
+-                (k, v) =>
+-                    MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
++            ? rawThresholds.map((k, v) =>
++                MapEntry(k.toString(), (v as num?)?.toDouble() ?? 0.0))
+             : <String, double>{};
+ 
+         final name = (data['name'] ?? '').toString();
+@@ -1331,8 +1354,7 @@ Return ONLY a single JSON object with no text outside it:
+       v1[0] = i + 1;
+       for (int j = 0; j < n; j++) {
+         final cost = a[i] == b[j] ? 0 : 1;
+-        v1[j + 1] =
+-            math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
++        v1[j + 1] = math.min(math.min(v1[j] + 1, v0[j + 1] + 1), v0[j] + cost);
+       }
+       for (int j = 0; j <= n; j++) {
+         v0[j] = v1[j];
+@@ -1413,8 +1435,8 @@ Return ONLY a single JSON object with no text outside it:
+       scored.add({'ingredient': inv, 'score': score + categoryBonus});
+     }
+ 
+-    scored.sort(
+-        (a, b) => (b['score'] as double).compareTo(a['score'] as double));
++    scored
++        .sort((a, b) => (b['score'] as double).compareTo(a['score'] as double));
+ 
+     return scored.take(5).map((e) {
+       final inv = e['ingredient'] as _NormalizedIngredient;
+
+commit 922d52bbcb3ddbcf1754536a9ec61157ac1a2f67
+Author: Hamza Iqbal <hamzaiqbal0421@gmail.com>
+Date:   Sun May 3 13:33:27 2026 +0300
+
+    feat: added AI reorder back and fixed UI bugs
+
+diff --git a/lib/services/ai/ai_cache_service.dart b/lib/services/ai/ai_cache_service.dart
+index 3a8e769..1d06d76 100644
+--- a/lib/services/ai/ai_cache_service.dart
++++ b/lib/services/ai/ai_cache_service.dart
+@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
+ 
+ class AICacheService {
+   static const String _briefingPrefix = 'ai_briefing_';
+-  static const String _reorderPrefix = 'ai_reorder_';
++  static const String _reorderPrefix = 'ai_reorder_v3_';
+   static const String _trendingPrefix = 'ai_trending_';
+   static const String _anomalyPrefix = 'ai_anomaly_';
+ 
+diff --git a/lib/services/ai/ai_insights_service.dart b/lib/services/ai/ai_insights_service.dart
+index 5dcc7b7..18e3242 100644
+--- a/lib/services/ai/ai_insights_service.dart
++++ b/lib/services/ai/ai_insights_service.dart
+@@ -304,25 +304,31 @@ Rules:
+ 
+       final rates = await dataFetcher.fetchStockConsumptionRates(branchIds);
+ 
+-      // Build AI prompt
+       final promptBuf = StringBuffer();
+-      promptBuf.writeln('Persona: Qatar Restaurant Inventory Manager.');
+-      promptBuf.writeln(
+-          'Task: Suggest reorder quantities and explain why warm/helpfully.');
+-      promptBuf.writeln('Data:');
++      promptBuf.writeln('You are a Qatar restaurant inventory manager. Suggest smart reorder quantities.');
++      promptBuf.writeln('For each item below, calculate the reorder quantity using this logic:');
++      promptBuf.writeln('  - If daily usage is known: order enough for 14 days PLUS bring stock back to 2├ù minStock.');
++      promptBuf.writeln('  - If daily usage is unknown: order 3├ù minStock (safety buffer).');
++      promptBuf.writeln('  - Always round up to a sensible whole number.');
++      promptBuf.writeln('  - Consider cost per unit ΓÇö avoid over-ordering expensive items.');
++      promptBuf.writeln('Data (ID | Name | Current | MinStock | DailyUsage | DaysLeft | Unit | CostPerUnit):');
+ 
+       for (var item in lowStock) {
+         final id = item['ingredientId'];
+         final rate = rates[item['name']] ?? 0.0;
+         final current = item['currentStock'] as double;
++        final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
++        final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
+         final daysLeft = rate > 0 ? (current / rate).floor() : 999;
++        final usageStr = rate > 0 ? rate.toStringAsFixed(2) : 'unknown';
+ 
+         promptBuf.writeln(
+-            '- $id | ${item['name']} | Days Left: $daysLeft ($current ${item['unit']} left)');
++            '- $id | ${item['name']} | ${current.toStringAsFixed(1)} | ${minStock.toStringAsFixed(1)} | $usageStr | $daysLeft | ${item['unit']} | QAR ${costPerUnit.toStringAsFixed(2)}');
+       }
+ 
+       promptBuf.writeln(
+-          '\nRule: Output natural text list. Format: - [ID] | [Qty] | [Urgency] | [Reasoning]');
++          '\nOutput format (one line per item, no extra text):');
++      promptBuf.writeln('- [ID] | [SuggestedQty as integer] | [Urgency: critical/urgent/low] | [One-sentence reason]');
+ 
+       final responseText = await geminiService.callGemini(promptBuf.toString(),
+           priority: GeminiPriority.medium);
+@@ -347,22 +353,24 @@ Rules:
+           final Map<String, double> breakdown = rawBreakdown is Map
+               ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+               : {};
++          final minStock = (item['minStock'] as num?)?.toDouble() ?? 0.0;
++          final costPerUnit = (item['costPerUnit'] as num?)?.toDouble() ?? 0.0;
++
++          final suggestedQty = _smartFallbackQty(current, rate, minStock, costPerUnit);
+ 
+           parsed.add(ReorderPrediction(
+             ingredientId: id,
+             ingredientName: item['name']?.toString() ?? 'Unknown',
+             ingredientUnit: item['unit']?.toString() ?? 'pcs',
+-            costPerUnit: (item['costPerUnit'] as num?)?.toDouble() ?? 0.0,
++            costPerUnit: costPerUnit,
+             supplierName: item['defaultSupplierName']?.toString() ?? 'No Supplier',
+             supplierId: item['defaultSupplierId']?.toString() ?? '',
+             currentStock: current,
+             avgDailyConsumption: rate,
+-            suggestedOrderQty: rate > 0 ? (rate * 7).ceilToDouble() : 10.0,
++            suggestedOrderQty: suggestedQty,
+             daysUntilStockout: _calculateStockout(current, rate),
+             urgency: current <= 0 ? 'critical' : 'urgent',
+-            aiRecommendation: current <= 0
+-                ? 'Out of stock ΓÇö immediate restocking required.'
+-                : 'Running low ΓÇö consider restocking soon.',
++            aiRecommendation: _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, item['unit']?.toString() ?? ''),
+             branchStockBreakdown: breakdown,
+           ));
+         }
+@@ -410,32 +418,39 @@ Rules:
+               orElse: () => <String, dynamic>{});
+ 
+           if (lowStockItem.isNotEmpty) {
+-            // Extract per-branch breakdown if available
+             final rawBreakdown = lowStockItem['branchStockBreakdown'];
+             final Map<String, double> breakdown = rawBreakdown is Map
+                 ? rawBreakdown.map((k, v) => MapEntry(k.toString(), (v as num).toDouble()))
+                 : {};
+ 
++            final current = (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0;
++            final rate = rates[lowStockItem['name']] ?? 0.0;
++            final minStock = (lowStockItem['minStock'] as num?)?.toDouble() ?? 0.0;
++            final costPerUnit = (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0;
++
++            final aiQty = double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ?? 0.0;
++            final suggestedQty = aiQty > 0
++                ? aiQty
++                : _smartFallbackQty(current, rate, minStock, costPerUnit);
++            final aiReason = seg[3].isNotEmpty
++                ? seg[3]
++                : _buildFallbackReason(current, rate, minStock, costPerUnit, suggestedQty, lowStockItem['unit']?.toString() ?? '');
++
+             parsed.add(ReorderPrediction(
+               ingredientId: id,
+               ingredientName: lowStockItem['name'] ?? 'Unknown',
+               ingredientUnit: lowStockItem['unit'] ?? 'pcs',
+-              costPerUnit: (lowStockItem['costPerUnit'] as num?)?.toDouble() ?? 0.0,
++              costPerUnit: costPerUnit,
++
+               supplierName: lowStockItem['defaultSupplierName']?.toString() ??
+                   'No Supplier',
+               supplierId: lowStockItem['defaultSupplierId']?.toString() ?? '',
+-              currentStock:
+-                  (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
+-              avgDailyConsumption: rates[lowStockItem['name']] ?? 0.0,
+-              suggestedOrderQty:
+-                  double.tryParse(seg[1].replaceAll(RegExp(r'[^0-9.]'), '')) ??
+-                      0.0,
+-              daysUntilStockout: _calculateStockout(
+-                (lowStockItem['currentStock'] as num?)?.toDouble() ?? 0.0,
+-                rates[lowStockItem['name']] ?? 0.0,
+-              ),
++              currentStock: current,
++              avgDailyConsumption: rate,
++              suggestedOrderQty: suggestedQty,
++              daysUntilStockout: _calculateStockout(current, rate),
+               urgency: seg[2],
+-              aiRecommendation: seg[3],
++              aiRecommendation: aiReason,
+               branchStockBreakdown: breakdown,
+             ));
+           }
+@@ -447,6 +462,45 @@ Rules:
+     }
+   }
+ 
++  /// Smart fallback quantity: rate-based ΓåÆ minStock-based ΓåÆ cost-based ΓåÆ 5.
++  double _smartFallbackQty(double current, double rate, double minStock, [double costPerUnit = 0.0]) {
++    if (rate > 0) {
++      // Cover 14 days of usage, minus what's already in stock, plus 2├ù minStock buffer
++      final needed = (rate * 14) - current + (minStock > 0 ? minStock * 2 : 0);
++      return needed > 0 ? needed.ceilToDouble() : math.max(rate * 7, 1).ceilToDouble();
++    } else if (minStock > 0) {
++      // No usage history ΓÇö order 3├ù the configured minimum threshold
++      return (minStock * 3).ceilToDouble();
++    } else if (costPerUnit > 0) {
++      // No rate or threshold ΓÇö suggest ~500 QAR worth, clamped between 5 and 100
++      final byValue = (500 / costPerUnit).ceilToDouble();
++      return byValue.clamp(5, 100).toDouble();
++    } else {
++      return 5.0;
++    }
++  }
++
++  /// Human-readable explanation for why a specific quantity was suggested.
++  String _buildFallbackReason(double current, double rate, double minStock,
++      double costPerUnit, double qty, String unit) {
++    if (rate > 0) {
++      final days = (qty / rate).round();
++      return 'Avg usage: ${rate.toStringAsFixed(1)} $unit/day. '
++          'Ordering ${qty.toInt()} $unit covers ~$days days + safety buffer.';
++    } else if (minStock > 0) {
++      return 'No usage history recorded. '
++          '${qty.toInt()} $unit = 3├ù your minimum threshold (${minStock.toInt()} $unit).';
++    } else if (costPerUnit > 0) {
++      final totalCost = (qty * costPerUnit).toStringAsFixed(0);
++      return 'No usage data or threshold set. '
++          'Suggesting ~QAR $totalCost worth (${qty.toInt()} ├ù QAR ${costPerUnit.toStringAsFixed(2)}) as a starter order.';
++    } else {
++      return current <= 0
++          ? 'Out of stock ΓÇö immediate restocking required.'
++          : 'No usage data available. Conservative starting order ΓÇö set a minimum threshold for smarter suggestions.';
++    }
++  }
++
+   int _calculateStockout(double currentStock, double avgDailyRate) {
+     if (currentStock <= 0) return 0;
+     if (avgDailyRate <= 0) return 999;

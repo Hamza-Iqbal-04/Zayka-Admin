@@ -661,7 +661,8 @@ class StaffService {
       if (scheduleUnchanged && branchesUnchanged) return;
 
       if (HrSafety.isPayrollLocked(data)) {
-        debugPrint('⚠️ Skipping schedule sync for $staffId: attendance is payroll locked');
+        debugPrint(
+            '⚠️ Skipping schedule sync for $staffId: attendance is payroll locked');
         return;
       }
 
@@ -1425,7 +1426,8 @@ class StaffService {
         debugPrint('⚠️ [AutoClose] Non-idempotent error, rethrowing: $e');
         rethrow;
       }
-      debugPrint('⚠️ [AutoClose] Swallowing idempotent error during force-clockout scan: $e');
+      debugPrint(
+          '⚠️ [AutoClose] Swallowing idempotent error during force-clockout scan: $e');
     }
 
     return closedCount;
@@ -2268,17 +2270,22 @@ class StaffService {
         .get();
 
     if (existing.docs.isNotEmpty) {
-      final matchingDoc = existing.docs.firstWhere(
-        (doc) {
-          final data = doc.data();
-          final docShiftId = data['shiftId'] as String? ?? '';
-          if (shiftId.isNotEmpty && docShiftId.isNotEmpty) {
-            return docShiftId == shiftId;
+      QueryDocumentSnapshot<Map<String, dynamic>>? matchingDoc;
+      for (final doc in existing.docs) {
+        final data = doc.data();
+        final docShiftId = data['shiftId'] as String? ?? '';
+        if (shiftId.isNotEmpty && docShiftId.isNotEmpty) {
+          if (docShiftId == shiftId) {
+            matchingDoc = doc;
+            break;
           }
-          return true;
-        },
-        orElse: () => existing.docs.first,
-      );
+        } else {
+          matchingDoc = doc;
+          break;
+        }
+      }
+      matchingDoc ??= existing.docs.first;
+      
       _assertAttendanceNotPayrollLocked(
         matchingDoc.data(),
         action: 'mark absent',
@@ -2964,7 +2971,8 @@ class StaffService {
         final data = jsonDecode(res.body);
         final datetimeStr = data['datetime'] as String?;
         if (datetimeStr != null) {
-          return _NetworkTimeResult(DateTime.parse(datetimeStr), isDeviceFallback: false);
+          return _NetworkTimeResult(DateTime.parse(datetimeStr),
+              isDeviceFallback: false);
         }
       }
     } catch (e) {

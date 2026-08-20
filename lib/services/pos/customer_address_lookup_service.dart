@@ -12,6 +12,8 @@ class CustomerSavedAddress {
   final String? city;
   final String? notes;
   final bool isDefault;
+  final double? latitude;
+  final double? longitude;
 
   const CustomerSavedAddress({
     required this.id,
@@ -21,6 +23,8 @@ class CustomerSavedAddress {
     this.city,
     this.notes,
     this.isDefault = false,
+    this.latitude,
+    this.longitude,
   });
 
   Map<String, dynamic> toMap() {
@@ -33,6 +37,8 @@ class CustomerSavedAddress {
       if (city != null && city!.isNotEmpty) 'city': city,
       if (notes != null && notes!.isNotEmpty) 'notes': notes,
       'isDefault': isDefault,
+      if (latitude != null && longitude != null)
+        'geolocation': GeoPoint(latitude!, longitude!),
       'updatedAt': FieldValue.serverTimestamp(),
     };
   }
@@ -49,6 +55,17 @@ class CustomerSavedAddress {
     if (floor.isNotEmpty) parts.add('Floor: $floor');
     if (flat.isNotEmpty) parts.add('Flat: $flat');
     
+    double? lat;
+    double? lng;
+    
+    if (map['geolocation'] is GeoPoint) {
+      lat = (map['geolocation'] as GeoPoint).latitude;
+      lng = (map['geolocation'] as GeoPoint).longitude;
+    } else if (map['location'] is GeoPoint) {
+      lat = (map['location'] as GeoPoint).latitude;
+      lng = (map['location'] as GeoPoint).longitude;
+    }
+    
     return CustomerSavedAddress(
       id: (map['id'] ?? map['addressId'] ?? defaultId ?? DateTime.now().millisecondsSinceEpoch.toString()).toString(),
       label: (map['label'] ?? map['tag'] ?? map['title'] ?? 'Address').toString().trim(),
@@ -57,6 +74,8 @@ class CustomerSavedAddress {
       city: (map['city'] ?? map['area'] ?? map['zone'])?.toString().trim(),
       notes: (map['notes'] ?? map['instructions'] ?? map['deliveryNotes'])?.toString().trim(),
       isDefault: map['isDefault'] == true || map['default'] == true,
+      latitude: lat,
+      longitude: lng,
     );
   }
 }

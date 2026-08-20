@@ -449,6 +449,8 @@ class PosService extends ChangeNotifier {
   String? _deliveryAddress;
   String? _deliveryBuildingSuite;
   double _deliveryFee = 0.0;
+  double? _deliveryLatitude;
+  double? _deliveryLongitude;
   double _orderDiscount = 0; // Overall order discount %
   String _orderNotes = '';
   bool _isSubmitting = false; // Debounce guard
@@ -489,6 +491,8 @@ class PosService extends ChangeNotifier {
     _deliveryAddress = null;
     _deliveryBuildingSuite = null;
     _deliveryFee = 0.0;
+    _deliveryLatitude = null;
+    _deliveryLongitude = null;
     _orderDiscount = 0;
     _orderNotes = '';
     _isSubmitting = false;
@@ -512,6 +516,8 @@ class PosService extends ChangeNotifier {
   String? get deliveryAddress => _deliveryAddress;
   String? get deliveryBuildingSuite => _deliveryBuildingSuite;
   double get deliveryFee => _deliveryFee;
+  double? get deliveryLatitude => _deliveryLatitude;
+  double? get deliveryLongitude => _deliveryLongitude;
   double get orderDiscount => _orderDiscount;
   DateTime? get tableOccupiedAt => _tableOccupiedAt;
   String get orderNotes => _orderNotes;
@@ -805,6 +811,8 @@ class PosService extends ChangeNotifier {
     _deliveryAddress = null;
     _deliveryBuildingSuite = null;
     _deliveryFee = 0.0;
+    _deliveryLatitude = null;
+    _deliveryLongitude = null;
     _orderDiscount = 0;
     _orderNotes = '';
     _ongoingOrders = [];
@@ -827,6 +835,8 @@ class PosService extends ChangeNotifier {
     String? deliveryAddress,
     String? deliveryBuildingSuite,
     double deliveryFee = 0.0,
+    double? deliveryLatitude,
+    double? deliveryLongitude,
     int? guestCount,
     required double orderDiscount,
     required String orderNotes,
@@ -847,6 +857,8 @@ class PosService extends ChangeNotifier {
     _deliveryAddress = deliveryAddress;
     _deliveryBuildingSuite = deliveryBuildingSuite;
     _deliveryFee = deliveryFee;
+    _deliveryLatitude = deliveryLatitude;
+    _deliveryLongitude = deliveryLongitude;
     _guestCount = guestCount;
     _orderDiscount = orderDiscount;
     _orderNotes = orderNotes;
@@ -872,6 +884,8 @@ class PosService extends ChangeNotifier {
       _deliveryAddress = null;
       _deliveryBuildingSuite = null;
       _deliveryFee = 0.0;
+      _deliveryLatitude = null;
+      _deliveryLongitude = null;
     }
     notifyListeners();
   }
@@ -900,10 +914,14 @@ class PosService extends ChangeNotifier {
     String? address,
     String? buildingSuite,
     double? fee,
+    double? latitude,
+    double? longitude,
   }) {
     if (address != null) _deliveryAddress = address;
     if (buildingSuite != null) _deliveryBuildingSuite = buildingSuite;
     if (fee != null) _deliveryFee = fee.clamp(0.0, AppConstants.maxOrderTotal);
+    if (latitude != null) _deliveryLatitude = latitude;
+    if (longitude != null) _deliveryLongitude = longitude;
     notifyListeners();
   }
 
@@ -985,6 +1003,13 @@ class PosService extends ChangeNotifier {
       if (data['deliveryFee'] != null) {
         _deliveryFee = (data['deliveryFee'] as num).toDouble();
       }
+      if (data['geolocation'] is GeoPoint) {
+        _deliveryLatitude = (data['geolocation'] as GeoPoint).latitude;
+        _deliveryLongitude = (data['geolocation'] as GeoPoint).longitude;
+      } else if (data['deliveryLocation'] is GeoPoint) {
+        _deliveryLatitude = (data['deliveryLocation'] as GeoPoint).latitude;
+        _deliveryLongitude = (data['deliveryLocation'] as GeoPoint).longitude;
+      }
       _startSingleOrderListener(doc.id);
     }
 
@@ -1036,6 +1061,8 @@ class PosService extends ChangeNotifier {
     final savedDeliveryAddress = _deliveryAddress;
     final savedDeliveryBuildingSuite = _deliveryBuildingSuite;
     final savedDeliveryFee = _deliveryFee;
+    final savedDeliveryLatitude = _deliveryLatitude;
+    final savedDeliveryLongitude = _deliveryLongitude;
     final savedGuestCount = _guestCount;
     final savedOrderDiscount = _orderDiscount;
     final savedOrderNotes = _orderNotes;
@@ -1064,6 +1091,8 @@ class PosService extends ChangeNotifier {
       savedDeliveryAddress: savedDeliveryAddress,
       savedDeliveryBuildingSuite: savedDeliveryBuildingSuite,
       savedDeliveryFee: savedDeliveryFee,
+      savedDeliveryLatitude: savedDeliveryLatitude,
+      savedDeliveryLongitude: savedDeliveryLongitude,
       savedGuestCount: savedGuestCount,
       savedOrderDiscount: savedOrderDiscount,
       savedOrderNotes: savedOrderNotes,
@@ -1092,6 +1121,8 @@ class PosService extends ChangeNotifier {
     String? savedDeliveryAddress,
     String? savedDeliveryBuildingSuite,
     double savedDeliveryFee = 0.0,
+    double? savedDeliveryLatitude,
+    double? savedDeliveryLongitude,
     int? savedGuestCount,
     required double savedOrderDiscount,
     required String savedOrderNotes,
@@ -1123,6 +1154,8 @@ class PosService extends ChangeNotifier {
         deliveryAddress: savedDeliveryAddress,
         deliveryBuildingSuite: savedDeliveryBuildingSuite,
         deliveryFee: savedDeliveryFee,
+        deliveryLatitude: savedDeliveryLatitude,
+        deliveryLongitude: savedDeliveryLongitude,
         guestCount: savedGuestCount,
         orderDiscount: savedOrderDiscount,
         orderNotes: savedOrderNotes,
@@ -1200,6 +1233,11 @@ class PosService extends ChangeNotifier {
           tableOccupiedAt: savedTableOccupiedAt,
           seatingHoldId: savedSeatingHoldId,
           seatingHoldExpiresAt: savedSeatingHoldExpiresAt,
+          deliveryAddress: savedDeliveryAddress,
+          deliveryBuildingSuite: savedDeliveryBuildingSuite,
+          deliveryFee: savedDeliveryFee,
+          deliveryLatitude: savedDeliveryLatitude,
+          deliveryLongitude: savedDeliveryLongitude,
         );
 
         _persistBackgroundError(e, operationId: operationId, branchId: primaryBranchId);
@@ -2341,6 +2379,8 @@ class PosService extends ChangeNotifier {
     final savedDeliveryAddress = _deliveryAddress;
     final savedDeliveryBuildingSuite = _deliveryBuildingSuite;
     final savedDeliveryFee = _deliveryFee;
+    final savedDeliveryLatitude = _deliveryLatitude;
+    final savedDeliveryLongitude = _deliveryLongitude;
     final savedGuestCount = _guestCount;
     final savedOrderDiscount = _orderDiscount;
     final savedOrderNotes = _orderNotes;
@@ -2373,6 +2413,8 @@ class PosService extends ChangeNotifier {
       savedDeliveryAddress: savedDeliveryAddress,
       savedDeliveryBuildingSuite: savedDeliveryBuildingSuite,
       savedDeliveryFee: savedDeliveryFee,
+      savedDeliveryLatitude: savedDeliveryLatitude,
+      savedDeliveryLongitude: savedDeliveryLongitude,
       savedGuestCount: savedGuestCount,
       savedOrderDiscount: savedOrderDiscount,
       savedOrderNotes: savedOrderNotes,
@@ -2402,6 +2444,8 @@ class PosService extends ChangeNotifier {
     String? savedDeliveryAddress,
     String? savedDeliveryBuildingSuite,
     double savedDeliveryFee = 0.0,
+    double? savedDeliveryLatitude,
+    double? savedDeliveryLongitude,
     int? savedGuestCount,
     required double savedOrderDiscount,
     required String savedOrderNotes,
@@ -2459,6 +2503,8 @@ class PosService extends ChangeNotifier {
           deliveryAddress: savedDeliveryAddress,
           deliveryBuildingSuite: savedDeliveryBuildingSuite,
           deliveryFee: savedDeliveryFee,
+          deliveryLatitude: savedDeliveryLatitude,
+          deliveryLongitude: savedDeliveryLongitude,
           guestCount: savedGuestCount,
           orderDiscount: savedOrderDiscount,
           orderNotes: savedOrderNotes,
@@ -2543,6 +2589,11 @@ class PosService extends ChangeNotifier {
           tableOccupiedAt: savedTableOccupiedAt,
           seatingHoldId: savedSeatingHoldId,
           seatingHoldExpiresAt: savedSeatingHoldExpiresAt,
+          deliveryAddress: savedDeliveryAddress,
+          deliveryBuildingSuite: savedDeliveryBuildingSuite,
+          deliveryFee: savedDeliveryFee,
+          deliveryLatitude: savedDeliveryLatitude,
+          deliveryLongitude: savedDeliveryLongitude,
         );
         _persistBackgroundError(e, branchId: primaryBranchId);
       } else {
@@ -2588,6 +2639,8 @@ class PosService extends ChangeNotifier {
     String? deliveryAddress,
     String? deliveryBuildingSuite,
     double deliveryFee = 0.0,
+    double? deliveryLatitude,
+    double? deliveryLongitude,
     int? guestCount,
     required double orderDiscount,
     required String orderNotes,
@@ -2643,6 +2696,8 @@ class PosService extends ChangeNotifier {
         if (deliveryBuildingSuite != null && deliveryBuildingSuite.trim().isNotEmpty)
           'deliveryBuildingSuite': deliveryBuildingSuite.trim(),
         'deliveryFee': fee,
+        if (deliveryLatitude != null && deliveryLongitude != null) 
+          'geolocation': GeoPoint(deliveryLatitude, deliveryLongitude),
       },
       'subtotal': sub,
       'discount': disc,

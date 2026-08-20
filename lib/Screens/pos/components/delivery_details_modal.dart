@@ -232,6 +232,8 @@ class __DeliveryDetailsDialogContentState
       address: address,
       buildingSuite: suite,
       fee: fee,
+      latitude: _selectedSavedAddress?.latitude,
+      longitude: _selectedSavedAddress?.longitude,
     );
 
     // Close Dialog immediately
