@@ -164,7 +164,7 @@ class AIInsightsService extends ChangeNotifier {
 Persona: Calm, professional restaurant operations manager in Qatar.
 Today: ${DateTime.now().toIso8601String().split('T')[0]}.
 Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
-Health: Trend ${health['revenueChangePercent'].toStringAsFixed(1)}% vs 7-day avg. Outliers: ${health['outliers']}.
+Health: Trend ${health['revenueChangePercent'].toStringAsFixed(3)}% vs 7-day avg. Outliers: ${health['outliers']}.
 
 Task: Write two sections.
 ### Briefing: A concise operational summary of yesterday in under 45 words.
@@ -368,13 +368,13 @@ Rules:
               'Out of stock (0.0 $unit available). Order ${suggestedQty.toInt()} $unit immediately to cover demand and restore safety buffer.';
         } else if (parLevel > 0 && current < parLevel) {
           recommendation =
-              'Stock (${current.toStringAsFixed(1)} $unit) is below target PAR level (${parLevel.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
+              'Stock (${current.toStringAsFixed(3)} $unit) is below target PAR level (${parLevel.toStringAsFixed(3)} $unit). Order ${suggestedQty.toInt()} $unit to restore 100% PAR.';
         } else if (minStock > 0 && current <= minStock) {
           recommendation =
-              'Stock (${current.toStringAsFixed(1)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(1)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
+              'Stock (${current.toStringAsFixed(3)} $unit) reached minimum reorder threshold (${minStock.toStringAsFixed(3)} $unit). Order ${suggestedQty.toInt()} $unit to restock.';
         } else if (rate > 0) {
           recommendation =
-              'At current daily consumption (${rate.toStringAsFixed(1)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
+              'At current daily consumption (${rate.toStringAsFixed(3)} $unit/day), stock will deplete in $daysLeft days. Order ${suggestedQty.toInt()} $unit ahead of stockout.';
         } else {
           recommendation =
               'Stock is running low. Order ${suggestedQty.toInt()} $unit to maintain operating inventory buffer.';
@@ -662,7 +662,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       return lowStock
           .map((item) {
             final par = (item['parLevel'] as num?)?.toDouble() ?? 0.0;
-            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(1)} ${item['unit']}" : "";
+            final parStr = par > 0 ? ", PAR Target: ${par.toStringAsFixed(3)} ${item['unit']}" : "";
             final current = (item['currentStock'] as num?)?.toDouble() ?? 0.0;
             final status = current <= 0 ? " [OUT OF STOCK]" : "";
             return "- ${item['name']}$status: Current Stock: $current ${item['unit']} (Min Threshold: ${item['minStock']} ${item['unit']}$parStr)";
@@ -726,16 +726,16 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       buffer.writeln('- Total Revenue: QAR ${income['totalRevenue']}');
       buffer.writeln('- Cost of Goods Sold (COGS): QAR ${income['totalCogs']} (includes QAR ${income['wasteLoss']} waste loss)');
       buffer.writeln('- Gross Profit: QAR ${income['grossProfit']}');
-      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(1)}%');
+      buffer.writeln('- Food Cost %: ${income['foodCostPct']?.toStringAsFixed(3)}%');
       buffer.writeln('- Operating Expenses: QAR ${income['totalOperatingExpenses']}');
       buffer.writeln('- Labor Cost: QAR ${income['totalLabourCost']}');
       buffer.writeln('- Net Profit: QAR ${income['netProfit']}');
-      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(1)}%');
+      buffer.writeln('- Net Margin %: ${income['netMarginPct']?.toStringAsFixed(3)}%');
       
       buffer.writeln('\n=== Cash Flow ===');
       buffer.writeln('- Beginning Cash: QAR ${cf['beginningCashBalance']}');
       buffer.writeln('- Ending Cash: QAR ${cf['endingCashBalance']}');
-      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
+      buffer.writeln('- Cash Collections: QAR ${cf['cashCollections']} (Card: QAR ${cf['cardCollections']}, Online: ${cf['onlineCollections']}, Loyalty: ${cf['walletCollections']}, Aggregators: QAR ${cf['aggregatorCollections']})');
       buffer.writeln('- Cash Outflow: QAR ${cf['totalOperatingCashOutflow']}');
       buffer.writeln('- Net Operations Cash: QAR ${cf['netCashFromOperations']}');
 
@@ -876,6 +876,7 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
             'cashCollections': snapshot.cashFlow.cashCollections,
             'cardCollections': snapshot.cashFlow.cardCollections,
             'onlineCollections': snapshot.cashFlow.onlineCollections,
+            'walletCollections': snapshot.cashFlow.walletCollections,
             'aggregatorCollections': snapshot.cashFlow.aggregatorCollections,
           },
           'balanceSheet': {
@@ -1214,7 +1215,7 @@ Rules:
     } else if (intent == 'financial_report_query') {
       final income = relevantData['incomeStatement'] as Map<String, dynamic>? ?? {};
       final period = relevantData['periodStr'] ?? 'this month';
-      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(1)}%).";
+      return "Financial Summary for $period: Revenue was QAR ${income['totalRevenue']}, COGS was QAR ${income['totalCogs']}, Expenses were QAR ${income['totalOperatingExpenses']}, and Net Profit was QAR ${income['netProfit']} (Net Margin: ${income['netMarginPct']?.toStringAsFixed(3)}%).";
     }
 
     return "I'm having trouble processing that request right now. Please try again.";

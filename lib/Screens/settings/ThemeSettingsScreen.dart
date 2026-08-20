@@ -42,8 +42,11 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final currentPrimary = context.read<DashboardThemeService>().primaryColor;
-      _hexController.text =
-          currentPrimary.value.toRadixString(16).padLeft(8, '0').toUpperCase();
+      _hexController.text = currentPrimary.value
+          .toRadixString(16)
+          .padLeft(8, '0')
+          .toUpperCase()
+          .substring(2);
     });
   }
 
@@ -132,158 +135,169 @@ class _ThemeSettingsScreenState extends State<ThemeSettingsScreen> {
             const SizedBox(height: 40),
 
             // ── Custom Hex & Active Display Section ──
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Left Section: Active Color Display
-                Expanded(
-                  flex: 2,
-                  child: Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: innerBoxBg,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: glassBorder),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Currently Active',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 11,
-                            letterSpacing: 1.2,
-                            color: Theme.of(context).hintColor,
-                          ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final isStacked = constraints.maxWidth < 840;
+
+                final activeDisplayWidget = Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: innerBoxBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: glassBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Currently Active',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11,
+                          letterSpacing: 1.2,
+                          color: Theme.of(context).hintColor,
                         ),
-                        const SizedBox(height: 24),
-                        Row(
-                          children: [
-                            Container(
-                              width: 64,
-                              height: 64,
-                              decoration: BoxDecoration(
-                                color: primaryColor,
-                                shape: BoxShape.circle,
-                                border:
-                                    Border.all(color: colors.surface, width: 4),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: primaryColor.withValues(alpha: 0.4),
-                                    blurRadius: 16,
-                                    offset: const Offset(0, 6),
-                                  )
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 20),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '#${primaryColor.value.toRadixString(16).padLeft(8, '0').toUpperCase().substring(2)}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w900,
-                                      fontSize: 22,
-                                      letterSpacing: -0.5),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'System Primary',
-                                  style: TextStyle(
-                                    color: Theme.of(context).hintColor,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
+                      ),
+                      const SizedBox(height: 24),
+                      Row(
+                        children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: primaryColor,
+                              shape: BoxShape.circle,
+                              border:
+                                  Border.all(color: colors.surface, width: 4),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: primaryColor.withValues(alpha: 0.4),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 6),
+                                )
                               ],
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 24),
-
-                // Right Section: Custom Input Box
-                Expanded(
-                  flex: 3,
-                  child: Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: innerBoxBg,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: glassBorder),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Custom Hex Code',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 11,
-                            letterSpacing: 1.2,
-                            color: Theme.of(context).hintColor,
                           ),
-                        ),
-                        const SizedBox(height: 20),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _hexController,
+                          const SizedBox(width: 20),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '#${primaryColor.value.toRadixString(16).padLeft(8, '0').toUpperCase().substring(2)}',
                                 style: const TextStyle(
-                                    fontWeight: FontWeight.bold, fontSize: 16),
-                                decoration: InputDecoration(
-                                  labelText: 'Hex Code',
-                                  hintText: 'e.g. 4A148C',
-                                  prefixText: '# ',
-                                  filled: true,
-                                  fillColor: colors.surface,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide: BorderSide(color: glassBorder),
-                                  ),
-                                  enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide: BorderSide(color: glassBorder),
-                                  ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                    borderSide: BorderSide(
-                                        color: primaryColor, width: 2),
-                                  ),
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 22,
+                                    letterSpacing: -0.5),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'System Primary',
+                                style: TextStyle(
+                                  color: Theme.of(context).hintColor,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
                                 ),
-                                onSubmitted: (_) => _applyHexColor(),
                               ),
-                            ),
-                            const SizedBox(width: 16),
-                            ElevatedButton(
-                              onPressed: _applyHexColor,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: primaryColor,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 28, vertical: 20),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12)),
-                                elevation: 0,
-                              ),
-                              child: const Text('Apply',
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14)),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                );
+
+                final customInputWidget = Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: innerBoxBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: glassBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Custom Hex Code',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 11,
+                          letterSpacing: 1.2,
+                          color: Theme.of(context).hintColor,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _hexController,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.bold, fontSize: 16),
+                              decoration: InputDecoration(
+                                labelText: 'Hex Code',
+                                hintText: 'e.g. 4A148C',
+                                prefixText: '# ',
+                                filled: true,
+                                fillColor: colors.surface,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(color: glassBorder),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(color: glassBorder),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(
+                                      color: primaryColor, width: 2),
+                                ),
+                              ),
+                              onSubmitted: (_) => _applyHexColor(),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          ElevatedButton(
+                            onPressed: _applyHexColor,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: primaryColor,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 28, vertical: 20),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              elevation: 0,
+                            ),
+                            child: const Text('Apply',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+
+                if (isStacked) {
+                  return Column(
+                    children: [
+                      activeDisplayWidget,
+                      const SizedBox(height: 20),
+                      customInputWidget,
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 2, child: activeDisplayWidget),
+                    const SizedBox(width: 24),
+                    Expanded(flex: 3, child: customInputWidget),
+                  ],
+                );
+              },
             ),
 
             const SizedBox(height: 48),

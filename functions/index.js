@@ -108,19 +108,27 @@ async function qrRecipeStockControlEnabled(functionName = 'qr_recipe_stock_check
 // Initialize Sendit DB connection (Project B) using service account
 let dbSendit = null;
 try {
-    const senditServiceAccount = require("./sendit-service-account.json");
-    let senditApp;
-    if (admin.apps.some(app => app.name === 'sendit')) {
-        senditApp = admin.app('sendit');
-    } else {
-        senditApp = admin.initializeApp({
-            credential: admin.credential.cert(senditServiceAccount)
-        }, 'sendit');
+    const fs = require('fs');
+    const path = require('path');
+    const saPath = path.join(__dirname, 'sendit-service-account.json');
+    if (fs.existsSync(saPath)) {
+        const rawContent = fs.readFileSync(saPath, 'utf8').trim();
+        if (rawContent && rawContent.startsWith('{')) {
+            const senditServiceAccount = JSON.parse(rawContent);
+            let senditApp;
+            if (admin.apps.some(app => app.name === 'sendit')) {
+                senditApp = admin.app('sendit');
+            } else {
+                senditApp = admin.initializeApp({
+                    credential: admin.credential.cert(senditServiceAccount)
+                }, 'sendit');
+            }
+            dbSendit = senditApp.firestore();
+            logger.log("Successfully initialized Sendit Firebase App connection.");
+        }
     }
-    dbSendit = senditApp.firestore();
-    logger.log("Successfully initialized Sendit Firebase App connection.");
 } catch (e) {
-    logger.error("Failed to initialize Sendit Firebase App connection:", e);
+    console.warn("Sendit Firebase App connection skipped:", e.message);
 }
 
 // --- CONFIGURATION ---
@@ -7828,7 +7836,7 @@ function sanitizeQrModifiers(rawModifiers, menuData) {
         }
         return {
             name: cleanQrText(match.name, 80),
-            price: numberOrZero(match.price, 999),
+            price: Math.max(0, numberOrZero(match.price, 999)),
         };
     });
 }
@@ -7854,8 +7862,12 @@ function signQrToken(payload) {
 
 // --- HELPER: Verify HMAC signature ---
 function verifyQrToken(payload, signature) {
+    if (typeof signature !== 'string' || !signature) return false;
     const expected = signQrToken(payload);
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
+    const expBuf = Buffer.from(expected);
+    const sigBuf = Buffer.from(signature);
+    if (expBuf.length !== sigBuf.length) return false;
+    return crypto.timingSafeEqual(expBuf, sigBuf);
 }
 
 function qrSigningPayload(branchId, tableId, rotationKey) {
@@ -8233,7 +8245,9 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         }
 
         // Extract tableName from token BEFORE the if/else — available in both branches
-        const tokenTableName = tokenSnap.docs[0].data().tableName || tableId;
+        const tokenData = tokenSnap.docs[0].data();
+        const tokenTableName = tokenData.tableName || tableId;
+        const tokenTableNameAr = tokenData.tableName_ar || '';
 
         // Step 2.5: Verify branch is open before creating or joining session
         const branchSnap = await db.collection('Branch').doc(branchId).get();
@@ -8305,7 +8319,9 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
                 .where('branchIds', 'array-contains', branchId)
                 .where('isAvailable', '==', true)
                 .get(),
-            db.collection('menu_categories').get(),
+            db.collection('menu_categories')
+                .where('branchIds', 'array-contains', branchId)
+                .get(),
         ]);
 
         // Build ingredient stock cache only when the active tier supports full
@@ -8410,6 +8426,7 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
                 name: branchData.name || branchData.branchName || '',
                 currency: branchData.currency || 'QAR',
                 tableName: tokenTableName,   // ← always defined, never ReferenceError
+                tableName_ar: tokenTableNameAr,
                 isOpen: branchData.isOpen !== false,
                 recipeStockControlEnabled: recipeStockEnabled,
             },
@@ -8602,6 +8619,11 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
             const branchRef = db.collection('Branch').doc(sessionBranchId);
             const branchSnap = await transaction.get(branchRef);
             const branchData = branchSnap.exists ? branchSnap.data() : {};
+            if (branchData.isOpen === false) {
+                throw new HttpsError('failed-precondition', 'This restaurant is currently closed.', {
+                    reason: 'branch_closed',
+                });
+            }
 
             const recipeMap = {};
             const recipeMapByMenu = {};
@@ -8769,10 +8791,38 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
                 }
             }
 
+            // Fetch any active bill requests for this session to auto-resolve them on order submission
+            const activeBillRequestsSnap = await transaction.get(
+                db.collection('qr_service_requests')
+                    .where('sessionId', '==', sessionId)
+                    .where('type', '==', 'request_bill')
+                    .limit(10)
+            );
+
+            let counterRef = null;
+            let counterSnap = null;
+            if (!appendableOrderId) {
+                counterRef = db.collection('orderCounters').doc(sessionBranchId);
+                counterSnap = await transaction.get(counterRef);
+            }
+
             let orderId, orderNumber;
             let leadSpendAmount = newTotal;
             let leadOrderCountIncrement = 1;
             let inventoryBatchKey = 'main';
+
+            // Auto-resolve any pending/acknowledged request_bill service requests since customer is ordering more food
+            activeBillRequestsSnap.docs.forEach((reqDoc) => {
+                const reqData = reqDoc.data() || {};
+                if (['pending', 'acknowledged'].includes(String(reqData.status || '').toLowerCase())) {
+                    transaction.update(reqDoc.ref, {
+                        status: 'resolved',
+                        resolvedAt: FieldValue.serverTimestamp(),
+                        resolvedBy: 'system',
+                        resolution: 'customer_added_items',
+                    });
+                }
+            });
 
             if (appendableOrderId) {
                 // ── APPEND to existing order (POS-style) ──────────────────────────
@@ -8905,9 +8955,7 @@ exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, asyn
 
             } else {
                 // ── CREATE new order ──────────────────────────────────────────────
-                const counterRef = db.collection('orderCounters').doc(sessionBranchId);
-                const counterSnap = await transaction.get(counterRef);
-                const rawSequenceNumber = ((counterSnap.data()?.counter) || 0) + 1;
+                const rawSequenceNumber = ((counterSnap?.data()?.counter) || 0) + 1;
 
                 let branchPrefix = DEFAULT_BRANCH_PREFIX;
                 if (branchData.orderPrefix && typeof branchData.orderPrefix === 'string') {
@@ -9101,26 +9149,6 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
             throw new HttpsError('invalid-argument', 'Invalid request parameters');
         }
 
-        // Rate limit: max 3 requests per minute per session+type
-        // Optimized: Fetch by sessionId only to avoid requiring a composite index for (sessionId + type)
-        const oneMinuteAgo = Date.now() - 60000;
-        const recentRequests = await db.collection('qr_service_requests')
-            .where('sessionId', '==', sessionId)
-            .get();
-
-        let recentCount = 0;
-        recentRequests.forEach(doc => {
-            const d = doc.data();
-            if (d.type === type && (d.createdAtMs || 0) > oneMinuteAgo) {
-                recentCount++;
-            }
-        });
-
-        if (recentCount >= 3) {
-            logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
-            throw new HttpsError('resource-exhausted', 'Please wait before making another request');
-        }
-
         const sessionRef = db.collection('qr_sessions').doc(sessionId);
         const sessionSnap = await sessionRef.get();
         if (!sessionSnap.exists) {
@@ -9132,15 +9160,53 @@ exports.createServiceRequest = onCall({ region: 'us-central1' }, async (request)
                 reason: 'session_closed',
             });
         }
+        if (!qrSessionDeviceAllowed(request, session)) {
+            throw new HttpsError('permission-denied', 'This device is not linked to this QR session. Please rescan the QR code.', {
+                reason: 'device_not_linked',
+            });
+        }
         const sessionBranchId = primaryBranchId(session);
         if (!sessionBranchId) {
             throw new HttpsError('failed-precondition', 'Session is missing branchIds');
         }
 
-        const existingActive = recentRequests.docs.find((doc) => {
-            const data = doc.data() || {};
-            return data.type === type && ['pending', 'acknowledged'].includes(String(data.status || '').toLowerCase());
+        const branchSnap = await db.collection('Branch').doc(sessionBranchId).get();
+        const branchData = branchSnap.data() || {};
+        if (branchData.isOpen === false) {
+            throw new HttpsError('failed-precondition', 'This restaurant is currently closed.', {
+                reason: 'branch_closed',
+            });
+        }
+
+        // Rate limit & Active Deduplication:
+        // Fetch all service requests for this session
+        const allSessionRequestsSnap = await db.collection('qr_service_requests')
+            .where('sessionId', '==', sessionId)
+            .limit(25)
+            .get();
+
+        const oneMinuteAgo = Date.now() - 60000;
+        let recentCount = 0;
+        let existingActive = null;
+
+        allSessionRequestsSnap.docs.forEach(doc => {
+            const d = doc.data() || {};
+            const createdMs = d.createdAtMs || (d.createdAt && d.createdAt.toMillis ? d.createdAt.toMillis() : 0);
+            if (d.type === type) {
+                if (createdMs > oneMinuteAgo) {
+                    recentCount++;
+                }
+                if (['pending', 'acknowledged'].includes(String(d.status || '').toLowerCase()) && !existingActive) {
+                    existingActive = doc;
+                }
+            }
         });
+
+        if (recentCount >= 3) {
+            logger.warn(`[QR] Rate limit hit for session ${sessionId}, type ${type}`);
+            throw new HttpsError('resource-exhausted', 'Please wait before making another request');
+        }
+
         if (existingActive) {
             // Update the existing request to trigger a modified event in the POS
             await existingActive.ref.update({
@@ -10735,6 +10801,9 @@ const {
 } = require("./analytics/dashboardLedger");
 
 exports.onOrderWritten = onOrderWritten;
+exports.snapshotOrderCosts = require("./orders/costSnapshot").snapshotOrderCosts;
+exports.onIngredientUpdated = require("./inventory/ingredientTriggers").onIngredientUpdated;
+exports.onMenuItemNameUpdated = require("./inventory/menuItemTriggers").onMenuItemNameUpdated;
 exports.backfillDashboardStats = backfillDashboardStats;
 exports.getDashboardStats = getDashboardStats;
 

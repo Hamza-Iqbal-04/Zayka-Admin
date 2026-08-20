@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -94,7 +95,14 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     if (_itemType == 'ingredient') {
       unitCost = (selected['costPerUnit'] as num?)?.toDouble() ?? 0.0;
     } else {
-      unitCost = (selected['price'] as num?)?.toDouble() ?? 0.0;
+      // For prepared menu items, prefer actual recipe/ingredient cost basis (COGS)
+      // over retail menu price so food waste KPI reflects true inventory loss.
+      final directCost = (selected['cost'] ?? selected['costPrice'] ?? selected['recipeCost'] ?? selected['unitCost'] as num?)?.toDouble();
+      if (directCost != null && directCost > 0) {
+        unitCost = directCost;
+      } else {
+        unitCost = (selected['price'] as num?)?.toDouble() ?? 0.0;
+      }
     }
     _lossCtrl.text = (qty * unitCost).toStringAsFixed(2);
   }
@@ -163,14 +171,27 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     setState(() => _isLoading = true);
 
     try {
-      final wasteId = FirebaseFirestore.instance.collection('tmp').doc().id;
+      final wasteId = FirebaseFirestore.instance.collection('wasteEntries').doc().id;
       final urls = <String>[];
 
       final uploadWarnings = <String>[];
       for (int i = 0; i < _photos.length; i++) {
         try {
           final photo = _photos[i];
-          final bytes = _photoBytes[photo.path] ?? await photo.readAsBytes();
+          var bytes = _photoBytes[photo.path] ?? await photo.readAsBytes();
+          if (bytes.lengthInBytes > 600 * 1024) {
+            try {
+              final compressed = await FlutterImageCompress.compressWithList(
+                bytes,
+                minHeight: 1280,
+                minWidth: 1280,
+                quality: 80,
+              );
+              if (compressed.isNotEmpty) {
+                bytes = Uint8List.fromList(compressed);
+              }
+            } catch (_) {}
+          }
           final extension = _photoExtension(photo.name);
           final ref = FirebaseStorage.instance
               .ref()
@@ -203,6 +224,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           if (uploadWarnings.isNotEmpty) uploadWarnings.join(' '),
         ].where((part) => part.isNotEmpty).join('\n'),
         photoUrls: urls,
+        entryId: wasteId,
       );
 
       _showSuccess('Waste entry recorded successfully!');
@@ -461,6 +483,22 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
           ),
           const SizedBox(height: 20),
           _buildItemSelector(items),
+          if (_itemType == 'menu_item')
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: colors.warning),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Note: Logging menu item waste does not deduct raw ingredients from stock.',
+                      style: TextStyle(color: colors.warning, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           const SizedBox(height: 16),
           Row(
             children: [

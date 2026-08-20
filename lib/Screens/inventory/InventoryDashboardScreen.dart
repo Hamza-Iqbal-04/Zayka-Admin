@@ -1053,12 +1053,14 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                       return !dt.isBefore(from);
                     }).toList();
                     final movementStreamFailed = movSnap.hasError;
-                    final received = ranged
-                        .where((m) => m['movementType'] == 'receiving')
-                        .length;
+                    final received = ranged.where((m) {
+                      final t = (m['movementType'] ?? '').toString();
+                      final isInTransit = m['isInTransit'] == true;
+                      return !isInTransit && (t == 'receiving' || t == 'transfer_in' || t == 'dish_transfer_in');
+                    }).length;
                     final deducted = ranged.where((m) {
                       final t = (m['movementType'] ?? '').toString();
-                      return t == 'order_deduction' || t == 'waste';
+                      return t == 'order_deduction' || t == 'waste' || t == 'transfer_out' || t == 'dish_transfer_out';
                     }).length;
                     final adjusted = ranged
                         .where((m) => m['movementType'] == 'manual_adjustment')

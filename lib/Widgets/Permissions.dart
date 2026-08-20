@@ -28,6 +28,9 @@ class Permissions {
   static const String canManageWallet = 'canManageWallet';
   // --- Analytics ---
   static const String canManageAnalytics = 'canManageAnalytics';
+  // --- Marketing & Promotions ---
+  static const String canManagePromotions = 'canManagePromotions';
+  static const String canManageCustomerOutreach = 'canManageCustomerOutreach';
 }
 
 class AppScreen {

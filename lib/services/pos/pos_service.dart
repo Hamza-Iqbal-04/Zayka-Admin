@@ -17,7 +17,6 @@ import 'pos_models.dart';
 import 'stale_order_resolution_service.dart';
 import '../inventory/inventory_service.dart';
 import '../qr/qr_token_service.dart';
-import '../../Widgets/RiderAssignment.dart';
 
 class _AllocatedPaymentPart {
   final String method;
@@ -465,6 +464,7 @@ class PosService extends ChangeNotifier {
   DateTime? _tableOccupiedAt; // NEW: track when table was seated
   String? _seatingHoldId;
   DateTime? _seatingHoldExpiresAt;
+  String? _selectedReservationId;
 
   @override
   void dispose() {
@@ -525,6 +525,7 @@ class PosService extends ChangeNotifier {
   String? get registerSessionId => _registerSessionId;
   String? get seatingHoldId => _seatingHoldId;
   DateTime? get seatingHoldExpiresAt => _seatingHoldExpiresAt;
+  String? get selectedReservationId => _selectedReservationId;
   String? get backgroundError => _backgroundError;
 
   void clearBackgroundError() {
@@ -810,6 +811,7 @@ class PosService extends ChangeNotifier {
     _tableOccupiedAt = null;
     _seatingHoldId = null;
     _seatingHoldExpiresAt = null;
+    _selectedReservationId = null;
     _disposeSubscription();
     notifyListeners();
   }
@@ -2630,6 +2632,8 @@ class PosService extends ChangeNotifier {
       if (selectedTableId != null) 'tableId': selectedTableId,
       if (selectedTableName != null) 'tableName': selectedTableName,
       if (selectedTableName != null) 'tableNumber': selectedTableName,
+      if (_selectedReservationId != null && _selectedReservationId!.isNotEmpty)
+        'reservationId': _selectedReservationId,
       if (guestCount != null && guestCount > 0) 'guestCount': guestCount,
       if (guestCount != null && guestCount > 0) 'numberOfGuests': guestCount,
       if (orderType == PosOrderType.delivery) ...{
@@ -3619,12 +3623,20 @@ class PosService extends ChangeNotifier {
             } else {
               _tableOccupiedAt = null;
             }
+            final occupiedResId =
+                tableData['occupiedReservationId']?.toString().trim();
+            if (occupiedResId != null && occupiedResId.isNotEmpty) {
+              _selectedReservationId = occupiedResId;
+            } else {
+              _selectedReservationId = null;
+            }
+
             final isSeatedTable = occupiedSource == 'reservation' ||
                 occupiedSource == 'reservation_seated' ||
                 occupiedSource == 'walkin' ||
                 occupiedSource == 'pos' ||
                 occupiedSource == 'seating_hold' ||
-                (tableData['occupiedReservationId']?.toString() ?? '').isNotEmpty;
+                (occupiedResId != null && occupiedResId.isNotEmpty);
             final isRecentlyOccupied = timestamp is Timestamp &&
                 DateTime.now().difference(timestamp.toDate()).inHours < 4;
 

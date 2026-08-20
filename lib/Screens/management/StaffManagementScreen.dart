@@ -1353,6 +1353,11 @@ class _StaffEditDialogState extends State<_StaffEditDialog> {
                     content: Text('Please select at least one branch')));
                 return;
               }
+              if (_selectedRole == 'driver' && _selectedBranches.length > 1) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('Riders must be assigned to exactly one branch. To move a rider, deselect the old branch and select the new one.')));
+                return;
+              }
 
               final Map<String, dynamic> roleFields = {};
               if (_selectedRole == 'driver') {

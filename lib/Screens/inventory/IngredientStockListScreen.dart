@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -36,10 +37,20 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   late final InventoryService _service;
   bool _serviceInitialized = false;
   final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
   String _search = '';
   String _filter = 'all';
   String _selectedCategory = 'all';
   bool _isGridView = false;
+
+  void _onSearchChanged(String v) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        setState(() => _search = v.trim().toLowerCase());
+      }
+    });
+  }
 
   // ✅ Cache the combined stream so it is NOT recreated on every setState/build.
   // Recreate only when branch IDs actually change.
@@ -73,14 +84,16 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
 
   bool _listsEqual(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
-    for (int i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
+    final setA = a.toSet();
+    for (final item in b) {
+      if (!setA.contains(item)) return false;
     }
     return true;
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -403,25 +416,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       List<IngredientModel> all, List<String> branchIds) {
     final totalValue = all.fold<double>(
       0,
-      (total, i) => total + (i.costPerUnit * i.getStockForBranches(branchIds)),
+      (total, i) => total + (i.costPerUnit * i.getUsableStockForBranches(branchIds)),
     );
     final lowStockCount =
         all.where((i) => i.isLowStockInAnyBranch(branchIds)).length;
     final outOfStockCount =
         all.where((i) => i.isOutOfStockInAnyBranch(branchIds)).length;
 
-    return Row(
-      children: [
-        _buildStatCard(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final card1 = _buildStatCard(
           title: 'Total Ingredients',
           value: all.length.toString(),
           icon: Icons.inventory_2_outlined,
           iconColor: Theme.of(context).colorScheme.primary,
           bgColor: Theme.of(context).colorScheme.primary.withOpacity(0.1),
           subtitle: 'Active inventory',
-        ),
-        const SizedBox(width: 16),
-        _buildStatCard(
+        );
+        final card2 = _buildStatCard(
           title: 'Low Stock Items',
           value: lowStockCount.toString(),
           icon: Icons.warning_amber_rounded,
@@ -431,9 +443,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           subtitleColor: lowStockCount > 0
               ? Colors.orange.shade800
               : Colors.green.shade600,
-        ),
-        const SizedBox(width: 16),
-        _buildStatCard(
+        );
+        final card3 = _buildStatCard(
           title: 'Out of Stock',
           value: outOfStockCount.toString().padLeft(2, '0'),
           icon: Icons.block,
@@ -444,17 +455,38 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               : 'Fully stocked',
           subtitleColor:
               outOfStockCount > 0 ? Colors.red.shade800 : Colors.green.shade600,
-        ),
-        const SizedBox(width: 16),
-        _buildStatCard(
+        );
+        final card4 = _buildStatCard(
           title: 'Inventory Value',
           value: CurrencyFormatter.format(totalValue),
           icon: Icons.payments_outlined,
           iconColor: Colors.teal.shade600,
           bgColor: Colors.teal.withOpacity(0.1),
           subtitle: 'Estimated cost basis',
-        ),
-      ],
+        );
+
+        if (constraints.maxWidth < 980) {
+          return Column(
+            children: [
+              Row(children: [card1, const SizedBox(width: 16), card2]),
+              const SizedBox(height: 16),
+              Row(children: [card3, const SizedBox(width: 16), card4]),
+            ],
+          );
+        }
+
+        return Row(
+          children: [
+            card1,
+            const SizedBox(width: 16),
+            card2,
+            const SizedBox(width: 16),
+            card3,
+            const SizedBox(width: 16),
+            card4,
+          ],
+        );
+      },
     );
   }
 
@@ -469,9 +501,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
     final premiumShadow = [
       BoxShadow(
         color: isDark
@@ -573,7 +602,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             height: 38,
             child: TextField(
               controller: _searchController,
-              onChanged: (v) => setState(() => _search = v.toLowerCase()),
+              onChanged: _onSearchChanged,
               style: TextStyle(
                   color: Theme.of(context).textTheme.bodyLarge?.color,
                   fontSize: 13),
@@ -587,10 +616,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     ? IconButton(
                         icon: Icon(Icons.close,
                             color: Theme.of(context).hintColor, size: 16),
-                        onPressed: () => setState(() {
-                          _search = '';
-                          _searchController.clear();
-                        }),
+                        onPressed: () {
+                          _searchDebounce?.cancel();
+                          setState(() {
+                            _search = '';
+                            _searchController.clear();
+                          });
+                        },
                       )
                     : null,
                 filled: true,
@@ -668,12 +700,15 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         fontWeight: FontWeight.w600)),
                 backgroundColor: Theme.of(context).colorScheme.primary,
                 side: BorderSide.none,
-                onPressed: () => setState(() {
-                  _search = '';
-                  _searchController.clear();
-                  _filter = 'all';
-                  _selectedCategory = 'all';
-                }),
+                onPressed: () {
+                  _searchDebounce?.cancel();
+                  setState(() {
+                    _search = '';
+                    _searchController.clear();
+                    _filter = 'all';
+                    _selectedCategory = 'all';
+                  });
+                },
               ),
             ),
           GestureDetector(
@@ -829,44 +864,47 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: SizedBox(
-              width: 1400,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Container(
-                    color:
-                        Theme.of(context).colorScheme.primary.withOpacity(0.05),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 16),
-                    child: Row(
-                      children: [
-                        _buildTableHeaderCell('Ingredient / SKU', 280),
-                        _buildTableHeaderCell('Category', 110),
-                        _buildTableHeaderCell('On-Hand', 130),
-                        _buildTableHeaderCell('Reserved', 120),
-                        _buildTableHeaderCell('Available', 130),
-                        _buildTableHeaderCell('Min Threshold', 120),
-                        _buildTableHeaderCell('Unit Cost', 110),
-                        _buildTableHeaderCell('Allergens', 100),
-                        _buildTableHeaderCell('Expiry / Status', 130),
-                        _buildTableHeaderCell('Actions', 160,
-                            alignment: Alignment.centerRight),
-                      ],
-                    ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final widths = _StockTableWidths.fromAvailable(constraints.maxWidth);
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: widths.total,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Container(
+                        color: Theme.of(context).colorScheme.primary.withOpacity(0.05),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                        child: Row(
+                          children: [
+                            _buildTableHeaderCell('Ingredient / SKU', widths.name),
+                            _buildTableHeaderCell('Category', widths.category),
+                            _buildTableHeaderCell('On-Hand', widths.onHand),
+                            _buildTableHeaderCell('Reserved', widths.reserved),
+                            _buildTableHeaderCell('Available', widths.available),
+                            _buildTableHeaderCell('Min Threshold', widths.minThreshold),
+                            _buildTableHeaderCell('Unit Cost', widths.unitCost),
+                            _buildTableHeaderCell('Allergens', widths.allergens),
+                            _buildTableHeaderCell('Expiry / Status', widths.status),
+                            _buildTableHeaderCell('Actions', widths.actions, alignment: Alignment.centerRight),
+                          ],
+                        ),
+                      ),
+                      ...ingredients.map((i) => _buildTableRowPC(
+                          context: context,
+                          ingredient: i,
+                          recipes: recipes,
+                          userScope: userScope,
+                          branchIds: branchIds,
+                          canRestock: canRestock,
+                          widths: widths)),
+                    ],
                   ),
-                  ...ingredients.map((i) => _buildTableRowPC(
-                      context: context,
-                      ingredient: i,
-                      recipes: recipes,
-                      userScope: userScope,
-                      branchIds: branchIds,
-                      canRestock: canRestock)),
-                ],
-              ),
-            ),
+                ),
+              );
+            },
           ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -961,6 +999,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     required UserScopeService userScope,
     required List<String> branchIds,
     required bool canRestock,
+    required _StockTableWidths widths,
   }) {
     final i = ingredient;
     final catIcon = _getCategoryIcon(i.category);
@@ -1014,8 +1053,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       rowAccentColor = Colors.orange.shade400;
 
     return Material(
-      // FIX C4: The previous ternary had a dead second branch (Brightness.dark
-      // was checked twice, so the Color(0xFF303134) path was unreachable).
       color: Theme.of(context).brightness == Brightness.dark
           ? const Color(0xFF303134)
           : Colors.white,
@@ -1033,7 +1070,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           child: Row(
             children: [
               SizedBox(
-                width: 280,
+                width: widths.name,
                 child: Row(
                   children: [
                     _buildAvatarPC(i, catColor, catIcon),
@@ -1098,7 +1135,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               // Category
               SizedBox(
-                width: 110,
+                width: widths.category,
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Container(
@@ -1113,13 +1150,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         style: TextStyle(
                             color: catColor,
                             fontSize: 12,
-                            fontWeight: FontWeight.bold)),
+                            fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis),
                   ),
                 ),
               ),
               // ── On-Hand ──
               SizedBox(
-                width: 130,
+                width: widths.onHand,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1162,7 +1200,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               // ── Reserved ──
               SizedBox(
-                width: 120,
+                width: widths.reserved,
                 child: () {
                   final reserved = i.getReservedForBranches(branchIds);
                   if (reserved <= 0) {
@@ -1211,7 +1249,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               // ── Available ──
               SizedBox(
-                width: 130,
+                width: widths.available,
                 child: () {
                   final available = i.getAvailableForBranches(branchIds);
                   final expired = i.getExpiredStockForBranches(branchIds);
@@ -1270,7 +1308,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               // ── Min Threshold ──
               SizedBox(
-                width: 120,
+                width: widths.minThreshold,
                 child: Text(
                   UnitUtils.formatQuantity(minThreshold, i.unit),
                   style: TextStyle(
@@ -1280,11 +1318,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           ?.color
                           ?.withOpacity(0.55),
                       fontSize: 12),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
 
               SizedBox(
-                width: 110,
+                width: widths.unitCost,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1296,7 +1335,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 ?.color
                                 ?.withOpacity(0.87),
                             fontSize: 13,
-                            fontWeight: FontWeight.w600)),
+                            fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 2),
                     Text('Per ${i.unit}',
                         style: TextStyle(
@@ -1305,12 +1345,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                 .bodyMedium
                                 ?.color
                                 ?.withOpacity(0.5),
-                            fontSize: 12)),
+                            fontSize: 12),
+                        overflow: TextOverflow.ellipsis),
                   ],
                 ),
               ),
               SizedBox(
-                width: 100,
+                width: widths.allergens,
                 child: i.allergenTags.isEmpty
                     ? Container(
                         width: 20,
@@ -1328,7 +1369,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         message: i.allergenTags
                             .map((a) => IngredientModel.allergenLabel(a))
                             .join(', '),
-                        // FIX M5: show all allergen tags (not just the first one)
                         child: Wrap(
                           spacing: 4,
                           runSpacing: 4,
@@ -1354,7 +1394,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       ),
               ),
               SizedBox(
-                width: 130,
+                width: widths.status,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1362,11 +1402,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                       children: [
                         Icon(expiryIcon, size: 14, color: expiryColor),
                         const SizedBox(width: 6),
-                        Text(expiryText,
-                            style: TextStyle(
-                                color: expiryColor,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700)),
+                        Expanded(
+                          child: Text(expiryText,
+                              style: TextStyle(
+                                  color: expiryColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700),
+                              overflow: TextOverflow.ellipsis),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -1374,12 +1417,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         style: TextStyle(
                             color: expiryColor.withOpacity(0.8),
                             fontSize: 12,
-                            fontWeight: FontWeight.bold)),
+                            fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis),
                   ],
                 ),
               ),
               SizedBox(
-                width: 160,
+                width: widths.actions,
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: Row(
@@ -1445,6 +1489,9 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       ),
     );
   }
+
+  static _StockTableWidths _calculateTableWidths(double maxWidth) =>
+      _StockTableWidths.fromAvailable(maxWidth);
 
   Widget _buildAvatarPC(IngredientModel i, Color catColor, IconData catIcon) {
     return Container(
@@ -1602,7 +1649,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${stock.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit} in stock',
+                          '${stock.toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit} in stock',
                           style: TextStyle(
                               color: stockColor,
                               fontSize: 13,
@@ -1970,15 +2017,22 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       }
     }).toList();
 
+    // Precompute priorities to avoid O(n log n) double-computation (MED-1 fix)
+    final priorityCache = <String, int>{};
+    for (final item in filtered) {
+      if (item.isOutOfStockInAnyBranch(branchIds)) {
+        priorityCache[item.id] = 0;
+      } else if (item.isLowStockInAnyBranch(branchIds)) {
+        priorityCache[item.id] = 1;
+      } else {
+        priorityCache[item.id] = 2;
+      }
+    }
+
     // Sort: out-of-stock first → low-stock → the rest (alphabetical within groups)
     filtered.sort((a, b) {
-      int priority(IngredientModel item) {
-        if (item.isOutOfStockInAnyBranch(branchIds)) return 0;
-        if (item.isLowStockInAnyBranch(branchIds)) return 1;
-        return 2;
-      }
-
-      final pa = priority(a), pb = priority(b);
+      final pa = priorityCache[a.id] ?? 2;
+      final pb = priorityCache[b.id] ?? 2;
       if (pa != pb) return pa.compareTo(pb);
       return a.name.compareTo(b.name);
     });
@@ -2244,7 +2298,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                              'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
                               style: TextStyle(
                                   fontSize: 12,
                                   color: Colors.grey[700],
@@ -2253,7 +2307,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                             if (i.isPerishable ||
                                 i.getReservedForBranches(branchIds) > 0)
                               Text(
-                                'Usable: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                'Usable: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: Colors.orange.shade800,
@@ -2262,7 +2316,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                             if (i.isPerishable &&
                                 i.getExpiredStockForBranches(branchIds) > 0)
                               Text(
-                                'Expired: ${i.getExpiredStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                                'Expired: ${i.getExpiredStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: Colors.red.shade700,
@@ -2422,8 +2476,8 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     UserScopeService userScope,
     List<String> branchIds,
   ) async {
-    if (!userScope.isSuperAdmin && !userScope.isDevAdmin && userScope.role != 'manager') {
-      _showSnackBar('Manual stock adjustments are restricted to managers.');
+    if (!userScope.can(Permissions.canManageInventory)) {
+      _showSnackBar('Manual stock adjustments are restricted to authorised staff.', backgroundColor: Colors.orange);
       return;
     }
     final actionBranchIds = _resolveActionBranchIds(ingredient, branchIds);
@@ -2431,6 +2485,41 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       _showSnackBar('Select a branch before adjusting stock.');
       return;
     }
+
+    String selectedBranch = actionBranchIds.first;
+    if (actionBranchIds.length > 1) {
+      final branchFilter = context.read<BranchFilterService>();
+      final picked = await showDialog<String>(
+        context: context,
+        builder: (dCtx) {
+          return AlertDialog(
+            title: const Text('Select Branch for Adjustment'),
+            content: SizedBox(
+              width: 380,
+              child: ListView(
+                shrinkWrap: true,
+                children: actionBranchIds.map((bid) {
+                  final name = branchFilter.getBranchName(bid);
+                  final currentStock = (ingredient.branchStocks[bid] as num?)?.toDouble() ?? 0.0;
+                  return ListTile(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: Text('Current Stock: ${currentStock.toStringAsFixed(2)} ${ingredient.unit}'),
+                    trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+                    onTap: () => Navigator.pop(dCtx, bid),
+                  );
+                }).toList(),
+              ),
+            ),
+          );
+        },
+      );
+      if (picked == null) return;
+      selectedBranch = picked;
+    }
+
+    final branchName = context.read<BranchFilterService>().getBranchName(selectedBranch);
+    final currentBranchStock = (ingredient.branchStocks[selectedBranch] as num?)?.toDouble() ?? 0.0;
 
     final deltaController = TextEditingController();
     final noteController = TextEditingController();
@@ -2462,7 +2551,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      ingredient.name,
+                      '${ingredient.name} • $branchName',
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -2471,7 +2560,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Current stock: ${ingredient.getStockForBranches(actionBranchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${ingredient.unit}',
+                      'Current branch stock: ${currentBranchStock.toStringAsFixed(2)} ${ingredient.unit}',
                       style: TextStyle(color: context.appColors.textSecondary),
                     ),
                     const SizedBox(height: 14),
@@ -2519,8 +2608,13 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     const SizedBox(height: 10),
                     TextField(
                       controller: noteController,
+                      maxLength: 500,
+                      maxLines: 3,
                       decoration: const InputDecoration(
                         labelText: 'Note (optional)',
+                        hintText: 'Reason, ref number, etc.',
+                        alignLabelWithHint: true,
+                        counterText: '',
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -2542,11 +2636,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                   );
                                   return;
                                 }
+                                final confirm = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Confirm Adjustment'),
+                                    content: Text('Are you sure you want to adjust $branchName stock by $delta ${ingredient.unit}?'),
+                                    actions: [
+                                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                      ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Confirm')),
+                                    ],
+                                  ),
+                                );
+                                if (confirm != true) return;
+                                
                                 setStateSheet(() => saving = true);
                                 try {
                                   await _service.manualAdjustStock(
                                     ingredientId: ingredient.id,
-                                    branchIds: actionBranchIds,
+                                    branchIds: [selectedBranch],
                                     delta: delta,
                                     reason: reason,
                                     recordedBy:
@@ -2565,8 +2672,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                                     recordedByUid: userScope.userIdentifier,
                                     note: noteController.text.trim(),
                                   );
-                                  if (context.mounted) {
+                                  if (ctx.mounted) {
                                     Navigator.pop(ctx);
+                                  }
+                                  if (context.mounted) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       const SnackBar(
                                         content:
@@ -2754,28 +2863,12 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     IngredientModel ingredient,
     List<String> branchIds,
   ) {
-    String? scopedBranchId;
-    for (final id in branchIds) {
-      final clean = id.trim();
-      if (clean.isNotEmpty) {
-        scopedBranchId = clean;
-        break;
-      }
-    }
-    if (scopedBranchId != null) {
-      return [scopedBranchId];
-    }
-    String? ingredientBranchId;
-    for (final id in ingredient.branchIds) {
-      final clean = id.trim();
-      if (clean.isNotEmpty) {
-        ingredientBranchId = clean;
-        break;
-      }
-    }
-    if (ingredientBranchId != null) {
-      return [ingredientBranchId];
-    }
+    final validBranches = branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty).toList();
+    if (validBranches.isNotEmpty) return validBranches;
+    
+    final validIngredientBranches = ingredient.branchIds.map((id) => id.trim()).where((id) => id.isNotEmpty).toList();
+    if (validIngredientBranches.isNotEmpty) return validIngredientBranches;
+    
     if (ingredient.branchStocks.isNotEmpty) {
       return [ingredient.branchStocks.keys.first];
     }
@@ -2786,7 +2879,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     if (!mounted) {
       return;
     }
-    if (backgroundColor != Colors.green) {
+    if (backgroundColor == Colors.red) {
       showAppErrorDialog(context, Exception(message));
       return;
     }
@@ -2840,288 +2933,69 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// (Legacy classes removed – restock now navigates directly to PurchaseOrdersScreen)
-// ─────────────────────────────────────────────────────────────────────────────
-class _RestockOrderWrapper extends StatelessWidget {
-  final IngredientModel ingredient;
-  final double restockQty;
-  final List<String> branchIds;
+class _StockTableWidths {
+  final double name;
+  final double category;
+  final double onHand;
+  final double reserved;
+  final double available;
+  final double minThreshold;
+  final double unitCost;
+  final double allergens;
+  final double status;
+  final double actions;
+  final double total;
 
-  const _RestockOrderWrapper({
-    required this.ingredient,
-    required this.restockQty,
-    required this.branchIds,
+  const _StockTableWidths({
+    required this.name,
+    required this.category,
+    required this.onHand,
+    required this.reserved,
+    required this.available,
+    required this.minThreshold,
+    required this.unitCost,
+    required this.allergens,
+    required this.status,
+    required this.actions,
+    required this.total,
   });
 
-  @override
-  Widget build(BuildContext context) {
-    // Import at build time to avoid circular dependency at top-level
-    return _RestockPurchaseOrderBridge(
-      ingredient: ingredient,
-      restockQty: restockQty,
-      branchIds: branchIds,
+  factory _StockTableWidths.fromAvailable(double maxWidth) {
+    final effectiveWidth = maxWidth > 1250 ? maxWidth : 1250.0;
+    final name = (effectiveWidth * 0.22).clamp(240.0, 480.0);
+    final category = (effectiveWidth * 0.09).clamp(100.0, 160.0);
+    final onHand = (effectiveWidth * 0.09).clamp(100.0, 160.0);
+    final reserved = (effectiveWidth * 0.08).clamp(90.0, 140.0);
+    final available = (effectiveWidth * 0.10).clamp(110.0, 180.0);
+    final minThreshold = (effectiveWidth * 0.08).clamp(90.0, 140.0);
+    final unitCost = (effectiveWidth * 0.08).clamp(90.0, 140.0);
+    final allergens = (effectiveWidth * 0.08).clamp(90.0, 150.0);
+    final status = (effectiveWidth * 0.09).clamp(100.0, 160.0);
+    final actions = (effectiveWidth * 0.09).clamp(130.0, 180.0);
+    final sum = name +
+        category +
+        onHand +
+        reserved +
+        available +
+        minThreshold +
+        unitCost +
+        allergens +
+        status +
+        actions;
+    final total = sum > effectiveWidth ? sum : effectiveWidth;
+    return _StockTableWidths(
+      name: name,
+      category: category,
+      onHand: onHand,
+      reserved: reserved,
+      available: available,
+      minThreshold: minThreshold,
+      unitCost: unitCost,
+      allergens: allergens,
+      status: status,
+      actions: actions,
+      total: total,
     );
   }
 }
 
-class _RestockPurchaseOrderBridge extends StatelessWidget {
-  final IngredientModel ingredient;
-  final double restockQty;
-  final List<String> branchIds;
-
-  const _RestockPurchaseOrderBridge({
-    required this.ingredient,
-    required this.restockQty,
-    required this.branchIds,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    // Dynamically build the purchase order form pre-filled with ingredient data
-    return _RestockPurchaseOrderScreen(
-      ingredient: ingredient,
-      restockQty: restockQty,
-      branchIds: branchIds,
-    );
-  }
-}
-
-class _RestockPurchaseOrderScreen extends StatelessWidget {
-  final IngredientModel ingredient;
-  final double restockQty;
-  final List<String> branchIds;
-
-  const _RestockPurchaseOrderScreen({
-    required this.ingredient,
-    required this.restockQty,
-    required this.branchIds,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Restock: ${ingredient.name}'),
-        backgroundColor: const Color(0xFF8AB4F8),
-        foregroundColor: Colors.white,
-        elevation: 0,
-      ),
-      body: Container(
-        color: Theme.of(context).scaffoldBackgroundColor,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900),
-            child: Card(
-              margin: const EdgeInsets.all(24),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
-              child: Padding(
-                padding: const EdgeInsets.all(32),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Alert banner
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: ingredient.isOutOfStockForBranches(branchIds)
-                            ? Colors.red.shade50
-                            : Colors.orange.shade50,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: ingredient.isOutOfStockForBranches(branchIds)
-                              ? Colors.red.shade200
-                              : Colors.orange.shade200,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            ingredient.isOutOfStockForBranches(branchIds)
-                                ? Icons.block
-                                : Icons.warning_amber_rounded,
-                            color: ingredient.isOutOfStockForBranches(branchIds)
-                                ? Colors.red.shade600
-                                : Colors.orange.shade700,
-                            size: 28,
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  ingredient.isOutOfStockForBranches(branchIds)
-                                      ? '🚨 Out of Stock'
-                                      : '⚠️ Low Stock',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: ingredient
-                                            .isOutOfStockForBranches(branchIds)
-                                        ? Colors.redAccent
-                                        : Colors.orangeAccent,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '${ingredient.name} — Current: '
-                                  '${ingredient.getStockForBranches(branchIds).toStringAsFixed(1)} ${ingredient.unit} | '
-                                  'Min threshold: ${ingredient.getMinThresholdForBranches(branchIds).toStringAsFixed(1)} ${ingredient.unit} | '
-                                  'Suggested restock: ${restockQty.toStringAsFixed(1)} ${ingredient.unit}',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: Theme.of(context).brightness ==
-                                            Brightness.dark
-                                        ? Colors.grey[400]
-                                        : Colors.grey[600],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      'To create a purchase order for this ingredient, go to Procurement.',
-                      style:
-                          TextStyle(fontSize: 15, color: Colors.grey.shade700),
-                    ),
-                    const SizedBox(height: 24),
-                    // Info table
-                    Container(
-                      decoration: BoxDecoration(
-                        border:
-                            Border.all(color: Theme.of(context).dividerColor),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Column(
-                        children: [
-                          _infoRow(context, 'Ingredient', ingredient.name,
-                              isFirst: true),
-                          _infoRow(context, 'SKU', ingredient.sku ?? '—'),
-                          _infoRow(context, 'Unit', ingredient.unit),
-                          _infoRow(context, 'Cost per Unit',
-                              CurrencyFormatter.format(ingredient.costPerUnit)),
-                          _infoRow(
-                            context,
-                            'Suggested Qty',
-                            '${restockQty.toStringAsFixed(1)} ${ingredient.unit}',
-                            highlight: true,
-                          ),
-                          _infoRow(
-                            context,
-                            'Estimated Cost',
-                            CurrencyFormatter.format(
-                                (restockQty * ingredient.costPerUnit)),
-                            highlight: true,
-                            isLast: true,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        OutlinedButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Cancel'),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    'Go to Central Kitchen → New Transfer for ${ingredient.name}'),
-                                backgroundColor: const Color(0xFF8AB4F8),
-                                duration: const Duration(seconds: 4),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.factory),
-                          label: const Text('Request from CK'),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            // Navigate to purchase order creation screen
-                            // The user will create PO from the Purchases module
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                    'Go to Procurement → New Procurement to order ${ingredient.name}'),
-                                backgroundColor: const Color(0xFF8AB4F8),
-                                duration: const Duration(seconds: 4),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.shopping_cart_checkout),
-                          label: const Text('New PO'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF8AB4F8),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 14),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _infoRow(BuildContext context, String label, String value,
-      {bool highlight = false, bool isFirst = false, bool isLast = false}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-      decoration: BoxDecoration(
-        color: highlight ? Colors.deepPurple.shade50 : Colors.white,
-        borderRadius: BorderRadius.vertical(
-          top: isFirst ? const Radius.circular(12) : Radius.zero,
-          bottom: isLast ? const Radius.circular(12) : Radius.zero,
-        ),
-        border: isLast
-            ? null
-            : Border(bottom: BorderSide(color: Theme.of(context).dividerColor)),
-      ),
-      child: Row(
-        children: [
-          Text(label,
-              style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodyMedium
-                      ?.color
-                      ?.withOpacity(0.6),
-                  fontWeight: FontWeight.w500)),
-          const Spacer(),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: highlight ? FontWeight.bold : FontWeight.w600,
-              color: highlight ? Colors.deepPurple.shade700 : Colors.black87,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}

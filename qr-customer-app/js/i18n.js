@@ -21,6 +21,8 @@ window.i18n = {
         total: "Total:",
         checkout: "Checkout",
         orderNotes: "Order Notes (Optional)",
+        specialInstructions: "Special instructions",
+        specialInstructionsHint: "e.g. No onions, extra spicy…",
         submitOrder: "Submit Order",
         yourOrder: "Your Order",
         realtimeUpdates: "Real-time updates from the kitchen",
@@ -36,6 +38,7 @@ window.i18n = {
         emptyCartTitle: "Empty Cart",
         emptyCartMsg: "Add some items from the menu to get started",
         add: "Add",
+        remove: "Remove",
         update: "Update",
         outOfStock: "Out of Stock",
         invalidQr: "Invalid QR Code. Please scan the code on your table again.",
@@ -112,6 +115,8 @@ window.i18n = {
         total: "المجموع:",
         checkout: "الدفع",
         orderNotes: "ملاحظات الطلب (اختياري)",
+        specialInstructions: "تعليمات خاصة",
+        specialInstructionsHint: "مثال: بدون بصل، حار جداً...",
         submitOrder: "إرسال الطلب",
         yourOrder: "طلبك",
         realtimeUpdates: "تحديثات مباشرة من المطبخ",
@@ -127,6 +132,7 @@ window.i18n = {
         emptyCartTitle: "عربة التسوق فارغة",
         emptyCartMsg: "أضف بعض العناصر من القائمة للبدء",
         add: "إضافة",
+        remove: "إزالة",
         update: "تحديث",
         outOfStock: "غير متوفر",
         invalidQr: "رمز QR غير صالح. يرجى مسح الرمز الموجود على طاولتك مرة أخرى.",
@@ -249,6 +255,10 @@ window.updateUIStrings = function() {
     const notesInput = document.getElementById('order-notes');
     if (notesInput) {
         notesInput.placeholder = window.t('orderNotes');
+    }
+    const modalNotesInput = document.getElementById('modal-notes');
+    if (modalNotesInput) {
+        modalNotesInput.placeholder = window.t('specialInstructionsHint');
     }
 };
 

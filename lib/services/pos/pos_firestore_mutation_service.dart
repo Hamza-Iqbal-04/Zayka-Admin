@@ -14,6 +14,8 @@ import '../../constants.dart';
 import 'pos_direct_write_guard.dart';
 import 'pos_models.dart';
 import 'pos_order_lifecycle.dart';
+import 'reservation_service.dart';
+import 'bulk_order_service.dart';
 
 List<String> _stringList(dynamic value) =>
     PosFirestoreMutationService._stringList(value);
@@ -1206,6 +1208,20 @@ class PosFirestoreMutationService {
               );
             }
           }
+
+          final bulkOrderId = data['bulkOrderId']?.toString().trim();
+          if (bulkOrderId != null && bulkOrderId.isNotEmpty && branchId.isNotEmpty) {
+            unawaited(
+              BulkOrderService().handleLinkedPosOrderCancellation(
+                branchId: branchId,
+                bulkOrderId: bulkOrderId,
+                posOrderId: cleanOrderId,
+                actor: actor.name.isNotEmpty ? actor.name : actor.id,
+                reason: reason,
+                source: 'kds',
+              ),
+            );
+          }
         }
         if (isDineIn && branchId.isNotEmpty && tableId.isNotEmpty) {
           final isClosed = updatedStatus == AppConstants.statusCancelled ||
@@ -1574,6 +1590,10 @@ class PosFirestoreMutationService {
         throw StateError('Table was not found. Refresh the floor plan.');
       }
 
+      final targetData =
+          targetRaw is Map ? Map<String, dynamic>.from(targetRaw) : <String, dynamic>{};
+      final occupiedResId = targetData['occupiedReservationId']?.toString().trim();
+
       final orderRefs = activeCand.map((d) => d.reference).toList();
       final futures = orderRefs.map((r) => tx.get(r)).toList();
       final snaps = futures.isNotEmpty ? await Future.wait(futures) : [];
@@ -1589,11 +1609,13 @@ class PosFirestoreMutationService {
         );
       }).toList();
 
+      // Bug 9 fix: use tablesRoot from _tableRootKey instead of hardcoding
+      // 'Tables' so legacy branch schemas are handled correctly.
       if (validOrderSnaps.isEmpty) {
         tx.update(
             branchRef,
             _tableDirtyUpdate(
-              tableRoot: 'Tables',
+              tableRoot: tablesRoot,
               tableId: tableId,
               actor: actor,
               operationId: cleanOperationId,
@@ -1601,14 +1623,16 @@ class PosFirestoreMutationService {
             ));
       } else {
         final currentId = validOrderSnaps.first.id;
+        // Bug 9 fix: use the dynamically resolved tablesRoot key so that
+        // legacy branches using a different schema are handled correctly.
         tx.update(branchRef, {
-          'Tables.$tableId.status': 'occupied',
-          'Tables.$tableId.occupiedSource': 'pos_order',
-          'Tables.$tableId.currentOrderId': currentId,
-          'Tables.$tableId.activeOrderIds': validOrderSnaps.map<String>((doc) => doc.id).toList(),
-          'Tables.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
-          'Tables.$tableId.lastTableReconcileReason': reason,
-          'Tables.$tableId.lastTableReconciledBy': actor.id,
+          '$tablesRoot.$tableId.status': 'occupied',
+          '$tablesRoot.$tableId.occupiedSource': 'pos_order',
+          '$tablesRoot.$tableId.currentOrderId': currentId,
+          '$tablesRoot.$tableId.activeOrderIds': validOrderSnaps.map<String>((doc) => doc.id).toList(),
+          '$tablesRoot.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
+          '$tablesRoot.$tableId.lastTableReconcileReason': reason,
+          '$tablesRoot.$tableId.lastTableReconciledBy': actor.id,
           'lastPosTableOperationId': cleanOperationId,
         });
       }
@@ -1626,9 +1650,23 @@ class PosFirestoreMutationService {
           if (tableName != null) 'tableName': tableName,
           'reason': reason,
         },
-        result: {'activeOrders': validOrderSnaps.length},
+        result: {
+          'activeOrders': validOrderSnaps.length,
+          if (validOrderSnaps.isEmpty && occupiedResId != null)
+            'completedReservationId': occupiedResId,
+        },
       );
     }).timeout(writeTimeout);
+
+    // Auto-complete seated reservation for this table in background if orders are cleared
+    unawaited(
+      ReservationService().completeSeatedReservationForTable(
+        branchId: branchId,
+        tableId: tableId,
+        actor: actor.id,
+        reason: 'Table reconciled: orders completed and cleared',
+      ),
+    );
   }
 
   Future<Map<String, dynamic>> seatTable({
@@ -1853,7 +1891,7 @@ class PosFirestoreMutationService {
         ...requestRefs.map((r) => tx.get(r)),
       ];
 
-      final snaps = futures.isNotEmpty ? await Future.wait(futures) : [];
+        final snaps = futures.isNotEmpty ? await Future.wait(futures) : [];
       
       int snapIndex = 0;
       final sessionSnaps = snaps.sublist(snapIndex, snapIndex + sessionRefs.length);
@@ -1864,6 +1902,13 @@ class PosFirestoreMutationService {
       tx.update(branchRef, {
         '$tablesRoot.$tableId.status': 'available',
         '$tablesRoot.$tableId.occupiedSource': FieldValue.delete(),
+        '$tablesRoot.$tableId.occupiedReservationId': FieldValue.delete(),
+        '$tablesRoot.$tableId.occupiedAt': FieldValue.delete(),
+        '$tablesRoot.$tableId.occupiedBy': FieldValue.delete(),
+        '$tablesRoot.$tableId.guestCount': FieldValue.delete(),
+        '$tablesRoot.$tableId.reservationId': FieldValue.delete(),
+        '$tablesRoot.$tableId.reservationCustomer': FieldValue.delete(),
+        '$tablesRoot.$tableId.reservationTime': FieldValue.delete(),
         '$tablesRoot.$tableId.currentOrderId': FieldValue.delete(),
         '$tablesRoot.$tableId.activeOrderIds': <String>[],
         '$tablesRoot.$tableId.dirtyAt': FieldValue.delete(),
@@ -1926,22 +1971,29 @@ class PosFirestoreMutationService {
       _writeOperation(
         tx,
         opRef,
-        type: 'table_mark_clean',
+        type: 'table_clean',
         status: 'synced',
         branchIds: <String>[branchId],
         orderIds: const <String>[],
         actor: actor,
-        payload: {
-          'tableId': tableId,
-        },
+        payload: {'tableId': tableId},
         result: {
           'cleaned': true,
-          'ordersClosed': 0,
-          'paidOrdersCompleted': 0,
-          'unpaidOrdersCancelled': 0,
+          'sessionsCleaned': sessionSnaps.length,
+          'requestsCleaned': requestSnaps.length,
         },
       );
     }).timeout(writeTimeout);
+
+    // Ensure any lingering seated reservation associated with this table is completed
+    unawaited(
+      ReservationService().completeSeatedReservationForTable(
+        branchId: branchId,
+        tableId: tableId,
+        actor: actor.id,
+        reason: 'Table marked clean and available',
+      ),
+    );
   }
 
   Future<Map<String, dynamic>> transferTable({
@@ -2299,6 +2351,13 @@ class PosFirestoreMutationService {
       tx.update(branchRef, {
         '$tableRoot.$tableId.status': 'dirty',
         '$tableRoot.$tableId.occupiedSource': FieldValue.delete(),
+        '$tableRoot.$tableId.occupiedReservationId': FieldValue.delete(),
+        '$tableRoot.$tableId.occupiedAt': FieldValue.delete(),
+        '$tableRoot.$tableId.occupiedBy': FieldValue.delete(),
+        '$tableRoot.$tableId.guestCount': FieldValue.delete(),
+        '$tableRoot.$tableId.reservationId': FieldValue.delete(),
+        '$tableRoot.$tableId.reservationCustomer': FieldValue.delete(),
+        '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
         '$tableRoot.$tableId.currentOrderId': FieldValue.delete(),
         '$tableRoot.$tableId.activeOrderIds': <String>[],
         '$tableRoot.$tableId.forceClearedAt': FieldValue.serverTimestamp(),
@@ -2345,6 +2404,16 @@ class PosFirestoreMutationService {
 
       return txResult;
     }).timeout(writeTimeout);
+
+    // Ensure any seated reservation on this table is completed/cleared
+    unawaited(
+      ReservationService().completeSeatedReservationForTable(
+        branchId: branchId,
+        tableId: tableId,
+        actor: actor.id,
+        reason: 'Table force cleared by manager: $reason',
+      ),
+    );
 
     return result;
   }
@@ -3656,6 +3725,13 @@ class PosFirestoreMutationService {
         'lastPosTableOperationId': _operationDocId(operationId),
       '$tableRoot.$tableId.status': 'dirty',
       '$tableRoot.$tableId.occupiedSource': FieldValue.delete(),
+      '$tableRoot.$tableId.occupiedReservationId': FieldValue.delete(),
+      '$tableRoot.$tableId.occupiedAt': FieldValue.delete(),
+      '$tableRoot.$tableId.occupiedBy': FieldValue.delete(),
+      '$tableRoot.$tableId.guestCount': FieldValue.delete(),
+      '$tableRoot.$tableId.reservationId': FieldValue.delete(),
+      '$tableRoot.$tableId.reservationCustomer': FieldValue.delete(),
+      '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
       '$tableRoot.$tableId.currentOrderId': FieldValue.delete(),
       '$tableRoot.$tableId.activeOrderIds': <String>[],
       '$tableRoot.$tableId.dirtyAt': FieldValue.serverTimestamp(),

@@ -27,6 +27,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
   String _reason = 'all';
   String _datePreset = 'all'; // New state for dropdown
   DateTimeRange? _range;
+  final Set<String> _deletingIds = <String>{};
 
   void _applyDatePreset(String preset) async {
     final now = DateTime.now();
@@ -119,7 +120,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
             onPressed: () {
               final range = _range ??
                   DateTimeRange(
-                      start: DateTime.now().subtract(const Duration(days: 30)),
+                      start: DateTime(2020, 1, 1),
                       end: DateTime.now());
               CsvExportService.exportWasteHistory(context, branchIds, range);
             },
@@ -131,8 +132,13 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
           _filters(),
           Expanded(
             child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _service.streamWasteEntries(branchIds,
-                  isSuperAdmin: userScope.isSuperAdmin),
+              stream: _service.streamWasteEntries(
+                branchIds,
+                isSuperAdmin: userScope.isSuperAdmin,
+                startDate: _range?.start,
+                endDate: _range?.end,
+                limit: 5000,
+              ),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
                   return Center(
@@ -284,6 +290,14 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     );
   }
 
+  static double _entryLoss(Map<String, dynamic> e) {
+    final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+    if (loss > 0) return loss;
+    final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
+    final unitCost = (e['unitCost'] as num?)?.toDouble() ?? 0.0;
+    return qty * unitCost;
+  }
+
   List<Map<String, dynamic>> _applyFilters(List<Map<String, dynamic>> rows) {
     final q = _searchCtrl.text.trim().toLowerCase();
     final min = double.tryParse(_minCtrl.text.trim());
@@ -292,7 +306,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     return rows.where((r) {
       final name = (r['itemName'] ?? '').toString().toLowerCase();
       final reason = (r['reason'] ?? '').toString();
-      final loss = (r['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+      final loss = _entryLoss(r);
       final dt = SafeFirestoreValue.timestamp(r['wasteDate']);
 
       if (q.isNotEmpty && !name.contains(q)) return false;
@@ -310,7 +324,7 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     final colors = context.appColors;
     final photos = List<String>.from(e['photoUrls'] as List? ?? []);
     final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
-    final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+    final loss = _entryLoss(e);
     final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
     return Container(
       padding: const EdgeInsets.all(14),
@@ -332,10 +346,23 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
                       fontWeight: FontWeight.bold, color: colors.textPrimary),
                 ),
               ),
-              IconButton(
-                onPressed: () => _deleteEntry(e['id'].toString()),
-                icon: Icon(Icons.delete_outline, color: colors.danger),
-              ),
+              if (_deletingIds.contains(e['id'].toString()))
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.danger,
+                    ),
+                  ),
+                )
+              else
+                IconButton(
+                  onPressed: () => _deleteEntry(e['id'].toString()),
+                  icon: Icon(Icons.delete_outline, color: colors.danger),
+                ),
             ],
           ),
           const SizedBox(height: 4),
@@ -408,6 +435,11 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
         false;
     if (!ok) return;
     if (!mounted) return;
+    
+    setState(() {
+      _deletingIds.add(id);
+    });
+    
     try {
       final userScope = context.read<UserScopeService>();
       await _service.deleteWasteEntry(
@@ -426,6 +458,12 @@ class _WasteHistoryScreenState extends State<WasteHistoryScreen> {
     } catch (e) {
       if (mounted) {
         showAppErrorDialog(context, Exception('Delete failed: $e'));
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingIds.remove(id);
+        });
       }
     }
   }

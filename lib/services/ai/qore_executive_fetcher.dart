@@ -248,7 +248,7 @@ class QoreExecutiveFetcher {
         'activeNeedsRider': activeNeedsRider,
         'activeDineIn': activeDineIn,
         'activeDelivery': activeDelivery,
-        'avgPrepTimeMinutes': avgPrepTime.toStringAsFixed(1),
+        'avgPrepTimeMinutes': avgPrepTime.toStringAsFixed(3),
         'slaMinutes': 15.0,
         'delayedOrders': delayedOrders.take(5).toList(),
       };
@@ -421,7 +421,7 @@ class QoreExecutiveFetcher {
         'todayRevenue': todayRevenue,
         'activeStaffCount': activeStaffCount,
         'estimatedDailyLaborCost': estimatedDailyLaborCost,
-        'realTimeLaborCostPct': currentLaborCostPct.toStringAsFixed(1),
+        'realTimeLaborCostPct': currentLaborCostPct.toStringAsFixed(3),
         'targetLaborCostPct': 28.0,
         'fastestChefNotice': 'Chef Ahmed & Kitchen Grills team averaging 9.2 mins/ticket',
       };

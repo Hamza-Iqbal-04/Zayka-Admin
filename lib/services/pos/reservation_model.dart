@@ -5,7 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Widgets/TimeUtils.dart';
 
 /// Status of a table reservation
-enum ReservationStatus { upcoming, seated, cancelled, noShow }
+enum ReservationStatus { upcoming, seated, completed, cancelled, noShow }
 
 extension ReservationStatusExtension on ReservationStatus {
   String get firestoreValue {
@@ -14,6 +14,8 @@ extension ReservationStatusExtension on ReservationStatus {
         return 'upcoming';
       case ReservationStatus.seated:
         return 'seated';
+      case ReservationStatus.completed:
+        return 'completed';
       case ReservationStatus.cancelled:
         return 'cancelled';
       case ReservationStatus.noShow:
@@ -27,6 +29,8 @@ extension ReservationStatusExtension on ReservationStatus {
         return 'UPCOMING';
       case ReservationStatus.seated:
         return 'SEATED';
+      case ReservationStatus.completed:
+        return 'COMPLETED';
       case ReservationStatus.cancelled:
         return 'CANCELLED';
       case ReservationStatus.noShow:
@@ -38,6 +42,8 @@ extension ReservationStatusExtension on ReservationStatus {
     switch ((value ?? '').toLowerCase()) {
       case 'seated':
         return ReservationStatus.seated;
+      case 'completed':
+        return ReservationStatus.completed;
       case 'cancelled':
         return ReservationStatus.cancelled;
       case 'no_show':
@@ -48,6 +54,10 @@ extension ReservationStatusExtension on ReservationStatus {
   }
 
   bool get isActive => this == ReservationStatus.upcoming;
+  bool get isTerminal =>
+      this == ReservationStatus.completed ||
+      this == ReservationStatus.cancelled ||
+      this == ReservationStatus.noShow;
 }
 
 class ReservationSlotAvailability {
@@ -108,6 +118,11 @@ class TableReservation {
   final DateTime? updatedAt;
   final DateTime? statusChangedAt;
   final String? statusChangedBy;
+  final DateTime? seatedAt;
+  final DateTime? completedAt;
+  final String? completedBy;
+  final DateTime? cancelledAt;
+  final DateTime? noShowAt;
 
   const TableReservation({
     required this.id,
@@ -126,13 +141,20 @@ class TableReservation {
     this.updatedAt,
     this.statusChangedAt,
     this.statusChangedBy,
+    this.seatedAt,
+    this.completedAt,
+    this.completedBy,
+    this.cancelledAt,
+    this.noShowAt,
   });
 
   bool get isUpcoming => status == ReservationStatus.upcoming;
   bool get isSeated => status == ReservationStatus.seated;
+  bool get isCompleted => status == ReservationStatus.completed;
   bool get isCancelled => status == ReservationStatus.cancelled;
   bool get isNoShow => status == ReservationStatus.noShow;
   bool get isActive => status == ReservationStatus.upcoming;
+  bool get isTerminal => status.isTerminal;
   DateTime get endTime => dateTime.add(Duration(minutes: durationMinutes));
   int get startAtMs => dateTime.millisecondsSinceEpoch;
   int get endAtMs => endTime.millisecondsSinceEpoch;
@@ -171,6 +193,11 @@ class TableReservation {
       updatedAt: _readDate(data['updatedAt']),
       statusChangedAt: _readDate(data['statusChangedAt']),
       statusChangedBy: data['statusChangedBy']?.toString(),
+      seatedAt: _readDate(data['seatedAt']),
+      completedAt: _readDate(data['completedAt']),
+      completedBy: data['completedBy']?.toString(),
+      cancelledAt: _readDate(data['cancelledAt']),
+      noShowAt: _readDate(data['noShowAt']),
     );
   }
 
@@ -194,6 +221,11 @@ class TableReservation {
       'updatedAt': FieldValue.serverTimestamp(),
       'statusChangedAt': FieldValue.serverTimestamp(),
       'statusChangedBy': createdBy,
+      if (seatedAt != null) 'seatedAt': Timestamp.fromDate(seatedAt!),
+      if (completedAt != null) 'completedAt': Timestamp.fromDate(completedAt!),
+      if (completedBy != null) 'completedBy': completedBy,
+      if (cancelledAt != null) 'cancelledAt': Timestamp.fromDate(cancelledAt!),
+      if (noShowAt != null) 'noShowAt': Timestamp.fromDate(noShowAt!),
       'auditTrail': [
         {
           'action': 'created',
@@ -204,7 +236,17 @@ class TableReservation {
     };
   }
 
-  TableReservation copyWith({ReservationStatus? status}) {
+  TableReservation copyWith({
+    ReservationStatus? status,
+    DateTime? updatedAt,
+    DateTime? statusChangedAt,
+    String? statusChangedBy,
+    DateTime? seatedAt,
+    DateTime? completedAt,
+    String? completedBy,
+    DateTime? cancelledAt,
+    DateTime? noShowAt,
+  }) {
     return TableReservation(
       id: id,
       branchIds: branchIds,
@@ -219,9 +261,14 @@ class TableReservation {
       status: status ?? this.status,
       createdBy: createdBy,
       createdAt: createdAt,
-      updatedAt: updatedAt,
-      statusChangedAt: statusChangedAt,
-      statusChangedBy: statusChangedBy,
+      updatedAt: updatedAt ?? this.updatedAt,
+      statusChangedAt: statusChangedAt ?? this.statusChangedAt,
+      statusChangedBy: statusChangedBy ?? this.statusChangedBy,
+      seatedAt: seatedAt ?? this.seatedAt,
+      completedAt: completedAt ?? this.completedAt,
+      completedBy: completedBy ?? this.completedBy,
+      cancelledAt: cancelledAt ?? this.cancelledAt,
+      noShowAt: noShowAt ?? this.noShowAt,
     );
   }
 

@@ -49,11 +49,11 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             color: colors.surface,
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
-              color: isDark ? Colors.white10 : Colors.black.withOpacity(0.08),
+              color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.08),
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(isDark ? 0.4 : 0.12),
+                color: Colors.black.withValues(alpha: isDark ? 0.4 : 0.12),
                 blurRadius: 32,
                 offset: const Offset(0, 12),
               ),
@@ -172,7 +172,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: colors.primary.withOpacity(0.12),
+              color: colors.primary.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Icon(Icons.print_rounded, color: colors.primary, size: 22),
@@ -245,10 +245,10 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
 
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.03) : Colors.black.withOpacity(0.02),
+        color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.02),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: isDark ? Colors.white10 : Colors.black.withOpacity(0.06),
+          color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       padding: const EdgeInsets.all(18),
@@ -261,7 +261,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: accentColor.withOpacity(0.12),
+                  color: accentColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Icon(icon, color: accentColor, size: 18),
@@ -291,8 +291,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: isDetected
-                        ? Colors.green.withOpacity(0.12)
-                        : Colors.amber.withOpacity(0.15),
+                        ? Colors.green.withValues(alpha: 0.12)
+                        : Colors.amber.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Row(
@@ -342,7 +342,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   color: colors.surface,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: isDark ? Colors.white12 : Colors.black.withOpacity(0.1),
+                    color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.1),
                   ),
                 ),
                 child: DropdownButtonHideUnderline(
@@ -385,7 +385,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                                   margin: const EdgeInsets.only(left: 6),
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                   decoration: BoxDecoration(
-                                    color: Colors.blue.withOpacity(0.12),
+                                    color: Colors.blue.withValues(alpha: 0.12),
                                     borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: const Text(
@@ -439,7 +439,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                               color: configuredUrl == null
-                                  ? colors.textSecondary.withOpacity(0.5)
+                                  ? colors.textSecondary.withValues(alpha: 0.5)
                                   : colors.textPrimary,
                             ),
                           ),
@@ -473,8 +473,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   foregroundColor: accentColor,
                   side: BorderSide(
                     color: configuredUrl == null
-                        ? Colors.grey.withOpacity(0.3)
-                        : accentColor.withOpacity(0.5),
+                        ? Colors.grey.withValues(alpha: 0.3)
+                        : accentColor.withValues(alpha: 0.5),
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
@@ -497,10 +497,10 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.03) : Colors.black.withOpacity(0.02),
+        color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.02),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: isDark ? Colors.white10 : Colors.black.withOpacity(0.06),
+          color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       padding: const EdgeInsets.all(18),
@@ -512,7 +512,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.purple.withOpacity(0.12),
+                  color: Colors.purple.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: const Icon(Icons.newspaper_rounded, color: Colors.purple, size: 18),
@@ -582,10 +582,10 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: isSelected ? colors.primary.withOpacity(0.08) : colors.surface,
+          color: isSelected ? colors.primary.withValues(alpha: 0.08) : colors.surface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? colors.primary : Colors.grey.withOpacity(0.2),
+            color: isSelected ? colors.primary : Colors.grey.withValues(alpha: 0.2),
             width: isSelected ? 2 : 1,
           ),
         ),
@@ -633,10 +633,10 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withOpacity(0.03) : Colors.black.withOpacity(0.02),
+        color: isDark ? Colors.white.withValues(alpha: 0.03) : Colors.black.withValues(alpha: 0.02),
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: isDark ? Colors.white10 : Colors.black.withOpacity(0.06),
+          color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06),
         ),
       ),
       padding: const EdgeInsets.all(18),
@@ -648,7 +648,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: Colors.orange.withOpacity(0.12),
+                  color: Colors.orange.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: const Icon(Icons.bolt_rounded, color: Colors.orange, size: 18),

@@ -344,7 +344,8 @@ class AppConstants {
         p == 'prepaid' ||
         p == 'apple_pay' ||
         p == 'google_pay' ||
-        p == 'wallet';
+        p == 'wallet' ||
+        p == 'wallet_points';
   }
 
   /// Get display text for payment method
@@ -364,7 +365,8 @@ class AppConstants {
       case 'google_pay':
         return 'GOOGLE PAY';
       case 'wallet':
-        return 'WALLET';
+      case 'wallet_points':
+        return 'WALLET POINTS';
       case 'split':
         return 'SPLIT BILL';
       default:

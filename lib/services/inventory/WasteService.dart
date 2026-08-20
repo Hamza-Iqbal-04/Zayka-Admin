@@ -2,6 +2,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
 import '../ingredients/IngredientService.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import '../../Screens/core/ConnectionUtils.dart';
+import 'offline_inventory_queue.dart';
+import '../../utils/perishable_batch_utils.dart';
+import '../../Widgets/TimeUtils.dart';
+
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -115,6 +120,32 @@ class WasteService {
     String? notes,
     List<String> photoUrls = const [],
   }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'waste.add',
+        branchIds: branchIds,
+        createdBy: recordedBy,
+        description: 'Log waste for $itemName',
+        idempotencyKey: 'waste_add_${itemId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'branchIds': branchIds,
+          'itemType': itemType,
+          'itemId': itemId,
+          'itemName': itemName,
+          'unit': unit,
+          'quantity': quantity,
+          'reason': reason,
+          'reasonNote': reasonNote,
+          'estimatedLoss': estimatedLoss,
+          'wasteDate': wasteDate,
+          'recordedBy': recordedBy,
+          'notes': notes,
+          'photoUrls': photoUrls,
+        },
+      );
+      return 'queued_offline';
+    }
+
     final doc = _wasteCol.doc();
     final now = Timestamp.fromDate(DateTime.now());
 
@@ -143,10 +174,26 @@ class WasteService {
              warningMessage = 'Deduction clamped: requested $quantity but only $currentStock available';
           }
 
-          tx.update(ingRef, {
+          final updates = <String, dynamic>{
             'branchStocks.$targetBranch': newStock,
             'updatedAt': now,
-          });
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+
+          final isPerishable = ingData['isPerishable'] == true;
+          if (isPerishable) {
+            final existingBatches = PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
+            final batchMutation = PerishableBatchUtils.consumeFifo(
+              existingBatches,
+              quantity: actualDeducted,
+              includeExpired: true,
+              includeUnknown: true,
+            );
+            updates['branchExpiryBatches.$targetBranch'] = batchMutation.batches;
+            batchAllocations = batchMutation.allocations;
+          }
+
+          tx.update(ingRef, updates);
 
           // Stock Movement Log
           final movRef = _db.collection(AppConstants.collectionStockMovements).doc();
@@ -161,6 +208,7 @@ class WasteService {
             'referenceId': doc.id,
             'reason': 'Waste entry: $reason',
             if (warningMessage != null) 'warning': warningMessage,
+            if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
             'recordedBy': recordedBy,
             'createdAt': now,
           });
@@ -195,55 +243,104 @@ class WasteService {
     return doc.id;
   }
 
-  Future<void> deleteWasteEntry(String wasteEntryId) async {
+  Future<void> deleteWasteEntry(
+    String wasteEntryId, {
+    String? deletedBy,
+  }) async {
+    if (!await ConnectionUtils.hasInternetConnection()) {
+      await OfflineInventoryQueue.queueOperation(
+        type: 'waste.delete',
+        createdBy: deletedBy ?? 'system',
+        description: 'Delete waste entry',
+        idempotencyKey: 'waste_del_${wasteEntryId}_${DateTime.now().millisecondsSinceEpoch}',
+        payload: {
+          'wasteEntryId': wasteEntryId,
+          'deletedBy': deletedBy,
+        },
+      );
+      return;
+    }
+
     await _db.runTransaction((tx) async {
+      // 1. ALL READS FIRST
       final ref = _wasteCol.doc(wasteEntryId);
       final snap = await tx.get(ref);
       if (!snap.exists) return;
       final data = snap.data()!;
       final itemType = (data['itemType'] ?? '').toString();
-      final deducted = data['inventoryDeducted'] == true;
+      final deducted = data['inventoryDeducted'] == true ||
+          (itemType == 'ingredient' && data['inventoryDeducted'] != false);
       final itemId = (data['itemId'] ?? '').toString();
       final branchIdsRaw = data['branchIds'];
-    final branchId = branchIdsRaw is List
-        ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
-        : (branchIdsRaw ?? data['branchId'] ?? '').toString();
+      final branchId = branchIdsRaw is List
+          ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
+          : (branchIdsRaw ?? data['branchId'] ?? '').toString();
       final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
 
-      tx.delete(ref);
-
+      DocumentSnapshot<Map<String, dynamic>>? ingSnap;
+      DocumentReference<Map<String, dynamic>>? ingRef;
       if (itemType == 'ingredient' &&
           deducted &&
           itemId.isNotEmpty &&
           qty > 0) {
-        final ingRef = _ingredientsCol.doc(itemId);
-        final ingSnap = await tx.get(ingRef);
-        if (ingSnap.exists) {
-          final ing = ingSnap.data()!;
-          final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
-          final targetBranch = branchId.isNotEmpty ? branchId : 'default';
-          final before = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-          final after = before + qty;
-          tx.update(ingRef, {
-            'branchStocks.$targetBranch': after,
-            'updatedAt': Timestamp.fromDate(DateTime.now()),
-          });
-          final movRef =
-              _db.collection(AppConstants.collectionStockMovements).doc();
-          tx.set(movRef, {
-            'branchIds': branchId.isNotEmpty ? [branchId] : [],
-            'ingredientId': itemId,
-            'ingredientName': (data['itemName'] ?? '').toString(),
-            'movementType': 'manual_adjustment',
-            'quantity': qty,
-            'balanceBefore': before,
-            'balanceAfter': after,
-            'referenceId': wasteEntryId,
-            'reason': 'Waste entry deletion rollback',
-            'recordedBy': 'system',
-            'createdAt': Timestamp.fromDate(DateTime.now()),
-          });
+        ingRef = _ingredientsCol.doc(itemId);
+        ingSnap = await tx.get(ingRef);
+      }
+
+      // 2. ALL WRITES SECOND
+      tx.delete(ref);
+
+      if (ingRef != null && ingSnap != null && ingSnap.exists) {
+        final ing = ingSnap.data()!;
+        final branchStocks =
+            ing['branchStocks'] as Map<String, dynamic>? ?? {};
+        final targetBranch = branchId.isNotEmpty ? branchId : 'default';
+        final before =
+            (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+        final after = before + qty;
+        final updates = <String, dynamic>{
+          'branchStocks.$targetBranch': after,
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        };
+        var batchAllocations = <Map<String, dynamic>>[];
+
+        final isPerishable = ing['isPerishable'] == true;
+        if (isPerishable) {
+          final existingBatches =
+              PerishableBatchUtils.batchesForBranch(ing, targetBranch);
+          final batchMutation = PerishableBatchUtils.addBatch(
+            existingBatches,
+            quantity: qty,
+            branchId: targetBranch,
+            unit: (ing['unit'] ?? '').toString(),
+            costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+            receivedAt: TimeUtils.nowQatar(),
+            sourceType: 'waste_deletion',
+            sourceId: wasteEntryId,
+          );
+          updates['branchExpiryBatches.$targetBranch'] =
+              batchMutation.batches;
+          batchAllocations = batchMutation.allocations;
         }
+
+        tx.update(ingRef, updates);
+        final movRef =
+            _db.collection(AppConstants.collectionStockMovements).doc();
+        tx.set(movRef, {
+          'branchIds': branchId.isNotEmpty ? [branchId] : [],
+          'ingredientId': itemId,
+          'ingredientName': (data['itemName'] ?? '').toString(),
+          'movementType': 'manual_adjustment',
+          'quantity': qty,
+          'balanceBefore': before,
+          'balanceAfter': after,
+          'referenceId': wasteEntryId,
+          'reason': 'Waste entry deletion rollback',
+          if (batchAllocations.isNotEmpty)
+            'batchAllocations': batchAllocations,
+          'recordedBy': deletedBy ?? 'system',
+          'createdAt': Timestamp.fromDate(DateTime.now()),
+        });
       }
     });
   }

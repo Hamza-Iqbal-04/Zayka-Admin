@@ -349,7 +349,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               final pct = ((totalInRange - prevTotal) / prevTotal) * 100;
               trendIsUp = pct > 0;
               trendText =
-                  '${trendIsUp ? '▲' : '▼'} ${pct.abs().toStringAsFixed(1)}% vs prev';
+                  '${trendIsUp ? '▲' : '▼'} ${pct.abs().toStringAsFixed(3)}% vs prev';
             }
             final normalizedTrendText =
                 trendText?.replaceFirst('▲', '+').replaceFirst('▼', '-');
@@ -1369,7 +1369,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     style: TextStyle(
                         fontSize: 11, color: context.appColors.textMuted)),
                 Text(
-                  'QAR ${(total / 1000).toStringAsFixed(1)}k',
+                  'QAR ${(total / 1000).toStringAsFixed(3)}k',
                   style: TextStyle(
                       color: context.appColors.textPrimary,
                       fontSize: 18,
@@ -1411,7 +1411,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ),
               ),
               Text(
-                '${pct.toStringAsFixed(1)}%',
+                '${pct.toStringAsFixed(3)}%',
                 style: TextStyle(
                     fontSize: 13,
                     color: context.appColors.textMuted,
@@ -1521,7 +1521,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   ],
                 ),
               ),
-              Text('${(safePct * 100).toStringAsFixed(1)}%',
+              Text('${(safePct * 100).toStringAsFixed(3)}%',
                   style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,

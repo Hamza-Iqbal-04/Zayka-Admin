@@ -115,10 +115,18 @@ class AttendanceActionGuard {
         );
       }
 
-      final date = HrSafety.date(data['clockIn']) ?? HrSafety.date(data['clockOut']) ?? _dateFromPlainString(data['date']?.toString() ?? '');
+      final date = HrSafety.date(data['clockIn']) ??
+          HrSafety.date(data['clockOut']) ??
+          _dateFromPlainString(data['date']?.toString() ?? '');
       if (date != null) {
-        final branchId = HrSafety.text(data['branchId'] ?? data['restaurantId']).trim();
-        if (branchId.isNotEmpty) {
+        List<String> branches = HrSafety.stringList(data['branchIds']);
+        if (branches.isEmpty) {
+          final single =
+              HrSafety.text(data['branchId'] ?? data['restaurantId']).trim();
+          if (single.isNotEmpty) branches = [single];
+        }
+
+        for (final branchId in branches) {
           final isLocked = await checkPayrollLockedForBranch(
             db: db,
             month: date.month,

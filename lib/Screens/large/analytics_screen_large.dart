@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
@@ -21,6 +22,8 @@ import '../../utils/currency_formatter.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../analytics/CashFlowFullScreen.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/BusinessActivityLedger.dart';
+import '../../services/analytics/analytics_cache_service.dart';
 
 enum AnalyticsReportView { sales, finance, operations }
 
@@ -32,6 +35,7 @@ enum _AnalyticsReportTab {
   marketplace,
   costs,
   cashFlow,
+  ledger,
   orders,
   leaders,
   attendance,
@@ -62,10 +66,54 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
   String? _importedGraphSource;
   late Future<List<AggregatorConfig>> _aggregatorConfigsFuture;
 
+  // Dependency tracking
+  List<String> _effectiveBranchIds = [];
+  bool _isSuperAdmin = false;
+
   @override
   void initState() {
     super.initState();
     _aggregatorConfigsFuture = AggregatorService().getConfigsOnce();
+    
+    // Restore date range from cache synchronously before didChangeDependencies
+    final cache = context.read<AnalyticsCacheService>();
+    if (cache.cachedDateRange != null) {
+      _dateRange = DateTimeRange(
+        start: cache.cachedDateRange!.start,
+        end: cache.cachedDateRange!.end.subtract(const Duration(days: 1)),
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    
+    _effectiveBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    _isSuperAdmin = userScope.isSuperAdmin;
+
+    // Delegate cache hit/miss logic to the global service.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fetchData(force: false);
+    });
+  }
+
+  Future<void> _fetchData({bool force = false}) async {
+    if (!mounted) return;
+    
+    final queryStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
+    final queryEndExclusive = TimeUtils.startOfRestaurantDay(_dateRange.end)
+        .add(const Duration(days: 1));
+    final exactRange = DateTimeRange(start: queryStart, end: queryEndExclusive);
+    
+    await context.read<AnalyticsCacheService>().fetchOrders(
+      dateRange: exactRange,
+      branchIds: _effectiveBranchIds,
+      isSuperAdmin: _isSuperAdmin,
+      forceRefresh: force,
+    );
   }
 
   @override
@@ -75,6 +123,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final effectiveBranchIds = branchFilter.getFilterBranchIds(
       userScope.branchIds,
     );
+    
+    final cacheService = context.watch<AnalyticsCacheService>();
+    final _ordersError = cacheService.error;
+    final _isLoadingOrders = cacheService.isLoading;
+    final _cachedOrders = cacheService.cachedOrders;
+    final _lastFetchedAt = cacheService.lastFetchedAt;
 
     final theme = Theme.of(context);
     final primaryColor = theme.colorScheme.primary;
@@ -99,43 +153,26 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final Color chartGridColor = glassBorder;
     final Color appText = colors.textPrimary;
     final Color appTextVariant = colors.textMuted;
-    final queryStart = TimeUtils.startOfRestaurantDay(_dateRange.start);
-    final queryEndExclusive = TimeUtils.startOfRestaurantDay(_dateRange.end)
-        .add(const Duration(days: 1));
-    Query<Map<String, dynamic>> ordersQuery = FirebaseFirestore.instance
-        .collection('Orders')
-        .where('timestamp', isGreaterThanOrEqualTo: queryStart)
-        .where('timestamp', isLessThan: queryEndExclusive);
-    if (!userScope.isSuperAdmin &&
-        effectiveBranchIds.isNotEmpty &&
-        effectiveBranchIds.length <= 10) {
-      ordersQuery = ordersQuery.where(
-        'branchIds',
-        arrayContainsAny: effectiveBranchIds,
-      );
-    }
-
     return Scaffold(
       backgroundColor: scaffoldBg,
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: ordersQuery.snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
+      body: Builder(
+        builder: (context) {
+          if (_ordersError != null) {
             return LargeScreenErrorState(
               title: 'Report data could not load',
               message:
                   'Refresh Reports or choose a shorter date range. If it keeps failing, contact an admin.',
-              source: 'AnalyticsScreenLarge.ordersStream',
-              error: snapshot.error,
+              source: 'AnalyticsScreenLarge.ordersFetch',
+              error: _ordersError,
             );
           }
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (_isLoadingOrders || _cachedOrders == null) {
             return Center(
               child: CircularProgressIndicator(color: primaryColor),
             );
           }
 
-          final allOrders = snapshot.data?.docs.where((doc) {
+          final allOrders = _cachedOrders!.where((doc) {
                 final data = _docData(doc);
 
                 // 1. Branch Filter
@@ -244,6 +281,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final width = MediaQuery.sizeOf(context).width;
     final horizontalPadding = width < 900 ? 16.0 : 32.0;
     final orderMetrics = _calculateOrderMetrics(allOrders, aggregatorConfigs);
+    
+    // Filter billable orders for charts and leaderboards
+    final billableOrders = allOrders.where((doc) {
+      final data = doc.data() as Map<String, dynamic>;
+      return _isBillableOrderData(data);
+    }).toList();
+
     final visibleTabs = _visibleReportTabs(widget.reportView);
     final activeTab = _activeReportTab(visibleTabs);
     final children = <Widget>[];
@@ -311,7 +355,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             }
             addSection(
               _buildBentoMain(
-                allOrders,
+                billableOrders,
                 aggregatorConfigs,
                 primaryColor,
                 isDark,
@@ -328,7 +372,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           case _AnalyticsReportTab.items:
             addSection(
               _buildLeaderboardsRow(
-                allOrders,
+                billableOrders,
                 primaryColor,
                 isDark,
                 cardBg,
@@ -452,6 +496,21 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
             );
             break;
+          case _AnalyticsReportTab.ledger:
+            addSection(
+              BusinessActivityLedger(
+                branchIds: effectiveBranchIds,
+                dateRange: _dateRange,
+                isDark: isDark,
+                cardBg: cardBg,
+                innerBoxBg: innerBoxBg,
+                glassBorder: glassBorder,
+                appText: appText,
+                appTextVariant: appTextVariant,
+                shadows: premiumShadow,
+              ),
+            );
+            break;
           default:
             break;
         }
@@ -491,7 +550,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           case _AnalyticsReportTab.leaders:
             addSection(
               _buildLeaderboardsRow(
-                allOrders,
+                billableOrders,
                 primaryColor,
                 isDark,
                 cardBg,
@@ -557,6 +616,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           _AnalyticsReportTab.marketplace,
           _AnalyticsReportTab.costs,
           _AnalyticsReportTab.cashFlow,
+          _AnalyticsReportTab.ledger,
         ];
       case AnalyticsReportView.operations:
         return const [
@@ -595,6 +655,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         return 'Costs';
       case _AnalyticsReportTab.cashFlow:
         return 'Cash Flow';
+      case _AnalyticsReportTab.ledger:
+        return 'Ledger Log';
       case _AnalyticsReportTab.orders:
         return 'Orders';
       case _AnalyticsReportTab.leaders:
@@ -753,6 +815,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color glassBorder,
     List<BoxShadow> premiumShadow,
   ) {
+    final cacheService = context.watch<AnalyticsCacheService>();
+    final _lastFetchedAt = cacheService.lastFetchedAt;
+    final _isLoadingOrders = cacheService.isLoading;
+
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(32, 24, 32, 0),
@@ -834,6 +900,62 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                   const SizedBox(width: 16),
                   Container(width: 1, height: 32, color: glassBorder),
                   const SizedBox(width: 16),
+                  
+                  // ✅ Last Updated & Refresh
+                  if (_lastFetchedAt != null)
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          'Last updated',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: Theme.of(context).hintColor,
+                          ),
+                        ),
+                        Text(
+                          TimeOfDay.fromDateTime(_lastFetchedAt!).format(context),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context).textTheme.bodyLarge?.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                  if (_lastFetchedAt != null) const SizedBox(width: 8),
+                  InkWell(
+                    onTap: _isLoadingOrders ? null : () => _fetchData(force: true),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: innerBoxBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: glassBorder),
+                      ),
+                      child: _isLoadingOrders
+                          ? SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: primaryColor,
+                              ),
+                            )
+                          : Icon(
+                              Icons.refresh_rounded,
+                              size: 16,
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
+                            ),
+                    ),
+                  ),
+
+                  const SizedBox(width: 16),
+                  Container(width: 1, height: 32, color: glassBorder),
+                  const SizedBox(width: 16),
+                  
                   // ✅ Import Graph Button
                   InkWell(
                     onTap: _showImportGraphDialog,
@@ -994,6 +1116,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             );
           }
         });
+        _fetchData(force: true);
       },
       borderRadius: BorderRadius.circular(12),
       child: Container(
@@ -1028,7 +1151,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           lastDate: TimeUtils.nowQatar(),
           initialDateRange: _dateRange,
         );
-        if (picked != null) setState(() => _dateRange = picked);
+        if (picked != null) {
+          setState(() => _dateRange = picked);
+          _fetchData(force: true);
+        }
       },
       borderRadius: BorderRadius.circular(12),
       child: Container(
@@ -1135,7 +1261,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Completion Rate',
-            '${metrics.completionRate.toStringAsFixed(1)}%',
+            '${metrics.completionRate.toStringAsFixed(3)}%',
             '${metrics.openOrders} open',
             metrics.completionRate >= 85 ? Colors.green : Colors.orange,
             Icons.task_alt_rounded,
@@ -1144,7 +1270,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Repeat Customers',
-            '${metrics.repeatCustomerRate.toStringAsFixed(1)}%',
+            '${metrics.repeatCustomerRate.toStringAsFixed(3)}%',
             '${metrics.repeatCustomers} repeat',
             Colors.blue,
             Icons.person_add,
@@ -1153,7 +1279,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
           card(
             'Problem Rate',
-            '${metrics.problemRate.toStringAsFixed(1)}%',
+            '${metrics.problemRate.toStringAsFixed(3)}%',
             '${metrics.cancelledOrders} orders',
             metrics.problemRate <= 3 ? Colors.green : Colors.red,
             Icons.report_problem,
@@ -1212,7 +1338,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           label: 'Discounts Given',
           value: CurrencyFormatter.format(metrics.discountTotal),
           note: metrics.grossRevenue > 0
-              ? '${(metrics.discountTotal / metrics.grossRevenue * 100).toStringAsFixed(1)}% of revenue'
+              ? '${(metrics.discountTotal / metrics.grossRevenue * 100).toStringAsFixed(3)}% of revenue'
               : 'No revenue impact',
           icon: Icons.local_offer_rounded,
           color: Colors.pink,
@@ -1274,7 +1400,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           label: 'Aggregator Gross',
           value: CurrencyFormatter.format(metrics.aggregatorGrossSales),
           note:
-              '${metrics.aggregatorShare.toStringAsFixed(1)}% of order volume',
+              '${metrics.aggregatorShare.toStringAsFixed(3)}% of order volume',
           icon: Icons.storefront_rounded,
           color: Colors.teal,
         ),
@@ -1310,8 +1436,15 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           label: 'Online / Wallet',
           value: CurrencyFormatter.format(metrics.onlineRevenue),
           note: '${metrics.onlineOrderCount} orders',
-          icon: Icons.account_balance_rounded,
+          icon: Icons.language_rounded,
           color: Colors.purple,
+        ),
+        _DetailMetricTile(
+          label: 'Other Sales',
+          value: CurrencyFormatter.format(metrics.otherRevenue),
+          note: '${metrics.otherOrderCount} orders',
+          icon: Icons.device_unknown_rounded,
+          color: Colors.grey,
         ),
         _DetailMetricTile(
           label: 'Unpaid Balance',
@@ -1352,12 +1485,14 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
+    final billableCount = metrics.totalOrders - metrics.cancelledOrders - metrics.unpaidOrderCount;
+
     final List<_DetailMetricTile> tiles = [
       _DetailMetricTile(
         label: 'Dine-in Orders',
         value: '${metrics.dineInOrders}',
         note:
-            '${metrics.totalOrders > 0 ? (metrics.dineInOrders / metrics.totalOrders * 100).toStringAsFixed(1) : '0.0'}% of flow',
+            '${billableCount > 0 ? (metrics.dineInOrders / billableCount * 100).toStringAsFixed(3) : '0.0'}% of flow',
         icon: Icons.table_restaurant_rounded,
         color: Colors.indigo,
       ),
@@ -1378,7 +1513,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       _DetailMetricTile(
         label: 'Delivery Orders',
         value: '${metrics.deliveryOrders}',
-        note: '${metrics.deliveryShare.toStringAsFixed(1)}% of order volume',
+        note: '${metrics.deliveryShare.toStringAsFixed(3)}% of order volume',
         icon: Icons.delivery_dining_rounded,
         color: Colors.teal,
       ),
@@ -1413,16 +1548,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       if (!config.isActive) continue;
       final sourceKey = config.sourceKey.toLowerCase();
       final name = config.name;
-      final orderCount = summary.countBySource[sourceKey] ?? 0;
-      final gross = summary.grossBySource[sourceKey] ?? 0.0;
-      final share = metrics.totalOrders > 0
-          ? (orderCount / metrics.totalOrders * 100)
+      final orderCount = summary.countBySource[name] ?? 0;
+      final gross = summary.grossBySource[name] ?? 0.0;
+      
+      // Calculate share based on billable orders, since summary orderCount only reflects billable orders
+      final share = billableCount > 0
+          ? (orderCount / billableCount * 100)
           : 0.0;
 
       tiles.add(
         _DetailMetricTile(
           label: '$name Share',
-          value: '${share.toStringAsFixed(1)}%',
+          value: '${share.toStringAsFixed(3)}%',
           note: '$orderCount orders (${CurrencyFormatter.format(gross)})',
           icon: Icons.delivery_dining_rounded,
           color: _getAggregatorColor(sourceKey),
@@ -1434,7 +1571,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       _DetailMetricTile(
         label: 'Exceptions',
         value: '${metrics.cancelledOrders}',
-        note: '${metrics.problemRate.toStringAsFixed(1)}% problem rate',
+        note: '${metrics.problemRate.toStringAsFixed(3)}% problem rate',
         icon: Icons.report_problem_rounded,
         color: metrics.problemRate <= 3 ? Colors.green : Colors.red,
       ),
@@ -1696,66 +1833,80 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           ),
         );
       }
-      return Column(
-        children: sourceRows.take(5).map((entry) {
-          final gross = summary.grossBySource[entry.key] ?? 0.0;
-          final fees = summary.deductionsBySource[entry.key] ?? 0.0;
-          final share = summary.orderCount > 0
-              ? (entry.value / summary.orderCount * 100)
-              : 0.0;
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: Text(
-                    entry.key,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: appText,
-                      fontWeight: FontWeight.w700,
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 350),
+          child: Column(
+            children: sourceRows.take(5).map((entry) {
+              final gross = summary.grossBySource[entry.key] ?? 0.0;
+              final fees = summary.deductionsBySource[entry.key] ?? 0.0;
+              final share = summary.orderCount > 0
+                  ? (entry.value / summary.orderCount * 100)
+                  : 0.0;
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    SizedBox(
+                      width: 90,
+                      child: Text(
+                        entry.key,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: appText,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    '${entry.value} orders',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(color: appTextVariant, fontSize: 12),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    CurrencyFormatter.format(gross),
-                    textAlign: TextAlign.right,
-                    style: TextStyle(color: appText, fontSize: 12),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    '-${CurrencyFormatter.format(fees)}',
-                    textAlign: TextAlign.right,
-                    style: const TextStyle(
-                      color: Colors.redAccent,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 65,
+                      child: Text(
+                        '${entry.value} orders',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(color: appTextVariant, fontSize: 12),
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 65,
+                      child: Text(
+                        CurrencyFormatter.format(gross),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(color: appText, fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 65,
+                      child: Text(
+                        '-${CurrencyFormatter.format(fees)}',
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          color: Colors.redAccent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 40,
+                      child: Text(
+                        '${share.toStringAsFixed(0)}%',
+                        textAlign: TextAlign.right,
+                        style: TextStyle(color: appTextVariant, fontSize: 12),
+                      ),
+                    ),
+                  ],
                 ),
-                SizedBox(
-                  width: 48,
-                  child: Text(
-                    '${share.toStringAsFixed(0)}%',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(color: appTextVariant, fontSize: 12),
-                  ),
-                ),
-              ],
-            ),
-          );
-        }).toList(),
+              );
+            }).toList(),
+          ),
+        ),
       );
     }
 
@@ -2114,7 +2265,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                       ),
                       _buildPnlCard(
                         'Food Cost %',
-                        '${pnl.foodCostPct.toStringAsFixed(1)}%',
+                        '${pnl.foodCostPct.toStringAsFixed(3)}%',
                         Icons.percent_rounded,
                         fcColor,
                         isDark,
@@ -2164,10 +2315,10 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         Expanded(
                           child: Text(
                             pnl.foodCostPct <= 30
-                                ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — within the healthy benchmark (≤ 30%). Keep it up!'
+                                ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — within the healthy benchmark (≤ 30%). Keep it up!'
                                 : pnl.foodCostPct <= 40
-                                    ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — slightly above the 30% benchmark. Review high-cost menu items.'
-                                    : 'Food cost is ${pnl.foodCostPct.toStringAsFixed(1)}% — above the 40% danger zone. Urgent review of COGS recommended.',
+                                    ? 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — slightly above the 30% benchmark. Review high-cost menu items.'
+                                    : 'Food cost is ${pnl.foodCostPct.toStringAsFixed(3)}% — above the 40% danger zone. Urgent review of COGS recommended.',
                             style: TextStyle(
                               color: fcColor,
                               fontWeight: FontWeight.w600,
@@ -2926,8 +3077,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         if (timestamp == null) continue;
         final label = DateFormat('HH:00').format(timestamp);
         if (salesData.containsKey(label)) {
-          salesData[label] = salesData[label]! +
-              ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+          salesData[label] = salesData[label]! + _orderTotal(data);
         }
       }
     } else {
@@ -2943,8 +3093,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         if (timestamp == null) continue;
         final label = DateFormat('MMM dd').format(timestamp);
         if (salesData.containsKey(label)) {
-          salesData[label] = salesData[label]! +
-              ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+          salesData[label] = salesData[label]! + _orderTotal(data);
         }
       }
     }
@@ -3222,7 +3371,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     .map((d) {
                   return _buildChannelLegend(
                     d['label'] as String,
-                    '${(d['value'] as double).toStringAsFixed(1)}%',
+                    '${(d['value'] as double).toStringAsFixed(3)}%',
                     d['color'] as Color,
                     appText,
                   );
@@ -3415,7 +3564,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             return _buildLeaderboardItem(
               name,
               '$count Deliveries',
-              riderRatings[name]?.toStringAsFixed(1) ?? '4.8',
+              riderRatings[name]?.toStringAsFixed(3) ?? '4.8',
               index.toString(),
               '',
               primaryColor,
@@ -3554,8 +3703,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       final name = data['customerName']?.toString() ??
           data['customerPhone']?.toString() ??
           'Guest';
-      customerSpend[name] = (customerSpend[name] ?? 0) +
-          ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+      customerSpend[name] = (customerSpend[name] ?? 0) + _orderTotal(data);
     }
     final sortedCustomers = customerSpend.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
@@ -3908,6 +4056,75 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
+  Future<HRAnalyticsSnapshot> _aggregateHRAnalytics(
+    List<String> effectiveBranchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final payrollService = PayrollService();
+    var current = DateTime(start.year, start.month);
+    final limit = DateTime(end.year, end.month);
+    
+    final futures = <Future<HRAnalyticsSnapshot>>[];
+    while (!current.isAfter(limit)) {
+      futures.add(payrollService.getHRAnalyticsSnapshot(
+        branchIds: effectiveBranchIds,
+        month: current.month,
+        year: current.year,
+      ));
+      current = DateTime(current.year, current.month + 1);
+    }
+    
+    final snapshots = await Future.wait(futures);
+    final validSnapshots = snapshots.where((s) => s.hasData).toList();
+    
+    if (validSnapshots.isEmpty) {
+      return HRAnalyticsSnapshot.empty(end.month, end.year);
+    }
+    
+    int staffCount = 0;
+    double totalPayrollCost = 0;
+    double totalAvgNetPay = 0;
+    double totalAttendanceRate = 0;
+    double totalAbsenteeRate = 0;
+    double totalNetAttendanceRate = 0;
+    int approvedLeaveDays = 0;
+    int unpaidLeaveDays = 0;
+    int pendingLeaveCount = 0;
+    bool isProjected = false;
+
+    for (final s in validSnapshots) {
+      staffCount = s.staffCount > staffCount ? s.staffCount : staffCount; // max staff count
+      totalPayrollCost += s.totalPayrollCost;
+      totalAvgNetPay += s.avgNetPay;
+      totalAttendanceRate += s.attendanceRate;
+      totalAbsenteeRate += s.absenteeRate;
+      totalNetAttendanceRate += s.netAttendanceRate;
+      approvedLeaveDays += s.approvedLeaveDays;
+      unpaidLeaveDays += s.unpaidLeaveDays;
+      pendingLeaveCount += s.pendingLeaveCount;
+      if (s.isProjected) isProjected = true;
+    }
+    
+    final count = validSnapshots.length;
+    
+    return HRAnalyticsSnapshot(
+      staffCount: staffCount,
+      totalPayrollCost: totalPayrollCost,
+      avgNetPay: totalAvgNetPay / count,
+      attendanceRate: totalAttendanceRate / count,
+      absenteeRate: totalAbsenteeRate / count,
+      netAttendanceRate: totalNetAttendanceRate / count,
+      month: end.month,
+      year: end.year,
+      hasData: true,
+      isProjected: isProjected,
+      approvedLeaveDays: approvedLeaveDays,
+      unpaidLeaveDays: unpaidLeaveDays,
+      pendingLeaveCount: pendingLeaveCount,
+    );
+  }
+
   // ✅ Component 8: Wired to PayrollService.getHRAnalyticsSnapshot() for real data
   Widget _buildPayrollExpensesReport(
     Color primaryColor,
@@ -3920,16 +4137,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     Color appText,
     Color appTextVariant,
   ) {
-    // Anchor HR/payroll to the report end date. The default rolling range can
-    // cross a month boundary (for example Apr 30-May 7), but payroll is a
-    // calendar-month artifact and users expect the current visible month.
-    final payrollAnchor = _dateRange.end;
-    final month = payrollAnchor.month;
-    final year = payrollAnchor.year;
-    final hrFuture = PayrollService().getHRAnalyticsSnapshot(
-      branchIds: effectiveBranchIds,
-      month: month,
-      year: year,
+    // HR/payroll is now aggregated across the entire date range correctly.
+    final start = _dateRange.start;
+    final end = _dateRange.end;
+    
+    String displayDate;
+    if (start.month == end.month && start.year == end.year) {
+      displayDate = '${_getMonthName(start.month)} ${start.year}';
+    } else if (start.year == end.year) {
+      displayDate = '${_getMonthName(start.month)} - ${_getMonthName(end.month)} ${start.year}';
+    } else {
+      displayDate = '${_getMonthName(start.month)} ${start.year} - ${_getMonthName(end.month)} ${end.year}';
+    }
+    
+    final hrFuture = _aggregateHRAnalytics(
+      effectiveBranchIds,
+      _dateRange.start,
+      _dateRange.end,
     );
     // Also get revenue from the order stream for payroll-% calculation
     // We derive it from the parent StreamBuilder's allOrders. Since we can't
@@ -3997,7 +4221,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    '${_getMonthName(month)} $year',
+                    displayDate,
                     style: TextStyle(
                       color: primaryColor,
                       fontSize: 13,
@@ -4055,7 +4279,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'No payroll run found for ${_getMonthName(month)} $year',
+                                'No payroll run found for $displayDate',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
                                   color: appText,
@@ -4121,7 +4345,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                         ),
                         _buildHRKpiCard(
                           'Attendance Rate',
-                          '${(hr.attendanceRate * 100).toStringAsFixed(1)}%',
+                          '${(hr.attendanceRate * 100).toStringAsFixed(3)}%',
                           Icons.how_to_reg_rounded,
                           hr.attendanceRate >= 0.85
                               ? Colors.green
@@ -4258,7 +4482,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                'Absentee: ${(hr.absenteeRate * 100).toStringAsFixed(1)}%',
+                                'Absentee: ${(hr.absenteeRate * 100).toStringAsFixed(3)}%',
                                 style: TextStyle(
                                   color: hr.absenteeRate > 0.15
                                       ? Colors.red
@@ -4723,7 +4947,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               [
                 _attKpi(
                   'Attendance Rate',
-                  '${attendanceRate.toStringAsFixed(1)}%',
+                  '${attendanceRate.toStringAsFixed(3)}%',
                   Icons.how_to_reg,
                   attendanceRate >= 90
                       ? const Color(0xFF22C55E)
@@ -4738,7 +4962,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 _attKpi(
                   'Late Rate',
-                  '${lateRate.toStringAsFixed(1)}%',
+                  '${lateRate.toStringAsFixed(3)}%',
                   Icons.timer_off_rounded,
                   const Color(0xFFF59E0B),
                   lateRate / 100,
@@ -4762,7 +4986,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 ),
                 _attKpi(
                   'Avg Hours/Shift',
-                  '${avgHours.toStringAsFixed(1)}h',
+                  '${avgHours.toStringAsFixed(3)}h',
                   Icons.access_time_rounded,
                   primaryColor,
                   (avgHours / 10).clamp(0.0, 1.0),
@@ -5476,7 +5700,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                           ),
                           Expanded(
                             child: Text(
-                              '${avgH.toStringAsFixed(1)}h',
+                              '${avgH.toStringAsFixed(3)}h',
                               style: TextStyle(color: appText, fontSize: 13),
                             ),
                           ),
@@ -5574,6 +5798,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     var cashOrderCount = 0;
     var cardOrderCount = 0;
     var onlineOrderCount = 0;
+    var otherOrderCount = 0;
     var unpaidOrderCount = 0;
 
     var grossRevenue = 0.0;
@@ -5587,6 +5812,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     var cashRevenue = 0.0;
     var cardRevenue = 0.0;
     var onlineRevenue = 0.0;
+    var otherRevenue = 0.0;
     var unpaidRevenue = 0.0;
 
     final customerOrderCounts = <String, int>{};
@@ -5632,6 +5858,23 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           final gCount = count > 0 ? count : 1;
           dineInGuests += gCount;
           dineInRevenue += orderTotal;
+          dineInOrders++;
+        } else if (type == AppConstants.orderTypeDelivery) {
+          deliveryOrders++;
+        } else if (type == AppConstants.orderTypeTakeaway ||
+            type == AppConstants.orderTypePickup) {
+          takeawayOrders++;
+        }
+
+        final source = [
+          data['orderSource'],
+          data['Order_source'],
+          data['source'],
+          data['platform'],
+        ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
+        
+        if (source.contains('qr')) {
+          qrOrders++;
         }
 
         final paymentMethod = _paymentMethodKey(data);
@@ -5653,6 +5896,9 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
             paymentMethod.contains('stripe')) {
           onlineOrderCount++;
           onlineRevenue += orderTotal;
+        } else if (_isPaidOrderData(data)) {
+          otherOrderCount++;
+          otherRevenue += orderTotal;
         }
 
         if (!_isPaidOrderData(data)) {
@@ -5670,6 +5916,12 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           aggregatorDeductions += charge.totalAggregatorDeduction;
           ownRiderCost += charge.ownRiderCost;
         }
+        
+        final customerKey = _customerKey(data);
+        if (customerKey.isNotEmpty) {
+          customerOrderCounts[customerKey] =
+              (customerOrderCounts[customerKey] ?? 0) + 1;
+        }
       } else if (isProblem) {
         cancelledOrders++;
       }
@@ -5677,31 +5929,6 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       if (isOpen) {
         openOrders++;
         openOrderValue += orderTotal;
-      }
-
-      if (type == AppConstants.orderTypeDineIn) {
-        dineInOrders++;
-      } else if (type == AppConstants.orderTypeDelivery) {
-        deliveryOrders++;
-      } else if (type == AppConstants.orderTypeTakeaway ||
-          type == AppConstants.orderTypePickup) {
-        takeawayOrders++;
-      }
-
-      final source = [
-        data['orderSource'],
-        data['Order_source'],
-        data['source'],
-        data['platform'],
-      ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
-      if (source.contains('qr')) {
-        qrOrders++;
-      }
-
-      final customerKey = _customerKey(data);
-      if (customerKey.isNotEmpty) {
-        customerOrderCounts[customerKey] =
-            (customerOrderCounts[customerKey] ?? 0) + 1;
       }
     }
 
@@ -5728,6 +5955,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       cashOrderCount: cashOrderCount,
       cardOrderCount: cardOrderCount,
       onlineOrderCount: onlineOrderCount,
+      otherOrderCount: otherOrderCount,
       unpaidOrderCount: unpaidOrderCount,
       grossRevenue: _roundMoney(grossRevenue),
       openOrderValue: _roundMoney(openOrderValue),
@@ -5741,6 +5969,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       cashRevenue: _roundMoney(cashRevenue),
       cardRevenue: _roundMoney(cardRevenue),
       onlineRevenue: _roundMoney(onlineRevenue),
+      otherRevenue: _roundMoney(otherRevenue),
       unpaidRevenue: _roundMoney(unpaidRevenue),
     );
   }
@@ -5866,20 +6095,27 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         .trim()
         .replaceAll('-', '_')
         .replaceAll(' ', '_');
+        
+    if (paymentStatus == 'unpaid' || paymentStatus == 'pending') {
+      return false;
+    }
+
+    const paidStatuses = {
+      'paid',
+      'settled',
+      'collected',
+      'closed',
+    };
+    
+    if (paidStatuses.contains(paymentStatus)) return true;
+
     final status = (data['status']?.toString() ?? '')
         .toLowerCase()
         .trim()
         .replaceAll('-', '_')
         .replaceAll(' ', '_');
-    const paidStatuses = {
-      'paid',
-      'settled',
-      'collected',
-      'completed',
-      'closed',
-    };
-    return paidStatuses.contains(paymentStatus) ||
-        paidStatuses.contains(status);
+        
+    return status == 'paid' || status == 'settled' || status == 'collected';
   }
 
   Widget _th(String text, Color appTextVariant) => Text(
@@ -5933,6 +6169,7 @@ class _OrderReportMetrics {
   final int cashOrderCount;
   final int cardOrderCount;
   final int onlineOrderCount;
+  final int otherOrderCount;
   final int unpaidOrderCount;
   final double grossRevenue;
   final double openOrderValue;
@@ -5946,6 +6183,7 @@ class _OrderReportMetrics {
   final double cashRevenue;
   final double cardRevenue;
   final double onlineRevenue;
+  final double otherRevenue;
   final double unpaidRevenue;
 
   const _OrderReportMetrics({
@@ -5965,6 +6203,7 @@ class _OrderReportMetrics {
     required this.cashOrderCount,
     required this.cardOrderCount,
     required this.onlineOrderCount,
+    required this.otherOrderCount,
     required this.unpaidOrderCount,
     required this.grossRevenue,
     required this.openOrderValue,
@@ -5978,6 +6217,7 @@ class _OrderReportMetrics {
     required this.cashRevenue,
     required this.cardRevenue,
     required this.onlineRevenue,
+    required this.otherRevenue,
     required this.unpaidRevenue,
   });
 

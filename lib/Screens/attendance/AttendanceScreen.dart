@@ -1438,7 +1438,7 @@ class _TableHeader extends StatelessWidget {
   }
 }
 
-class _AttendanceRow extends StatelessWidget {
+class _AttendanceRow extends StatefulWidget {
   final Map<String, dynamic> record;
   final Color primaryColor;
   final StaffService staffService;
@@ -1456,25 +1456,32 @@ class _AttendanceRow extends StatelessWidget {
   });
 
   @override
+  State<_AttendanceRow> createState() => _AttendanceRowState();
+}
+
+class _AttendanceRowState extends State<_AttendanceRow> {
+  bool _busy = false;
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final name = record['staffName'] as String? ?? 'Unknown';
-    final email = record['staffEmail'] as String? ?? '';
-    final status = record['status'] as String? ?? 'present';
-    final clockIn = HrSafety.date(record['clockIn']);
-    final clockOut = HrSafety.date(record['clockOut']);
-    final scheduledStart = record['scheduledStart'] as String? ?? '—';
-    final scheduledEnd = record['scheduledEnd'] as String? ?? '—';
-    final lateMin = (record['lateMinutes'] as num?)?.toInt() ?? 0;
-    final earlyMin = (record['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
-    final overtimeMin = (record['overtimeMinutes'] as num?)?.toInt() ?? 0;
+    final name = widget.record['staffName'] as String? ?? 'Unknown';
+    final email = widget.record['staffEmail'] as String? ?? '';
+    final status = widget.record['status'] as String? ?? 'present';
+    final clockIn = HrSafety.date(widget.record['clockIn']);
+    final clockOut = HrSafety.date(widget.record['clockOut']);
+    final scheduledStart = widget.record['scheduledStart'] as String? ?? '—';
+    final scheduledEnd = widget.record['scheduledEnd'] as String? ?? '—';
+    final lateMin = (widget.record['lateMinutes'] as num?)?.toInt() ?? 0;
+    final earlyMin = (widget.record['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
+    final overtimeMin = (widget.record['overtimeMinutes'] as num?)?.toInt() ?? 0;
     double totalH = 0.0;
     if (clockIn != null && clockOut != null) {
       totalH = clockOut.difference(clockIn).inSeconds / 3600.0;
       if (totalH < 0) totalH = 0.0;
     }
-    final docId = record['_docId'] as String? ?? '';
+    final docId = widget.record['_docId'] as String? ?? '';
 
     final color = _statusColor[status] ?? Colors.grey;
     final label = _statusLabel[status] ?? status.toUpperCase();
@@ -1503,7 +1510,7 @@ class _AttendanceRow extends StatelessWidget {
                   width: 36,
                   height: 36,
                   decoration: BoxDecoration(
-                    color: primaryColor.withOpacity(isDark ? 0.2 : 0.08),
+                    color: widget.primaryColor.withOpacity(isDark ? 0.2 : 0.08),
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Center(
@@ -1512,8 +1519,8 @@ class _AttendanceRow extends StatelessWidget {
                       style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: isDark
-                              ? primaryColor.withOpacity(0.9)
-                              : primaryColor),
+                              ? widget.primaryColor.withOpacity(0.9)
+                              : widget.primaryColor),
                     ),
                   ),
                 ),
@@ -1538,21 +1545,21 @@ class _AttendanceRow extends StatelessWidget {
               ]),
             ),
             // Date column (history tab only)
-            if (showDate)
+            if (widget.showDate)
               Expanded(
                 flex: 2,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      record['date'] as String? ?? '—',
+                      widget.record['date'] as String? ?? '—',
                       style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                           color: theme.textTheme.bodyLarge?.color),
                     ),
                     Text(
-                      _dayLabel(record['date'] as String? ?? ''),
+                      _dayLabel(widget.record['date'] as String? ?? ''),
                       style: TextStyle(fontSize: 9, color: theme.hintColor),
                     ),
                   ],
@@ -1667,10 +1674,16 @@ class _AttendanceRow extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (docId.isNotEmpty) ...[
+                  if (_busy)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else if (docId.isNotEmpty) ...[
                     // Manual clock-in / clock-out
-                    if (record['clockIn'] != null &&
-                        record['clockOut'] == null &&
+                    if (widget.record['clockIn'] != null &&
+                        widget.record['clockOut'] == null &&
                         status != 'absent')
                       _actionBtn(
                         Icons.logout_rounded,
@@ -1678,12 +1691,12 @@ class _AttendanceRow extends StatelessWidget {
                         'Clock Out',
                         () => _manualClockOut(context, docId, name),
                       ),
-                    if (record['clockIn'] == null)
+                    if (widget.record['clockIn'] == null)
                       _actionBtn(
                         Icons.login_rounded,
                         const Color(0xFF22C55E),
                         'Clock In',
-                        () => _manualClockIn(context, record),
+                        () => _manualClockIn(context, widget.record),
                       ),
                     // Regularize
                     _actionBtn(
@@ -1693,10 +1706,10 @@ class _AttendanceRow extends StatelessWidget {
                       () => _RegularizeDialog.show(
                         context,
                         docId,
-                        record,
-                        staffService,
-                        managerEmail,
-                        allowedBranchIds,
+                        widget.record,
+                        widget.staffService,
+                        widget.managerEmail,
+                        widget.allowedBranchIds,
                       ),
                     ),
                     if (status == 'suspicious' || status == 'auto_closed') ...[
@@ -1723,13 +1736,13 @@ class _AttendanceRow extends StatelessWidget {
         db: FirebaseFirestore.instance,
         docId: docId,
         actionLabel: 'approve suspicious attendance',
-        branchIds: allowedBranchIds,
+        branchIds: widget.allowedBranchIds,
         allowedStatuses: const {'suspicious', 'auto_closed'},
       );
       guard.throwIfBlocked();
-      await staffService.approveAttendanceRecord(
+      await widget.staffService.approveAttendanceRecord(
         docId,
-        approvedBy: managerEmail,
+        approvedBy: widget.managerEmail,
       );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -1782,11 +1795,11 @@ class _AttendanceRow extends StatelessWidget {
         db: FirebaseFirestore.instance,
         docId: docId,
         actionLabel: 'manual clock out',
-        branchIds: allowedBranchIds,
+        branchIds: widget.allowedBranchIds,
         requireOpenSession: true,
       );
       guard.throwIfBlocked();
-      await staffService.clockOut(docId,
+      await widget.staffService.clockOut(docId,
           notes: 'Manually clocked out by manager');
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1803,18 +1816,22 @@ class _AttendanceRow extends StatelessWidget {
   Future<void> _manualClockIn(
       BuildContext context, Map<String, dynamic> r) async {
     try {
+      await HrSafety.requireAttendanceEnabled(
+        FirebaseFirestore.instance,
+        action: 'manual clock in',
+      );
       final docId = HrSafety.text(r['_docId']);
       if (docId.isNotEmpty) {
         final guard = await AttendanceActionGuard.validateLatestRecord(
           db: FirebaseFirestore.instance,
           docId: docId,
           actionLabel: 'manual clock in',
-          branchIds: allowedBranchIds,
+          branchIds: widget.allowedBranchIds,
           requireClockInMissing: true,
         );
         guard.throwIfBlocked();
       }
-      await staffService.clockIn(
+      await widget.staffService.clockIn(
         staffId: r['staffId'] ?? r['staffEmail'] ?? '',
         staffEmail: r['staffEmail'] ?? '',
         staffName: r['staffName'] ?? '',
@@ -1949,6 +1966,14 @@ class _RegularizeDialogState extends State<_RegularizeDialog> {
       final coBase = baseCo ?? newCi ?? now;
       newCo = DateTime(coBase.year, coBase.month, coBase.day,
           _newClockOut!.hour, _newClockOut!.minute);
+    }
+
+    if (newCi != null && newCo != null && newCo.isBefore(newCi)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Clock-Out time cannot be before Clock-In time'),
+          backgroundColor: Colors.red));
+      setState(() => _saving = false);
+      return;
     }
 
     try {
@@ -2528,8 +2553,8 @@ class _HistoryTabState extends State<_HistoryTab> {
           HrSafety.text(r['date']),
           HrSafety.text(r['scheduledStart']),
           HrSafety.text(r['scheduledEnd']),
-          ci != null ? TimeUtils.getRestaurantTime(ci).toIso8601String() : '',
-          co != null ? TimeUtils.getRestaurantTime(co).toIso8601String() : '',
+          ci != null ? _fmtTime(TimeUtils.getRestaurantTime(ci)) : '',
+          co != null ? _fmtTime(TimeUtils.getRestaurantTime(co)) : '',
           HrSafety.text(r['status']),
           calcHours,
           HrSafety.integer(r['lateMinutes']),
@@ -2610,7 +2635,7 @@ class _DateRangeButton extends StatelessWidget {
         final range = await showDateRangePicker(
           context: context,
           firstDate: DateTime(2024),
-          lastDate: TimeUtils.nowQatar().add(const Duration(days: 1)),
+          lastDate: TimeUtils.nowQatar(),
           initialDateRange: DateTimeRange(start: start, end: end),
           builder: (ctx, child) => Theme(
             data: Theme.of(ctx).copyWith(
@@ -2762,7 +2787,25 @@ class _ConfigTabState extends State<_ConfigTab> {
   void initState() {
     super.initState();
     _configService = context.read<AttendanceConfigService>();
-    _loadFromService();
+    if (_configService.isLoaded) {
+      _loadFromService();
+    } else {
+      _loading = true;
+      _configService.addListener(_onConfigUpdated);
+    }
+  }
+
+  void _onConfigUpdated() {
+    if (_configService.isLoaded && mounted) {
+      _configService.removeListener(_onConfigUpdated);
+      _loadFromService();
+    }
+  }
+
+  @override
+  void dispose() {
+    _configService.removeListener(_onConfigUpdated);
+    super.dispose();
   }
 
   void _loadFromService() {
@@ -4020,7 +4063,6 @@ class _LeaveRequestListState extends State<_LeaveRequestList> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () async {
               if (ctrl.text.trim().isEmpty) return;
-              Navigator.pop(ctx);
               final key = '${req.id}:reject';
               if (_busyActions.contains(key)) return;
               setState(() => _busyActions.add(key));
@@ -4039,12 +4081,14 @@ class _LeaveRequestListState extends State<_LeaveRequestList> {
                     reviewNote: ctrl.text.trim(),
                     operationId:
                         'reject_leave_${req.id}_${widget.managerEmail}');
+                if (ctx.mounted) Navigator.pop(ctx);
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                       content: Text('Leave rejected'),
                       backgroundColor: Colors.orange));
                 }
               } catch (e) {
+                if (ctx.mounted) Navigator.pop(ctx);
                 if (context.mounted) {
                   await showAttendanceErrorDialog(
                     context,
@@ -4186,6 +4230,14 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
   }
 
   @override
+  void didUpdateWidget(covariant _SubmitLeaveForm oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameBranchScope(oldWidget.branchIds, widget.branchIds)) {
+      _loadWeekendDays();
+    }
+  }
+
+  @override
   void dispose() {
     _nameCtrl.dispose();
     _emailCtrl.dispose();
@@ -4239,8 +4291,6 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
     if (_lastFetchedStaffId == sid && _lastFetchedYear == year) {
       return; // Already fetched/fetching
     }
-    _lastFetchedStaffId = sid;
-    _lastFetchedYear = year;
 
     setState(() {
       _loadingBalance = true;
@@ -4253,6 +4303,8 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
       );
       if (mounted && _staffId == sid && _startDate.year == year) {
         setState(() {
+          _lastFetchedStaffId = sid;
+          _lastFetchedYear = year;
           _leaveBalance = balance;
           _loadingBalance = false;
         });
@@ -4260,6 +4312,8 @@ class _SubmitLeaveFormState extends State<_SubmitLeaveForm> {
     } catch (e) {
       if (mounted && _staffId == sid && _startDate.year == year) {
         setState(() {
+          _lastFetchedStaffId = null;
+          _lastFetchedYear = null;
           _loadingBalance = false;
         });
       }

@@ -5,6 +5,8 @@ let sessionUnsubscribe = null;
 let orderUnsubscribes = [];
 const trackedOrderIds = new Set();
 const liveOrders = {};         // orderId → latest order data
+let _reconnectTimer = null;
+let _sessionReconnectAttempt = 0; // E2: declared here to prevent ReferenceError in the listener error handler
 
 // Minimal HTML escaping helper fallback for session.js
 function escapeHtml(str) {
@@ -18,7 +20,7 @@ function escapeHtml(str) {
 }
 
 // Helper to merge two carts (local and server) silently and return the result
-function mergeCarts(cartA, cartB) {
+function mergeCarts(cartA, cartB, preferLocalQuantity = false) {
     const merged = [];
     const itemsMatch = (item1, item2) => {
         const id1 = item1.itemId || item1.id || '';
@@ -41,12 +43,18 @@ function mergeCarts(cartA, cartB) {
         merged.push({ ...item });
     });
 
-    // Merge server items (server/recent quantity wins)
+    // Build a set of itemIds the local user has actively kept (if removed, it's missing)
+    const localItemIds = new Set((cartA || []).map(i => i.itemId || i.id));
+
+    // Merge server items
     (cartB || []).forEach(serverItem => {
         const localMatch = merged.find(localItem => itemsMatch(localItem, serverItem));
+        const id = serverItem.itemId || serverItem.id;
         if (localMatch) {
-            localMatch.quantity = serverItem.quantity || localMatch.quantity || 1;
+            localMatch.quantity = preferLocalQuantity ? (localMatch.quantity || 1) : (serverItem.quantity || localMatch.quantity || 1);
         } else {
+            // If local user doesn't have this item at all (they deleted it), skip it
+            if (preferLocalQuantity && !localItemIds.has(id)) return;
             merged.push({ ...serverItem });
         }
     });
@@ -195,6 +203,10 @@ async function hydrateInitialOrders(orderIds) {
         return;
     }
     try {
+        const fallbackTimer = setTimeout(() => {
+            if (typeof setQrHydrationState === 'function') setQrHydrationState({ ordersReady: true });
+        }, 8000);
+        
         const promises = orderIds.map(id =>
             db.collection('Orders').doc(id).get()
                 .then(doc => {
@@ -203,6 +215,7 @@ async function hydrateInitialOrders(orderIds) {
                 .catch(err => console.warn(`[QR] hydrateInitialOrders: failed to fetch order ${id}:`, err))
         );
         await Promise.all(promises);
+        clearTimeout(fallbackTimer);
 
         // Check if all orders are already closed post-hydration (H6 fix for page refresh)
         if (!paymentAnimationTriggered && allSessionOrdersClosedForCustomer()) {
@@ -307,9 +320,9 @@ function startSessionListener(sessionId) {
                         }
                     } else if (cur !== 'cart' && cur !== 'checkout' && cur !== 'tracker') {
                         if (window.AppState.hasUnsavedCartChanges && isExternalCartUpdate) {
-                            const merged = mergeCarts(localCart, serverCart);
+                            const merged = mergeCarts(localCart, serverCart, true);
                             window.AppState.cart = merged;
-                            window.AppState.hasUnsavedCartChanges = false;
+                            window.AppState.hasUnsavedCartChanges = true; // KEEP changes as unsaved
                             updateCartUI();
                             if (typeof renderMenu === 'function') {
                                 renderMenu(document.getElementById('menu-search')?.value || '', true);
@@ -389,7 +402,9 @@ function startSessionListener(sessionId) {
                 _sessionReconnectAttempt++;
                 const delay = Math.min(60000, 3000 * Math.pow(2, Math.min(4, _sessionReconnectAttempt - 1)));
                 console.log(`[QR] Reconnecting session listener in ${delay}ms (attempt ${_sessionReconnectAttempt})...`);
-                setTimeout(() => {
+                if (_reconnectTimer) clearTimeout(_reconnectTimer);
+                _reconnectTimer = setTimeout(() => {
+                    _reconnectTimer = null;
                     if (window.AppState.session?.id) {
                         startSessionListener(window.AppState.session.id);
                     }
@@ -551,8 +566,13 @@ function startOrderListener(orderId) {
 function isQrOrderClosedForSession(order) {
     const status = getNormalizedOrderStatus(order);
     const paymentStatus = String(order?.paymentStatus || '').toLowerCase();
+    const foodDelivered = ['served', 'delivered', 'completed', 'collected', 'closed'].includes(status);
+    
     if (status === 'cancelled') {
         return true;
+    }
+    if (['paid', 'collected', 'settled'].includes(paymentStatus) && !foodDelivered) {
+        return false;
     }
     if (['paid', 'collected', 'settled', 'closed', 'completed', 'delivered'].includes(status)) {
         return true;
@@ -631,6 +651,19 @@ function renderTrackerOrders() {
 
     let html = '';
     let overallStatus = 'pending';
+    
+    const activeOrders = orderIds.map(id => liveOrders[id]).filter(o => o && getNormalizedOrderStatus(o) !== 'cancelled');
+    if (activeOrders.length > 0) {
+        let minRank = Infinity;
+        activeOrders.forEach(o => {
+            const status = getNormalizedOrderStatus(o);
+            const rank = STATUS_RANK[status] ?? 0;
+            if (rank < minRank) {
+                minRank = rank;
+                overallStatus = status;
+            }
+        });
+    }
 
     // Show newest orders first
     [...orderIds].reverse().forEach((orderId, revIdx) => {
@@ -650,7 +683,6 @@ function renderTrackerOrders() {
         const status = getNormalizedOrderStatus(order);
         const info   = STATUS_LABELS[status] || STATUS_LABELS.pending;
         const rank   = STATUS_RANK[status] ?? 0;
-        if (rank > (STATUS_RANK[overallStatus] ?? 0)) overallStatus = status;
 
         const isPaid = order.paymentStatus === 'paid';
         const items  = order.items || [];
@@ -856,6 +888,7 @@ async function requestService(type) {
         }
         if ((window.AppState.cart || []).length > 0) {
             showToast(window.t('cartItemsWarning') || 'Please place or remove the items in your cart before requesting the bill.', 'warning', 4500);
+            if (typeof updateCartUIImmediate === 'function') updateCartUIImmediate();
             showScreen('cart');
             return;
         }
@@ -879,8 +912,8 @@ async function requestService(type) {
 
     // Visual loading state
     state.inFlight = true;
-    if (btn) { btn.disabled = true; btn.style.opacity = '0.55'; }
-    if (spanEl) spanEl.textContent = 'Sending…';
+    if (btn) { btn.disabled = true; btn.style.opacity = '0.8'; }
+    if (spanEl) spanEl.textContent = type === 'call_waiter' ? 'Calling...' : 'Requesting...';
 
     try {
         console.log(`[QR] Calling createServiceRequest: sessionId=${window.AppState.session.id}, type=${type}`);
@@ -1044,11 +1077,11 @@ function showServiceConfirmation(type) {
         cancelBtn.addEventListener('click', onCancel);
         if (overlay) overlay.addEventListener('click', onCancel);
 
-        // Safety timeout: auto-cancel after 30s if dialog is stuck
+        // Safety timeout: auto-cancel after 8s if dialog is stuck
         const safetyTimeout = setTimeout(() => {
-            console.warn('[QR] Service confirmation dialog timed out after 30s');
+            console.warn('[QR] Service confirmation dialog timed out after 8s');
             cleanup(false);
-        }, 30000);
+        }, 8000);
     });
 }
 
@@ -1091,7 +1124,9 @@ document.addEventListener('visibilitychange', () => {
     }
 
     // Resubscribe session listener in case it went stale/silent
-    startSessionListener(window.AppState.session.id);
+    if (!sessionUnsubscribe) {
+        startSessionListener(window.AppState.session.id);
+    }
 
     // Touch session to keep it alive through the same server-owned path.
     updateQrSession('touch_activity').catch(err => console.warn('Activity touch failed:', err));
@@ -1101,7 +1136,7 @@ document.addEventListener('visibilitychange', () => {
 function getCurrentScreen() {
     for (const id of SCREEN_IDS) {
         const el = document.getElementById(`${id}-screen`);
-        if (el && el.style.display !== 'none' && el.style.display !== '') return id;
+        if (el && el.style.display !== 'none') return id;
     }
     return 'loading';
 }
@@ -1116,16 +1151,11 @@ window.reorderPreviousItems = function() {
     orderIds.forEach(id => {
         const order = liveOrders[id];
         if (order && Array.isArray(order.items)) {
+            const orderStatus = getNormalizedOrderStatus(order);
+            if (orderStatus !== 'cancelled') return; // skip served/completed orders
+            
             order.items.forEach(item => {
-                // Skip cancelled/voided items if only some were cancelled
-                const itemStatus = String(item.status || item.itemStatus || '').toLowerCase().trim();
-                const isCancelled = ['cancelled', 'canceled', 'void', 'voided', 'rejected'].includes(itemStatus) || item.isVoided === true || item.isCancelled === true;
-                if (!isCancelled) {
-                    itemsToReorder.push(item);
-                } else if (orderIds.every(oid => getNormalizedOrderStatus(liveOrders[oid]) === 'cancelled')) {
-                    // If ALL orders were cancelled, let them reorder the cancelled items
-                    itemsToReorder.push(item);
-                }
+                itemsToReorder.push(item);
             });
         }
     });
@@ -1152,7 +1182,28 @@ window.reorderPreviousItems = function() {
         };
     });
 
-    window.AppState.cart = newCart;
+    // Merge newCart into existing cart instead of wiping it
+    if (!window.AppState.cart) {
+        window.AppState.cart = [];
+    }
+    
+    newCart.forEach(newItem => {
+        if (typeof calculateCartTotals === 'function' && calculateCartTotals().totalItems + (newItem.quantity || 1) > 50) {
+            showToast(window.t('cartFullLimit') || 'Cart cannot exceed 50 items. Some items skipped.', 'warning');
+            return;
+        }
+        const existingIdx = window.AppState.cart.findIndex(c => 
+            (c.itemId || c.id) === newItem.itemId &&
+            c.specialInstructions === newItem.specialInstructions &&
+            JSON.stringify(c.modifiers) === JSON.stringify(newItem.modifiers)
+        );
+        if (existingIdx >= 0) {
+            window.AppState.cart[existingIdx].quantity = Math.min(20, (window.AppState.cart[existingIdx].quantity || 0) + (newItem.quantity || 1));
+        } else {
+            window.AppState.cart.push(newItem);
+        }
+    });
+
     if (typeof syncCart === 'function') {
         syncCart();
     }

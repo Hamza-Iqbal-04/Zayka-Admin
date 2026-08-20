@@ -307,4 +307,10 @@ class CsvExportService {
         'Stocktake_${DateFormat('yyyyMMdd_HHmm').format(DateTime.now())}.csv';
     await _exportAndShare(context, filename, rows);
   }
+
+  /// General export method for custom rows
+  static Future<void> exportCustomRows(
+      BuildContext context, String filename, List<List<dynamic>> rows) async {
+    await _exportAndShare(context, filename, rows);
+  }
 }

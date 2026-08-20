@@ -570,7 +570,16 @@ double _double(dynamic value, {bool allowNegative = false}) {
   if (value is num) {
     parsed = value.toDouble();
   } else if (value is String) {
-    parsed = double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    final strVal = value.replaceAll(',', '').trim();
+    if (strVal.isEmpty) {
+      parsed = 0.0;
+    } else {
+      final val = double.tryParse(strVal);
+      if (val == null) {
+        throw FormatException('Invalid number format: "$value"');
+      }
+      parsed = val;
+    }
   } else {
     parsed = 0.0;
   }

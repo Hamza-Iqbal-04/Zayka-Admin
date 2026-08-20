@@ -2825,11 +2825,11 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     const ageMinutes = (Date.now() - createdAt.getTime()) / 60000;
 
                     if (ageMinutes < 5) {
-                        logger.log(`[${orderId}] ⚠️ Active assignment exists (age: ${ageMinutes.toFixed(1)}min) - skipping`);
+                        logger.log(`[${orderId}] ⚠️ Active assignment exists (age: ${ageMinutes.toFixed(3)}min) - skipping`);
                         return null;
                     } else {
                         // Stale assignment - clean it up and proceed
-                        logger.warn(`[${orderId}] ♻️ Cleaning stale assignment (age: ${ageMinutes.toFixed(1)}min)`);
+                        logger.warn(`[${orderId}] ♻️ Cleaning stale assignment (age: ${ageMinutes.toFixed(3)}min)`);
                         if (existingData.riderId && existingData.riderId !== 'RETRY_SEARCH') {
                             await unlockRider(existingData.riderId, orderId);
                         }
@@ -4373,7 +4373,7 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         const workflowAgeMinutes = (Date.now() - workflowStartedAt.getTime()) / (1000 * 60);
 
         if (workflowAgeMinutes > MAX_WORKFLOW_MINUTES) {
-            logger.warn(`[${sanitizedOrderId}] ⏰ WORKFLOW TIMEOUT (${workflowAgeMinutes.toFixed(1)} mins > ${MAX_WORKFLOW_MINUTES}). Moving to manual.`);
+            logger.warn(`[${sanitizedOrderId}] ⏰ WORKFLOW TIMEOUT (${workflowAgeMinutes.toFixed(3)} mins > ${MAX_WORKFLOW_MINUTES}). Moving to manual.`);
             await unlockRider(assignData.riderId, sanitizedOrderId);
             await markOrderForManualAssignment(sanitizedOrderId, `Assignment workflow timeout (${MAX_WORKFLOW_MINUTES} mins exceeded)`);
             await assignRef.delete();

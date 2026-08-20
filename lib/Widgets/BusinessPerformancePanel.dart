@@ -181,7 +181,7 @@ class BusinessPerformancePanel extends StatelessWidget {
       for (var doc in orders) {
         final data = doc.data();
         final status = (data['status']?.toString() ?? '').toLowerCase();
-        final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
+        final amount = _safeDouble(data['totalAmount'] ?? data['grandTotal'] ?? data['amount']);
         final ts = data['timestamp'] as Timestamp?;
 
         if (status == 'cancelled' || status == 'refunded') {
@@ -295,7 +295,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                             Colors.blue),
                         _buildStatCard(
                             'Cancel Rate',
-                            '${cancelRate.toStringAsFixed(1)}%',
+                            '${cancelRate.toStringAsFixed(3)}%',
                             Icons.cancel_outlined,
                             Colors.red),
                         _buildStatCard('Peak Hour', '$peakHour:00',
@@ -322,7 +322,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                     Expanded(
                         child: _buildStatCard(
                             'Cancel Rate',
-                            '${cancelRate.toStringAsFixed(1)}%',
+                            '${cancelRate.toStringAsFixed(3)}%',
                             Icons.cancel_outlined,
                             Colors.red)),
                     const SizedBox(width: 16),
@@ -509,7 +509,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                                 const SizedBox(height: 4),
                                 Text(
                                   marginData.hasData
-                                      ? '${marginData.grossMarginPct.toStringAsFixed(1)}%'
+                                      ? '${marginData.grossMarginPct.toStringAsFixed(3)}%'
                                       : 'N/A',
                                   style: TextStyle(
                                       fontSize: isMobile ? 13 : 15,
@@ -594,7 +594,7 @@ class BusinessPerformancePanel extends StatelessWidget {
                                   const SizedBox(height: 4),
                                   Text(
                                     marginData.hasData
-                                        ? '${marginData.grossMarginPct.toStringAsFixed(1)}%'
+                                        ? '${marginData.grossMarginPct.toStringAsFixed(3)}%'
                                         : 'N/A',
                                     style: TextStyle(
                                         fontSize: isMobile ? 13 : 15,
@@ -788,7 +788,8 @@ class BusinessPerformancePanel extends StatelessWidget {
         'completed',
         'collected',
         'done',
-        'served'
+        'served',
+        'pickedup'
       };
       final Map<String, double> itemQtyMap = {};
       double totalRevenue = 0;
@@ -802,7 +803,7 @@ class BusinessPerformancePanel extends StatelessWidget {
             (isExchange && status == 'preparing');
         if (!isBillable) continue;
 
-        totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+        totalRevenue += _safeDouble(data['totalAmount'] ?? data['grandTotal'] ?? data['amount']);
 
         final rawItems = data['items'] ?? data['orderItems'] ?? [];
         final items = rawItems is List ? rawItems : [];
@@ -810,8 +811,8 @@ class BusinessPerformancePanel extends StatelessWidget {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
           final menuItemId =
-              (item['menuItemId'] ?? item['itemId'] ?? '').toString().trim();
-          final qty = (item['quantity'] as num?)?.toDouble() ?? 1.0;
+              (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? item['id'] ?? '').toString().trim();
+          final qty = _safeDouble(item['quantity']);
           final safeQty = qty > 0 ? qty : 1.0;
 
           // Check if order item has snapshotted cost
@@ -826,8 +827,8 @@ class BusinessPerformancePanel extends StatelessWidget {
             'cost',
           ];
           for (final field in snapshotFields) {
-            if (item.containsKey(field) && item[field] is num) {
-              final val = (item[field] as num).toDouble();
+            if (item.containsKey(field)) {
+              final val = _safeDouble(item[field]);
               if (val > 0) {
                 itemCostSnapshot = val;
                 break;
@@ -867,8 +868,8 @@ class BusinessPerformancePanel extends StatelessWidget {
               double c = 0.0;
               final mCostFields = ['dishCost', 'recipeCost', 'costOfDish', 'foodCost', 'cost'];
               for (final f in mCostFields) {
-                if (mData != null && mData.containsKey(f) && mData[f] is num) {
-                  final val = (mData[f] as num).toDouble();
+                if (mData != null && mData.containsKey(f)) {
+                  final val = _safeDouble(mData[f]);
                   if (val > 0) {
                     c = val;
                     break;
@@ -890,8 +891,8 @@ class BusinessPerformancePanel extends StatelessWidget {
                     final rData = rSnap.docs.first.data();
                     final rCostFields = ['totalCost', 'dishCost', 'cost'];
                     for (final rf in rCostFields) {
-                      if (rData.containsKey(rf) && rData[rf] is num) {
-                        final rVal = (rData[rf] as num).toDouble();
+                      if (rData.containsKey(rf)) {
+                        final rVal = _safeDouble(rData[rf]);
                         if (rVal > 0) {
                           dishCostMap[s.id] = rVal;
                           break;
@@ -910,7 +911,39 @@ class BusinessPerformancePanel extends StatelessWidget {
         });
       }
 
-      totalCogs += wasteLoss;
+      // Fetch Today's Inter-Branch Transfer Out Credit
+      double transferOutCredit = 0.0;
+      if (branchIds.isNotEmpty) {
+        try {
+          final trfSnap = await FirebaseFirestore.instance
+              .collection(AppConstants.collectionStockTransfers)
+              .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+              .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+              .get();
+          for (final doc in trfSnap.docs) {
+            final data = doc.data();
+            final status = (data['status'] ?? '').toString().toLowerCase();
+            if (status == 'cancelled' || status == 'rejected' || status == 'draft') continue;
+            final src = (data['sourceBranchId'] ?? '').toString().trim();
+            final dest = (data['destinationBranchId'] ?? '').toString().trim();
+            if (branchIds.contains(src) && !branchIds.contains(dest)) {
+              final rawItems = data['items'];
+              final items = rawItems is List ? rawItems : [];
+              for (final rawItem in items) {
+                if (rawItem is! Map) continue;
+                final item = Map<String, dynamic>.from(rawItem);
+                final itemType = (item['itemType'] ?? 'ingredient').toString();
+                if (itemType == 'dish') continue; // Skip dish transfers from COGS credit
+                final qty = _safeDouble(item['quantity']);
+                final cost = _safeDouble(item['costPerUnit'] ?? item['unitCost'] ?? item['cost'] ?? item['pricePerUnit']);
+                transferOutCredit += qty * cost;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      totalCogs = (totalCogs + wasteLoss - transferOutCredit).clamp(0.0, double.infinity).toDouble();
 
       if (totalRevenue <= 0 && totalCogs <= 0) return _MarginData.empty();
 
@@ -926,6 +959,13 @@ class BusinessPerformancePanel extends StatelessWidget {
     } catch (_) {
       return _MarginData.empty();
     }
+  }
+
+  double _safeDouble(dynamic value) {
+    if (value == null) return 0.0;
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value) ?? 0.0;
+    return 0.0;
   }
 }
 

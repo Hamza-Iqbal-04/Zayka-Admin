@@ -88,7 +88,7 @@ window.patchMenuLanguage = function() {
         const qtyVal = card.querySelector('.card-qty-value');
         if (qtyVal) {
             const totalQty = (window.AppState.cart || [])
-                .filter(c => c.itemId === itemId)
+                .filter(c => (c.itemId || c.id) === itemId)
                 .reduce((sum, c) => sum + c.quantity, 0);
             if (totalQty > 0) qtyVal.textContent = window.tNum(totalQty);
         }
@@ -145,14 +145,22 @@ function getItemTags(item) {
 
 // ─── Category Tabs ─────────────────────────────────────────────────────────────
 function renderCategories() {
+    if (!window.AppState?.menu) return; // C1: guard against null menu during init
     const container = document.getElementById('category-tabs');
+    if (!container) return;
     const categories = window.AppState.menu.categories || [];
     const items = window.AppState.menu.items || [];
     const branchInfo = window.AppState.branchInfo || {};
 
     // Update table name in menu header
     const tableNameEl = document.getElementById('menu-table-name');
-    if (tableNameEl) tableNameEl.textContent = branchInfo.tableName || window.AppState.params.tableId || '';
+    if (tableNameEl) {
+        let tName = branchInfo.tableName || window.AppState.params.tableId || '';
+        if (window.currentLang === 'ar' && branchInfo.tableName_ar) {
+            tName = branchInfo.tableName_ar;
+        }
+        tableNameEl.textContent = tName;
+    }
 
     // Only show categories that have at least one available item
     const categoriesWithItems = categories.filter(cat => {
@@ -164,7 +172,7 @@ function renderCategories() {
     let html = `<button class="tab-btn${activeCategory === 'all' ? ' active' : ''}" data-id="all">${window.currentLang === 'ar' ? 'الكل' : 'All'}</button>`;
     categoriesWithItems.forEach(cat => {
         const catName = window.currentLang === 'ar' && cat.name_ar ? cat.name_ar : cat.name;
-        html += `<button class="tab-btn${activeCategory === cat.id ? ' active' : ''}" data-id="${cat.id}">${escapeHtml(catName || 'Category')}</button>`;
+        html += `<button class="tab-btn${activeCategory === cat.id ? ' active' : ''}" data-id="${escapeHtml(cat.id)}">${escapeHtml(catName || 'Category')}</button>`;
     });
     container.innerHTML = html;
     container.querySelectorAll('.tab-btn').forEach(btn => {
@@ -179,6 +187,7 @@ function renderCategories() {
 
 // ─── Helper: Update Card Quantity UI ─────────────────────────────────────────
 function updateCardQtyUI(itemId) {
+    if (!window.AppState?.menu) return; // C3: guard against null menu
     const card = document.querySelector(`.menu-item-card[data-id="${itemId}"]`);
     if (!card) return;
     
@@ -188,7 +197,7 @@ function updateCardQtyUI(itemId) {
     const bottomRow = card.querySelector('.item-bottom-row');
     if (!bottomRow) return;
     
-    const totalQty = (window.AppState.cart || []).filter(c => c.itemId === itemId).reduce((sum, c) => sum + c.quantity, 0);
+    const totalQty = (window.AppState.cart || []).filter(c => (c.itemId || c.id) === itemId).reduce((sum, c) => sum + c.quantity, 0);
     
     // Generate new button HTML
     let addBtnHtml = '';
@@ -198,18 +207,18 @@ function updateCardQtyUI(itemId) {
     if (totalQty > 0) {
         addBtnHtml = `
             <div class="card-qty-control" onclick="event.stopPropagation();">
-                <button class="card-qty-btn" onclick="updateItemQty('${item.id}', -1, event)">
+                <button class="card-qty-btn" onclick="updateItemQty('${escapeHtml(item.id)}', -1, event)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                 </button>
                 <span class="card-qty-value">${window.tNum(totalQty)}</span>
-                <button class="card-qty-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                <button class="card-qty-btn" onclick="updateItemQty('${escapeHtml(item.id)}', 1, event)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                 </button>
             </div>
         `;
     } else {
         addBtnHtml = `
-            <div class="card-add-btn" onclick="updateItemQty('${item.id}', 1, event)">
+            <div class="card-add-btn" onclick="updateItemQty('${escapeHtml(item.id)}', 1, event)">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}
             </div>
         `;
@@ -227,7 +236,9 @@ function updateCardQtyUI(itemId) {
 
 // ─── Menu Grid ─────────────────────────────────────────────────────────────────
 function renderMenu(searchQuery = '', updateQty = false) {
+    if (!window.AppState?.menu) return; // C2: guard against null menu during init
     const container = document.getElementById('menu-items');
+    if (!container) return;
     const items = window.AppState.menu.items || [];
     const currency = window.t((window.AppState.branchInfo || {}).currency || 'QAR');
 
@@ -359,21 +370,21 @@ function buildMenuCard(item, currency) {
 
     let addBtnHtml = '';
     if (!isOOS) {
-        const totalQty = (window.AppState.cart || []).filter(c => c.itemId === item.id).reduce((sum, c) => sum + c.quantity, 0);
+        const totalQty = (window.AppState.cart || []).filter(c => (c.itemId || c.id) === item.id).reduce((sum, c) => sum + c.quantity, 0);
         if (totalQty > 0) {
             addBtnHtml = `
                 <div class="card-qty-control" onclick="event.stopPropagation();">
-                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', -1, event)">
+                    <button class="card-qty-btn" onclick="updateItemQty('${escapeHtml(item.id)}', -1, event)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                     <span class="card-qty-value">${window.tNum(totalQty)}</span>
-                    <button class="card-qty-btn" onclick="updateItemQty('${item.id}', 1, event)">
+                    <button class="card-qty-btn" onclick="updateItemQty('${escapeHtml(item.id)}', 1, event)">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     </button>
                 </div>
             `;
         } else {
-            addBtnHtml = `<div class="card-add-btn" onclick="updateItemQty('${item.id}', 1, event)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>`;
+            addBtnHtml = `<div class="card-add-btn" onclick="updateItemQty('${escapeHtml(item.id)}', 1, event)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg> ${window.t('add')}</div>`;
         }
     }
 
@@ -389,7 +400,7 @@ function buildMenuCard(item, currency) {
     const itemDesc = window.currentLang === 'ar' && item.description_ar ? item.description_ar : item.description;
 
     return `
-        <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${item.id}" onclick="openItemModal('${item.id}')">
+        <div class="menu-item-card${isOOS ? ' oos-card' : ''}" data-id="${escapeHtml(item.id)}" onclick="openItemModal('${escapeHtml(item.id)}')">
             <div class="item-info">
                 ${badges}
                 <div class="item-name">${escapeHtml(itemName)}</div>
@@ -405,7 +416,7 @@ function buildMenuCard(item, currency) {
 }
 
 // ─── Search & Tags ──────────────────────────────────────────────────────────────
-document.getElementById('menu-search').addEventListener('input', (e) => {
+document.getElementById('menu-search')?.addEventListener('input', (e) => { // C8: optional chaining
     renderMenu(e.target.value.trim());
 });
 
@@ -428,6 +439,7 @@ document.querySelectorAll('.tag-btn').forEach(btn => {
 
 window.updateItemQty = function(itemId, delta, event) {
     if (event) event.stopPropagation();
+    if (!window.AppState?.menu) return; // C4: guard against null menu
     if (isSessionClosed()) return;
 
     const item = (window.AppState.menu.items || []).find(i => i.id === itemId);
@@ -440,19 +452,30 @@ window.updateItemQty = function(itemId, delta, event) {
             return;
         }
 
+        if (delta > 0 && typeof calculateCartTotals === 'function') {
+            if (calculateCartTotals().totalItems + delta > 50) {
+                showToast(window.t('cartFullLimit') || 'Cart cannot exceed 50 items.', 'warning');
+                return;
+            }
+        }
+
         const displayPrice = item.discountedPrice || item.price || item.basePrice || 0;
         
         // Find if this exact item (no addons/notes) is in cart
-        const existingIdx = window.AppState.cart.findIndex(c => c.itemId === item.id && (!c.modifiers || c.modifiers.length === 0) && !c.specialInstructions);
+        const existingIdx = window.AppState.cart.findIndex(c => (c.itemId || c.id) === item.id && (!c.modifiers || c.modifiers.length === 0) && !c.specialInstructions);
         if (existingIdx >= 0) {
-            const newQty = window.AppState.cart[existingIdx].quantity + delta;
+            const newQty = (window.AppState.cart[existingIdx].quantity || 0) + delta;
             if (newQty > 20) {
                 showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
                 return;
             }
             window.AppState.cart[existingIdx].quantity = newQty;
+            if (!window.AppState.cart[existingIdx].lineId) {
+                window.AppState.cart[existingIdx].lineId = `line_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            }
         } else {
             window.AppState.cart.push({
+                lineId: `line_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
                 itemId: item.id,
                 name: item.name,
                 name_ar: item.name_ar || '',
@@ -465,11 +488,14 @@ window.updateItemQty = function(itemId, delta, event) {
         
         // Haptic feedback
         if (navigator.vibrate) {
-            navigator.vibrate(50);
+            try { navigator.vibrate(50); } catch (_) {}
         }
     } else {
         // Find the item in cart and decrement (last added)
-        const existingIdx = window.AppState.cart.findLastIndex(c => c.itemId === item.id);
+        let existingIdx = -1;
+        for (let i = window.AppState.cart.length - 1; i >= 0; i--) {
+            if ((window.AppState.cart[i].itemId || window.AppState.cart[i].id) === item.id) { existingIdx = i; break; }
+        }
         if (existingIdx >= 0) {
             window.AppState.cart[existingIdx].quantity += delta;
             if (window.AppState.cart[existingIdx].quantity <= 0) {
@@ -478,6 +504,11 @@ window.updateItemQty = function(itemId, delta, event) {
         }
     }
     
+    // Immediate local card update for instant response!
+    if (typeof updateCardQtyUI === 'function') {
+        updateCardQtyUI(itemId);
+    }
+
     // Sync cart (which triggers updateCartUI and handles menu card rendering)
     if (typeof syncCart === 'function') syncCart();
 };
@@ -610,43 +641,57 @@ document.getElementById('modal-qty-minus').addEventListener('click', () => {
 
 document.getElementById('modal-modifiers').addEventListener('change', updateModalPrice);
 
+let isAddingToCart = false;
 document.getElementById('modal-add-btn').addEventListener('click', () => {
+    if (isAddingToCart) return;
     if (!currentModalItem) return;
     if (isSessionClosed()) return;
+    isAddingToCart = true;
 
+    const targetItem = currentModalItem; // Safe local copy before modal closure
     const qty = parseInt(document.getElementById('modal-qty').getAttribute('data-qty')) || 1;
-    const notes = document.getElementById('modal-notes').value.trim();
+    const notes = (document.getElementById('modal-notes')?.value || '').trim();
     const selectedMods = [];
 
     document.querySelectorAll('#modal-modifiers input[type="checkbox"]:checked').forEach(cb => {
         const idx = parseInt(cb.value);
-        if (currentModalItem.addons && currentModalItem.addons[idx]) {
+        if (targetItem.addons && targetItem.addons[idx]) {
             selectedMods.push({
-                name: currentModalItem.addons[idx].name,
-                name_ar: currentModalItem.addons[idx].name_ar || '',
-                price: currentModalItem.addons[idx].price || 0,
+                name: targetItem.addons[idx].name,
+                name_ar: targetItem.addons[idx].name_ar || '',
+                price: targetItem.addons[idx].price || 0,
             });
         }
     });
 
-    const displayPrice = currentModalItem.discountedPrice || currentModalItem.price || currentModalItem.basePrice || 0;
+    const displayPrice = targetItem.discountedPrice || targetItem.price || targetItem.basePrice || 0;
+
+    if (typeof calculateCartTotals === 'function' && calculateCartTotals().totalItems + qty > 50) {
+        showToast(window.t('cartFullLimit') || 'Cart cannot exceed 50 items.', 'warning');
+        isAddingToCart = false;
+        return;
+    }
 
     // Check if identical item+mods already in cart — merge quantities
     const existingIdx = window.AppState.cart.findIndex(c =>
-        c.itemId === currentModalItem.id &&
-        c.specialInstructions === notes &&
-        JSON.stringify(c.modifiers) === JSON.stringify(selectedMods)
+        (c.itemId || c.id) === targetItem.id &&
+        (c.specialInstructions || '') === notes &&
+        JSON.stringify(c.modifiers || []) === JSON.stringify(selectedMods)
     );
 
     if (existingIdx >= 0) {
         window.AppState.cart[existingIdx].quantity = Math.min(
-            20, window.AppState.cart[existingIdx].quantity + qty
+            20, (window.AppState.cart[existingIdx].quantity || 0) + qty
         );
+        if (!window.AppState.cart[existingIdx].lineId) {
+            window.AppState.cart[existingIdx].lineId = `line_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        }
     } else {
         window.AppState.cart.push({
-            itemId: currentModalItem.id,
-            name: currentModalItem.name,
-            name_ar: currentModalItem.name_ar || '',
+            lineId: `line_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            itemId: targetItem.id,
+            name: targetItem.name,
+            name_ar: targetItem.name_ar || '',
             price: displayPrice,
             quantity: qty,
             modifiers: selectedMods,
@@ -656,13 +701,15 @@ document.getElementById('modal-add-btn').addEventListener('click', () => {
 
     // Haptic feedback
     if (navigator.vibrate) {
-        navigator.vibrate(50);
+        try { navigator.vibrate(50); } catch (_) {}
     }
 
+    const itemName = window.currentLang === 'ar' && targetItem.name_ar ? targetItem.name_ar : targetItem.name;
     closeModal();
     if (typeof syncCart === 'function') syncCart();
-    const itemName = window.currentLang === 'ar' && currentModalItem.name_ar ? currentModalItem.name_ar : currentModalItem.name;
+    if (typeof updateCardQtyUI === 'function') updateCardQtyUI(targetItem.id);
     showToast(`${itemName} ${window.t('addedToCart')}`, 'success', 2000);
+    setTimeout(() => { isAddingToCart = false; }, 300);
 });
 
 // ─── Utility ───────────────────────────────────────────────────────────────────
@@ -684,8 +731,7 @@ window.refreshMenuAvailability = async function() {
     try {
         console.log('[QR] Refreshing menu item availability...');
         const menuQuery = db.collection('menu_items')
-            .where('branchIds', 'array-contains', branchId)
-            .where('isAvailable', '==', true);
+            .where('branchIds', 'array-contains', branchId);
         const itemsSnap = await menuQuery.get();
         
         if (!window.AppState.menu) window.AppState.menu = { items: [], categories: [] };

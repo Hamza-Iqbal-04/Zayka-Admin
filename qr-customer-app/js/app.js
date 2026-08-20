@@ -63,10 +63,13 @@ window.addEventListener('error', (event) => {
     if (!_appInitComplete && (Date.now() - _appInitStartMs) < _INIT_GRACE_MS) return;
     // Suppress errors from third-party scripts we cannot control
     if (_isExternalErrorSource(event)) return;
-    // Suppress opaque cross-origin "Script error." with no actionable info
-    if (event.message === 'Script error.' && !event.filename) return;
+    // Suppress benign resize observer or cross-origin errors
+    const msg = String(event.message || '');
+    if (msg.includes('ResizeObserver') || (msg === 'Script error.' && !event.filename)) return;
     console.error('[QR] Runtime error:', event.error || event.message);
-    showRuntimeRecoveryNotice('We recovered a small screen issue. You can continue ordering.');
+    if (typeof showToast === 'function') {
+        showToast('Refreshed. You can continue ordering.', 'info', 2500);
+    }
 });
 
 window.addEventListener('unhandledrejection', (event) => {
@@ -74,10 +77,14 @@ window.addEventListener('unhandledrejection', (event) => {
     if (!_appInitComplete && (Date.now() - _appInitStartMs) < _INIT_GRACE_MS) return;
     // Suppress known benign Firebase/auth promise rejections
     const code = String(event.reason?.code || '');
+    const reasonMsg = String(event.reason?.message || event.reason || '');
     if (code.startsWith('auth/') || code === 'failed-precondition' ||
-        code === 'unavailable' || code.includes('network-request-failed')) return;
+        code === 'unavailable' || code.includes('network-request-failed') ||
+        reasonMsg.includes('network') || reasonMsg.includes('offline')) return;
     console.error('[QR] Unhandled async error:', event.reason);
-    showRuntimeRecoveryNotice('That action did not finish. Please try once more.');
+    if (typeof showToast === 'function') {
+        showToast('Please try that action once more.', 'info', 2500);
+    }
 });
 
 // ─── Loading Step Indicator ───────────────────────────────────────────────────
@@ -158,9 +165,11 @@ function showScreen(screenId) {
     }
 }
 
-function showError(message) {
+function showError(message, hideTryAgain = false) {
     const el = document.getElementById('error-message');
     if (el) el.textContent = message || 'An unexpected error occurred.';
+    const tryBtn = document.querySelector('#error-screen .primary-btn');
+    if (tryBtn) tryBtn.style.display = hideTryAgain ? 'none' : 'block';
     showScreen('error');
 }
 
@@ -216,7 +225,12 @@ function loadMenuFromCache(branchId) {
         const raw = localStorage.getItem(_menuStorageKey(branchId));
         if (!raw) return null;
         const cached = JSON.parse(raw);
-        if (!cached || !cached.ts || !cached.menu || !cached.branchInfo) return null;
+        // S2: Validate full structural integrity of cached object before trusting it
+        if (!cached || !cached.ts || !cached.branchInfo) return null;
+        if (!cached.menu || !Array.isArray(cached.menu.items) || !Array.isArray(cached.menu.categories)) {
+            localStorage.removeItem(_menuStorageKey(branchId));
+            return null;
+        }
         if (Date.now() - cached.ts > _MENU_CACHE_TTL_MS) {
             localStorage.removeItem(_menuStorageKey(branchId));
             return null;
@@ -243,7 +257,10 @@ function _applyMenuToUI(menu, branchInfo, tableId, realTableName) {
     window.AppState.menu       = menu;
     window.AppState.branchInfo = branchInfo;
     const name = branchInfo.name || 'Restaurant';
-    const displayTable = realTableName || branchInfo.tableName || tableId || '';
+    let displayTable = realTableName || branchInfo.tableName || tableId || '';
+    if (window.currentLang === 'ar' && branchInfo.tableName_ar) {
+        displayTable = branchInfo.tableName_ar;
+    }
     const els = {
         'restaurant-name':      name,
         'menu-restaurant-name': name,
@@ -426,6 +443,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 async function _init() {
+    if (typeof window.setLanguage === 'function') {
+        window.setLanguage(window.currentLang || 'en');
+    }
     _startRetryTimer();
 
     // ── Step 1: Auth (required for Firestore security rules)
@@ -472,7 +492,7 @@ async function _init() {
         branchIds = [branchId];
         window.AppState.params = { token, tableId, branchIds };
     } else if (!token || !tableId || !branchId) {
-        showError(window.t('invalidQr'));
+        showError(window.t('invalidQr'), true);
         return;
     }
 
@@ -486,15 +506,25 @@ async function _init() {
 
     if (cached) {
         // Instant render from cache — no loading screen shown at all
-        window.AppState.recipeStockControlEnabled =
-            appFeaturesDoc?.exists ? recipeStockControlEnabled(appFeaturesDoc.data() || {}) : false;
-        _applyMenuToUI(cached.menu, cached.branchInfo, tableId, cached.branchInfo.tableName || tableId);
-        realTableName = cached.branchInfo.tableName || tableId;
-        showScreen('menu');          // ← customer sees menu NOW
-        setLoadingStep('menu', 'done');
-        setLoadingStep('session', 'active');
-        // Show a subtle non-blocking status bar
-        _showSessionConnecting(true);
+        // C5: Wrap in try/catch so a bad cache never propagates a fatal crash through _init()
+        try {
+            window.AppState.recipeStockControlEnabled =
+                appFeaturesDoc?.exists ? recipeStockControlEnabled(appFeaturesDoc.data() || {}) : false;
+            _applyMenuToUI(cached.menu, cached.branchInfo, tableId, cached.branchInfo.tableName || tableId);
+            realTableName = cached.branchInfo.tableName || tableId;
+            showScreen('menu');          // ← customer sees menu NOW
+            setLoadingStep('menu', 'done');
+            setLoadingStep('session', 'active');
+            // Show a subtle non-blocking status bar
+            _showSessionConnecting(true);
+        } catch (cacheErr) {
+            console.warn('[QR] Cached menu render failed, falling back to fresh load:', cacheErr);
+            // Evict the bad cache entry so next load is clean
+            try { localStorage.removeItem(_menuStorageKey(branchId)); } catch (_) {}
+            window.AppState.menu = null;
+            setLoadingStep('menu', 'active');
+            setLoadingStatusText('Loading your menu\u2026');
+        }
     } else {
         // SLOW PATH (first-ever scan): show loading screen while fetching
         setLoadingStep('menu', 'active');
@@ -513,11 +543,17 @@ async function _init() {
 
                 const [branchDoc, categoriesSnap, itemsSnap] = await Promise.all([
                     db.collection('Branch').doc(branchId).get(),
-                    db.collection('menu_categories').get(),
+                    // S1: Filter categories by branchId — prevents leaking other branches' menu categories
+                    db.collection('menu_categories').where('branchIds', 'array-contains', branchId).get(),
                     db.collection('menu_items').where('branchIds', 'array-contains', branchId).get(),
                 ]);
 
-                if (!branchDoc.exists) return;
+                if (!branchDoc.exists) {
+                    // E1: Branch document missing — show a clear error rather than silently stalling
+                    console.warn('[QR] Branch document not found:', branchId);
+                    if (!cached) showError('This restaurant location could not be found. Please ask staff for assistance.', true);
+                    return;
+                }
                 const bData = branchDoc.data();
                 const tablesMap = bData.Tables || bData.tables || {};
                 if (tablesMap[tableId] && (tablesMap[tableId].name || tablesMap[tableId].tableName)) {
@@ -666,9 +702,11 @@ async function _init() {
                     const backupRaw = localStorage.getItem('qr_cart_backup');
                     if (backupRaw) {
                         const backup = JSON.parse(backupRaw);
+                        const tableMatches = !backup.tableId || backup.tableId === (window.AppState.params?.tableId || '');
+                        const isRecentPending = backup.sessionId === 'pending' && tableMatches && (Date.now() - (backup.ts || 0) < 30 * 60 * 1000);
+                        const isSameSession = backup.sessionId === data.sessionId && (Date.now() - (backup.ts || 0) < 4 * 3600 * 1000);
                         if (backup && Array.isArray(backup.cart) && backup.cart.length > 0 &&
-                            (backup.sessionId === data.sessionId || backup.sessionId === 'pending') &&
-                            (Date.now() - (backup.ts || 0) < 4 * 3600 * 1000)) {
+                            (isSameSession || isRecentPending)) {
                             window.AppState.cart = backup.cart;
                             window.AppState.hasUnsavedCartChanges = true;
                             if (typeof updateCartUI === 'function') updateCartUI();
@@ -739,12 +777,16 @@ async function _init() {
             _cancelRetryTimer();
             const code = err.code || '';
             let errorMsg;
+            let hideTryAgain = false;
             if (code === 'functions/permission-denied') {
                 errorMsg = window.t('expiredQr');
+                hideTryAgain = true;
             } else if (code === 'functions/not-found') {
                 errorMsg = window.t('deactivatedQr');
+                hideTryAgain = true;
             } else if (code === 'functions/failed-precondition') {
                 errorMsg = err.message || window.t('restaurantClosed');
+                hideTryAgain = true;
             } else if (code === 'functions/deadline-exceeded' || err._isTimeout ||
                        code === 'functions/unavailable' || code.includes('network')) {
                 errorMsg = 'Connection timed out. Please check your network and tap Try Again.';
@@ -758,7 +800,7 @@ async function _init() {
             if (cur === 'tracker') {
                 if (typeof showToast === 'function') showToast('\u26A0\uFE0F Connection issue. Pull down to retry.', 'warning', 5000);
             } else {
-                showError(errorMsg);
+                showError(errorMsg, hideTryAgain);
             }
 
             _showSessionConnecting(false);
@@ -857,8 +899,16 @@ document.getElementById('start-ordering-btn')?.addEventListener('click', async (
     if (!window.AppState.session || !window.AppState.session.id) {
         const originalText = btn.innerHTML;
         btn.innerHTML = '<span style="opacity:0.7">Connecting to table...</span>';
-        while (!window.AppState.session || !window.AppState.session.id) {
+        let waitMs = 0;
+        while ((!window.AppState.session || !window.AppState.session.id) && waitMs < 10000) {
             await new Promise(r => setTimeout(r, 200));
+            waitMs += 200;
+        }
+        if (!window.AppState.session || !window.AppState.session.id) {
+            btn.innerHTML = originalText;
+            btn.disabled = false;
+            if (typeof showToast === 'function') showToast('Connection timed out. Please try refreshing.', 'error');
+            return;
         }
         btn.innerHTML = originalText;
     }
@@ -900,20 +950,45 @@ document.getElementById('view-cart-btn')?.addEventListener('click',  () => showS
 document.getElementById('fcb-view-cart')?.addEventListener('click',  () => showScreen('cart'));
 document.getElementById('cart-back-btn')?.addEventListener('click',  () => showScreen('menu'));
 document.getElementById('cart-browse-btn')?.addEventListener('click',() => showScreen('menu'));
-document.getElementById('checkout-continue-btn')?.addEventListener('click', async () => {
+document.getElementById('checkout-continue-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.classList.contains('loading')) return;
+    btn.classList.add('loading');
+    const originalText = btn.innerHTML;
+    btn.innerHTML = 'Loading...';
+
     const cart = Array.isArray(window.AppState?.cart) ? window.AppState.cart : [];
     if (cart.length === 0) {
         showToast(window.t('emptyCartWarning'), 'warning');
+        btn.classList.remove('loading');
+        btn.innerHTML = originalText;
         return;
     }
     if (typeof refreshMenuAvailability === 'function') {
         await refreshMenuAvailability();
+        if (typeof updateCartUI === 'function') updateCartUI();
     }
+    
+    // Check if any items are out of stock
+    const outOfStockItems = cart.filter(item => {
+        const menuMatch = window.AppState.menu?.items?.find(m => m.id === (item.itemId || item.id));
+        return menuMatch && menuMatch.isOutOfStock;
+    });
+
+    if (outOfStockItems.length > 0) {
+        showToast(window.t('someItemsOutOfStock') || 'Some items in your cart are no longer available. Please review.', 'error');
+        btn.classList.remove('loading');
+        btn.innerHTML = originalText;
+        return;
+    }
+
+    btn.classList.remove('loading');
+    btn.innerHTML = originalText;
     showScreen('checkout');
 });
 document.getElementById('checkout-back-btn')?.addEventListener('click', () => showScreen('cart'));
 
-document.getElementById('order-more-btn').addEventListener('click', async () => {
+document.getElementById('order-more-btn')?.addEventListener('click', async () => { // C6: optional chaining
     // Don't clear cart — user may have items in it already
     // Just navigate back to menu so they can browse and add more
     const session = window.AppState.session;
@@ -934,7 +1009,7 @@ document.getElementById('order-more-btn').addEventListener('click', async () => 
     showScreen('menu');
 });
 
-document.getElementById('view-orders-btn').addEventListener('click', () => {
+document.getElementById('view-orders-btn')?.addEventListener('click', () => { // C7: optional chaining
     renderTrackerOrders();
     showScreen('tracker');
 });

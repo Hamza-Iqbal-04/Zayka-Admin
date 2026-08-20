@@ -23,7 +23,6 @@ import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
 
-enum _WalletRedeemInputMode { amount, points }
 
 class _BillShare {
   final String label;
@@ -115,7 +114,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       WalletPosPaymentSettlement(walletService: _walletService);
   bool _walletOrderWriteSucceeded = false;
   bool _walletReturnedPaymentOnly = false;
-  _WalletRedeemInputMode _walletRedeemInputMode = _WalletRedeemInputMode.amount;
+
   String _walletRemainderMethod = 'cash';
   _BillPaymentMode _paymentMode = _BillPaymentMode.fullBill;
   int _guestCount = 2;
@@ -471,23 +470,14 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   int _parseWalletRedeemPoints(double targetAmount) {
     final balance = _walletBalance;
     if (balance == null || targetAmount <= 0) return 0;
-    final maxAvailable = _walletMaxRedeemPointsFor(targetAmount);
-    if (maxAvailable <= 0) return 0;
-    if (_walletRedeemController.text.trim().isEmpty) {
-      return maxAvailable;
-    }
-    if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
-      final raw = int.tryParse(
-            _walletRedeemController.text.replaceAll(RegExp(r'[^0-9]'), ''),
-          ) ??
-          0;
-      return raw.clamp(0, maxAvailable).toInt();
-    }
-    final requestedAmount = double.tryParse(_walletRedeemController.text) ?? 0;
-    if (requestedAmount <= 0) return 0;
-    return _walletPointsForAmount(
-      requestedAmount.clamp(0, targetAmount).toDouble(),
-    ).clamp(0, maxAvailable).toInt();
+    final maxAvailablePoints = _walletMaxRedeemPointsFor(targetAmount);
+    if (maxAvailablePoints <= 0) return 0;
+    
+    final numInput = double.tryParse(_walletRedeemController.text) ?? 0.0;
+    final maxAllowedValue = _walletMaxRedeemValueFor(targetAmount);
+    final val = numInput.clamp(0.0, maxAllowedValue);
+
+    return _walletPointsForAmount(val).clamp(0, maxAvailablePoints);
   }
 
   int get _walletRedeemPointsForCurrent {
@@ -659,23 +649,17 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   void _handleWalletRedeemChanged(String value) {
-    final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
-    final sanitized = _walletRedeemInputMode == _WalletRedeemInputMode.points
-        ? value.replaceAll(RegExp(r'[^0-9]'), '')
-        : _sanitizeMoneyInput(
-            value,
-            maxValue: _walletMaxRedeemValueFor(_currentTargetAmount),
-          );
-    var next = sanitized;
-    if (_walletRedeemInputMode == _WalletRedeemInputMode.points &&
-        sanitized.isNotEmpty) {
-      final parsed = int.tryParse(sanitized) ?? 0;
-      next = math.min(parsed, maxPoints).toString();
-      if (maxPoints <= 0) next = '';
+    final sanitized =
+        _walletRedeemController.text.replaceAll(RegExp(r'[^0-9.]'), '');
+    final numInput = double.tryParse(sanitized) ?? 0.0;
+
+    final maxVal = _walletMaxRedeemValueFor(_currentTargetAmount);
+    if (numInput > maxVal) {
+      _walletRedeemController.text =
+          maxVal.toStringAsFixed(2);
+      return;
     }
-    if (next != value) {
-      _setControllerText(_walletRedeemController, next);
-    }
+    
     setState(() {
       if (_walletRemainderMethod == 'cash' &&
           _walletCashTenderController.text.isNotEmpty) {
@@ -2145,11 +2129,6 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     required double remainder,
   }) {
     final balance = _walletBalance;
-    final canFullWallet = balance != null &&
-        balance.isActive &&
-        _walletMaxRedeemPointsFor(_currentTargetAmount) >=
-            _walletPointsForAmount(_currentTargetAmount);
-    final canUseMax = balance != null && balance.availablePoints > 0;
     final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
     final maxValue = _walletMaxRedeemValueFor(_currentTargetAmount);
     final minRedeem = balance?.settings.minRedeemPoints ?? 1;
@@ -2158,53 +2137,17 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SegmentedButton<_WalletRedeemInputMode>(
-          segments: const [
-            ButtonSegment(
-              value: _WalletRedeemInputMode.amount,
-              label: Text('Amount'),
-              icon: Icon(Icons.payments_outlined, size: 16),
-            ),
-            ButtonSegment(
-              value: _WalletRedeemInputMode.points,
-              label: Text('Points'),
-              icon: Icon(Icons.stars_rounded, size: 16),
-            ),
-          ],
-          selected: {_walletRedeemInputMode},
-          onSelectionChanged: _isProcessing
-              ? null
-              : (selection) {
-                  setState(() {
-                    _walletRedeemInputMode = selection.first;
-                    _walletRedeemController.clear();
-                  });
-                },
-          style: ButtonStyle(
-            visualDensity: VisualDensity.compact,
-            textStyle: WidgetStateProperty.all(
-              const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
-        const SizedBox(height: 8),
+
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             OutlinedButton(
-              onPressed: canUseMax ? _useMaxWalletRedemption : null,
+              onPressed: maxPoints > 0 ? _useMaxWalletRedemption : null,
               style: OutlinedButton.styleFrom(
                 visualDensity: VisualDensity.compact,
               ),
               child: const Text('Use Max'),
-            ),
-            OutlinedButton(
-              onPressed: canFullWallet ? _useFullWalletRedemption : null,
-              style: OutlinedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-              ),
-              child: const Text('Full Bill'),
             ),
           ],
         ),
@@ -2217,15 +2160,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
             LengthLimitingTextInputFormatter(12),
           ],
           decoration: InputDecoration(
-            labelText: _walletRedeemInputMode == _WalletRedeemInputMode.points
-                ? 'Wallet points to redeem'
-                : 'Wallet amount to redeem',
-            prefixText: _walletRedeemInputMode == _WalletRedeemInputMode.amount
-                ? '${AppConstants.currencySymbol} '
-                : null,
-            suffixText: _walletRedeemInputMode == _WalletRedeemInputMode.points
-                ? 'pts'
-                : null,
+            labelText: 'Wallet amount to redeem',
+            prefixText: '${AppConstants.currencySymbol} ',
             helperText: maxPoints <= 0
                 ? 'No redeemable points available for this bill.'
                 : 'Max $maxPoints pts (${AppConstants.currencySymbol}${maxValue.toStringAsFixed(2)}). Redeeming $redeemPoints pts worth ${AppConstants.currencySymbol}${redeemValue.toStringAsFixed(2)}',
@@ -2888,31 +2824,16 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   void _useMaxWalletRedemption() {
     final balance = _walletBalance;
     if (balance == null) return;
-    final maxPoints = _walletMaxRedeemPointsFor(_currentTargetAmount);
+    final maxVal = _walletMaxRedeemValueFor(_currentTargetAmount);
     setState(() {
-      if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
-        _walletRedeemController.text = maxPoints.toString();
-      } else {
-        _walletRedeemController.text = math
-            .min(_walletValueForPoints(maxPoints), _currentTargetAmount)
-            .toStringAsFixed(2);
-      }
+        var v = maxVal;
+        _walletRedeemController.text = v.toStringAsFixed(2);
       _walletCashTenderController.text =
           _walletRemainderAmount.toStringAsFixed(2);
     });
   }
 
-  void _useFullWalletRedemption() {
-    final points = _walletPointsForAmount(_currentTargetAmount);
-    setState(() {
-      if (_walletRedeemInputMode == _WalletRedeemInputMode.points) {
-        _walletRedeemController.text = points.toString();
-      } else {
-        _walletRedeemController.text = _currentTargetAmount.toStringAsFixed(2);
-      }
-      _walletCashTenderController.clear();
-    });
-  }
+
 
   void _changeGuestCount(int delta) {
     if (_hasCollectedShares) {

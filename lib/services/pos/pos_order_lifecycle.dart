@@ -70,10 +70,18 @@ class PosOrderLifecycle {
                                   rawOrderStage == AppConstants.statusPreparing ||
                                   rawOrderStage == AppConstants.statusPrepared;
 
+    // If the food has physically left the restaurant, forcefully return completed stage.
+    // This fixes KDS issues where a rider marks an order pickedUp or delivered, but 
+    // the orderStatus is still stuck on 'preparing', causing it to never leave the screen.
+    if (normalizedStatus == AppConstants.statusPickedUp ||
+        normalizedStatus == AppConstants.statusDelivered ||
+        normalizedStatus == AppConstants.statusCollected) {
+      return stageCompleted;
+    }
+
     if (rawStatus == 'completed' ||
         rawStatus == 'closed' ||
-        normalizedStatus == AppConstants.statusCollected ||
-        normalizedStatus == AppConstants.statusDelivered) {
+        normalizedStatus == AppConstants.statusPaid) {
       
       // KDS Safeguard: If the kitchen is still actively preparing the order, DO NOT forcefully
       // override the stage to completed, as that will cause the ticket to instantly vanish
@@ -437,6 +445,11 @@ class PosOrderLifecycle {
   //   • If ALL timestamps are missing (offline-created, never touched) we fall
   //     back to treating it as stale — the safest recovery posture.
 
+  /// Sentinel returned by [staleElapsedMinutes] when no activity timestamp
+  /// can be parsed from the order data.  The UI should display "Unknown age"
+  /// instead of showing "0m ago" which would be misleading.
+  static const int staleMissingTimestampMinutes = 9999;
+
   /// Returns the most recent non-null DateTime from the known activity fields.
   /// Never throws; returns null only when absolutely no timestamp can be parsed.
   static DateTime? lastActivityAt(Map<String, dynamic> data) {
@@ -509,14 +522,18 @@ class PosOrderLifecycle {
     );
   }
 
-  /// Minutes elapsed since the most recent known activity on this order.
-  /// Returns 0 if no timestamp can be resolved.
+  /// Minutes elapsed since the most recent activity on this order.
+  /// Returns [staleMissingTimestampMinutes] (9999) when no timestamp can be
+  /// resolved — callers should display "Unknown age" for this sentinel value
+  /// rather than "0m ago", which would be misleading for orders that may
+  /// have been stuck for days without any timestamp fields.
   static int staleElapsedMinutes(
     Map<String, dynamic> data, {
     DateTime? now,
   }) {
     final lastActivity = lastActivityAt(data);
-    if (lastActivity == null) return 0;
+    // No timestamps at all: return sentinel so the UI shows "Unknown age".
+    if (lastActivity == null) return staleMissingTimestampMinutes;
     final reference = now ?? DateTime.now().toUtc();
     final diff = reference.difference(lastActivity);
     return diff.isNegative ? 0 : diff.inMinutes;

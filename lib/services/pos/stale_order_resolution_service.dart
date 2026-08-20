@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_order_lifecycle.dart';
@@ -168,24 +169,28 @@ class StaleOrderResolutionService {
     required String resolution, // 'cancel', 'complete', 'advance'
     required PosMutationActor actor,
     String? reason,
+    bool forceMode = false,
   }) async {
     final stage = PosOrderLifecycle.stageFromData(data);
-    if (stage == PosOrderLifecycle.stageCancelled) {
-      return; // Already cancelled
+    if (stage == PosOrderLifecycle.stageCancelled ||
+        stage == PosOrderLifecycle.stageCompleted) {
+      return; // Already terminal
     }
 
     final orderType = PosOrderLifecycle.orderTypeFromData(data);
     final status = data['status']?.toString();
     final terminalStatus = PosOrderLifecycle.terminalStatusForOrderType(orderType);
 
-    if (orderType == AppConstants.orderTypeDineIn) {
-      if (!PosOrderLifecycle.isActiveDineInTableOccupant(data)) {
-        return; // Already served and table clean
-      }
-    } else {
-      final isTerminal = status == terminalStatus || status == 'completed';
-      if (isTerminal) {
-        return; // Already completed
+    if (!forceMode) {
+      if (orderType == AppConstants.orderTypeDineIn) {
+        if (!PosOrderLifecycle.isActiveDineInTableOccupant(data)) {
+          return; // Already served and table clean
+        }
+      } else {
+        final isTerminal = status == terminalStatus || status == 'completed';
+        if (isTerminal) {
+          return; // Already completed
+        }
       }
     }
 
@@ -231,6 +236,53 @@ class StaleOrderResolutionService {
     } else {
       throw ArgumentError('Unsupported resolution type: $resolution');
     }
+
+    // ── Table Reconciliation ──
+    final branchIds = PosOrderLifecycle.branchIdsFromData(data);
+    final primaryBranchId = branchIds.isNotEmpty ? branchIds.first : '';
+    final tableId = data['tableId']?.toString().trim();
+
+    if (orderType == AppConstants.orderTypeDineIn &&
+        primaryBranchId.isNotEmpty &&
+        tableId != null &&
+        tableId.isNotEmpty) {
+      try {
+        await PosFirestoreMutationService.instance.reconcileTable(
+          branchId: primaryBranchId,
+          tableId: tableId,
+          reason: 'stale_order_resolution_$resolution',
+          operationId:
+              'reconcile_stale_${primaryBranchId}_${tableId}_${DateTime.now().microsecondsSinceEpoch}',
+          actor: actor,
+        );
+      } catch (e, st) {
+        // Bug 3 fix: table reconciliation is best-effort — the order mutation
+        // has already succeeded. Log so developers can diagnose stuck tables,
+        // and attempt a lightweight cleanup as a fallback.
+        debugPrint(
+          'StaleOrderResolution: reconcileTable failed for order=$orderId '
+          'table=$tableId branch=$primaryBranchId resolution=$resolution: $e',
+        );
+        if (kDebugMode) debugPrintStack(label: 'reconcileTable', stackTrace: st);
+        // Best-effort fallback: re-reconcile without operationId so it gets a
+        // fresh idempotency key and avoids the "already exists" fast-exit.
+        try {
+          await PosFirestoreMutationService.instance.reconcileTable(
+            branchId: primaryBranchId,
+            tableId: tableId,
+            reason: 'stale_order_resolution_fallback',
+            actor: actor,
+          );
+          debugPrint('StaleOrderResolution: reconcileTable fallback succeeded for table=$tableId');
+        } catch (fallbackErr) {
+          debugPrint(
+            'StaleOrderResolution: reconcileTable fallback also failed '
+            'for table=$tableId: $fallbackErr. Table may remain stuck — '
+            'advise staff to use Force Clear Table from the floor plan.',
+          );
+        }
+      }
+    }
   }
 
   /// Bulk resolves dead stale orders (unpaid -> cancel, paid -> complete).
@@ -249,8 +301,14 @@ class StaleOrderResolutionService {
       final threshold = Duration(minutes: (minStaleHours * 60).toInt());
 
       final toResolve = activeDocs.where((doc) {
+        final data = doc.data();
+        final stage = PosOrderLifecycle.stageFromData(data);
+        if (stage == PosOrderLifecycle.stageCancelled ||
+            stage == PosOrderLifecycle.stageCompleted) {
+          return false;
+        }
         return PosOrderLifecycle.isStaleOrder(
-          doc.data(),
+          data,
           now: now,
           threshold: threshold,
         );
@@ -259,6 +317,14 @@ class StaleOrderResolutionService {
       for (final doc in toResolve) {
         final data = doc.data();
         final orderId = doc.id;
+
+        // Skip if status was updated concurrently
+        final currentStage = PosOrderLifecycle.stageFromData(data);
+        if (currentStage == PosOrderLifecycle.stageCancelled ||
+            currentStage == PosOrderLifecycle.stageCompleted) {
+          continue;
+        }
+
         final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
 
         try {
@@ -269,6 +335,7 @@ class StaleOrderResolutionService {
               resolution: 'complete',
               actor: actor,
               reason: 'Bulk auto-resolved stale order (marked complete)',
+              forceMode: true,
             );
             completed++;
           } else {
@@ -278,11 +345,16 @@ class StaleOrderResolutionService {
               resolution: 'cancel',
               actor: actor,
               reason: 'Bulk auto-resolved stale order (cancelled)',
+              forceMode: true,
             );
             cancelled++;
           }
         } catch (e) {
-          errors.add('Order $orderId: $e');
+          // Bug 10 fix: log per-order failures so developers can diagnose
+          // partial bulk resolve failures in the debug console.
+          final errMsg = 'Order $orderId: $e';
+          errors.add(errMsg);
+          debugPrint('StaleOrderResolution bulk: $errMsg');
         }
       }
     } catch (e) {

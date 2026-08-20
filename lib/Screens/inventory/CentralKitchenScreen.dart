@@ -1,8 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../constants.dart';
 import '../../main.dart';
+import '../../Models/IngredientModel.dart';
 import '../../services/inventory/central_kitchen_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -1013,7 +1015,7 @@ class _TransferListViewState extends State<_TransferListView> {
                                           .textTheme.bodyMedium?.color)),
                             ),
                             Text(
-                                '${_safeTransferNumber(item['quantity']).toStringAsFixed(1)} ${_safeText(item['unit'])}',
+                                '${_safeTransferNumber(item['quantity']).toStringAsFixed(3)} ${_safeText(item['unit'])}',
                                 style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
@@ -1253,7 +1255,7 @@ class _TransferListViewState extends State<_TransferListView> {
           transferId: transferId, cancelledBy: widget.userEmail);
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
-          content: Text('Transfer cancelled.'),
+          content: Text('Transfer cancelled. Stock & dish portions restored.'),
           backgroundColor: Colors.orange,
         ));
       }
@@ -1287,215 +1289,188 @@ class _TransferListViewState extends State<_TransferListView> {
         ? '${createdAt.day}/${createdAt.month}/${createdAt.year} ${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}'
         : 'Unknown Date';
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) {
-        return Container(
-          height: MediaQuery.of(context).size.height * 0.85,
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
+
+    Widget buildContent() {
+      return Container(
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.vertical(
+            top: const Radius.circular(32),
+            bottom: isDesktop ? const Radius.circular(32) : Radius.zero,
           ),
-          child: Column(
-            children: [
-              // Header
-              Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF18181A) : Colors.white,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(32)),
-                  boxShadow: [
-                    BoxShadow(
-                        color: Colors.black.withOpacity(0.04),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4))
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            _safeText(
-                                transfer['transferNumber'], 'Transfer Details'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              color: theme.textTheme.bodyLarge?.color,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: statusColor.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(statusIcon, size: 14, color: statusColor),
-                              const SizedBox(width: 6),
-                              Text(
-                                statusLabel,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: statusColor,
-                                    letterSpacing: 0.5),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _buildDetailRow(
-                        context, Icons.calendar_today, 'Date', dateStr),
-                    const SizedBox(height: 8),
-                    _buildDetailRow(context, Icons.factory, 'From',
-                        _safeText(transfer['sourceBranchName'], 'Unknown')),
-                    const SizedBox(height: 8),
-                    _buildDetailRow(
-                        context,
-                        Icons.store,
-                        'To',
-                        _safeText(
-                            transfer['destinationBranchName'], 'Unknown')),
-                    if ((transfer['createdBy'] ?? '')
-                        .toString()
-                        .isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      _buildDetailRow(context, Icons.person_outline,
-                          'Created By', _safeText(transfer['createdBy'])),
-                    ],
-                    if ((transfer['approvedBy'] ?? '')
-                        .toString()
-                        .isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      _buildDetailRow(context, Icons.local_shipping_outlined,
-                          'Sent By', _safeText(transfer['approvedBy'])),
-                    ],
-                    if ((transfer['receivedBy'] ?? '')
-                        .toString()
-                        .isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      _buildDetailRow(context, Icons.inventory_2_outlined,
-                          'Received By', _safeText(transfer['receivedBy'])),
-                    ],
-                    if ((transfer['notes'] ?? '').toString().isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      _buildDetailRow(context, Icons.notes, 'Notes',
-                          _safeText(transfer['notes'])),
-                    ],
-                  ],
-                ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF18181A) : Colors.white,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(32)),
+                boxShadow: [
+                  BoxShadow(
+                      color: Colors.black.withOpacity(0.04),
+                      blurRadius: 16,
+                      offset: const Offset(0, 4))
+                ],
               ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _safeText(
+                              transfer['transferNumber'], 'Transfer Details'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                            color: theme.textTheme.bodyLarge?.color,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: statusColor.withOpacity(0.1),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(statusIcon, size: 14, color: statusColor),
+                            const SizedBox(width: 6),
+                            Text(
+                              statusLabel,
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: statusColor,
+                                  letterSpacing: 0.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  _buildDetailRow(
+                      context, Icons.calendar_today, 'Date', dateStr),
+                  const SizedBox(height: 8),
+                  _buildDetailRow(context, Icons.factory, 'From',
+                      _safeText(transfer['sourceBranchName'], 'Unknown')),
+                  const SizedBox(height: 8),
+                  _buildDetailRow(
+                      context,
+                      Icons.store,
+                      'To',
+                      _safeText(
+                          transfer['destinationBranchName'], 'Unknown')),
+                  if ((transfer['createdBy'] ?? '')
+                      .toString()
+                      .isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _buildDetailRow(context, Icons.person_outline,
+                        'Created By', _safeText(transfer['createdBy'])),
+                  ],
+                  if ((transfer['approvedBy'] ?? '')
+                      .toString()
+                      .isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _buildDetailRow(context, Icons.local_shipping_outlined,
+                        'Sent By', _safeText(transfer['approvedBy'])),
+                  ],
+                  if ((transfer['receivedBy'] ?? '')
+                      .toString()
+                      .isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _buildDetailRow(context, Icons.inventory_2_outlined,
+                        'Received By', _safeText(transfer['receivedBy'])),
+                  ],
+                  if ((transfer['notes'] ?? '').toString().isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    _buildDetailRow(context, Icons.notes, 'Notes',
+                        _safeText(transfer['notes'])),
+                  ],
+                ],
+              ),
+            ),
 
-              // Items List
-              Expanded(
-                child: CustomScrollView(
-                  slivers: [
-                    SliverPadding(
-                      padding: const EdgeInsets.all(24),
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) {
-                            final item = items[index];
-                            final isDish = (item['itemType'] ?? '') ==
-                                AppConstants.transferItemTypeDish;
-                            final qty = _safeTransferNumber(item['quantity']);
-                            final cost = _safeTransferNumber(isDish
-                                ? item['pricePerUnit']
-                                : item['costPerUnit']);
-                            final total = qty * cost;
+            // Items List
+            Expanded(
+              child: CustomScrollView(
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.all(24),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final item = items[index];
+                          final isDish = (item['itemType'] ?? '') ==
+                              AppConstants.transferItemTypeDish;
+                          final qty = _safeTransferNumber(item['quantity']);
+                          final cost = _safeTransferNumber(isDish
+                              ? item['pricePerUnit']
+                              : item['costPerUnit']);
+                          final total = qty * cost;
 
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 12),
-                              padding: const EdgeInsets.all(16),
-                              // ✅ Clean Inner Box
-                              decoration: BoxDecoration(
-                                color: isDark
-                                    ? const Color(0xFF202124)
-                                    : const Color(0xFFF9FAFB),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: glassBorder),
-                              ),
-                              child: Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: (isDish
-                                              ? const Color(0xFF8AB4F8)
-                                              : Colors.teal)
-                                          .withOpacity(0.1),
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: Icon(
-                                      isDish
-                                          ? Icons.restaurant
-                                          : Icons.science_outlined,
-                                      color: isDish
-                                          ? const Color(0xFF8AB4F8)
-                                          : Colors.teal,
-                                      size: 20,
-                                    ),
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            padding: const EdgeInsets.all(16),
+                            // ✅ Clean Inner Box
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF202124)
+                                  : const Color(0xFFF9FAFB),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: glassBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: (isDish
+                                            ? const Color(0xFF8AB4F8)
+                                            : Colors.teal)
+                                        .withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(12),
                                   ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          _safeText(
-                                              item['itemName'] ??
-                                                  item['ingredientName'],
-                                              'Unknown Item'),
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 15),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          isDish
-                                              ? 'Dish Transfer'
-                                              : 'Ingredient Transfer',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            letterSpacing: 0.5,
-                                            color: (isDark
-                                                    ? Colors.white
-                                                    : Colors.black)
-                                                .withOpacity(0.5),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                  child: Icon(
+                                    isDish
+                                        ? Icons.restaurant
+                                        : Icons.science_outlined,
+                                    color: isDish
+                                        ? const Color(0xFF8AB4F8)
+                                        : Colors.teal,
+                                    size: 20,
                                   ),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '${qty.toStringAsFixed(1)} ${_safeText(item['unit'])}',
-                                        maxLines: 1,
+                                        _safeText(
+                                            item['itemName'] ??
+                                                item['ingredientName'],
+                                            'Unknown Item'),
+                                        maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
+                                            fontWeight: FontWeight.w700,
                                             fontSize: 15),
                                       ),
                                       const SizedBox(height: 4),
@@ -1511,10 +1486,11 @@ class _TransferListViewState extends State<_TransferListView> {
                                       ),
                                     ],
                                   ),
-                                ],
-                              ),
-                            );
-                          },
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                           childCount: items.length,
                         ),
                       ),
@@ -1561,9 +1537,36 @@ class _TransferListViewState extends State<_TransferListView> {
             ],
           ),
         );
-      },
-    );
-  }
+      }
+
+      if (isDesktop) {
+        showDialog(
+          context: context,
+          builder: (ctx) => Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            insetPadding:
+                const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680, maxHeight: 720),
+              child: buildContent(),
+            ),
+          ),
+        );
+      } else {
+        showModalBottomSheet(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (context) {
+            return SizedBox(
+              height: MediaQuery.of(context).size.height * 0.85,
+              child: buildContent(),
+            );
+          },
+        );
+      }
+    }
 
   Widget _buildDetailRow(
       BuildContext context, IconData icon, String label, String value) {
@@ -1662,9 +1665,11 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
   }
 
   Map<String, dynamic>? _branchById(String? branchId) {
-    if (branchId == null || branchId.isEmpty) return null;
+    if (branchId == null || branchId.trim().isEmpty) return null;
+    final target = branchId.trim().toLowerCase();
     for (final branch in _branches) {
-      if ((branch['id'] ?? '').toString() == branchId) return branch;
+      final id = (branch['id'] ?? '').toString().trim().toLowerCase();
+      if (id == target) return branch;
     }
     return null;
   }
@@ -1732,10 +1737,13 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     String? selectedId,
     List<Map<String, dynamic>> options,
   ) {
-    if (selectedId == null || selectedId.isEmpty) return null;
-    final count =
-        options.where((b) => (b['id'] ?? '').toString() == selectedId).length;
-    return count == 1 ? selectedId : null;
+    if (selectedId == null || selectedId.trim().isEmpty) return null;
+    final normalized = selectedId.trim();
+    for (final b in options) {
+      final id = (b['id'] ?? '').toString().trim();
+      if (id == normalized) return id;
+    }
+    return null;
   }
 
   @override
@@ -1792,18 +1800,14 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
     final isBranchRequest = _transferType == AppConstants.transferTypeBranchRequest;
 
     final sourceOptions = _branches.where((b) {
-      final id = (b['id'] ?? '').toString();
-      if (id == _destBranchId) return false;
-      if (isBranchRequest) {
+      if (isBranchRequest && _branches.any((x) => x['isCentralKitchen'] == true)) {
         return b['isCentralKitchen'] == true;
       }
       return true;
     }).toList();
 
     final destOptions = _branches.where((b) {
-      final id = (b['id'] ?? '').toString();
-      if (id == _sourceBranchId) return false;
-      if (isBranchRequest) {
+      if (isBranchRequest && _branches.any((x) => x['isCentralKitchen'] != true)) {
         return b['isCentralKitchen'] != true;
       }
       return true;
@@ -1817,7 +1821,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _sourceBranchId != sourceOptions.first['id']) {
             setState(() {
-              _sourceBranchId = sourceOptions.first['id'] as String?;
+              _sourceBranchId = (sourceOptions.first['id'] ?? '').toString();
               _sourceBranchName = sourceOptions.first['name']?.toString();
             });
           }
@@ -1849,9 +1853,6 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
 
     final safeSourceBranchId = _safeBranchValue(_sourceBranchId, sourceOptions);
     final safeDestBranchId = _safeBranchValue(_destBranchId, destOptions);
-    final routeInvalid = safeSourceBranchId == null ||
-        safeDestBranchId == null ||
-        _sourceBranchId == _destBranchId;
     final transferTypeItems = SafeDropdown.uniqueItems(
       <DropdownMenuItem<String>>[
         DropdownMenuItem<String>(
@@ -1881,570 +1882,862 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
       ],
     );
 
-    return AlertDialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xFF303134)
-          : Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      actionsOverflowAlignment: OverflowBarAlignment.end,
-      actionsOverflowDirection: VerticalDirection.down,
-      title: Row(children: [
-        Icon(Icons.swap_horiz, color: primary),
-        const SizedBox(width: 10),
-        const Expanded(
-          child: Text('Create Stock Transfer',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        ),
-        IconButton(
-          onPressed: () => Navigator.pop(context),
-          icon: Icon(Icons.close, size: 20, color: theme.disabledColor),
-        ),
-      ]),
-      content: SizedBox(
-        width: dialogWidth,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_loadError != null) ...[
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.orange.withOpacity(0.12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.orange.withOpacity(0.35)),
-                  ),
-                  child: Text(
-                    _loadError!,
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
-              // Transfer Type
-              Text('TRANSFER TYPE',
-                  style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                      color: theme.textTheme.bodySmall?.color,
-                      letterSpacing: 1)),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                value: SafeDropdown.value(
-                  _transferType,
-                  transferTypeItems,
-                  fallback: AppConstants.transferTypeIngredient,
-                ),
-                onChanged: (v) {
-                  if (v == null) return;
-                  _changeTransferType(v);
-                },
-                isExpanded: true,
-                decoration: InputDecoration(
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                ),
-                items: transferTypeItems,
+    return PopScope(
+      canPop: _items.isEmpty,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        final bool? shouldDiscard = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Discard Transfer?'),
+            content: const Text(
+              'You have items in this transfer draft. Are you sure you want to discard them?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Keep Editing'),
               ),
-              const SizedBox(height: 16),
-
-              // Source Branch
-              Row(children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('SOURCE',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: theme.textTheme.bodySmall?.color,
-                              letterSpacing: 1)),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        value: safeSourceBranchId,
-                        hint: const Text('Select source'),
-                        isExpanded: true,
-                        items: sourceOptions
-                            .map((b) => DropdownMenuItem<String>(
-                                  value: b['id'] as String,
-                                  child: Row(children: [
-                                    Icon(
-                                        b['isCentralKitchen'] == true
-                                            ? Icons.factory
-                                            : Icons.store,
-                                        size: 14,
-                                        color: primary),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        b['name'] ?? '',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ]),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          final branch = _branchById(v);
-                          setState(() {
-                            _sourceBranchId = v;
-                            _sourceBranchName = branch?['name']?.toString();
-                            if (_destBranchId == v) {
-                              _destBranchId = null;
-                              _destBranchName = null;
-                            }
-                          });
-                        },
-                        decoration: InputDecoration(
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12),
-                        ),
-                      ),
-                    ],
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Discard'),
+              ),
+            ],
+          ),
+        );
+        if (shouldDiscard == true && context.mounted) {
+          Navigator.of(context).pop();
+        }
+      },
+      child: AlertDialog(
+        backgroundColor: Theme.of(context).brightness == Brightness.dark
+            ? const Color(0xFF303134)
+            : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        actionsOverflowAlignment: OverflowBarAlignment.end,
+        actionsOverflowDirection: VerticalDirection.down,
+        title: Row(children: [
+          Icon(Icons.swap_horiz, color: primary),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text('Create Stock Transfer',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+          IconButton(
+            onPressed: () async {
+              if (_items.isEmpty) {
+                Navigator.pop(context);
+                return;
+              }
+              final bool? shouldDiscard = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Discard Transfer?'),
+                  content: const Text(
+                    'You have items in this transfer draft. Are you sure you want to discard them?',
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Icon(Icons.arrow_forward, color: primary),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('DESTINATION',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              color: theme.textTheme.bodySmall?.color,
-                              letterSpacing: 1)),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        value: safeDestBranchId,
-                        hint: const Text('Select destination'),
-                        isExpanded: true,
-                        items: destOptions
-                            .map((b) => DropdownMenuItem<String>(
-                                  value: b['id'] as String,
-                                  child: Row(children: [
-                                    Icon(
-                                        b['isCentralKitchen'] == true
-                                            ? Icons.factory
-                                            : Icons.store,
-                                        size: 14,
-                                        color: primary),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        b['name'] ?? '',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ]),
-                                ))
-                            .toList(),
-                        onChanged: (v) {
-                          final branch = _branchById(v);
-                          setState(() {
-                            _destBranchId = v;
-                            _destBranchName = branch?['name']?.toString();
-                            if (_sourceBranchId == v) {
-                              _sourceBranchId = null;
-                              _sourceBranchName = null;
-                            }
-                          });
-                        },
-                        decoration: InputDecoration(
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12),
-                        ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Keep Editing'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Theme.of(context).colorScheme.error,
+                        foregroundColor: Colors.white,
                       ),
-                    ],
-                  ),
+                      child: const Text('Discard'),
+                    ),
+                  ],
                 ),
-              ]),
-              const SizedBox(height: 20),
-
-              // Items
-              Row(children: [
-                Text('ITEMS',
+              );
+              if (shouldDiscard == true && context.mounted) {
+                Navigator.of(context).pop();
+              }
+            },
+            icon: Icon(Icons.close, size: 20, color: theme.disabledColor),
+          ),
+        ]),
+        content: SizedBox(
+          width: dialogWidth,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_loadError != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.orange.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.orange.withOpacity(0.35)),
+                    ),
+                    child: Text(
+                      _loadError!,
+                      style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                // Transfer Type
+                Text('TRANSFER TYPE',
                     style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: theme.textTheme.bodySmall?.color,
                         letterSpacing: 1)),
-                const Spacer(),
-                TextButton.icon(
-                  onPressed: _addItem,
-                  icon: const Icon(Icons.add, size: 14),
-                  label: const Text('Add Item'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: primary,
-                    textStyle: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: SafeDropdown.value(
+                    _transferType,
+                    transferTypeItems,
+                    fallback: AppConstants.transferTypeIngredient,
                   ),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    _changeTransferType(v);
+                  },
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    contentPadding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  ),
+                  items: transferTypeItems,
                 ),
-              ]),
-              const SizedBox(height: 8),
+                const SizedBox(height: 16),
 
-              if (_items.isEmpty)
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF202124)
-                        : const Color(0xFFF9FAFB),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: glassBorder),
-                  ),
-                  child: Center(
-                    child: Text('Add items to transfer',
-                        style:
-                            TextStyle(color: theme.textTheme.bodySmall?.color)),
-                  ),
-                )
-              else
-                ...List.generate(_items.length, (i) {
-                  final item = _items[i];
-                  final isDish =
-                      item.itemType == AppConstants.transferItemTypeDish;
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF202124)
-                          : const Color(0xFFF9FAFB),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                          color:
-                              isDish ? primary.withOpacity(0.3) : glassBorder),
-                    ),
+                // Source & Destination
+                Row(children: [
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Row 1: Type toggle + delete
-                        Row(children: [
-                          // Item type static label
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: primary.withOpacity(0.15),
-                              borderRadius: BorderRadius.circular(8),
-                              border:
-                                  Border.all(color: primary.withOpacity(0.5)),
-                            ),
-                            child:
-                                Row(mainAxisSize: MainAxisSize.min, children: [
-                              Icon(
-                                  isDish
-                                      ? Icons.restaurant
-                                      : Icons.science_outlined,
-                                  size: 12,
-                                  color: primary),
-                              const SizedBox(width: 4),
-                              Text(isDish ? 'Dish' : 'Ingredient',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: primary)),
-                            ]),
-                          ),
-                          const Spacer(),
-                          IconButton(
-                            onPressed: () => setState(() => _items.removeAt(i)),
-                            icon: const Icon(Icons.remove_circle_outline,
-                                size: 18, color: Colors.red),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(),
-                          ),
-                        ]),
-                        const SizedBox(height: 8),
-                        // Row 2: Item selector + qty
-                        Row(children: [
-                          Expanded(
-                            flex: 3,
-                            child: isDish
-                                ? DropdownButtonFormField<String>(
-                                    value: _safeBranchValue(
-                                        item.menuItemId, _menuItems),
-                                    hint: const Text('Select dish',
-                                        style: TextStyle(fontSize: 12)),
-                                    items: _menuItems
-                                        .map((m) => DropdownMenuItem<String>(
-                                              value: m['id'] as String,
-                                              child: Row(children: [
-                                                const Icon(Icons.restaurant,
-                                                    size: 13,
-                                                    color: Color(0xFF8AB4F8)),
-                                                const SizedBox(width: 6),
-                                                Expanded(
-                                                    child: Text(m['name'] ?? '',
-                                                        style: const TextStyle(
-                                                            fontSize: 12),
-                                                        overflow: TextOverflow
-                                                            .ellipsis)),
-                                              ]),
-                                            ))
-                                        .toList(),
-                                    onChanged: (v) {
-                                      final m = _menuItems
-                                          .firstWhere((x) => x['id'] == v);
-                                      setState(() {
-                                        item.menuItemId = v;
-                                        item.itemName = m['name'] ?? '';
-                                        item.unit = 'portions';
-                                        item.pricePerUnit =
-                                            (m['price'] as num?)?.toDouble() ??
-                                                0;
-                                      });
-                                    },
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      border: InputBorder.none,
-                                      isDense: true,
-                                      contentPadding: EdgeInsets.zero,
-                                    ),
-                                  )
-                                : DropdownButtonFormField<String>(
-                                    value: _safeBranchValue(
-                                        item.ingredientId, _ingredients),
-                                    hint: const Text('Select ingredient',
-                                        style: TextStyle(fontSize: 12)),
-                                    items: _ingredients
-                                        .map((ing) {
-                                          final available = _getAvailableStock(ing);
-                                          final hasSource = _sourceBranchId != null;
-                                          final stockText = hasSource
-                                              ? ' (Stock: ${available.toStringAsFixed(1)} ${ing['unit'] ?? 'pieces'})'
-                                              : '';
-                                          final isOutOfStock = hasSource && available <= 0;
-                                          final label = '${ing['name'] ?? ''}${isOutOfStock ? ' - OUT OF STOCK' : stockText}';
-                                          return DropdownMenuItem<String>(
-                                            value: ing['id'] as String,
-                                            child: Text(
-                                              label,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: isOutOfStock ? Colors.red : null,
-                                                fontWeight: isOutOfStock ? FontWeight.bold : null,
-                                              ),
-                                            ),
-                                          );
-                                        })
-                                        .toList(),
-                                    onChanged: (v) {
-                                      final ing = _ingredients
-                                          .firstWhere((x) => x['id'] == v);
-                                      setState(() {
-                                        item.ingredientId = v;
-                                        item.itemName = ing['name'] ?? '';
-                                        item.unit = ing['unit'] ?? 'pieces';
-                                        item.costPerUnit =
-                                            (ing['costPerUnit'] as num?)
-                                                    ?.toDouble() ??
-                                                0;
-                                      });
-                                    },
-                                    isExpanded: true,
-                                    decoration: const InputDecoration(
-                                      border: InputBorder.none,
-                                      isDense: true,
-                                      contentPadding: EdgeInsets.zero,
+                        Text('SOURCE',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: theme.textTheme.bodySmall?.color)),
+                        const SizedBox(height: 4),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          value: safeSourceBranchId,
+                          hint: const Text('Select source',
+                              style: TextStyle(fontSize: 13)),
+                          selectedItemBuilder: (context) {
+                            return sourceOptions.map((b) {
+                              final name = (b['name'] ?? '').toString();
+                              final isCK = b['isCentralKitchen'] == true;
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    isCK ? Icons.kitchen : Icons.storefront,
+                                    size: 14,
+                                    color: isCK
+                                        ? const Color(0xFF8AB4F8)
+                                        : Colors.amber,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      name,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 72,
-                            child: TextFormField(
-                              initialValue: item.quantity > 0
-                                  ? item.quantity.toString()
-                                  : '',
-                              onChanged: (v) =>
-                                  item.quantity = double.tryParse(v) ?? 0,
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                hintText: 'Qty',
-                                hintStyle: const TextStyle(fontSize: 12),
-                                border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8)),
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 8),
-                              ),
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(item.unit,
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: theme.textTheme.bodySmall?.color)),
-                        ]),
-                        _buildStockStatus(item, theme),
-                        if (isDish) ...[
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                flex: 2,
-                                child: DropdownButtonFormField<String>(
-                                  value: item.purpose,
-                                  decoration: InputDecoration(
-                                    labelText: 'Purpose',
-                                    labelStyle: const TextStyle(fontSize: 11),
-                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                  ),
-                                  style: const TextStyle(fontSize: 12),
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: 'pos_sale',
-                                      child: Text('🛒 POS / Online Sale', style: TextStyle(fontSize: 12)),
+                                ],
+                              );
+                            }).toList();
+                          },
+                          items: sourceOptions
+                              .map((b) => DropdownMenuItem<String>(
+                                    value: (b['id'] ?? '').toString(),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          b['isCentralKitchen'] == true
+                                              ? Icons.kitchen
+                                              : Icons.storefront,
+                                          size: 14,
+                                          color: b['isCentralKitchen'] == true
+                                              ? const Color(0xFF8AB4F8)
+                                              : Colors.amber,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          (b['name'] ?? '').toString(),
+                                          style: const TextStyle(fontSize: 13),
+                                        ),
+                                      ],
                                     ),
-                                    DropdownMenuItem(
-                                      value: 'bulk_order',
-                                      child: Text('🎉 Bulk Order Reserved', style: TextStyle(fontSize: 12)),
-                                    ),
-                                  ],
-                                  onChanged: (val) {
-                                    if (val != null) {
-                                      setState(() {
-                                        item.purpose = val;
-                                        if (val != 'bulk_order') {
-                                          item.linkedBulkOrderId = null;
-                                        }
-                                      });
-                                    }
-                                  },
-                                ),
-                              ),
-                              if (item.purpose == 'bulk_order') ...[
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  flex: 3,
-                                  child: TextFormField(
-                                    initialValue: item.linkedBulkOrderId ?? '',
-                                    onChanged: (val) => item.linkedBulkOrderId = val.trim(),
-                                    decoration: InputDecoration(
-                                      labelText: 'Bulk Order ID (Optional)',
-                                      labelStyle: const TextStyle(fontSize: 11),
-                                      hintText: 'Order # or ID',
-                                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                      isDense: true,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                                    ),
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                ),
-                              ],
-                            ],
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            final branch = _branchById(v);
+                            setState(() {
+                              _sourceBranchId = v;
+                              _sourceBranchName = branch?['name']?.toString();
+                              if (_destBranchId == v) {
+                                _destBranchId = null;
+                                _destBranchName = null;
+                              }
+                            });
+                          },
+                          decoration: InputDecoration(
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 12),
                           ),
-                        ],
+                        ),
                       ],
                     ),
-                  );
-                }),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('DESTINATION',
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: theme.textTheme.bodySmall?.color)),
+                        const SizedBox(height: 4),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          value: safeDestBranchId,
+                          hint: const Text('Select destination',
+                              style: TextStyle(fontSize: 13)),
+                          selectedItemBuilder: (context) {
+                            return destOptions.map((b) {
+                              final name = (b['name'] ?? '').toString();
+                              final isCK = b['isCentralKitchen'] == true;
+                              return Row(
+                                children: [
+                                  Icon(
+                                    isCK ? Icons.kitchen : Icons.storefront,
+                                    size: 14,
+                                    color: isCK
+                                        ? const Color(0xFF8AB4F8)
+                                        : Colors.amber,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      name,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }).toList();
+                          },
+                          items: destOptions
+                              .map((b) => DropdownMenuItem<String>(
+                                    value: (b['id'] ?? '').toString(),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          b['isCentralKitchen'] == true
+                                              ? Icons.kitchen
+                                              : Icons.storefront,
+                                          size: 14,
+                                          color: b['isCentralKitchen'] == true
+                                              ? const Color(0xFF8AB4F8)
+                                              : Colors.amber,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          (b['name'] ?? '').toString(),
+                                          style: const TextStyle(fontSize: 13),
+                                        ),
+                                      ],
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            final branch = _branchById(v);
+                            setState(() {
+                              _destBranchId = v;
+                              _destBranchName = branch?['name']?.toString();
+                              if (_sourceBranchId == v) {
+                                _sourceBranchId = null;
+                                _sourceBranchName = null;
+                              }
+                            });
+                          },
+                          decoration: InputDecoration(
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10)),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 20),
 
-              const SizedBox(height: 16),
-              // Notes
-              TextFormField(
-                controller: _notesCtrl,
-                maxLines: 2,
-                decoration: InputDecoration(
-                  hintText: 'Notes (optional)',
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                  contentPadding: const EdgeInsets.all(12),
+                // Items
+                Row(children: [
+                  Text('ITEMS',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: theme.textTheme.bodySmall?.color,
+                          letterSpacing: 1)),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: _openItemSearchPicker,
+                    icon: const Icon(Icons.add_circle_outline, size: 16),
+                    label: Text(_isDishTransferType(_transferType)
+                        ? 'Add Dish'
+                        : 'Add Ingredient'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: primary,
+                      textStyle: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 8),
+
+                if (_items.isEmpty)
+                  InkWell(
+                    onTap: _openItemSearchPicker,
+                    borderRadius: BorderRadius.circular(16),
+                    child: Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF202124)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: glassBorder),
+                      ),
+                      child: Center(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.search, size: 18, color: primary),
+                            const SizedBox(width: 8),
+                            Text(
+                              _isDishTransferType(_transferType)
+                                  ? 'Search & add dishes to transfer'
+                                  : 'Search & add ingredients to transfer',
+                              style: TextStyle(
+                                color: primary,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  ...List.generate(_items.length, (i) {
+                    final item = _items[i];
+                    final isDish =
+                        item.itemType == AppConstants.transferItemTypeDish;
+                    final hasItem = isDish
+                        ? (item.menuItemId != null && item.menuItemId!.isNotEmpty)
+                        : (item.ingredientId != null &&
+                            item.ingredientId!.isNotEmpty);
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF202124)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                            color:
+                                isDish ? primary.withOpacity(0.3) : glassBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Row 1: Type toggle + delete
+                          Row(children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: primary.withOpacity(0.15),
+                                borderRadius: BorderRadius.circular(8),
+                                border:
+                                    Border.all(color: primary.withOpacity(0.5)),
+                              ),
+                              child:
+                                  Row(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(
+                                    isDish
+                                        ? Icons.restaurant
+                                        : Icons.science_outlined,
+                                    size: 12,
+                                    color: primary),
+                                const SizedBox(width: 4),
+                                Text(isDish ? 'Dish' : 'Ingredient',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: primary)),
+                              ]),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              onPressed: () =>
+                                  setState(() => _items.removeAt(i)),
+                              icon: const Icon(Icons.remove_circle_outline,
+                                  size: 18, color: Colors.red),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                            ),
+                          ]),
+                          const SizedBox(height: 8),
+
+                          // Row 2: Searchable item selector card + Qty
+                          Row(children: [
+                            Expanded(
+                              flex: 3,
+                              child: InkWell(
+                                onTap: () => _openItemSearchPicker(itemIndex: i),
+                                borderRadius: BorderRadius.circular(10),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? const Color(0xFF1E1F22)
+                                        : const Color(0xFFFFFFFF),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: !hasItem
+                                          ? Colors.orange.withOpacity(0.6)
+                                          : glassBorder,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        isDish
+                                            ? Icons.restaurant
+                                            : Icons.science_outlined,
+                                        size: 14,
+                                        color: primary,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          item.itemName.isNotEmpty
+                                              ? item.itemName
+                                              : (isDish
+                                                  ? '🔍 Search dish...'
+                                                  : '🔍 Search ingredient...'),
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: item.itemName.isNotEmpty
+                                                ? FontWeight.w700
+                                                : FontWeight.normal,
+                                            color: item.itemName.isNotEmpty
+                                                ? null
+                                                : theme.hintColor,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.search,
+                                        size: 14,
+                                        color: Colors.grey,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            SizedBox(
+                              width: 80,
+                              child: TextFormField(
+                                key: ValueKey(
+                                    '${item.ingredientId ?? item.menuItemId}_$i'),
+                                initialValue: item.quantity > 0
+                                    ? item.quantity.toString()
+                                    : '',
+                                onChanged: (v) =>
+                                    item.quantity = double.tryParse(v) ?? 0,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.allow(
+                                      RegExp(r'[0-9.]')),
+                                ],
+                                decoration: InputDecoration(
+                                  hintText: 'Qty',
+                                  hintStyle: const TextStyle(fontSize: 12),
+                                  border: OutlineInputBorder(
+                                      borderRadius: BorderRadius.circular(8)),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 8),
+                                ),
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(item.unit,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: theme.textTheme.bodySmall?.color)),
+                          ]),
+                          _buildStockStatus(item, theme),
+                          if (isDish) ...[
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  flex: 2,
+                                  child: DropdownButtonFormField<String>(
+                                    value: item.purpose,
+                                    decoration: InputDecoration(
+                                      labelText: 'Purpose',
+                                      labelStyle:
+                                          const TextStyle(fontSize: 11),
+                                      border: OutlineInputBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(8)),
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 6),
+                                    ),
+                                    style: const TextStyle(fontSize: 12),
+                                    items: const [
+                                      DropdownMenuItem(
+                                        value: 'pos_sale',
+                                        child: Text('🛒 POS / Online Sale',
+                                            style: TextStyle(fontSize: 12)),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: 'bulk_order',
+                                        child: Text(
+                                            '🎉 Bulk Order Reserved',
+                                            style: TextStyle(fontSize: 12)),
+                                      ),
+                                    ],
+                                    onChanged: (val) {
+                                      if (val != null) {
+                                        setState(() {
+                                          item.purpose = val;
+                                          if (val != 'bulk_order') {
+                                            item.linkedBulkOrderId = null;
+                                          }
+                                        });
+                                      }
+                                    },
+                                  ),
+                                ),
+                                if (item.purpose == 'bulk_order') ...[
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    flex: 3,
+                                    child: TextFormField(
+                                      initialValue:
+                                          item.linkedBulkOrderId ?? '',
+                                      onChanged: (val) =>
+                                          item.linkedBulkOrderId = val.trim(),
+                                      decoration: InputDecoration(
+                                        labelText:
+                                            'Bulk Order ID (Optional)',
+                                        labelStyle:
+                                            const TextStyle(fontSize: 11),
+                                        hintText: 'Order # or ID',
+                                        border: OutlineInputBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(8)),
+                                        isDense: true,
+                                        contentPadding:
+                                            const EdgeInsets.symmetric(
+                                                horizontal: 8, vertical: 6),
+                                      ),
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+
+                const SizedBox(height: 16),
+                // Notes
+                TextFormField(
+                  controller: _notesCtrl,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    hintText: 'Notes (optional)',
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    contentPadding: const EdgeInsets.all(12),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              if (_items.isEmpty) {
+                Navigator.pop(context);
+                return;
+              }
+              final bool? shouldDiscard = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Discard Transfer?'),
+                  content: const Text(
+                    'You have items in this transfer draft. Are you sure you want to discard them?',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Keep Editing'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor:
+                            Theme.of(context).colorScheme.error,
+                        foregroundColor: Colors.white,
+                      ),
+                      child: const Text('Discard'),
+                    ),
+                  ],
+                ),
+              );
+              if (shouldDiscard == true && context.mounted) {
+                Navigator.of(context).pop();
+              }
+            },
+            child: Text('Cancel',
+                style: TextStyle(color: theme.textTheme.bodySmall?.color)),
+          ),
+          ElevatedButton(
+            onPressed: _isLoading ? null : _submit,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primary,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+            child: _isLoading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.white))
+                : const Text('Create Transfer',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text('Cancel',
-              style: TextStyle(color: theme.textTheme.bodySmall?.color)),
-        ),
-        ElevatedButton(
-          onPressed: (_isLoading || routeInvalid) ? null : _submit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: primary,
-            foregroundColor: Colors.white,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          ),
-          child: _isLoading
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: Colors.white))
-              : const Text('Create Transfer',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-        ),
-      ],
     );
   }
 
-  void _addItem() {
-    setState(() => _items.add(_TransferItem(
-          itemType: _isDishTransferType(_transferType)
-              ? AppConstants.transferItemTypeDish
-              : AppConstants.transferItemTypeIngredient,
-        )));
+  Future<void> _openItemSearchPicker({int? itemIndex}) async {
+    final isDish = _isDishTransferType(_transferType);
+    final itemsList = isDish ? _menuItems : _ingredients;
+    final alreadySelected = <String>{};
+    for (int i = 0; i < _items.length; i++) {
+      if (itemIndex != null && i == itemIndex) continue;
+      final id = isDish ? _items[i].menuItemId : _items[i].ingredientId;
+      if (id != null && id.isNotEmpty) alreadySelected.add(id);
+    }
+
+    final selected = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => _ItemSearchPickerDialog(
+        isDish: isDish,
+        items: itemsList,
+        sourceBranchId: _sourceBranchId,
+        alreadySelectedIds: alreadySelected,
+      ),
+    );
+
+    if (selected == null || !mounted) return;
+
+    final selectedId = selected['id']?.toString() ?? '';
+    final name = selected['name']?.toString() ?? '';
+
+    setState(() {
+      if (itemIndex != null && itemIndex < _items.length) {
+        // Modifying existing row
+        final item = _items[itemIndex];
+        if (isDish) {
+          item.menuItemId = selectedId;
+          item.itemName = name;
+          item.unit = 'portions';
+          item.pricePerUnit = (selected['price'] as num?)?.toDouble() ?? 0;
+        } else {
+          item.ingredientId = selectedId;
+          item.itemName = name;
+          item.unit = selected['unit']?.toString() ?? 'pieces';
+          item.costPerUnit =
+              (selected['costPerUnit'] as num?)?.toDouble() ?? 0;
+        }
+      } else {
+        // Adding new item
+        final existingIdx = _items.indexWhere((it) =>
+            (isDish ? it.menuItemId : it.ingredientId) == selectedId);
+
+        if (existingIdx != -1) {
+          // Increment quantity if already present
+          _items[existingIdx].quantity += 1;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                  'Increased quantity for $name to ${_items[existingIdx].quantity}'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        } else {
+          final newItem = _TransferItem(
+            itemType: isDish
+                ? AppConstants.transferItemTypeDish
+                : AppConstants.transferItemTypeIngredient,
+          );
+          if (isDish) {
+            newItem.menuItemId = selectedId;
+            newItem.itemName = name;
+            newItem.unit = 'portions';
+            newItem.pricePerUnit =
+                (selected['price'] as num?)?.toDouble() ?? 0;
+            newItem.quantity = 1;
+          } else {
+            newItem.ingredientId = selectedId;
+            newItem.itemName = name;
+            newItem.unit = selected['unit']?.toString() ?? 'pieces';
+            newItem.costPerUnit =
+                (selected['costPerUnit'] as num?)?.toDouble() ?? 0;
+            newItem.quantity = 1;
+          }
+          _items.add(newItem);
+        }
+      }
+    });
   }
 
   double _getAvailableStock(Map<String, dynamic> ingData) {
-    if (_sourceBranchId == null || _sourceBranchId!.isEmpty) return 0.0;
-    final branchStocks = ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-    final branchReserved = ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
-    final onHand = (branchStocks[_sourceBranchId] as num?)?.toDouble() ?? 0.0;
-    final reserved = (branchReserved[_sourceBranchId] as num?)?.toDouble() ?? 0.0;
-    return onHand - reserved;
+    final model = IngredientModel.fromMap(
+      (ingData['id'] ?? '').toString(),
+      ingData,
+    );
+    if (_sourceBranchId != null && _sourceBranchId!.trim().isNotEmpty) {
+      final bId = _sourceBranchId!.trim();
+      if (model.branchStocks.containsKey(bId)) {
+        return model.getAvailable(bId);
+      }
+      for (final key in model.branchStocks.keys) {
+        if (key.trim().toLowerCase() == bId.toLowerCase()) {
+          return model.getAvailable(key);
+        }
+      }
+      if (model.isGlobal || model.branchStocks.length <= 1) {
+        return model.currentStock;
+      }
+      return model.getAvailable(bId);
+    }
+    return model.currentStock;
   }
 
   Widget _buildStockStatus(_TransferItem item, ThemeData theme) {
-    if (_sourceBranchId == null || item.ingredientId == null || item.itemType != AppConstants.transferItemTypeIngredient) {
+    if (item.ingredientId == null ||
+        item.itemType != AppConstants.transferItemTypeIngredient) {
       return const SizedBox.shrink();
     }
     final ingData = _ingredients.firstWhere(
-      (ing) => ing['id'] == item.ingredientId,
+      (ing) => (ing['id'] ?? '').toString() == item.ingredientId,
       orElse: () => <String, dynamic>{},
     );
     if (ingData.isEmpty) return const SizedBox.shrink();
 
+    final model = IngredientModel.fromMap(
+      (ingData['id'] ?? '').toString(),
+      ingData,
+    );
+    final hasSourceBranch =
+        _sourceBranchId != null && _sourceBranchId!.trim().isNotEmpty;
     final available = _getAvailableStock(ingData);
-    final unit = ingData['unit'] ?? 'pieces';
+    final unit = model.unit.isNotEmpty ? model.unit : 'pieces';
+
+    if (!hasSourceBranch) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6, left: 2),
+        child: Row(
+          children: [
+            Icon(Icons.info_outline, color: theme.colorScheme.primary, size: 14),
+            const SizedBox(width: 4),
+            Text(
+              'Total Stock: ${available.toStringAsFixed(2)} $unit (Select source branch to verify)',
+              style: TextStyle(
+                color: theme.textTheme.bodySmall?.color,
+                fontSize: 11,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     if (available <= 0) {
       return Padding(
         padding: const EdgeInsets.only(top: 6, left: 2),
         child: Row(
           children: [
-            const Icon(Icons.warning_amber_rounded, color: Colors.red, size: 14),
+            const Icon(Icons.warning_amber_rounded,
+                color: Colors.red, size: 14),
             const SizedBox(width: 4),
-            const Text(
-              'OUT OF STOCK',
-              style: TextStyle(color: Colors.red, fontSize: 11, fontWeight: FontWeight.bold),
+            Text(
+              'OUT OF STOCK at ${_sourceBranchName ?? "source"}',
+              style: const TextStyle(
+                color: Colors.red,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ],
         ),
@@ -2457,19 +2750,19 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
       child: Row(
         children: [
           Icon(
-            exceeds ? Icons.warning_amber_rounded : Icons.info_outline,
-            color: exceeds ? Colors.orange : theme.colorScheme.primary,
+            exceeds ? Icons.warning_amber_rounded : Icons.check_circle_outline,
+            color: exceeds ? Colors.orange : Colors.green.shade700,
             size: 14,
           ),
           const SizedBox(width: 4),
           Text(
             exceeds
-                ? 'Quantity exceeds available stock ($available $unit)'
-                : 'Available Stock: $available $unit',
+                ? 'Quantity exceeds available stock (${available.toStringAsFixed(2)} $unit)'
+                : 'Available at ${_sourceBranchName ?? "source"}: ${available.toStringAsFixed(2)} $unit',
             style: TextStyle(
-              color: exceeds ? Colors.orange : theme.textTheme.bodySmall?.color,
+              color: exceeds ? Colors.orange : Colors.green.shade700,
               fontSize: 11,
-              fontWeight: exceeds ? FontWeight.bold : FontWeight.normal,
+              fontWeight: exceeds ? FontWeight.bold : FontWeight.w600,
             ),
           ),
         ],
@@ -2543,23 +2836,18 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
 
       // Check available stock for ingredients
       if (item.itemType == AppConstants.transferItemTypeIngredient) {
-        final ingData =
-            _ingredients.firstWhere((ing) => ing['id'] == item.ingredientId);
-        final branchStocks =
-            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        final branchReserved =
-            ingData['branchReservedStocks'] as Map<String, dynamic>? ?? {};
-
-        final onHand = (branchStocks[_sourceBranchId] as num?)?.toDouble() ?? 0;
-        final reserved =
-            (branchReserved[_sourceBranchId] as num?)?.toDouble() ?? 0;
-        final available = onHand - reserved;
-
-        if (available < item.quantity) {
-          _showError(
-            'Insufficient stock for "${item.itemName}": Available $available, Requested ${item.quantity}',
-          );
-          return;
+        final ingData = _ingredients.firstWhere(
+          (ing) => (ing['id'] ?? '').toString() == item.ingredientId,
+          orElse: () => <String, dynamic>{},
+        );
+        if (ingData.isNotEmpty) {
+          final available = _getAvailableStock(ingData);
+          if (available < item.quantity) {
+            _showError(
+              'Insufficient stock for "${item.itemName}": Available ${available.toStringAsFixed(2)}, Requested ${item.quantity}',
+            );
+            return;
+          }
         }
       }
     }
@@ -2642,4 +2930,471 @@ class _TransferItem {
         costPerUnit = 0,
         pricePerUnit = 0,
         purpose = 'pos_sale';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ITEM SEARCH PICKER DIALOG (INGREDIENTS & DISHES)
+// ═══════════════════════════════════════════════════════════════════════════
+class _ItemSearchPickerDialog extends StatefulWidget {
+  final bool isDish;
+  final List<Map<String, dynamic>> items;
+  final String? sourceBranchId;
+  final Set<String> alreadySelectedIds;
+
+  const _ItemSearchPickerDialog({
+    required this.isDish,
+    required this.items,
+    this.sourceBranchId,
+    required this.alreadySelectedIds,
+  });
+
+  @override
+  State<_ItemSearchPickerDialog> createState() =>
+      _ItemSearchPickerDialogState();
+}
+
+class _ItemSearchPickerDialogState extends State<_ItemSearchPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _selectedCategory = 'all';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  double _getAvailableStock(Map<String, dynamic> ingData) {
+    final model = IngredientModel.fromMap(
+      (ingData['id'] ?? '').toString(),
+      ingData,
+    );
+    if (widget.sourceBranchId != null &&
+        widget.sourceBranchId!.trim().isNotEmpty) {
+      final bId = widget.sourceBranchId!.trim();
+      if (model.branchStocks.containsKey(bId)) {
+        return model.getAvailable(bId);
+      }
+      for (final key in model.branchStocks.keys) {
+        if (key.trim().toLowerCase() == bId.toLowerCase()) {
+          return model.getAvailable(key);
+        }
+      }
+      if (model.isGlobal || model.branchStocks.length <= 1) {
+        return model.currentStock;
+      }
+      return model.getAvailable(bId);
+    }
+    return model.currentStock;
+  }
+
+  List<String> get _categories {
+    final cats = <String>{'all'};
+    for (final item in widget.items) {
+      final c = (item['category'] ?? '').toString().trim();
+      if (c.isNotEmpty) cats.add(c);
+    }
+    return cats.toList();
+  }
+
+  List<Map<String, dynamic>> get _filteredItems {
+    final query = _searchCtrl.text.trim().toLowerCase();
+    return widget.items.where((item) {
+      if (_selectedCategory != 'all') {
+        final cat = (item['category'] ?? '').toString().trim();
+        if (cat.toLowerCase() != _selectedCategory.toLowerCase()) return false;
+      }
+      if (query.isEmpty) return true;
+      final name = (item['name'] ?? '').toString().toLowerCase();
+      final sku = (item['sku'] ?? '').toString().toLowerCase();
+      final barcode = (item['barcode'] ?? '').toString().toLowerCase();
+      final category = (item['category'] ?? '').toString().toLowerCase();
+      return name.contains(query) ||
+          sku.contains(query) ||
+          barcode.contains(query) ||
+          category.contains(query);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final filtered = _filteredItems;
+    final categories = _categories;
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: isDark ? const Color(0xFF2B2D30) : Colors.white,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: Container(
+        width: 580,
+        constraints: const BoxConstraints(maxHeight: 640),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 14, 12),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: primary.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      widget.isDish ? Icons.restaurant : Icons.science_outlined,
+                      color: primary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.isDish
+                              ? 'Select Dish to Transfer'
+                              : 'Select Ingredient to Transfer',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.isDish
+                              ? 'Search prepared dishes and menu items'
+                              : 'Search raw materials and commissary stock',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: theme.textTheme.bodySmall?.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+
+            // Search Bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: widget.isDish
+                      ? 'Search dish name, category...'
+                      : 'Search ingredient, barcode, SKU...',
+                  prefixIcon: const Icon(Icons.search, size: 20),
+                  suffixIcon: _searchCtrl.text.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear, size: 18),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() {});
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: isDark
+                      ? const Color(0xFF1E1F22)
+                      : const Color(0xFFF1F3F4),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                ),
+              ),
+            ),
+
+            // Category Filter Chips
+            if (categories.length > 2)
+              SizedBox(
+                height: 36,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  itemCount: categories.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, idx) {
+                    final cat = categories[idx];
+                    final isSelected = _selectedCategory.toLowerCase() ==
+                        cat.toLowerCase();
+                    return ChoiceChip(
+                      label: Text(
+                        cat == 'all' ? 'All Items' : cat,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                          color: isSelected
+                              ? Colors.white
+                              : (isDark ? Colors.white70 : Colors.black87),
+                        ),
+                      ),
+                      selected: isSelected,
+                      selectedColor: primary,
+                      backgroundColor: isDark
+                          ? const Color(0xFF1E1F22)
+                          : const Color(0xFFE8EAED),
+                      onSelected: (val) {
+                        if (val) {
+                          setState(() => _selectedCategory = cat);
+                        }
+                      },
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    );
+                  },
+                ),
+              ),
+
+            const SizedBox(height: 6),
+
+            // Results List
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.search_off_rounded,
+                            size: 48,
+                            color: theme.disabledColor,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'No matching items found',
+                            style: TextStyle(
+                              color: theme.textTheme.bodySmall?.color,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (context, idx) {
+                        final item = filtered[idx];
+                        final itemId = (item['id'] ?? '').toString();
+                        final name = (item['name'] ?? '').toString();
+                        final category = (item['category'] ?? '').toString();
+                        final isAlreadyAdded =
+                            widget.alreadySelectedIds.contains(itemId);
+
+                        double available = 0.0;
+                        String unit = '';
+                        if (!widget.isDish) {
+                          available = _getAvailableStock(item);
+                          unit = (item['unit'] ?? 'pieces').toString();
+                        }
+                        final hasSource = widget.sourceBranchId != null &&
+                            widget.sourceBranchId!.trim().isNotEmpty;
+                        final isOutOfStock = !widget.isDish &&
+                            hasSource &&
+                            available <= 0;
+
+                        return Material(
+                          color: isDark
+                              ? const Color(0xFF1E1F22)
+                              : const Color(0xFFF8F9FA),
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => Navigator.pop(context, item),
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: isAlreadyAdded
+                                      ? primary.withOpacity(0.4)
+                                      : (isDark
+                                          ? const Color(0xFF3C4043)
+                                          : const Color(0xFFE0E0E0)),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: (widget.isDish
+                                              ? Colors.amber
+                                              : (isOutOfStock
+                                                  ? Colors.red
+                                                  : primary))
+                                          .withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Icon(
+                                      widget.isDish
+                                          ? Icons.restaurant
+                                          : (isOutOfStock
+                                              ? Icons.warning_amber_rounded
+                                              : Icons.science_outlined),
+                                      size: 16,
+                                      color: widget.isDish
+                                          ? Colors.amber.shade700
+                                          : (isOutOfStock
+                                              ? Colors.red
+                                              : primary),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                name,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
+                                                  color: isOutOfStock
+                                                      ? Colors.red.shade400
+                                                      : null,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (isAlreadyAdded)
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: primary.withOpacity(0.15),
+                                                  borderRadius:
+                                                      BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  'In Transfer',
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: primary,
+                                                  ),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Row(
+                                          children: [
+                                            if (category.isNotEmpty) ...[
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 1.5,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: isDark
+                                                      ? const Color(0xFF303134)
+                                                      : const Color(0xFFE8EAED),
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                ),
+                                                child: Text(
+                                                  category,
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    color: theme.textTheme
+                                                        .bodySmall?.color,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                            ],
+                                            if (widget.isDish)
+                                              Text(
+                                                'Price: QAR ${((item['price'] as num?)?.toDouble() ?? 0).toStringAsFixed(2)}',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: theme.textTheme
+                                                      .bodySmall?.color,
+                                                ),
+                                              )
+                                            else if (!hasSource) ...[
+                                              Text(
+                                                'Total Stock: ${available.toStringAsFixed(2)} $unit',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: available > 0
+                                                      ? Colors.green.shade700
+                                                      : theme.textTheme.bodySmall?.color,
+                                                ),
+                                              ),
+                                            ] else ...[
+                                              Text(
+                                                isOutOfStock
+                                                    ? 'OUT OF STOCK'
+                                                    : 'Avail: ${available.toStringAsFixed(2)} $unit',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: isOutOfStock
+                                                      ? FontWeight.bold
+                                                      : FontWeight.w600,
+                                                  color: isOutOfStock
+                                                      ? Colors.red
+                                                      : Colors.green.shade700,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Icon(
+                                    Icons.add_circle_outline,
+                                    size: 20,
+                                    color: isAlreadyAdded
+                                        ? primary
+                                        : theme.disabledColor,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

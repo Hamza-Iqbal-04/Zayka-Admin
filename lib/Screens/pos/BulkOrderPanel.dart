@@ -412,7 +412,6 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       backgroundColor: Colors.transparent,
       body: Column(
         children: [
-          _buildHeader(isDark),
           _buildTabBar(isDark),
           Expanded(child: _buildTabContent(isDark)),
         ],
@@ -422,72 +421,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   // ── Header ────────────────────────────────────────────────────────────────
 
-  Widget _buildHeader(bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: isDark
-              ? [const Color(0xFF1A0533), const Color(0xFF2D1B69)]
-              : [const Color(0xFF7B1FA2), const Color(0xFFAB47BC)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.purple.withValues(alpha: 0.3),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          )
-        ],
-      ),
-      child: Row(
-        children: [
-          if (widget.onSwitchToPos != null) ...[
-            IconButton(
-              icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-              onPressed: widget.onSwitchToPos,
-              tooltip: 'Back to POS',
-            ),
-            const SizedBox(width: 12),
-          ],
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(Icons.celebration_rounded,
-                color: Colors.white, size: 26),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Event & Bulk Orders',
-                  style: GoogleFonts.outfit(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                Text(
-                  'Pre-book events · Ingredient stock locked automatically',
-                  style: GoogleFonts.inter(
-                    fontSize: 12,
-                    color: Colors.white.withValues(alpha: 0.8),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          if (_activeBranchId != null) _buildReservationSummaryBadge(),
-        ],
-      ),
-    );
-  }
+  // _buildHeader removed
 
   Widget _buildReservationSummaryBadge() {
     return StreamBuilder<Map<String, double>>(
@@ -541,20 +475,31 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           )
         ],
       ),
-      child: TabBar(
-        controller: _tabController,
-        indicatorWeight: 3,
-        unselectedLabelColor: Colors.grey[500],
-        labelStyle:
-            GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
-        unselectedLabelStyle:
-            GoogleFonts.outfit(fontWeight: FontWeight.w500, fontSize: 13),
-        tabs: const [
-          Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
-          Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
-          Tab(
-              icon: Icon(Icons.add_circle_outline_rounded, size: 18),
-              text: 'New Booking'),
+      child: Row(
+        children: [
+          Expanded(
+            child: TabBar(
+              controller: _tabController,
+              indicatorWeight: 3,
+              unselectedLabelColor: Colors.grey[500],
+              labelStyle:
+                  GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
+              unselectedLabelStyle:
+                  GoogleFonts.outfit(fontWeight: FontWeight.w500, fontSize: 13),
+              tabs: const [
+                Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
+                Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
+                Tab(
+                    icon: Icon(Icons.add_circle_outline_rounded, size: 18),
+                    text: 'New Booking'),
+              ],
+            ),
+          ),
+          if (_activeBranchId != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: _buildReservationSummaryBadge(),
+            ),
         ],
       ),
     );
@@ -1109,7 +1054,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           iconCol = Colors.red[700]!;
                           icon = Icons.error_outline_rounded;
                           statusSuffix =
-                              ' · Short: ${short.toStringAsFixed(1)} ${r.unit}';
+                              ' · Short: ${short.toStringAsFixed(3)} ${r.unit}';
                         } else if (available - r.totalQty <= minThreshold) {
                           chipBg = Colors.orange.withValues(alpha: 0.1);
                           borderCol = Colors.orange.withValues(alpha: 0.3);
@@ -2159,6 +2104,11 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
       );
 
   Future<void> _cancelOrder() async {
+    final userScope = context.read<UserScopeService>();
+    final actor = userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : userScope.userEmail;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2191,7 +2141,7 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() => _isBusy = true);
     try {
@@ -2199,6 +2149,8 @@ class _BulkOrderCardState extends State<_BulkOrderCard> {
         branchId: widget.branchId,
         orderId: widget.order.id,
         ingredientReservations: widget.order.ingredientReservations,
+        cancelledBy: actor,
+        reason: 'Cancelled by staff from Bulk Order Panel',
       );
       widget.onCancelled();
     } catch (e) {

@@ -2178,16 +2178,34 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
       statusIcon =
           usesAggregatorRider ? Icons.handshake_outlined : Icons.kitchen;
     } else if (data['status'] == AppConstants.statusPrepared) {
-      if (usesAggregatorRider && !isRafeeqApiActive) {
-        nextStatus = AppConstants.statusDelivered;
-        statusLabel = 'MARK DELIVERED';
-        statusColor = Colors.green.shade700;
-        statusIcon = Icons.done_all;
-      } else if (!usesAggregatorRider) {
-        nextStatus = AppConstants.statusPickedUp;
-        statusLabel = 'HAND TO RIDER';
-        statusColor = Colors.orange;
-        statusIcon = Icons.local_shipping;
+      if (normalizedOrderType == AppConstants.orderTypeDineIn) {
+        nextStatus = AppConstants.statusServed;
+        statusLabel = 'MARK SERVED';
+        statusColor = Colors.green.shade600;
+        statusIcon = Icons.restaurant_menu;
+      } else if (normalizedOrderType == AppConstants.orderTypeTakeaway ||
+                 normalizedOrderType == AppConstants.orderTypePickup) {
+        if (isPaid) {
+          nextStatus = AppConstants.statusCollected;
+          statusLabel = 'HAND TO CUSTOMER';
+          statusColor = Colors.green.shade700;
+          statusIcon = Icons.shopping_bag_outlined;
+        } else {
+          // Hide completion button for unpaid takeaway; forces user to use "LOAD ORDER" to pay
+          nextStatus = null;
+        }
+      } else {
+        if (usesAggregatorRider && !isRafeeqApiActive) {
+          nextStatus = AppConstants.statusDelivered;
+          statusLabel = 'MARK DELIVERED';
+          statusColor = Colors.green.shade700;
+          statusIcon = Icons.done_all;
+        } else if (!usesAggregatorRider) {
+          nextStatus = AppConstants.statusPickedUp;
+          statusLabel = 'HAND TO RIDER';
+          statusColor = Colors.orange;
+          statusIcon = Icons.local_shipping;
+        }
       }
     }
 
@@ -2516,6 +2534,10 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           updates['preparedAt'] = FieldValue.serverTimestamp();
         } else if (newStatus == AppConstants.statusDelivered) {
           updates['deliveredAt'] = FieldValue.serverTimestamp();
+        } else if (newStatus == AppConstants.statusCollected) {
+          updates['collectedAt'] = FieldValue.serverTimestamp();
+        } else if (newStatus == AppConstants.statusServed) {
+          updates['servedAt'] = FieldValue.serverTimestamp();
         }
         if (aggregatorCharge.isThirdPartyRiderFlow) {
           updates['riderId'] = FieldValue.delete();

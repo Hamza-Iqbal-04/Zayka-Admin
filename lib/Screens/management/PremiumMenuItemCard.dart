@@ -44,7 +44,7 @@ class PremiumMenuItemCard extends StatelessWidget {
     final variants = data['variants'] as Map? ?? {};
     final tags = data['tags'] as Map? ?? {};
 
-    final userScope = context.read<UserScopeService>();
+    final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final selectedBranchId = branchFilter.selectedBranchId;
     final menuInventoryIntegrationEnabled = FeatureAccessMatrix
@@ -109,7 +109,7 @@ class PremiumMenuItemCard extends StatelessWidget {
                         fallbackIconSize: 40,
                         backgroundColor: Colors.grey[100],
                       )
-                    : _buildPlaceholder(),
+                    : _buildPlaceholder(context),
               ),
               // Overlays
               if (isPopular)
@@ -314,11 +314,13 @@ class PremiumMenuItemCard extends StatelessWidget {
     );
   }
 
-  Widget _buildPlaceholder() {
+  Widget _buildPlaceholder(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      color: Colors.amber.shade50,
+      color: isDark ? const Color(0xFF202124) : Colors.amber.shade50,
       child: Center(
-        child: Icon(Icons.fastfood, color: Colors.amber.shade200, size: 48),
+        child: Icon(Icons.fastfood,
+            color: isDark ? Colors.grey[600] : Colors.amber.shade200, size: 48),
       ),
     );
   }

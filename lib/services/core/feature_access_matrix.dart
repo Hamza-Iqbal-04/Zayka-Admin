@@ -813,6 +813,8 @@ class FeatureAccessMatrix {
           label: 'Coupons',
           anyOf: [FeatureKey('promotions', 'coupons')],
         ),
+      Permissions.canManagePromotions => forTab(AppTab.promotions),
+      Permissions.canManageCustomerOutreach => forTab(AppTab.customerOutreach),
       Permissions.canManageCentralKitchen => forTab(AppTab.centralKitchen),
       _ => unknownStaffPermission,
     };

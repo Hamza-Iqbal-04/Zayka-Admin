@@ -66,7 +66,7 @@ class BranchMetricsService {
         }
       }
       if (count == 0) return '0m';
-      return '${(total / count).toStringAsFixed(1)}m';
+      return '${(total / count).toStringAsFixed(3)}m';
     });
   }
 

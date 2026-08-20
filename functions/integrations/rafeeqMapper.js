@@ -4,7 +4,6 @@ const { DateTime } = require("luxon");
 const { resolveLocationId, resolveVehicleChoice } = require("./rafeeqClient");
 
 const QATAR_ZONE = "Asia/Qatar";
-const RAFEEQ_ADDRESS_SHORTNAME_MAX = 50;
 
 class RafeeqPayloadValidationError extends Error {
     constructor(message, missingFields = []) {
@@ -54,24 +53,15 @@ function extractCustomer(orderData) {
     const customer = orderData?.customer && typeof orderData.customer === "object"
         ? orderData.customer
         : {};
-    let rawName = cleanString(
-        customer.name ||
-        customer.customerName ||
-        orderData.customerName ||
-        orderData.CustomerName ||
-        orderData.name ||
-        "Customer"
-    );
-
-    // Rafeeq QA compatibility workaround: 
-    // The Rafeeq backend crashes in findOrCreateCustomer if the name lacks a space (e.g. splitting fails).
-    // Append a placeholder surname if only one word is provided.
-    if (rawName && !rawName.includes(" ")) {
-        rawName += " .";
-    }
-
     return {
-        name: rawName,
+        name: cleanString(
+            customer.name ||
+            customer.customerName ||
+            orderData.customerName ||
+            orderData.CustomerName ||
+            orderData.name ||
+            "Customer"
+        ),
         mobile_number: normalizePhone(
             customer.mobile_number ||
             customer.phone ||
@@ -90,22 +80,20 @@ function extractCoordinates(address, orderData) {
     const riderLocation = orderData?.deliveryLocation && typeof orderData.deliveryLocation === "object"
         ? orderData.deliveryLocation
         : {};
+    // deliveryAddress.geolocation is how aggregator orders (Snoonu, Talabat, Keeta) store coordinates
     const geoPoint = orderData?.deliveryAddress?.geolocation &&
         typeof orderData.deliveryAddress.geolocation === "object"
         ? orderData.deliveryAddress.geolocation
-        : {};
-    const geoPointVal = geoPoint?.geoPointValue && typeof geoPoint.geoPointValue === "object"
-        ? geoPoint.geoPointValue
         : {};
 
     const lat = address.latitude ?? address.lat ??
         location.latitude ?? location.lat ??
         riderLocation.latitude ?? riderLocation.lat ??
-        geoPoint.latitude ?? geoPoint._latitude ?? geoPointVal.latitude ?? geoPointVal._latitude;
+        geoPoint.latitude ?? geoPoint._latitude;
     const lng = address.longitude ?? address.lng ?? address.lon ??
         location.longitude ?? location.lng ??
         riderLocation.longitude ?? riderLocation.lng ??
-        geoPoint.longitude ?? geoPoint._longitude ?? geoPointVal.longitude ?? geoPointVal._longitude;
+        geoPoint.longitude ?? geoPoint._longitude;
 
     return {
         latitude: cleanString(lat),
@@ -118,22 +106,9 @@ function extractAddress(orderData) {
         ? orderData.address
         : orderData?.deliveryAddressDetails && typeof orderData.deliveryAddressDetails === "object"
             ? orderData.deliveryAddressDetails
-            : orderData?.deliveryAddress && typeof orderData.deliveryAddress === "object"
-                ? orderData.deliveryAddress
-                : {};
-    const flatAddress = typeof orderData?.deliveryAddress === "string"
-        ? orderData.deliveryAddress
-        : cleanString(orderData?.addressLine || orderData?.customerAddress || address.fullAddress);
+            : {};
+    const flatAddress = cleanString(orderData?.deliveryAddress || orderData?.addressLine || orderData?.customerAddress);
     const coordinates = extractCoordinates(address, orderData);
-
-    let rawAddressName = cleanString(address.name || address.label || flatAddress || "Delivery Address");
-    
-    // Rafeeq QA compatibility workaround:
-    // Truncate address name to prevent ER_DATA_TOO_LONG crash in Rafeeq backend.
-    // Update this limit if Rafeeq publishes an official column limit.
-    if (rawAddressName.length > RAFEEQ_ADDRESS_SHORTNAME_MAX) {
-        rawAddressName = rawAddressName.substring(0, RAFEEQ_ADDRESS_SHORTNAME_MAX);
-    }
 
     return {
         apartment: cleanString(address.apartment || address.apartmentNo || address.flat || address.unit),
@@ -143,7 +118,7 @@ function extractAddress(orderData) {
         floor: cleanString(address.floor || address.floorNo),
         zone: cleanString(address.zone || address.zoneNo),
         street: cleanString(address.street || address.streetNo),
-        name: rawAddressName,
+        name: cleanString(address.name || address.label || flatAddress || "Delivery Address"),
         type: cleanString(address.type || "normal") || "normal",
     };
 }
@@ -217,11 +192,8 @@ function buildRafeeqOrderPayload(orderId, orderData, integrationConfig) {
     const address = extractAddress(orderData);
     const items = normalizeItems(orderData);
     const subtotal = roundMoney(numberOrZero(orderData?.subtotal ?? orderData?.subTotal ?? orderData?.itemsTotal));
-    let delivery = roundMoney(numberOrZero(orderData?.deliveryFee ?? orderData?.deliveryCharge ?? orderData?.delivery ?? orderData?.riderPaymentAmount ?? orderData?.deliveryCost));
+    const delivery = roundMoney(numberOrZero(orderData?.deliveryFee ?? orderData?.deliveryCharge ?? orderData?.delivery));
     const total = roundMoney(numberOrZero(orderData?.totalAmount ?? orderData?.grandTotal ?? orderData?.amount));
-    if (delivery === 0 && total > subtotal && subtotal > 0) {
-        delivery = roundMoney(total - subtotal);
-    }
     const preorderAt = orderData?.preOrderDate || orderData?.preOrderAt || orderData?.scheduledAt || orderData?.scheduledFor;
     const preOrderDate = toQatarDateTimeString(preorderAt);
     const merchantOrderId = cleanString(orderData?.dailyOrderNumber || orderData?.orderNumber || orderData?.OrderID || orderId);

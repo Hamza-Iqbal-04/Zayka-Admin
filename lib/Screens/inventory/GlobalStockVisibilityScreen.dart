@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import '../../services/inventory/central_kitchen_service.dart';
 import '../../services/ingredients/ingredient_service.dart';
 import 'package:provider/provider.dart';
@@ -11,6 +15,7 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
 import '../../services/inventory/replenishment_service.dart';
+import '../../services/export/csv_export_service.dart';
 import '../../constants.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import '../../services/core/app_feature_service.dart';
@@ -209,8 +214,19 @@ class _GlobalStockVisibilityScreenState
                       .toDouble();
                   final mainGrid = Column(
                     children: [
-                      _buildFilterBar(theme, isDark, primary, categories,
-                          criticalCount, lowCount, belowParCount, userScope),
+                      _buildFilterBar(
+                        theme: theme,
+                        isDark: isDark,
+                        primary: primary,
+                        categories: categories,
+                        criticalCount: criticalCount,
+                        lowCount: lowCount,
+                        belowParCount: belowParCount,
+                        userScope: userScope,
+                        filteredItems: filtered,
+                        visibleBranches: visibleBranches,
+                        branchNames: branchNames,
+                      ),
                       Expanded(
                         child: filtered.isEmpty
                             ? _buildEmptyState(theme)
@@ -257,15 +273,19 @@ class _GlobalStockVisibilityScreenState
         });
   }
 
-  Widget _buildFilterBar(
-      ThemeData theme,
-      bool isDark,
-      Color primary,
-      List<String> categories,
-      int criticalCount,
-      int lowCount,
-      int belowParCount,
-      UserScopeService userScope) {
+  Widget _buildFilterBar({
+    required ThemeData theme,
+    required bool isDark,
+    required Color primary,
+    required List<String> categories,
+    required int criticalCount,
+    required int lowCount,
+    required int belowParCount,
+    required UserScopeService userScope,
+    required List<NetworkStockSummary> filteredItems,
+    required List<String> visibleBranches,
+    required Map<String, String> branchNames,
+  }) {
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
@@ -338,6 +358,23 @@ class _GlobalStockVisibilityScreenState
               ),
               // Pending tasks button
               _buildPendingTasksButton(theme, primary, userScope),
+              // Export button
+              OutlinedButton.icon(
+                onPressed: filteredItems.isEmpty
+                    ? null
+                    : () => _exportNetworkStock(
+                          context,
+                          filteredItems,
+                          visibleBranches,
+                          branchNames,
+                        ),
+                icon: const Icon(Icons.download_rounded, size: 16),
+                label: const Text('Export Matrix'),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -372,6 +409,155 @@ class _GlobalStockVisibilityScreenState
         ],
       ),
     );
+  }
+
+  Future<void> _exportNetworkStock(
+    BuildContext context,
+    List<NetworkStockSummary> items,
+    List<String> visibleBranches,
+    Map<String, String> branchNames,
+  ) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Export Network Stock Matrix',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.table_view, color: Colors.green),
+              title: const Text('CSV Format (.csv)'),
+              subtitle: const Text('Spreadsheet compatible format'),
+              onTap: () => Navigator.pop(ctx, 'csv'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf, color: Colors.red),
+              title: const Text('PDF Format (.pdf)'),
+              subtitle: const Text('Printable matrix document'),
+              onTap: () => Navigator.pop(ctx, 'pdf'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+
+    final nowStr = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+
+    if (choice == 'csv') {
+      final rows = <List<dynamic>>[];
+      final header = [
+        'Ingredient Name',
+        'Category',
+        'Unit',
+        'Unit Cost (QAR)',
+        'Total On-Hand',
+        'Total Reserved',
+        'Total In-Transit',
+        'Total Available',
+        'Network Value (QAR)',
+        'Worst Status',
+        ...visibleBranches.map((b) => '${branchNames[b] ?? b} (Available)'),
+      ];
+      rows.add(header);
+
+      for (final item in items) {
+        final row = [
+          item.ingredientName,
+          IngredientModel.categoryLabel(item.category),
+          item.unit,
+          item.costPerUnit,
+          item.totalOnHand,
+          item.totalReserved,
+          item.totalInTransit,
+          item.totalAvailable,
+          item.totalValue,
+          item.worstStatus.label,
+          ...visibleBranches.map((b) {
+            final bs = item.perBranch[b];
+            return bs != null ? bs.available : 0.0;
+          }),
+        ];
+        rows.add(row);
+      }
+
+      await CsvExportService.exportCustomRows(
+        context,
+        'Network_Stock_Matrix_$nowStr.csv',
+        rows,
+      );
+    } else if (choice == 'pdf') {
+      final pdf = pw.Document();
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4.landscape,
+          margin: const pw.EdgeInsets.all(24),
+          header: (ctx) => pw.Container(
+            padding: const pw.EdgeInsets.only(bottom: 12),
+            decoration: const pw.BoxDecoration(
+              border: pw.Border(
+                  bottom: pw.BorderSide(width: 1, color: PdfColors.grey300)),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('Global Network Stock Matrix',
+                    style: pw.TextStyle(
+                        fontSize: 16, fontWeight: pw.FontWeight.bold)),
+                pw.Text(
+                    'Generated: ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}',
+                    style: const pw.TextStyle(
+                        fontSize: 10, color: PdfColors.grey700)),
+              ],
+            ),
+          ),
+          build: (ctx) => [
+            pw.SizedBox(height: 10),
+            pw.TableHelper.fromTextArray(
+              border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+              headerStyle: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.white),
+              headerDecoration:
+                  const pw.BoxDecoration(color: PdfColors.deepPurple700),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              headers: [
+                'Ingredient',
+                'Category',
+                'On-Hand',
+                'Reserved',
+                'Available',
+                'Status',
+                ...visibleBranches.take(5).map((b) => branchNames[b] ?? b),
+              ],
+              data: items
+                  .map((i) => [
+                        i.ingredientName,
+                        IngredientModel.categoryLabel(i.category),
+                        '${i.totalOnHand.toStringAsFixed(2)} ${i.unit}',
+                        '${i.totalReserved.toStringAsFixed(2)} ${i.unit}',
+                        '${i.totalAvailable.toStringAsFixed(2)} ${i.unit}',
+                        i.worstStatus.label,
+                        ...visibleBranches.take(5).map((b) {
+                          final bs = i.perBranch[b];
+                          return bs != null
+                              ? bs.available.toStringAsFixed(1)
+                              : '-';
+                        }),
+                      ])
+                  .toList(),
+            ),
+          ],
+        ),
+      );
+      await Printing.layoutPdf(
+        onLayout: (format) async => pdf.save(),
+        name: 'Network_Stock_Matrix_$nowStr.pdf',
+      );
+    }
   }
 
   Widget _statusChip(
@@ -1013,7 +1199,7 @@ class _GlobalStockVisibilityScreenState
         ),
         child: Column(
           children: [
-            Text(value.toStringAsFixed(1),
+            Text(value.toStringAsFixed(3),
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w900,

@@ -1556,7 +1556,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           final actual = double.tryParse(actualStr) ??
               item.getStock(_stocktakeBranchId(branchIds));
           final diff = actual - item.getStock(_stocktakeBranchId(branchIds));
-          if (diff.abs() > 0.001) {
+          if (diff.abs() > 0.0001 && diff.toStringAsFixed(3) != '0.000') {
             itemsWithVariance++;
             totalVarianceValue += diff * item.costPerUnit;
           }
@@ -1833,7 +1833,7 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
         systemStock.toStringAsFixed(2),
         actual.toStringAsFixed(2),
         variance.toStringAsFixed(2),
-        '${variancePct.toStringAsFixed(1)}%',
+        '${variancePct.toStringAsFixed(3)}%',
         reason == 'Select reason...' ? '' : reason,
         notes,
       ]);
@@ -2381,6 +2381,18 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   }
 
   void _ensureState(List<IngredientModel> items, List<String> branchIds) {
+    final currentItemIds = items.map((i) => i.id).toSet();
+    
+    // Clean up orphaned controllers
+    final orphanedKeys = _actualControllers.keys.where((k) => !currentItemIds.contains(k)).toList();
+    for (final key in orphanedKeys) {
+      _actualControllers[key]?.dispose();
+      _noteControllers[key]?.dispose();
+      _actualControllers.remove(key);
+      _noteControllers.remove(key);
+      _reasons.remove(key);
+    }
+
     for (final i in items) {
       _actualControllers.putIfAbsent(
           i.id, () => TextEditingController(text: ''));
@@ -2401,7 +2413,13 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     if (raw == null || raw.isEmpty) {
       if (mounted) {
         setState(() {
+          for (final c in _actualControllers.values) {
+            c.dispose();
+          }
           _actualControllers.clear();
+          for (final c in _noteControllers.values) {
+            c.dispose();
+          }
           _noteControllers.clear();
           _reasons.clear();
         });
@@ -2548,8 +2566,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
       reasonsMap[i.id] = (reason == null || reason == 'Select reason...') ? '' : reason;
       notesMap[i.id] =
           (_noteControllers[i.id] ??= TextEditingController()).text.trim();
-
-      if ((actual - i.getStock(_stocktakeBranchId(branchIds))).abs() < 0.001) {
+      final diff = actual - i.getStock(_stocktakeBranchId(branchIds));
+      if (diff.abs() < 0.0001 || diff.toStringAsFixed(3) == '0.000') {
         matched++;
       } else {
         mismatched++;
@@ -2557,69 +2575,96 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     }
 
     if (skippedItems.isNotEmpty) {
-      final continueAnyway = await showDialog<bool>(
+      final submissionChoice = await showDialog<String>(
         context: context,
-        builder: (_) => AlertDialog(
-          title: const Text('Uncounted Items'),
+        builder: (dialogCtx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Uncounted Items Detected'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${skippedItems.length} item(s) have no count entered and will be EXCLUDED from this stocktake:',
+                '${skippedItems.length} item(s) have no count entered:',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 8),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 160),
+                constraints: const BoxConstraints(maxHeight: 140),
                 child: SingleChildScrollView(
                   child: Text(
                     skippedItems.join('\n'),
-                    style: const TextStyle(fontSize: 13, color: Colors.grey),
+                    style: const TextStyle(fontSize: 12, color: Colors.grey),
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               const Text(
-                'Tap Continue to submit only the entered items, or Cancel to go back and complete all fields.',
+                'How would you like to proceed?',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.refresh, color: Colors.blue),
+                title: const Text('Partial / Cycle Count', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                subtitle: const Text('Submit entered counts only; uncounted items remain unchanged.', style: TextStyle(fontSize: 11)),
+                onTap: () => Navigator.pop(dialogCtx, 'partial'),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.exposure_zero, color: Colors.orange),
+                title: const Text('Full Stocktake (Zero Uncounted)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                subtitle: const Text('Set all uncounted items to 0 (Wall-to-wall stocktake).', style: TextStyle(fontSize: 11)),
+                onTap: () => Navigator.pop(dialogCtx, 'zero'),
               ),
             ],
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.orange,
-                  foregroundColor: Colors.white),
-              child: const Text('Continue Anyway'),
+              onPressed: () => Navigator.pop(dialogCtx, 'cancel'),
+              child: const Text('Cancel & Return'),
             ),
           ],
         ),
       );
-      if (continueAnyway != true) return;
+
+      if (submissionChoice == null || submissionChoice == 'cancel') return;
       if (!context.mounted) return;
+
+      if (submissionChoice == 'zero') {
+        for (final i in items) {
+          if (!actualCountsMap.containsKey(i.id)) {
+            actualCountsMap[i.id] = 0.0;
+            reasonsMap[i.id] = 'Uncounted item zeroed out';
+            notesMap[i.id] = 'Full stocktake default';
+            final diff = 0.0 - i.getStock(_stocktakeBranchId(branchIds));
+            if (diff.abs() < 0.0001) {
+              matched++;
+            } else {
+              mismatched++;
+            }
+          }
+        }
+      }
     }
 
     final String dialogContent = _blindCountMode
-        ? 'Submit physical counts for ${items.length} items?'
+        ? 'Submit physical counts for ${actualCountsMap.length} items?'
         : '$matched items matched.\n$mismatched items have discrepancies.\n\nProceed with updates?';
 
     if (!context.mounted) return;
     final proceed = await showDialog<bool>(
           context: context,
-          builder: (_) => AlertDialog(
+          builder: (dialogCtx) => AlertDialog(
             title: const Text('Submit Stocktake'),
             content: Text(dialogContent),
             actions: [
               TextButton(
-                  onPressed: () => Navigator.pop(context, false),
+                  onPressed: () => Navigator.pop(dialogCtx, false),
                   child: const Text('Cancel')),
               ElevatedButton(
-                  onPressed: () => Navigator.pop(context, true),
+                  onPressed: () => Navigator.pop(dialogCtx, true),
                   style: ElevatedButton.styleFrom(
                       backgroundColor: Theme.of(context).colorScheme.primary),
                   child: const Text('Confirm')),

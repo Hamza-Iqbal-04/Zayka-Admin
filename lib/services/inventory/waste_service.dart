@@ -1,6 +1,9 @@
+import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import '../../Models/IngredientModel.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
@@ -97,6 +100,54 @@ class WasteService {
         .trim();
   }
 
+  static final Map<String, double> _ingredientCostCache = <String, double>{};
+  static bool _cacheInitialized = false;
+
+  void _initCostCacheIfNeeded() {
+    if (_cacheInitialized) return;
+    _cacheInitialized = true;
+    _ingredientsCol.snapshots().listen((snap) {
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final cost = ((data['costPerUnit'] ??
+                data['unitCost'] ??
+                data['cost'] ??
+                data['costPrice'] ??
+                data['purchasePrice']) as num?)
+            ?.toDouble() ??
+            0.0;
+        if (cost > 0) {
+          _ingredientCostCache[doc.id] = cost;
+        }
+      }
+    }, onError: (_) {});
+  }
+
+  Map<String, dynamic> _enrichWasteRow(String docId, Map<String, dynamic> raw) {
+    final data = Map<String, dynamic>.from(raw);
+    final itemId = (data['itemId'] ?? data['ingredientId'])?.toString();
+    final recordedLoss = ((data['estimatedLoss'] ??
+            data['totalCost'] ??
+            data['lossAmount']) as num?)
+        ?.toDouble() ??
+        0.0;
+    final qty = (data['quantity'] as num?)?.toDouble() ?? 0.0;
+    final rawUnitCost =
+        ((data['unitCost'] ?? data['costPerUnit']) as num?)?.toDouble() ?? 0.0;
+    final cachedCost =
+        itemId != null ? (_ingredientCostCache[itemId] ?? 0.0) : 0.0;
+    final resolvedUnitCost = rawUnitCost > 0 ? rawUnitCost : cachedCost;
+    final resolvedLoss =
+        recordedLoss > 0 ? recordedLoss : (qty * resolvedUnitCost);
+
+    return {
+      'id': docId,
+      ...data,
+      if (resolvedUnitCost > 0) 'unitCost': resolvedUnitCost,
+      if (resolvedLoss > 0) 'estimatedLoss': resolvedLoss,
+    };
+  }
+
   // FIX H20: optional server-side date filter so the dashboard only
   // fetches the documents it actually needs instead of pulling 400
   // entries and filtering them on the client.
@@ -107,6 +158,7 @@ class WasteService {
     DateTime? startDate,
     DateTime? endDate,
   }) {
+    _initCostCacheIfNeeded();
     if (branchIds.isEmpty && !isSuperAdmin) return const Stream.empty();
     Query<Map<String, dynamic>> baseQuery = _wasteCol;
     if (startDate != null) {
@@ -122,12 +174,7 @@ class WasteService {
       branchIds: branchIds,
       isSuperAdmin: isSuperAdmin,
     ).map((docs) {
-      final rows = docs
-          .map((d) => {
-                'id': d.id,
-                ...d.data(),
-              })
-          .toList();
+      final rows = docs.map((d) => _enrichWasteRow(d.id, d.data())).toList();
       rows.sort((a, b) {
         final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime(0);
         final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime(0);
@@ -143,6 +190,7 @@ class WasteService {
     required DateTime end,
     bool isSuperAdmin = false,
   }) async {
+    _initCostCacheIfNeeded();
     if (branchIds.isEmpty && !isSuperAdmin) return [];
     final q = _wasteCol
         .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
@@ -152,7 +200,7 @@ class WasteService {
       branchIds: branchIds,
       isSuperAdmin: isSuperAdmin,
     );
-    final rows = docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    final rows = docs.map((d) => _enrichWasteRow(d.id, d.data())).toList();
     rows.sort((a, b) {
       final da = SafeFirestoreValue.timestamp(a['wasteDate']) ?? DateTime(0);
       final db = SafeFirestoreValue.timestamp(b['wasteDate']) ?? DateTime(0);
@@ -310,6 +358,7 @@ class WasteService {
     required String recordedBy,
     String? notes,
     List<String> photoUrls = const [],
+    String? entryId,
   }) async {
     await InventoryFeatureGuard.requireRouteKey(
       'waste',
@@ -348,10 +397,11 @@ class WasteService {
           'recordedBy': recordedBy,
           'notes': notes,
           'photoUrls': photoUrls,
+          'entryId': entryId,
         },
       );
     }
-    final doc = _wasteCol.doc();
+    final doc = entryId != null ? _wasteCol.doc(entryId) : _wasteCol.doc();
     final now = Timestamp.fromDate(DateTime.now());
 
     await _db.runTransaction((tx) async {
@@ -366,10 +416,8 @@ class WasteService {
 
         if (ingSnap.exists) {
           final ingData = ingSnap.data()!;
-          final branchStocks =
-              ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-          final currentStock =
-              (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+          final model = IngredientModel.fromMap(itemId, ingData);
+          final currentStock = model.getStock(targetBranch);
 
           final desiredStock = currentStock - quantity;
 
@@ -460,6 +508,9 @@ class WasteService {
     required String ingredientId,
     required String branchId,
     required String batchId,
+    double? quantity,
+    double? unitCost,
+    double? estimatedLoss,
     required String recordedBy,
     String? recordedByName,
     String? recordedByEmail,
@@ -475,21 +526,179 @@ class WasteService {
     }
     await ConnectionUtils.requireOnline(action: 'writing off expired stock');
 
-    final callable = _functions.httpsCallable('inventoryWriteOffExpiredBatch');
-    final result = await callable.call(<String, dynamic>{
-      'ingredientId': cleanIngredientId,
-      'branchId': cleanBranchId,
-      'batchId': cleanBatchId,
-      'recordedBy': recordedBy.trim(),
-      if (recordedByName?.trim().isNotEmpty ?? false)
-        'recordedByName': recordedByName!.trim(),
-      if (recordedByEmail?.trim().isNotEmpty ?? false)
-        'recordedByEmail': recordedByEmail!.trim(),
-      if (recordedByUid?.trim().isNotEmpty ?? false)
-        'recordedByUid': recordedByUid!.trim(),
+    try {
+      final callable =
+          _functions.httpsCallable('inventoryWriteOffExpiredBatch');
+      final result = await callable.call(<String, dynamic>{
+        'ingredientId': cleanIngredientId,
+        'branchId': cleanBranchId,
+        'batchId': cleanBatchId,
+        if (quantity != null && quantity > 0) 'quantity': quantity,
+        if (unitCost != null && unitCost >= 0) 'unitCost': unitCost,
+        if (estimatedLoss != null && estimatedLoss >= 0)
+          'estimatedLoss': estimatedLoss,
+        'recordedBy': recordedBy.trim(),
+        if (recordedByName?.trim().isNotEmpty ?? false)
+          'recordedByName': recordedByName!.trim(),
+        if (recordedByEmail?.trim().isNotEmpty ?? false)
+          'recordedByEmail': recordedByEmail!.trim(),
+        if (recordedByUid?.trim().isNotEmpty ?? false)
+          'recordedByUid': recordedByUid!.trim(),
+      });
+      final data = result.data;
+      return data is Map && data['alreadyHandled'] == true;
+    } catch (e) {
+      debugPrint('Cloud function inventoryWriteOffExpiredBatch fallback: $e');
+      return await _executeLocalWriteOffExpiredBatch(
+        ingredientId: cleanIngredientId,
+        branchId: cleanBranchId,
+        batchId: cleanBatchId,
+        quantity: quantity,
+        unitCost: unitCost,
+        estimatedLoss: estimatedLoss,
+        recordedBy: recordedBy.trim(),
+        recordedByName: recordedByName?.trim(),
+        recordedByEmail: recordedByEmail?.trim(),
+        recordedByUid: recordedByUid?.trim(),
+      );
+    }
+  }
+
+  Future<bool> _executeLocalWriteOffExpiredBatch({
+    required String ingredientId,
+    required String branchId,
+    required String batchId,
+    double? quantity,
+    double? unitCost,
+    double? estimatedLoss,
+    required String recordedBy,
+    String? recordedByName,
+    String? recordedByEmail,
+    String? recordedByUid,
+  }) async {
+    final operationId = 'expired_${ingredientId}_${branchId}_$batchId'
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    final wasteRef = _wasteCol.doc(operationId);
+
+    return await _db.runTransaction<bool>((tx) async {
+      final existingWaste = await tx.get(wasteRef);
+      if (existingWaste.exists) return true;
+
+      final ingRef = _ingredientsCol.doc(ingredientId);
+      final ingSnap = await tx.get(ingRef);
+      if (!ingSnap.exists) throw Exception('Ingredient not found');
+
+      final ingData = ingSnap.data()!;
+      final branchStocks =
+          ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+      final stockBefore =
+          (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
+      final rawBatches =
+          (ingData['branchExpiryBatches'] as Map<String, dynamic>?)?[branchId];
+      final batches = rawBatches is Iterable
+          ? List<Map<String, dynamic>>.from(
+              rawBatches.whereType<Map>().map((e) => Map<String, dynamic>.from(e)))
+          : <Map<String, dynamic>>[];
+
+      Map<String, dynamic>? target;
+      for (final b in batches) {
+        if ((b['batchId'] ?? '').toString() == batchId) {
+          target = b;
+          break;
+        }
+      }
+
+      final targetQty = target != null
+          ? ((target['quantity'] as num?)?.toDouble() ?? 0.0)
+          : (quantity ?? 0.0);
+
+      final batchUnitCost = target != null
+          ? ((target['costPerUnit'] ?? target['unitCost'] ?? target['cost'])
+                  as num?)
+              ?.toDouble() ??
+              0.0
+          : 0.0;
+      final ingDefaultUnitCost = ((ingData['costPerUnit'] ??
+              ingData['unitCost'] ??
+              ingData['cost']) as num?)
+          ?.toDouble() ??
+          0.0;
+
+      final resolvedUnitCost = (unitCost != null && unitCost > 0)
+          ? unitCost
+          : (batchUnitCost > 0 ? batchUnitCost : ingDefaultUnitCost);
+
+      final calculatedLoss = targetQty * resolvedUnitCost;
+      final resolvedLoss = (calculatedLoss > 0)
+          ? calculatedLoss
+          : (estimatedLoss != null && estimatedLoss > 0
+              ? estimatedLoss
+              : 0.0);
+
+      final actualDeducted = min(stockBefore, targetQty);
+      final nextBatches = batches
+          .map((b) => (b['batchId'] ?? '').toString() == batchId
+              ? {...b, 'quantity': 0}
+              : b)
+          .where((b) => ((b['quantity'] as num?)?.toDouble() ?? 0) > 0)
+          .toList();
+
+      final now = Timestamp.fromDate(DateTime.now());
+      tx.update(ingRef, {
+        'branchStocks.$branchId': max(0.0, stockBefore - actualDeducted),
+        'branchExpiryBatches.$branchId': nextBatches,
+        'updatedAt': now,
+      });
+
+      tx.set(wasteRef, {
+        'itemType': 'ingredient',
+        'itemId': ingredientId,
+        'ingredientId': ingredientId,
+        'itemName': (ingData['name'] ?? ingredientId).toString(),
+        'branchIds': [branchId],
+        'targetBranch': branchId,
+        'batchId': batchId,
+        'quantity': targetQty,
+        'actualDeducted': actualDeducted,
+        'unitCost': resolvedUnitCost,
+        'estimatedLoss': resolvedLoss,
+        'reason': 'expired',
+        'reasonNote': 'Expired batch write-off',
+        'wasteDate': now,
+        'recordedBy': recordedBy,
+        if (recordedByName != null) 'recordedByName': recordedByName,
+        if (recordedByEmail != null) 'recordedByEmail': recordedByEmail,
+        if (recordedByUid != null) 'recordedByUid': recordedByUid,
+        'createdAt': now,
+        'updatedAt': now,
+        'inventoryDeducted': actualDeducted > 0,
+        'operationId': operationId,
+        'sourceType': 'expired_batch_writeoff',
+      });
+
+      final movRef = _db
+          .collection(AppConstants.collectionStockMovements)
+          .doc(operationId);
+      tx.set(movRef, {
+        'branchIds': [branchId],
+        'ingredientId': ingredientId,
+        'ingredientName': (ingData['name'] ?? ingredientId).toString(),
+        'movementType': 'waste_writeoff',
+        'quantity': -actualDeducted,
+        'unit': (ingData['unit'] ?? '').toString(),
+        'unitCost': resolvedUnitCost,
+        'estimatedLoss': resolvedLoss,
+        'balanceBefore': stockBefore,
+        'balanceAfter': max(0.0, stockBefore - actualDeducted),
+        'referenceId': wasteRef.id,
+        'batchId': batchId,
+        'reason': 'Expired stock write-off',
+        'recordedBy': recordedBy,
+        'createdAt': now,
+      });
+
+      return false;
     });
-    final data = result.data;
-    return data is Map && data['alreadyHandled'] == true;
   }
 
   Future<bool> resolveExpiryReviewStock({
@@ -499,6 +708,8 @@ class WasteService {
     required String action,
     DateTime? expiryDate,
     double? quantity,
+    double? unitCost,
+    double? estimatedLoss,
     required String recordedBy,
     String? recordedByName,
     String? recordedByEmail,
@@ -518,6 +729,21 @@ class WasteService {
     }
     await ConnectionUtils.requireOnline(action: 'resolving stock review');
 
+    if (cleanAction == 'write_off') {
+      return await writeOffExpiredBatch(
+        ingredientId: cleanIngredientId,
+        branchId: cleanBranchId,
+        batchId: cleanBatchId,
+        quantity: quantity,
+        unitCost: unitCost,
+        estimatedLoss: estimatedLoss,
+        recordedBy: recordedBy,
+        recordedByName: recordedByName,
+        recordedByEmail: recordedByEmail,
+        recordedByUid: recordedByUid,
+      );
+    }
+
     final callable =
         _functions.httpsCallable('inventoryResolveExpiryReviewStock');
     final result = await callable.call(<String, dynamic>{
@@ -527,6 +753,9 @@ class WasteService {
       'action': cleanAction,
       if (expiryDate != null) 'expiryDate': expiryDate.toIso8601String(),
       if (quantity != null && quantity > 0) 'quantity': quantity,
+      if (unitCost != null && unitCost >= 0) 'unitCost': unitCost,
+      if (estimatedLoss != null && estimatedLoss >= 0)
+        'estimatedLoss': estimatedLoss,
       'recordedBy': recordedBy.trim(),
       if (recordedByName?.trim().isNotEmpty ?? false)
         'recordedByName': recordedByName!.trim(),
@@ -567,20 +796,35 @@ class WasteService {
       return;
     }
     await _db.runTransaction((tx) async {
+      // 1. ALL READS FIRST (Firestore requires all reads before writes)
       final ref = _wasteCol.doc(wasteEntryId);
       final snap = await tx.get(ref);
       if (!snap.exists) return;
       final data = snap.data()!;
       final itemType = (data['itemType'] ?? '').toString();
-      final deducted = data['inventoryDeducted'] == true;
+      final deducted = data['inventoryDeducted'] == true ||
+          (itemType == 'ingredient' && data['inventoryDeducted'] != false);
       final itemId = (data['itemId'] ?? '').toString();
       final branchIdsRaw = data['branchIds'];
       final branchId = branchIdsRaw is List
           ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
-          : '';
+          : (branchIdsRaw ?? data['branchId'] ?? '').toString();
       final qty = _safeDouble(data['actualDeducted'] ?? data['quantity']);
 
-      tx.set(_db.collection('inventory_audit_events').doc(), {
+      DocumentSnapshot<Map<String, dynamic>>? ingSnap;
+      DocumentReference<Map<String, dynamic>>? ingRef;
+      if (itemType == 'ingredient' &&
+          deducted &&
+          itemId.isNotEmpty &&
+          branchId.isNotEmpty &&
+          qty > 0) {
+        ingRef = _ingredientsCol.doc(itemId);
+        ingSnap = await tx.get(ingRef);
+      }
+
+      // 2. ALL WRITES SECOND
+      final auditRef = _db.collection('inventory_audit_events').doc();
+      tx.set(auditRef, {
         'eventType': 'waste_entry_deleted',
         'sourceType': 'waste_entry',
         'sourceId': wasteEntryId,
@@ -589,71 +833,66 @@ class WasteService {
         'itemId': itemId,
         'itemName': (data['itemName'] ?? '').toString(),
         'quantity': qty,
-        'inventoryRollback': itemType == 'ingredient' && deducted && qty > 0,
+        'inventoryRollback': ingSnap != null && ingSnap.exists,
         'deletedBy':
             deletedBy?.trim().isNotEmpty == true ? deletedBy!.trim() : 'system',
         'createdAt': FieldValue.serverTimestamp(),
         'snapshot': data,
       });
+
       tx.delete(ref);
 
-      if (itemType == 'ingredient' &&
-          deducted &&
-          itemId.isNotEmpty &&
-          qty > 0) {
-        final ingRef = _ingredientsCol.doc(itemId);
-        final ingSnap = await tx.get(ingRef);
-        if (ingSnap.exists) {
-          final ing = ingSnap.data()!;
-          final branchStocks =
-              ing['branchStocks'] as Map<String, dynamic>? ?? {};
-          if (branchId.isEmpty) return;
-          final targetBranch = branchId;
-          final before =
-              (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-          final after = before + qty;
-          final updateData = <String, dynamic>{
-            'branchStocks.$targetBranch': after,
-            'updatedAt': Timestamp.fromDate(DateTime.now()),
-          };
-          var batchAllocations = <Map<String, dynamic>>[];
-          if (ing['isPerishable'] == true) {
-            final restored = PerishableBatchUtils.restoreAllocations(
-              PerishableBatchUtils.batchesForBranch(ing, targetBranch),
-              allocations: (data['batchAllocations'] as List? ?? const [])
-                  .whereType<Map>()
-                  .map((entry) => Map<String, dynamic>.from(entry))
-                  .toList(),
-              fallbackQuantity: qty,
-              branchId: targetBranch,
-              unit: (ing['unit'] ?? data['unit'] ?? '').toString(),
-              costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
-              receivedAt: TimeUtils.nowQatar(),
-              sourceType: 'waste_rollback',
-              sourceId: wasteEntryId,
-            );
-            updateData['branchExpiryBatches.$targetBranch'] = restored.batches;
-            batchAllocations = restored.allocations;
-          }
-          tx.update(ingRef, updateData);
-          final movRef =
-              _db.collection(AppConstants.collectionStockMovements).doc();
-          tx.set(movRef, {
-            'branchIds': branchId.isNotEmpty ? [branchId] : [],
-            'ingredientId': itemId,
-            'ingredientName': (data['itemName'] ?? '').toString(),
-            'movementType': 'manual_adjustment',
-            'quantity': qty,
-            'balanceBefore': before,
-            'balanceAfter': after,
-            'referenceId': wasteEntryId,
-            'reason': 'Waste entry deletion rollback',
-            if (batchAllocations.isNotEmpty)
-              'batchAllocations': batchAllocations,
-            'recordedBy': 'system',
-            'createdAt': Timestamp.fromDate(DateTime.now()),
-          });
+      if (ingRef != null && ingSnap != null && ingSnap.exists) {
+        final ing = ingSnap.data()!;
+        final branchStocks =
+            ing['branchStocks'] as Map<String, dynamic>? ?? {};
+        final targetBranch = branchId;
+        final before =
+            (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+        final after = before + qty;
+        final updateData = <String, dynamic>{
+          'branchStocks.$targetBranch': after,
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        };
+        var batchAllocations = <Map<String, dynamic>>[];
+        if (ing['isPerishable'] == true) {
+          final restored = PerishableBatchUtils.restoreAllocations(
+            PerishableBatchUtils.batchesForBranch(ing, targetBranch),
+            allocations: (data['batchAllocations'] as List? ?? const [])
+                .whereType<Map>()
+                .map((entry) => Map<String, dynamic>.from(entry))
+                .toList(),
+            fallbackQuantity: qty,
+            branchId: targetBranch,
+            unit: (ing['unit'] ?? data['unit'] ?? '').toString(),
+            costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+            receivedAt: TimeUtils.nowQatar(),
+            sourceType: 'waste_rollback',
+            sourceId: wasteEntryId,
+          );
+          updateData['branchExpiryBatches.$targetBranch'] = restored.batches;
+          batchAllocations = restored.allocations;
         }
+        tx.update(ingRef, updateData);
+
+        final movRef =
+            _db.collection(AppConstants.collectionStockMovements).doc();
+        tx.set(movRef, {
+          'branchIds': branchId.isNotEmpty ? [branchId] : [],
+          'ingredientId': itemId,
+          'ingredientName': (data['itemName'] ?? '').toString(),
+          'movementType': 'manual_adjustment',
+          'quantity': qty,
+          'balanceBefore': before,
+          'balanceAfter': after,
+          'referenceId': wasteEntryId,
+          'reason': 'Waste entry deletion rollback',
+          if (batchAllocations.isNotEmpty)
+            'batchAllocations': batchAllocations,
+          'recordedBy':
+              deletedBy?.trim().isNotEmpty == true ? deletedBy!.trim() : 'system',
+          'createdAt': Timestamp.fromDate(DateTime.now()),
+        });
       }
     });
   }

@@ -23,8 +23,8 @@ import '../promotions/PromoSettingsScreen.dart';
 import '../orders/OrderHistory.dart';
 import '../operations/RestaurantTimingScreen.dart';
 import '../large/SettingsScreenLarge.dart'; // âœ… Added
+
 import '../management/TableManagement.dart';
-import 'IngredientsAndRecipesScreen.dart';
 import 'AggregatorSettingsScreen.dart';
 import 'ThemeSettingsScreen.dart';
 import 'TermsAndConditionsScreen.dart';
@@ -313,19 +313,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           MaterialPageRoute(
                             builder: (context) =>
                                 const AggregatorSettingsScreen(),
-                          ),
-                        ),
-                      ),
-                    if (isAdmin && settingEnabled('ingredients_recipes'))
-                      _SettingsItem(
-                        icon: Icons.blender_outlined,
-                        title: 'Ingredients & Recipes',
-                        subtitle: 'Manage ingredients, costs & recipes',
-                        iconColor: Colors.deepOrange,
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (context) =>
-                                const IngredientsAndRecipesScreen(),
                           ),
                         ),
                       ),

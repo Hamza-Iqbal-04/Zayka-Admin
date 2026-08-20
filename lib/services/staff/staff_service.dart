@@ -176,8 +176,12 @@ class StaffService {
       throw Exception(
           'Developer administrator accounts must be created outside the app.');
     }
-    final branchIds = _normalizeBranchIds(
+    final String staffType = data['role'] == 'driver' ? 'driver' : 'staff';
+    var branchIds = _normalizeBranchIds(
         (data['branchIds'] as List? ?? []).map((id) => id.toString()));
+    if (staffType == 'driver' && branchIds.length > 1) {
+      branchIds = [branchIds.first];
+    }
     if (branchIds.isEmpty) {
       throw Exception('Staff member must be assigned to at least one branch.');
     }
@@ -202,7 +206,6 @@ class StaffService {
       throw Exception('Staff member with email "$email" already exists.');
     }
 
-    final String staffType = data['role'] == 'driver' ? 'driver' : 'staff';
     final hasSalary = data.containsKey('salary');
     final salary = hasSalary ? _doubleFromValue(data['salary']) : 0.0;
 
@@ -270,8 +273,11 @@ class StaffService {
           'Developer administrator accounts cannot be edited here.');
     }
     final String staffType = data['role'] == 'driver' ? 'driver' : 'staff';
-    final branchIds = _normalizeBranchIds(
+    var branchIds = _normalizeBranchIds(
         (data['branchIds'] as List? ?? []).map((id) => id.toString()));
+    if (staffType == 'driver' && branchIds.length > 1) {
+      branchIds = [branchIds.first];
+    }
     if (branchIds.isEmpty) {
       throw Exception('Staff member must be assigned to at least one branch.');
     }
@@ -653,6 +659,11 @@ class StaffService {
           (oldBranchIds.length == normalizedBranchIds.length &&
               oldBranchIds.every(normalizedBranchIds.contains));
       if (scheduleUnchanged && branchesUnchanged) return;
+
+      if (HrSafety.isPayrollLocked(data)) {
+        debugPrint('⚠️ Skipping schedule sync for $staffId: attendance is payroll locked');
+        return;
+      }
 
       try {
         if (!scheduleUnchanged) {
@@ -1263,7 +1274,7 @@ class StaffService {
         isSuspicious = true;
         debugPrint(
             '⚠️ [ClockOut] Session $attendanceDocId exceeded $maxHoursPerDay h '
-            '(raw: ${rawHours.toStringAsFixed(1)} h). Capped & flagged suspicious.');
+            '(raw: ${rawHours.toStringAsFixed(3)} h). Capped & flagged suspicious.');
       } else {
         totalHoursWorked = rawHours < 0 ? 0.0 : rawHours;
       }
@@ -2253,15 +2264,26 @@ class StaffService {
         .collection('attendance')
         .where('staffId', isEqualTo: staffId)
         .where('date', isEqualTo: targetDate)
-        .limit(1)
+        .limit(10)
         .get();
 
     if (existing.docs.isNotEmpty) {
+      final matchingDoc = existing.docs.firstWhere(
+        (doc) {
+          final data = doc.data();
+          final docShiftId = data['shiftId'] as String? ?? '';
+          if (shiftId.isNotEmpty && docShiftId.isNotEmpty) {
+            return docShiftId == shiftId;
+          }
+          return true;
+        },
+        orElse: () => existing.docs.first,
+      );
       _assertAttendanceNotPayrollLocked(
-        existing.docs.first.data(),
+        matchingDoc.data(),
         action: 'mark absent',
       );
-      return false; // Already has a record
+      return false; // Already has a record for this shift/date
     }
 
     await _db.collection('attendance').doc(attendanceDocId).set({

@@ -2,7 +2,7 @@
 // Industry-grade P&L engine: Revenue → COGS → Gross Profit → Expenses → Labour → Net Profit
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import '../../constants.dart';
 import '../../Models/expense_model.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -21,6 +21,7 @@ class ProfitLossSnapshot {
   // ── COGS (Cost of Goods Sold from dish costs) ──────────────────────────────
   final double totalCogs;
   final double wasteLoss;
+  final double interBranchTransferCredit;
   final double grossProfit; // Revenue − COGS
   final double foodCostPct; // COGS / Revenue * 100
 
@@ -46,6 +47,12 @@ class ProfitLossSnapshot {
       netProfit; // grossProfit − totalOperatingExpenses − totalLabourCost
   final double netMarginPct; // netProfit / revenue * 100
 
+  // ── Profit Breakdown (Real vs Points) ──────────────────────────────────────
+  final double realMoneyRevenue;
+  final double pointsRevenue;
+  final double realMoneyProfit;
+  final double pointsProfit;
+
   // ── Legacy ────────────────────────────────────────────────────────────────
   /// @deprecated Use totalOperatingExpenses. Kept for backward compatibility.
   double get totalExpenses => totalOperatingExpenses + totalLabourCost;
@@ -54,6 +61,7 @@ class ProfitLossSnapshot {
     required this.totalRevenue,
     required this.totalCogs,
     this.wasteLoss = 0,
+    this.interBranchTransferCredit = 0,
     required this.grossProfit,
     required this.foodCostPct,
     required this.totalOperatingExpenses,
@@ -68,6 +76,10 @@ class ProfitLossSnapshot {
     required this.rangeDays,
     required this.netProfit,
     required this.netMarginPct,
+    this.realMoneyRevenue = 0,
+    this.pointsRevenue = 0,
+    this.realMoneyProfit = 0,
+    this.pointsProfit = 0,
     this.labourCostFromSavedRun = false,
   });
 
@@ -75,6 +87,7 @@ class ProfitLossSnapshot {
         totalRevenue: 0,
         totalCogs: 0,
         wasteLoss: 0,
+        interBranchTransferCredit: 0,
         grossProfit: 0,
         foodCostPct: 0,
         totalOperatingExpenses: 0,
@@ -89,12 +102,17 @@ class ProfitLossSnapshot {
         rangeDays: 0,
         netProfit: 0,
         netMarginPct: 0,
+        realMoneyRevenue: 0,
+        pointsRevenue: 0,
+        realMoneyProfit: 0,
+        pointsProfit: 0,
       );
 
   factory ProfitLossSnapshot.fromMap(Map<String, dynamic> map) => ProfitLossSnapshot(
         totalRevenue: (map['totalRevenue'] as num?)?.toDouble() ?? 0,
         totalCogs: (map['totalCogs'] as num?)?.toDouble() ?? 0,
         wasteLoss: (map['wasteLoss'] as num?)?.toDouble() ?? 0,
+        interBranchTransferCredit: (map['interBranchTransferCredit'] as num?)?.toDouble() ?? 0,
         grossProfit: (map['grossProfit'] as num?)?.toDouble() ?? 0,
         foodCostPct: (map['foodCostPct'] as num?)?.toDouble() ?? 0,
         totalOperatingExpenses: (map['totalOperatingExpenses'] as num?)?.toDouble() ?? 0,
@@ -109,6 +127,10 @@ class ProfitLossSnapshot {
         rangeDays: (map['rangeDays'] as num?)?.toInt() ?? 0,
         netProfit: (map['netProfit'] as num?)?.toDouble() ?? 0,
         netMarginPct: (map['netMarginPct'] as num?)?.toDouble() ?? 0,
+        realMoneyRevenue: (map['realMoneyRevenue'] as num?)?.toDouble() ?? 0,
+        pointsRevenue: (map['pointsRevenue'] as num?)?.toDouble() ?? 0,
+        realMoneyProfit: (map['realMoneyProfit'] as num?)?.toDouble() ?? 0,
+        pointsProfit: (map['pointsProfit'] as num?)?.toDouble() ?? 0,
         labourCostFromSavedRun: map['labourCostFromSavedRun'] == true,
       );
 
@@ -116,6 +138,7 @@ class ProfitLossSnapshot {
         'totalRevenue': totalRevenue,
         'totalCogs': totalCogs,
         'wasteLoss': wasteLoss,
+        'interBranchTransferCredit': interBranchTransferCredit,
         'grossProfit': grossProfit,
         'foodCostPct': foodCostPct,
         'totalOperatingExpenses': totalOperatingExpenses,
@@ -130,6 +153,10 @@ class ProfitLossSnapshot {
         'rangeDays': rangeDays,
         'netProfit': netProfit,
         'netMarginPct': netMarginPct,
+        'realMoneyRevenue': realMoneyRevenue,
+        'pointsRevenue': pointsRevenue,
+        'realMoneyProfit': realMoneyProfit,
+        'pointsProfit': pointsProfit,
         'labourCostFromSavedRun': labourCostFromSavedRun,
       };
 }
@@ -161,7 +188,7 @@ class ProfitLossService {
       
       final now = DateTime.now();
       if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
-        final cacheId = 'mtd_cache_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+        final cacheId = 'mtd_cache_v2_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
         final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
         
         try {
@@ -197,9 +224,12 @@ class ProfitLossService {
         'completed',
         'collected',
         'done',
-        'served'
+        'served',
+        'pickedup'
       };
       double totalRevenue = 0.0;
+      double pointsRevenue = 0.0;
+      double realMoneyRevenue = 0.0;
       final billableOrderData = <Map<String, dynamic>>[];
       for (final orderDoc in orders) {
         final orderData = orderDoc.data();
@@ -214,9 +244,32 @@ class ProfitLossService {
         final isBillable = terminalStatuses.contains(status) ||
             (isExchange && status == AppConstants.statusPreparing);
         if (isBillable) {
-          totalRevenue += _doubleFromValue(orderData['totalAmount'] ??
+          final amt = _doubleFromValue(orderData['totalAmount'] ??
               orderData['grandTotal'] ??
               orderData['amount']);
+          totalRevenue += amt;
+          
+          // Calculate Points vs Real Money Revenue
+          double orderPoints = 0.0;
+          final payments = orderData['payments'];
+          if (payments is List) {
+            for (var p in payments) {
+              if (p is Map) {
+                final method = (p['method'] ?? '').toString().toLowerCase();
+                if (method == 'wallet_points' || method == 'points' || method == 'loyalty') {
+                  orderPoints += _doubleFromValue(p['amount'] ?? p['appliedAmount']);
+                }
+              }
+            }
+          } else {
+            final method = (orderData['paymentMethod'] ?? '').toString().toLowerCase();
+            if (method == 'wallet_points' || method == 'points' || method == 'loyalty') {
+              orderPoints = amt;
+            }
+          }
+          pointsRevenue += orderPoints;
+          realMoneyRevenue += (amt - orderPoints).clamp(0.0, double.infinity);
+
           billableOrderData.add(orderData);
         }
       }
@@ -236,7 +289,7 @@ class ProfitLossService {
         for (final rawItem in items) {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
-          final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '').toString().trim();
+          final menuItemId = (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? item['id'] ?? '').toString().trim();
 
           final itemCostSnapshot = _firstPositive([
             item['dishCost'],
@@ -281,7 +334,7 @@ class ProfitLossService {
           if (rawItem is! Map) continue;
           final item = Map<String, dynamic>.from(rawItem);
           final menuItemId =
-              (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
+              (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? item['id'] ?? '')
                   .toString().trim();
           final qty = _doubleFromValue(item['quantity']);
           final safeQty = qty > 0 ? qty : 1.0;
@@ -308,11 +361,15 @@ class ProfitLossService {
 
       final wasteLoss =
           await _fetchWasteLoss(normalizedBranchIds, startOfDay, endOfDay);
-      totalCogs += wasteLoss;
+      final transferOutCredit =
+          await _fetchTransferOutCredit(normalizedBranchIds, startOfDay, endOfDay);
 
-      final grossProfit = totalRevenue - totalCogs;
+      // COGS is calculated from completed POS sales + waste loss minus transfer-out credits
+      final effectiveCogs =
+          (totalCogs + wasteLoss - transferOutCredit).clamp(0.0, double.infinity).toDouble();
+      final grossProfit = totalRevenue - effectiveCogs;
       final foodCostPct =
-          totalRevenue > 0 ? (totalCogs / totalRevenue) * 100 : 0.0;
+          totalRevenue > 0 ? (effectiveCogs / totalRevenue) * 100 : 0.0;
 
       // ── 2. Operating Expenses (accrual basis) ────────────────────────────
       final Map<String, double> expensesByCategory = {};
@@ -579,11 +636,19 @@ class ProfitLossService {
       final netProfit = grossProfit - totalOperatingExpenses - totalLabourCost;
       final netMarginPct =
           totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0.0;
+          
+      final pointsProfit = pointsRevenue;
+      final realMoneyProfit = realMoneyRevenue - effectiveCogs - totalOperatingExpenses - totalLabourCost;
 
       final snapshot = ProfitLossSnapshot(
         totalRevenue: totalRevenue,
-        totalCogs: totalCogs,
+        realMoneyRevenue: realMoneyRevenue,
+        pointsRevenue: pointsRevenue,
+        realMoneyProfit: realMoneyProfit,
+        pointsProfit: pointsProfit,
+        totalCogs: effectiveCogs,
         wasteLoss: wasteLoss,
+        interBranchTransferCredit: transferOutCredit,
         grossProfit: grossProfit,
         foodCostPct: foodCostPct,
         totalOperatingExpenses: totalOperatingExpenses,
@@ -975,17 +1040,41 @@ class ProfitLossService {
       ]);
       if (menuCost > 0) return menuCost;
 
+      // Fallback 1: Query recipe by linkedMenuItemId
       final recipeSnap = await _db
           .collection(AppConstants.collectionRecipes)
           .where('linkedMenuItemId', isEqualTo: menuItemId)
           .limit(1)
           .get();
-      if (recipeSnap.docs.isEmpty) return 0.0;
-      return _firstPositive([
-        recipeSnap.docs.first.data()['totalCost'],
-        recipeSnap.docs.first.data()['dishCost'],
-        recipeSnap.docs.first.data()['cost'],
-      ]);
+      if (recipeSnap.docs.isNotEmpty) {
+        final rCost = _firstPositive([
+          recipeSnap.docs.first.data()['totalCost'],
+          recipeSnap.docs.first.data()['dishCost'],
+          recipeSnap.docs.first.data()['cost'],
+        ]);
+        if (rCost > 0) return rCost;
+      }
+
+      // Fallback 2: Direct lookup by recipeId stored on menu item
+      final recipeId = (menuData?['recipeId'] ?? '').toString().trim();
+      if (recipeId.isNotEmpty) {
+        final directRecipeDoc = await _db
+            .collection(AppConstants.collectionRecipes)
+            .doc(recipeId)
+            .get();
+        if (directRecipeDoc.exists) {
+          final rData = directRecipeDoc.data();
+          if (rData != null) {
+            return _firstPositive([
+              rData['totalCost'],
+              rData['dishCost'],
+              rData['cost'],
+            ]);
+          }
+        }
+      }
+
+      return 0.0;
     } catch (e) {
       debugPrint('⚠️ [ProfitLossService] dish cost lookup failed: $e');
       return 0.0;
@@ -1034,16 +1123,79 @@ class ProfitLossService {
             continue;
           }
         }
-        total += _firstPositive([
+        final recordedLoss = _firstPositive([
           data['estimatedLoss'],
           data['totalCost'],
           data['lossAmount'],
         ]);
+        if (recordedLoss > 0) {
+          total += recordedLoss;
+        } else {
+          final qty = _doubleFromValue(data['quantity']);
+          final unitCost =
+              _firstPositive([data['unitCost'], data['costPerUnit']]);
+          total += qty * unitCost;
+        }
       }
       return total;
     } catch (e) {
       debugPrint('⚠️ [ProfitLossService] waste loss lookup failed: $e');
       return 0;
+    }
+  }
+
+  Future<double> _fetchTransferOutCredit(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    final normalized = ExpenseService.normalizeBranchIds(branchIds);
+    if (normalized.isEmpty) return 0.0;
+    try {
+      final snap = await _db
+          .collection(AppConstants.collectionStockTransfers)
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .get();
+
+      double credit = 0.0;
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final status = (data['status'] ?? '').toString().toLowerCase();
+        if (status == 'cancelled' || status == 'rejected' || status == 'draft') {
+          continue;
+        }
+        final source = (data['sourceBranchId'] ?? '').toString().trim();
+        final dest = (data['destinationBranchId'] ?? '').toString().trim();
+
+        if (normalized.contains(source) && !normalized.contains(dest)) {
+          final rawItems = data['items'];
+          final items = rawItems is List ? rawItems : [];
+
+          // Only credit ingredient transfers, NOT dish transfers.
+          // Dish transfers move finished cooked portions, which should not offset raw ingredient COGS.
+          for (final rawItem in items) {
+            if (rawItem is! Map) continue;
+            final item = Map<String, dynamic>.from(rawItem);
+            final itemType = (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+            if (itemType == AppConstants.transferItemTypeDish) {
+              continue; // Skip dish items from COGS credit
+            }
+            final qty = _doubleFromValue(item['quantity']);
+            final cost = _firstPositive([
+              item['costPerUnit'],
+              item['unitCost'],
+              item['cost'],
+              item['pricePerUnit'],
+            ]);
+            credit += qty * cost;
+          }
+        }
+      }
+      return credit;
+    } catch (e) {
+      debugPrint('⚠️ [ProfitLossService] fetchTransferOutCredit failed: $e');
+      return 0.0;
     }
   }
 
@@ -1347,27 +1499,27 @@ class ProfitLossService {
   }
 
   /// Icon for each expense category (for UI use).
-  static String categoryEmoji(String key) {
+  static IconData categoryIcon(String key) {
     const icons = {
-      'rent': '🏠',
-      'utilities': '⚡',
-      'salaries': '💼',
-      'maintenance': '🔧',
-      'marketing': '📣',
-      'supplies': '📦',
-      'insurance': '🛡',
-      'licenses': '📋',
-      'delivery': '🚚',
-      'equipment': '🖥',
-      'cleaning': '🧹',
-      'security': '🔒',
-      'internet': '🌐',
-      'phone': '📱',
-      'packaging': '📫',
-      'aggregator_commission': '🏷️',
-      'aggregator_own_rider': '🛵',
-      'other': '💰',
+      'rent': Icons.home_rounded,
+      'utilities': Icons.bolt_rounded,
+      'salaries': Icons.work_rounded,
+      'maintenance': Icons.build_rounded,
+      'marketing': Icons.campaign_rounded,
+      'supplies': Icons.inventory_2_rounded,
+      'insurance': Icons.shield_rounded,
+      'licenses': Icons.assignment_rounded,
+      'delivery': Icons.local_shipping_rounded,
+      'equipment': Icons.computer_rounded,
+      'cleaning': Icons.cleaning_services_rounded,
+      'security': Icons.lock_rounded,
+      'internet': Icons.wifi_rounded,
+      'phone': Icons.phone_rounded,
+      'packaging': Icons.inventory_rounded,
+      'aggregator_commission': Icons.local_offer_rounded,
+      'aggregator_own_rider': Icons.two_wheeler_rounded,
+      'other': Icons.monetization_on_rounded,
     };
-    return icons[key] ?? '💰';
+    return icons[key] ?? Icons.monetization_on_rounded;
   }
 }

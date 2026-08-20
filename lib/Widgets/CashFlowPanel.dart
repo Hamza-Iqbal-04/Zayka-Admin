@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/analytics/financial_statement_service.dart';
 import '../services/analytics/profit_loss_service.dart';
 import '../utils/currency_formatter.dart';
+import 'TimeUtils.dart';
 
 class CashFlowPanel extends StatefulWidget {
   final List<String> branchIds;
@@ -57,9 +58,8 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
   }
 
   void _fetchData() {
-    final start = DateTime(widget.dateRange.start.year,
-        widget.dateRange.start.month, widget.dateRange.start.day);
-    final end = widget.dateRange.end;
+    final start = TimeUtils.startOfRestaurantDay(widget.dateRange.start);
+    final end = TimeUtils.endOfRestaurantDay(widget.dateRange.end);
     _future = FinancialStatementService()
         .getStatementSnapshot(widget.branchIds, start, end);
   }
@@ -321,13 +321,29 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
         // ── Revenue ─────────────────────────────────────────────────────────
         _waterfallHeader(
           label: 'Total Revenue',
-          emoji: '💰',
+          icon: Icons.account_balance_wallet_rounded,
           amount: pnl.totalRevenue,
           pct: 100.0,
           color: const Color(0xFF3B82F6),
           isPositive: true,
           isHeader: true,
         ),
+        if (pnl.pointsRevenue > 0) ...[
+          _subtotalRow(
+            label: '→ Real Money (Cash, Card, Online)',
+            amount: pnl.realMoneyRevenue,
+            pct: pnl.totalRevenue > 0 ? (pnl.realMoneyRevenue / pnl.totalRevenue) * 100 : 0,
+            colorOverride: const Color(0xFF3B82F6),
+            isAddition: true,
+          ),
+          _subtotalRow(
+            label: '→ Loyalty Points / Wallet',
+            amount: pnl.pointsRevenue,
+            pct: pnl.totalRevenue > 0 ? (pnl.pointsRevenue / pnl.totalRevenue) * 100 : 0,
+            colorOverride: const Color(0xFFF59E0B),
+            isAddition: true,
+          ),
+        ],
         _divider(),
 
         // ── COGS ────────────────────────────────────────────────────────────
@@ -336,7 +352,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           subtitle: pnl.wasteLoss > 0
               ? 'Dish costs × quantities sold + ${CurrencyFormatter.format(pnl.wasteLoss)} waste loss'
               : 'Dish costs × quantities sold',
-          emoji: '🍽️',
+          icon: Icons.restaurant_rounded,
           amount: pnl.totalCogs,
           pct: pnl.foodCostPct,
           color: const Color(0xFFF59E0B),
@@ -353,7 +369,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
         // ── Gross Profit ────────────────────────────────────────────────────
         _waterfallHeader(
           label: 'Gross Profit',
-          emoji: '📊',
+          icon: Icons.bar_chart_rounded,
           amount: pnl.grossProfit,
           pct: pnl.totalRevenue > 0
               ? (pnl.grossProfit / pnl.totalRevenue) * 100
@@ -374,7 +390,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               label: 'Aggregator Deductions',
               subtitle:
                   '${pnl.aggregatorOrderCount} orders · gross ${CurrencyFormatter.format(pnl.aggregatorGrossSales)}',
-              emoji: '🏷️',
+              icon: Icons.local_offer_rounded,
               amount: pnl.aggregatorDeductions,
               pct: pnl.totalRevenue > 0
                   ? (pnl.aggregatorDeductions / pnl.totalRevenue) * 100
@@ -387,7 +403,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
             _waterfallRow(
               label: 'Own Rider Cost for Aggregators',
               subtitle: 'Delivery rate paid outside aggregator settlement',
-              emoji: '🛵',
+              icon: Icons.two_wheeler_rounded,
               amount: pnl.aggregatorOwnRiderCost,
               pct: pnl.totalRevenue > 0
                   ? (pnl.aggregatorOwnRiderCost / pnl.totalRevenue) * 100
@@ -401,7 +417,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               .where((e) => e.value > 0)
               .map((e) => _waterfallRow(
                     label: ProfitLossService.categoryLabel(e.key),
-                    emoji: ProfitLossService.categoryEmoji(e.key),
+                    icon: ProfitLossService.categoryIcon(e.key),
                     amount: e.value,
                     pct: pnl.totalRevenue > 0
                         ? (e.value / pnl.totalRevenue) * 100
@@ -427,7 +443,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               subtitle: pnl.labourCostFromSavedRun
                   ? '${pnl.staffCount} staff from locked payroll snapshot'
                   : '${pnl.staffCount} staff projected from attendance for ${pnl.rangeDays} days',
-              emoji: '👷',
+              icon: Icons.engineering_rounded,
               amount: pnl.totalLabourCost,
               pct: pnl.totalRevenue > 0
                   ? (pnl.totalLabourCost / pnl.totalRevenue) * 100
@@ -444,7 +460,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
         const SizedBox(height: 4),
         _waterfallHeader(
           label: 'NET PROFIT',
-          emoji: pnl.netProfit >= 0 ? '✅' : '⚠️',
+          icon: pnl.netProfit >= 0 ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
           amount: pnl.netProfit,
           pct: pnl.netMarginPct,
           color: profitColor,
@@ -453,6 +469,23 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
           isNetProfit: true,
           subtitle: 'After COGS, expenses & labour costs',
         ),
+
+        if (pnl.pointsProfit > 0) ...[
+          _subtotalRow(
+            label: '→ Real Money Profit',
+            amount: pnl.realMoneyProfit,
+            pct: pnl.totalRevenue > 0 ? (pnl.realMoneyProfit / pnl.totalRevenue) * 100 : 0,
+            colorOverride: const Color(0xFF3B82F6),
+            isAddition: true,
+          ),
+          _subtotalRow(
+            label: '→ Points Profit (Liability)',
+            amount: pnl.pointsProfit,
+            pct: pnl.totalRevenue > 0 ? (pnl.pointsProfit / pnl.totalRevenue) * 100 : 0,
+            colorOverride: const Color(0xFFF59E0B),
+            isAddition: true,
+          ),
+        ],
 
         // ── Insight bar ─────────────────────────────────────────────────────
         const SizedBox(height: 16),
@@ -463,7 +496,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
 
   Widget _waterfallHeader({
     required String label,
-    required String emoji,
+    required IconData icon,
     required double amount,
     required double pct,
     required Color color,
@@ -484,7 +517,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
       ),
       child: Row(
         children: [
-          Text(emoji, style: const TextStyle(fontSize: 18)),
+          Icon(icon, size: 22, color: color),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -514,7 +547,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                     fontWeight: FontWeight.w900,
                     color: color),
               ),
-              Text('${pct.abs().toStringAsFixed(1)}% of revenue',
+              Text('${pct.abs().toStringAsFixed(3)}% of revenue',
                   style: TextStyle(
                       fontSize: 10,
                       color: widget.appTextVariant.withOpacity(0.6))),
@@ -527,7 +560,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
 
   Widget _waterfallRow({
     required String label,
-    required String emoji,
+    required IconData icon,
     required double amount,
     required double pct,
     required Color color,
@@ -548,7 +581,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
               decoration: BoxDecoration(
                   color: color.withOpacity(0.25),
                   borderRadius: BorderRadius.circular(2))),
-          Text(emoji, style: const TextStyle(fontSize: 16)),
+          Icon(icon, size: 18, color: color),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -604,7 +637,7 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                           color: color)),
                 ],
               ),
-              Text('${pct.toStringAsFixed(1)}%',
+              Text('${pct.toStringAsFixed(3)}%',
                   style: TextStyle(
                       fontSize: 10,
                       color: widget.appTextVariant.withOpacity(0.5))),
@@ -619,14 +652,18 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     required String label,
     required double amount,
     required double pct,
+    Color? colorOverride,
+    bool isAddition = false,
   }) {
+    final color = colorOverride ?? const Color(0xFFEF4444);
+    final sign = isAddition ? '' : '− ';
     return Container(
       margin: const EdgeInsets.only(top: 4, left: 4, right: 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFFEF4444).withOpacity(0.06),
+        color: color.withOpacity(0.06),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.15)),
+        border: Border.all(color: color.withOpacity(0.15)),
       ),
       child: Row(
         children: [
@@ -638,13 +675,13 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
                     fontWeight: FontWeight.w700,
                     color: widget.appText)),
           ),
-          Text('− ${CurrencyFormatter.format(amount)}',
-              style: const TextStyle(
+          Text('$sign${CurrencyFormatter.format(amount)}',
+              style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
-                  color: Color(0xFFEF4444))),
+                  color: color)),
           const SizedBox(width: 8),
-          Text('${pct.toStringAsFixed(1)}%',
+          Text('${pct.toStringAsFixed(3)}%',
               style: TextStyle(
                   fontSize: 10, color: widget.appTextVariant.withOpacity(0.5))),
         ],
@@ -698,8 +735,8 @@ class _CashFlowPanelState extends State<CashFlowPanel> {
     if (pnl.totalRevenue == 0) {
       message = 'No revenue recorded for this period.';
     } else if (pnl.netProfit >= 0) {
-      message = 'Net margin is ${pnl.netMarginPct.toStringAsFixed(1)}%. '
-          'Food cost ${pnl.foodCostPct.toStringAsFixed(1)}% + expenses ${pnl.totalRevenue > 0 ? ((pnl.totalOperatingExpenses / pnl.totalRevenue) * 100).toStringAsFixed(1) : 0}% + labour ${pnl.totalRevenue > 0 ? ((pnl.totalLabourCost / pnl.totalRevenue) * 100).toStringAsFixed(1) : 0}% of revenue. '
+      message = 'Net margin is ${pnl.netMarginPct.toStringAsFixed(3)}%. '
+          'Food cost ${pnl.foodCostPct.toStringAsFixed(3)}% + expenses ${pnl.totalRevenue > 0 ? ((pnl.totalOperatingExpenses / pnl.totalRevenue) * 100).toStringAsFixed(3) : 0}% + labour ${pnl.totalRevenue > 0 ? ((pnl.totalLabourCost / pnl.totalRevenue) * 100).toStringAsFixed(3) : 0}% of revenue. '
           'Aggregator deductions: ${CurrencyFormatter.format(pnl.aggregatorDeductions)} across ${pnl.aggregatorOrderCount} orders.';
     } else {
       message =

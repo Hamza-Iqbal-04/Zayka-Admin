@@ -5360,7 +5360,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                             Text('Est. Food Cost',
                                 style: TextStyle(
                                     fontSize: 11, color: Colors.grey[600])),
-                            Text('${_foodCostPct.toStringAsFixed(1)}%',
+                            Text('${_foodCostPct.toStringAsFixed(3)}%',
                                 style: TextStyle(
                                     fontSize: 16,
                                     fontWeight: FontWeight.bold,
@@ -5371,7 +5371,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                         ),
                         const Spacer(),
                         Text(
-                            'Margin: ${(100 - _foodCostPct).toStringAsFixed(1)}%',
+                            'Margin: ${(100 - _foodCostPct).toStringAsFixed(3)}%',
                             style: const TextStyle(
                                 fontSize: 12, fontWeight: FontWeight.w600)),
                       ],

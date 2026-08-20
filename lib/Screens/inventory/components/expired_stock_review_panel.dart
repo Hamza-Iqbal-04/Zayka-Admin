@@ -73,7 +73,7 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _service.streamExpiredStockCandidates(
         [branchId],
-        isSuperAdmin: false,
+        isSuperAdmin: widget.userScope.isSuperAdmin,
       ),
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
@@ -375,6 +375,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
 
     final qty = (row['quantity'] as num?)?.toDouble() ?? 0.0;
     final unit = row['unit']?.toString() ?? '';
+    final unitCost = (row['unitCost'] as num?)?.toDouble() ?? 0.0;
+    final totalCost =
+        (row['totalCost'] as num?)?.toDouble() ?? (qty * unitCost);
     final ingredientName =
         row['ingredientName']?.toString() ?? 'this ingredient';
     final confirmed = await showDialog<bool>(
@@ -390,8 +393,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
             ),
             content: Text(
               isMissingExpiry
-                  ? 'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as a missing-expiry write-off and reduce inventory once.'
-                  : 'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as expired waste and reduce inventory once.',
+                  ? 'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as a missing-expiry write-off (Loss: ${CurrencyFormatter.format(totalCost)}) and reduce inventory once.'
+                  : 'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as expired waste (Loss: ${CurrencyFormatter.format(totalCost)}) and reduce inventory once.',
             ),
             actions: [
               TextButton(
@@ -431,7 +434,6 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
 
     setState(() {
       _busyKeys.add(busyKey);
-      _completedKeys.add(busyKey);
     });
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
@@ -446,6 +448,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               batchId: row['batchId']?.toString() ?? '',
               action: 'write_off',
               quantity: qty,
+              unitCost: unitCost,
+              estimatedLoss: totalCost,
               recordedBy: recorder,
               recordedByName: widget.userScope.displayName,
               recordedByEmail: widget.userScope.userEmail,
@@ -455,12 +459,18 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               ingredientId: row['ingredientId']?.toString() ?? '',
               branchId: row['branchId']?.toString() ?? '',
               batchId: row['batchId']?.toString() ?? '',
+              quantity: qty,
+              unitCost: unitCost,
+              estimatedLoss: totalCost,
               recordedBy: recorder,
               recordedByName: widget.userScope.displayName,
               recordedByEmail: widget.userScope.userEmail,
               recordedByUid: widget.userScope.userIdentifier,
             );
       if (!mounted) return;
+      setState(() {
+        _completedKeys.add(busyKey);
+      });
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -468,8 +478,8 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
             alreadyHandled
                 ? 'Stock review was already handled.'
                 : isMissingExpiry
-                    ? 'Missing-expiry stock written off.'
-                    : 'Expired stock written off.',
+                    ? 'Missing-expiry stock written off (Loss: ${CurrencyFormatter.format(totalCost)}).'
+                    : 'Expired stock written off (Loss: ${CurrencyFormatter.format(totalCost)}).',
           ),
           backgroundColor: alreadyHandled ? Colors.blue : Colors.green,
         ),
@@ -509,9 +519,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     final service = _service;
     final selected = await showDatePicker(
       context: context,
-      firstDate: DateTime.now().add(const Duration(days: 1)),
+      firstDate: DateTime.now().subtract(const Duration(days: 730)),
       lastDate: DateTime.now().add(const Duration(days: 3650)),
-      initialDate: DateTime.now().add(const Duration(days: 7)),
+      initialDate: DateTime.now(),
     );
     if (selected == null || !mounted) return;
 
@@ -519,7 +529,6 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
 
     setState(() {
       _busyKeys.add(busyKey);
-      _completedKeys.add(busyKey);
     });
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
@@ -540,6 +549,9 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         recordedByUid: widget.userScope.userIdentifier,
       );
       if (!mounted) return;
+      setState(() {
+        _completedKeys.add(busyKey);
+      });
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

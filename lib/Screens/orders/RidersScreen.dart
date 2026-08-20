@@ -765,7 +765,7 @@ class _EnhancedDriverCardState extends State<EnhancedDriverCard>
           icon: Icons.star_rounded,
           value: _isLoadingStats
               ? '...'
-              : (_realAverageRating?.toStringAsFixed(1) ?? '0.0'),
+              : (_realAverageRating?.toStringAsFixed(3) ?? '0.0'),
           color: Colors.amber,
           backgroundColor: Colors.amber.withOpacity(0.1),
         ),
@@ -2672,7 +2672,7 @@ class _DriverDetailsBottomSheetState extends State<_DriverDetailsBottomSheet> {
   Widget _buildStatistics(DriverInfo driverInfo) {
     // Use real-time fetched values instead of static Firestore values
     final displayRating =
-        _isLoadingStats ? '...' : _realAverageRating.toStringAsFixed(1);
+        _isLoadingStats ? '...' : _realAverageRating.toStringAsFixed(3);
     final displayDeliveries =
         _isLoadingStats ? '...' : _realDeliveryCount.toString();
 
@@ -3482,7 +3482,7 @@ class _OrderHistoryCard extends StatelessWidget {
                                 color: Colors.amber, size: 16),
                             const SizedBox(width: 4),
                             Text(
-                              rating.toStringAsFixed(1),
+                              rating.toStringAsFixed(3),
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 12,

@@ -18,6 +18,7 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
+import '../../Widgets/AppCachedImage.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -56,11 +57,19 @@ class CategoryCard extends StatelessWidget {
     final sortOrder = data['sortOrder'] ?? '0';
     final branchIds = List<String>.from(data['branchIds'] ?? []);
 
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final cardBg = isDark ? const Color(0xFF1E1E2E) : Colors.white;
+    final cardBorder = isDark ? const Color(0xFF2E2E5A) : Colors.grey.shade300;
+    final textColor = isDark ? Colors.white : Colors.black87;
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : Colors.grey.shade600;
+
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF1A1A2E),
+        color: cardBg,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF2E2E5A)),
+        border: Border.all(color: cardBorder),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
@@ -78,21 +87,17 @@ class CategoryCard extends StatelessWidget {
                     height: 60,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
-                      color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                      color: primary.withValues(alpha: 0.1),
                     ),
-                    child: imageUrl.isNotEmpty
-                        ? ClipRRect(
-                            borderRadius: BorderRadius.circular(16),
-                            child: Image.network(
-                              imageUrl,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) =>
-                                  const Icon(Icons.category_rounded,
-                                      color: Color(0xFF8AB4F8), size: 32),
-                            ),
-                          )
-                        : const Icon(Icons.category_rounded,
-                            color: Color(0xFF8AB4F8), size: 32),
+                    child: AppCachedImage(
+                      imageUrl: imageUrl,
+                      width: 60,
+                      height: 60,
+                      borderRadius: BorderRadius.circular(16),
+                      fallbackIcon: Icons.category_rounded,
+                      fallbackColor: primary,
+                      fallbackIconSize: 32,
+                    ),
                   ),
                   const SizedBox(width: 16),
                   Expanded(
@@ -107,10 +112,10 @@ class CategoryCard extends StatelessWidget {
                                 children: [
                                   Text(
                                     name,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       fontSize: 18,
-                                      color: Colors.white,
+                                      color: textColor,
                                     ),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -118,10 +123,10 @@ class CategoryCard extends StatelessWidget {
                                   if (nameAr.isNotEmpty)
                                     Text(
                                       nameAr,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontWeight: FontWeight.w500,
                                         fontSize: 16,
-                                        color: Color(0xFF94A3B8),
+                                        color: subtextColor,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -135,21 +140,29 @@ class CategoryCard extends StatelessWidget {
                               child: Switch(
                                 value: isActive,
                                 onChanged: (value) async {
-                                  await category.reference
-                                      .update({'isActive': value});
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                            'Category status updated to ${value ? "Active" : "Inactive"}!'),
-                                        backgroundColor: Colors.green,
-                                      ),
-                                    );
+                                  try {
+                                    await category.reference
+                                        .update({'isActive': value});
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                              'Category status updated to ${value ? "Active" : "Inactive"}!'),
+                                          backgroundColor: Colors.green,
+                                        ),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      showAppErrorDialog(context, e);
+                                    }
                                   }
                                 },
                                 activeColor: Colors.green,
                                 inactiveThumbColor: Colors.red,
-                                inactiveTrackColor: Colors.red.withOpacity(0.5),
+                                inactiveTrackColor:
+                                    Colors.red.withValues(alpha: 0.5),
                               ),
                             ),
                           ],
@@ -157,14 +170,12 @@ class CategoryCard extends StatelessWidget {
                         const SizedBox(height: 4),
                         Text(
                           'Sort Order: $sortOrder',
-                          style: const TextStyle(
-                              color: Color(0xFF94A3B8), fontSize: 12),
+                          style: TextStyle(color: subtextColor, fontSize: 12),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           'Branches: ${branchIds.length}',
-                          style: const TextStyle(
-                              color: Color(0xFF94A3B8), fontSize: 12),
+                          style: TextStyle(color: subtextColor, fontSize: 12),
                         ),
                       ],
                     ),
@@ -175,17 +186,17 @@ class CategoryCard extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
                       color: isActive
-                          ? Colors.green.withOpacity(0.1)
-                          : Colors.red.withOpacity(0.1),
+                          ? Colors.green.withValues(alpha: 0.1)
+                          : Colors.red.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
                         color: isActive
-                            ? Colors.green.withOpacity(0.3)
-                            : Colors.red.withOpacity(0.3),
+                            ? Colors.green.withValues(alpha: 0.3)
+                            : Colors.red.withValues(alpha: 0.3),
                       ),
                     ),
                     child: Row(
@@ -221,9 +232,9 @@ class CategoryCard extends StatelessWidget {
                       label: const Text('View Details'),
                       onPressed: () => _showCategoryDetails(context),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFF8AB4F8),
+                        foregroundColor: primary,
                         side: BorderSide(
-                            color: const Color(0xFF8AB4F8).withOpacity(0.5)),
+                            color: primary.withValues(alpha: 0.5)),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -236,7 +247,7 @@ class CategoryCard extends StatelessWidget {
                     label: const Text('Edit'),
                     onPressed: onEdit,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF8AB4F8),
+                      backgroundColor: primary,
                       foregroundColor: Colors.white,
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12)),
@@ -247,7 +258,7 @@ class CategoryCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Container(
                     decoration: BoxDecoration(
-                      color: Colors.red.withOpacity(0.1),
+                      color: Colors.red.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: IconButton(
@@ -271,10 +282,18 @@ class CategoryCard extends StatelessWidget {
     final data = category.data() as Map<String, dynamic>;
     final imageUrl = data['imageUrl'] as String?;
     final branchIds = data['branchIds'];
+    final filterService = Provider.of<BranchFilterService>(context, listen: false);
     final branchIdsText =
         branchIds != null && branchIds is List && branchIds.isNotEmpty
-            ? branchIds.map((id) => id.toString()).join(', ')
+            ? branchIds.map((id) {
+                final bName = filterService.getBranchName(id.toString());
+                return bName.isNotEmpty ? bName : id.toString();
+              }).join(', ')
             : 'Not assigned';
+
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final dialogBg = isDark ? const Color(0xFF1E1E2E) : Colors.white;
 
     showDialog(
       context: context,
@@ -287,11 +306,11 @@ class CategoryCard extends StatelessWidget {
             maxWidth: MediaQuery.of(context).size.width * 0.9,
           ),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: dialogBg,
             borderRadius: BorderRadius.circular(20),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.1),
+                color: Colors.black.withValues(alpha: 0.1),
                 blurRadius: 20,
                 offset: const Offset(0, 8),
               ),
@@ -336,7 +355,7 @@ class CategoryCard extends StatelessWidget {
                       right: 12,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.3),
+                          color: Colors.black.withValues(alpha: 0.3),
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: IconButton(
@@ -382,6 +401,7 @@ class CategoryCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _buildEnhancedDetailSection(
+                        context,
                         'Configuration',
                         Icons.settings_outlined,
                         [
@@ -392,7 +412,7 @@ class CategoryCard extends StatelessWidget {
                           ),
                           _buildEnhancedDetailRow(
                             Icons.business_outlined,
-                            'Branch IDs',
+                            'Branches',
                             branchIdsText,
                           ),
                         ],
@@ -426,7 +446,13 @@ class CategoryCard extends StatelessWidget {
   }
 
   Widget _buildEnhancedDetailSection(
-      String title, IconData icon, List<Widget> children) {
+      BuildContext context, String title, IconData icon, List<Widget> children) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final sectionBg = isDark ? const Color(0xFF2D2D44) : Colors.grey[50];
+    final sectionBorder = isDark ? const Color(0xFF3C3C5A) : Colors.grey[200]!;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -435,18 +461,18 @@ class CategoryCard extends StatelessWidget {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: const Color(0xFF8AB4F8).withOpacity(0.1),
+                color: primary.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(icon, color: const Color(0xFF8AB4F8), size: 18),
+              child: Icon(icon, color: primary, size: 18),
             ),
             const SizedBox(width: 12),
             Text(
               title,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,
-                color: Color(0xFF8AB4F8),
+                color: primary,
               ),
             ),
           ],
@@ -456,9 +482,9 @@ class CategoryCard extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: Colors.grey[50],
+            color: sectionBg,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.grey[200]!),
+            border: Border.all(color: sectionBorder),
           ),
           child: Column(children: children),
         ),
@@ -680,7 +706,7 @@ class _CategoryDialogState extends State<CategoryDialog> {
       if (_isEdit) {
         await db.collection('menu_categories').doc(widget.doc!.id).update(data);
       } else {
-        await db.collection('menu_categories').doc(name).set(data);
+        await db.collection('menu_categories').doc().set(data);
       }
       await _deletePreviousCategoryImageIfReplaced();
 
@@ -769,6 +795,14 @@ class _CategoryDialogState extends State<CategoryDialog> {
                               label: 'Image URL',
                               icon: Icons.image_outlined,
                             ),
+                            validator: (val) {
+                              if (val == null || val.trim().isEmpty) return null;
+                              final uri = Uri.tryParse(val.trim());
+                              if (uri == null || !uri.scheme.startsWith('http')) {
+                                return 'Enter a valid http/https URL';
+                              }
+                              return null;
+                            },
                             onChanged: _handleCategoryImageUrlChanged,
                           ),
                         ),
@@ -804,6 +838,13 @@ class _CategoryDialogState extends State<CategoryDialog> {
                         icon: Icons.sort,
                       ),
                       keyboardType: TextInputType.number,
+                      validator: (val) {
+                        if (val == null || val.trim().isEmpty) return null;
+                        final numVal = int.tryParse(val.trim());
+                        if (numVal == null) return 'Must be a valid number';
+                        if (numVal < 0) return 'Cannot be negative';
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 12),
                     SwitchListTile.adaptive(
@@ -833,6 +874,33 @@ class _CategoryDialogState extends State<CategoryDialog> {
                         selectedIds: _selectedBranchIds,
                         onChanged: (selected) =>
                             setState(() => _selectedBranchIds = selected),
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                              color: colors.primary.withValues(alpha: 0.2)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.business_outlined,
+                                size: 16, color: colors.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Assigned Branch: ${context.watch<BranchFilterService>().getBranchName(_firstScopedBranch(userScope) ?? '')}',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w500),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                     if (_isEdit) ...[
@@ -894,14 +962,27 @@ class _CategoryDialogState extends State<CategoryDialog> {
       stream: FirebaseFirestore.instance
           .collection('promoSales')
           .where('isActive', isEqualTo: true)
+          .limit(20)
           .snapshots(),
       builder: (context, salesSnapshot) {
         if (salesSnapshot.connectionState == ConnectionState.waiting) {
-          return const Center(
-            child: SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
+          return Container(
+            height: 50,
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: colors.primary),
+                ),
+                const SizedBox(width: 8),
+                Text('Loading active offers...',
+                    style: TextStyle(
+                        color: colors.textSecondary, fontSize: 12)),
+              ],
             ),
           );
         }

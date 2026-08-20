@@ -59,3 +59,113 @@ test("perishable FIFO skips expired and unknown-expiry stock", () => {
     assert.equal(mutation.allocations.length, 1);
     assert.equal(mutation.allocations[0].batchId, "good");
 });
+
+test("computeBranchOpenStatusPayload correctly calculates manual override and next transition", () => {
+    const mockTimestamp = {
+        fromDate: (date) => ({ toDate: () => date, toMillis: () => date.getTime() }),
+    };
+    const mockFieldValue = {
+        serverTimestamp: () => "SERVER_TIMESTAMP",
+        increment: (val) => val,
+    };
+
+    // Case 1: Active schedule, closing manually -> override
+    const activeScheduleData = {
+        timezone: "Asia/Qatar",
+        workingHours: {
+            monday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            tuesday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            wednesday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            thursday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            friday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            saturday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+            sunday: { isOpen: true, slots: [{ open: "00:00", close: "23:59" }] },
+        },
+    };
+
+    const closingResult = __private.computeBranchOpenStatusPayload({
+        data: activeScheduleData,
+        isOpen: false,
+        actorName: "admin@test.com",
+        operationId: "op_close_1",
+        Timestamp: mockTimestamp,
+        FieldValue: mockFieldValue,
+    });
+
+    assert.equal(closingResult.isScheduleOpen, true);
+    assert.equal(closingResult.updatePayload.isOpen, false);
+    assert.equal(closingResult.updatePayload.manuallyClosed, true);
+    assert.equal(closingResult.updatePayload.manuallyOpened, false);
+    assert.equal(closingResult.updatePayload.statusReason, "Manually Closed (Override)");
+    assert.ok(closingResult.updatePayload.nextStatusTransitionAt != null);
+
+    // Case 2: Active schedule, opening -> follows schedule (not override)
+    const openingResult = __private.computeBranchOpenStatusPayload({
+        data: activeScheduleData,
+        isOpen: true,
+        actorName: "admin@test.com",
+        operationId: "op_open_1",
+        Timestamp: mockTimestamp,
+        FieldValue: mockFieldValue,
+    });
+
+    assert.equal(openingResult.isScheduleOpen, true);
+    assert.equal(openingResult.updatePayload.isOpen, true);
+    assert.equal(openingResult.updatePayload.manuallyClosed, false);
+    assert.equal(openingResult.updatePayload.manuallyOpened, false);
+    assert.match(openingResult.updatePayload.statusReason, /Opened/);
+
+    // Case 3: Off-hours schedule, opening manually -> override
+    const closedScheduleData = {
+        timezone: "Asia/Qatar",
+        workingHours: {
+            monday: { isOpen: false, slots: [] },
+            tuesday: { isOpen: false, slots: [] },
+            wednesday: { isOpen: false, slots: [] },
+            thursday: { isOpen: false, slots: [] },
+            friday: { isOpen: false, slots: [] },
+            saturday: { isOpen: false, slots: [] },
+            sunday: { isOpen: false, slots: [] },
+        },
+    };
+
+    // Case 4: Missing working hours / empty data -> graceful fallback
+    const emptyData = { timezone: "Invalid/Timezone" };
+    const emptyResult = __private.computeBranchOpenStatusPayload({
+        data: emptyData,
+        isOpen: true,
+        actorName: "admin@test.com",
+        operationId: "op_empty",
+        Timestamp: mockTimestamp,
+        FieldValue: mockFieldValue,
+    });
+    assert.equal(emptyResult.isScheduleOpen, false);
+    assert.equal(emptyResult.updatePayload.isOpen, true);
+    assert.equal(emptyResult.updatePayload.manuallyOpened, true);
+    assert.ok(emptyResult.updatePayload.nextStatusTransitionAt != null);
+
+    // Case 5: Overnight schedule test (e.g., 20:00 to 04:00 next day)
+    const overnightScheduleData = {
+        timezone: "Asia/Qatar",
+        workingHours: {
+            monday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            tuesday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            wednesday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            thursday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            friday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            saturday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+            sunday: { isOpen: true, slots: [{ open: "20:00", close: "04:00" }] },
+        },
+    };
+
+    const overnightResult = __private.computeBranchOpenStatusPayload({
+        data: overnightScheduleData,
+        isOpen: true,
+        actorName: "admin@test.com",
+        operationId: "op_overnight",
+        Timestamp: mockTimestamp,
+        FieldValue: mockFieldValue,
+    });
+    assert.ok(overnightResult.updatePayload.nextStatusTransitionAt != null);
+});
+

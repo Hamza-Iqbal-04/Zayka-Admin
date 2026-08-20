@@ -21,7 +21,9 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/inventory/out_of_stock_resolver.dart';
 
 class PromotionsScreenLarge extends StatefulWidget {
-  const PromotionsScreenLarge({super.key});
+  final String? initialCategory;
+
+  const PromotionsScreenLarge({super.key, this.initialCategory});
 
   @override
   State<PromotionsScreenLarge> createState() => PromotionsScreenLargeState();
@@ -53,11 +55,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   final TextEditingController _targetTypeController = TextEditingController();
   final TextEditingController _imageUrlController = TextEditingController();
 
-  int _inventoryLimit = 25;
+  int _inventoryLimit = 100;
   int? _lastInventoryLimit;
 
   bool _isSaving = false;
-  final Set<String> _processingExpirations = {};
 
   // Stable stream references
   Stream<QuerySnapshot>? _orderKPIStream;
@@ -70,6 +71,62 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   List<String>? _lastInventoryBranchIds;
   String? _lastInventoryCategory;
   String? _lastInventoryFilter;
+
+  // Name resolution caches
+  Map<String, String> _categoryMap = {};
+  Map<String, String> _menuItemMap = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialCategory != null && widget.initialCategory!.isNotEmpty) {
+      _selectedCategory = _normalizePromotionCategory(widget.initialCategory);
+    }
+    _loadCaches();
+  }
+
+  @override
+  void didUpdateWidget(covariant PromotionsScreenLarge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialCategory != null &&
+        widget.initialCategory != oldWidget.initialCategory) {
+      setState(() {
+        _selectedCategory = _normalizePromotionCategory(widget.initialCategory);
+        _selectedPromoId = null;
+        _selectedPromoData = null;
+      });
+    }
+  }
+
+  void _loadCaches() {
+    // Menu Categories cache
+    FirebaseFirestore.instance
+        .collection(AppConstants.collectionMenuCategories)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      final map = <String, String>{};
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        map[doc.id] = (data['name'] ?? doc.id).toString();
+      }
+      setState(() => _categoryMap = map);
+    });
+
+    // Menu Items cache
+    FirebaseFirestore.instance
+        .collection(AppConstants.collectionMenuItems)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      final map = <String, String>{};
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        map[doc.id] = (data['name'] ?? doc.id).toString();
+      }
+      setState(() => _menuItemMap = map);
+    });
+  }
 
   @override
   void dispose() {
@@ -326,8 +383,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       if (!mounted) return;
       setState(() {
         _selectedPromoData[field] = value;
-        if (field == 'targetType')
+        if (field == 'targetType') {
           _targetTypeController.text = value.toString();
+        }
       });
     } catch (e) {
       _showSnack('Error updating $field: $e', isError: true);
@@ -590,12 +648,12 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     final Color innerBoxBg =
         isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
     final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+            ? Colors.black.withValues(alpha: 0.4)
+            : Colors.black.withValues(alpha: 0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -1142,7 +1200,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         ),
                         LargeKpiMetric(
                           label: 'Redemption Rate',
-                          value: '${redemptionRate.toStringAsFixed(1)}%',
+                          value: '${redemptionRate.toStringAsFixed(3)}%',
                           trend: '$ordersWithDiscount uses',
                           icon: Icons.confirmation_number,
                           color: Colors.orange,
@@ -1333,59 +1391,6 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
 
             var docs = snapshot.data!.docs;
 
-            // Auto-cleanup worker function
-            Future<void> autoDeactivateExpiredPromo(
-              QueryDocumentSnapshot doc,
-              String statusField,
-            ) async {
-              if (_processingExpirations.contains(doc.id)) return;
-              _processingExpirations.add(doc.id);
-
-              try {
-                String collection = _selectedCategory == 'sales'
-                    ? 'promoSales'
-                    : (_selectedCategory == 'combos' ? 'combos' : 'coupons');
-                await FirebaseFirestore.instance
-                    .collection(collection)
-                    .doc(doc.id)
-                    .update({statusField: false});
-
-                final data = _safeData(doc.data());
-                if (collection == 'promoSales' &&
-                    data['targetType'] == 'specific_items') {
-                  final itemNames = List<String>.from(
-                    data['itemNames'] ?? data['targetItemIds'] ?? [],
-                  );
-                  if (itemNames.isNotEmpty) {
-                    final batch = FirebaseFirestore.instance.batch();
-                    final uniqueNames = itemNames
-                        .map((name) => name.toString().trim())
-                        .where((name) => name.isNotEmpty)
-                        .toSet()
-                        .toList();
-                    for (final chunk in BranchQuerySnapshotHelper.chunks(
-                      uniqueNames,
-                    )) {
-                      final itemsQuery = await FirebaseFirestore.instance
-                          .collection('menuItems')
-                          .where('name', whereIn: chunk)
-                          .get();
-                      for (var itemDoc in itemsQuery.docs) {
-                        batch.update(itemDoc.reference, {
-                          'discountedPrice': FieldValue.delete(),
-                        });
-                      }
-                    }
-                    await batch.commit();
-                  }
-                }
-              } catch (e) {
-                debugPrint('Error auto-deactivating promo ${doc.id}: $e');
-              } finally {
-                _processingExpirations.remove(doc.id);
-              }
-            }
-
             // Functional Search Filtering
             if (_searchController.text.isNotEmpty) {
               final keyword = _searchController.text.toLowerCase();
@@ -1425,22 +1430,16 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               }
 
               bool isExpired = endTime != null && endTime.isBefore(now);
-              if (isFieldActive && isExpired) {
-                WidgetsBinding.instance.addPostFrameCallback(
-                  (_) => autoDeactivateExpiredPromo(doc, statusField),
-                );
-                if (_selectedFilter == 'Archived') return true;
-                return false;
-              }
 
               if (_selectedFilter == 'Scheduled') {
                 return isFieldActive &&
                     startTime != null &&
-                    startTime.isAfter(now);
+                    startTime.isAfter(now) &&
+                    !isExpired;
               } else if (_selectedFilter == 'Active') {
                 bool isStarted = startTime == null || startTime.isBefore(now);
                 bool isNotEnded = endTime == null || endTime.isAfter(now);
-                return isFieldActive && isStarted && isNotEnded;
+                return isFieldActive && isStarted && isNotEnded && !isExpired;
               } else if (_selectedFilter == 'Archived') {
                 bool isInactive = !isFieldActive;
                 return isInactive || isExpired;
@@ -1632,7 +1631,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       child: Container(
         decoration: BoxDecoration(
           color:
-              isSelected ? primaryColor.withOpacity(0.05) : Colors.transparent,
+              isSelected ? primaryColor.withValues(alpha: 0.05) : Colors.transparent,
           border: Border(bottom: BorderSide(color: glassBorder)),
         ),
         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1669,7 +1668,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
   }
 
   String formatCount(int count) {
-    if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}k';
+    if (count >= 1000) return '${(count / 1000).toStringAsFixed(3)}k';
     return count.toString();
   }
 
@@ -1837,7 +1836,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             color: active
-                ? primaryColor.withOpacity(0.2)
+                ? primaryColor.withValues(alpha: 0.2)
                 : Theme.of(context).dividerColor,
             borderRadius: BorderRadius.circular(12),
           ),
@@ -1903,7 +1902,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     return InkWell(
       onTap: () {
         setState(() {
-          _inventoryLimit += 5;
+          _inventoryLimit += 50;
         });
       },
       child: Container(
@@ -1998,7 +1997,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: primaryColor.withOpacity(0.1),
+                      color: primaryColor.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
@@ -2050,8 +2049,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                       begin: Alignment.topCenter,
                                       end: Alignment.bottomCenter,
                                       colors: [
-                                        primaryColor.withOpacity(0.8),
-                                        primaryColor.withOpacity(0.3),
+                                        primaryColor.withValues(alpha: 0.8),
+                                        primaryColor.withValues(alpha: 0.3),
                                       ],
                                     ),
                                     borderRadius: const BorderRadius.vertical(
@@ -2059,7 +2058,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                     ),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: primaryColor.withOpacity(0.15),
+                                        color: primaryColor.withValues(alpha: 0.15),
                                         blurRadius: 8,
                                         offset: const Offset(0, 4),
                                       ),
@@ -2143,7 +2142,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 Container(
                   padding: const EdgeInsets.all(24),
                   decoration: BoxDecoration(
-                    color: primaryColor.withOpacity(0.05),
+                    color: primaryColor.withValues(alpha: 0.05),
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
@@ -2461,15 +2460,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                         _selectedPromoData['itemNames'] ??
                             _selectedPromoData['itemIds'] ??
                             _selectedPromoData['targetItemIds'],
-                      )
-                          .map(
-                            (name) => _buildRemovableItem(
-                              name.toString(),
-                              innerBoxBg,
-                              glassBorder,
-                            ),
-                          )
-                          .toList(),
+                      ).map(
+                        (name) => _buildRemovableItem(
+                          name.toString(),
+                          innerBoxBg,
+                          glassBorder,
+                        ),
+                      ),
                       _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                     ]),
                     const SizedBox(height: 32),
@@ -2629,15 +2626,13 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                           _selectedPromoData['itemNames'] ??
                               _selectedPromoData['itemIds'] ??
                               _selectedPromoData['targetItemIds'],
-                        )
-                            .map(
-                              (name) => _buildRemovableItem(
-                                name.toString(),
-                                innerBoxBg,
-                                glassBorder,
-                              ),
-                            )
-                            .toList(),
+                        ).map(
+                          (name) => _buildRemovableItem(
+                            name.toString(),
+                            innerBoxBg,
+                            glassBorder,
+                          ),
+                        ),
                         _buildAddBtn('+ ADD MENU ITEM', primaryColor),
                       ]),
                     ] else if (_selectedPromoData['targetType'] ==
@@ -2651,8 +2646,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                                 innerBoxBg,
                                 glassBorder,
                               ),
-                            )
-                            .toList(),
+                            ),
                         _buildAddCategoryBtn('+ ADD CATEGORY', primaryColor),
                       ]),
                     ],
@@ -2829,8 +2823,9 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               ),
               decoration: InputDecoration(
                 filled: true,
-                fillColor:
-                    isHighlight ? primaryColor.withOpacity(0.08) : innerBoxBg,
+                fillColor: isHighlight
+                    ? primaryColor.withValues(alpha: 0.08)
+                    : innerBoxBg,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide(color: glassBorder),
@@ -2839,7 +2834,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide(
                     color: isHighlight
-                        ? primaryColor.withOpacity(0.28)
+                        ? primaryColor.withValues(alpha: 0.28)
                         : glassBorder,
                   ),
                 ),
@@ -2850,8 +2845,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
                 isDense: true,
                 contentPadding: const EdgeInsets.all(16),
               ),
+              textInputAction: maxLines == 1
+                  ? TextInputAction.done
+                  : TextInputAction.newline,
               onSubmitted: onSaved,
-              onEditingComplete: () => onSaved(controller.text),
             ),
           ),
         ],
@@ -3009,7 +3006,8 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     );
   }
 
-  Widget _buildRemovableItem(String name, Color innerBoxBg, Color glassBorder) {
+  Widget _buildRemovableItem(String token, Color innerBoxBg, Color glassBorder) {
+    final displayName = _menuItemMap[token] ?? token;
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
@@ -3022,14 +3020,29 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Text(
-              name,
-              style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (_menuItemMap.containsKey(token) && token != displayName) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'ID: $token',
+                    style: TextStyle(
+                      color: Theme.of(context).hintColor,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           IconButton(
@@ -3039,18 +3052,29 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               size: 20,
             ),
             onPressed: () {
-              final items = _stringList(
-                _selectedPromoData['itemNames'] ??
-                    _selectedPromoData['itemIds'] ??
+              final itemNames = _stringList(_selectedPromoData['itemNames']);
+              final itemIds = _stringList(
+                _selectedPromoData['itemIds'] ??
                     _selectedPromoData['targetItemIds'],
               );
-              items.remove(name);
-              String field = _selectedPromoData.containsKey('itemNames')
-                  ? 'itemNames'
-                  : (_selectedPromoData.containsKey('itemIds')
-                      ? 'itemIds'
-                      : 'targetItemIds');
-              _updateProperty(field, items);
+              itemNames.remove(token);
+              itemNames.remove(displayName);
+              itemIds.remove(token);
+              itemIds.removeWhere(
+                (id) => _menuItemMap[id] == token || id == token,
+              );
+
+              if (_selectedCategory == 'combos') {
+                _updateProperty('itemIds', itemIds);
+                if (_selectedPromoData.containsKey('itemNames')) {
+                  _updateProperty('itemNames', itemNames);
+                }
+              } else {
+                _updateProperty('targetItemIds', itemIds);
+                if (_selectedPromoData.containsKey('itemNames')) {
+                  _updateProperty('itemNames', itemNames);
+                }
+              }
             },
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
@@ -3068,7 +3092,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: double.infinity,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+          border: Border.all(
+            color: primaryColor.withValues(alpha: 0.3),
+            width: 2,
+          ),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Text(
@@ -3090,62 +3117,35 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     final filterBranchIds = branchFilter.getFilterBranchIds(
       userScope.branchIds,
     );
-    final itemStream = BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: FirebaseFirestore.instance
-          .collection(AppConstants.collectionMenuItems)
-          .limit(50),
-      branchIds: filterBranchIds,
-      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
-          filterBranchIds.isEmpty,
-      operation: 'Promotions item picker',
-    );
-    final result = await showDialog<String>(
+
+    final selected = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Select Menu Item'),
-        content: SizedBox(
-          width: 300,
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: itemStream,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return const Text('Menu items could not be loaded.');
-              }
-              if (!snapshot.hasData) return const CircularProgressIndicator();
-              final docs = snapshot.data?.docs ?? const [];
-              if (docs.isEmpty) return const Text('No menu items found.');
-              return ListView.builder(
-                shrinkWrap: true,
-                itemCount: docs.length,
-                itemBuilder: (context, i) {
-                  final data = docs[i].data();
-                  final name = (data['name'] ?? 'Unnamed item').toString();
-                  return ListTile(
-                    title: Text(name),
-                    onTap: () => Navigator.pop(context, name),
-                  );
-                },
-              );
-            },
-          ),
-        ),
+      builder: (ctx) => _PromotionItemPickerDialog(
+        filterBranchIds: filterBranchIds,
       ),
     );
 
-    if (result != null && _selectedPromoId != null) {
-      final items = _stringList(
-        _selectedPromoData['itemNames'] ??
-            _selectedPromoData['itemIds'] ??
-            _selectedPromoData['targetItemIds'],
+    if (selected != null && _selectedPromoId != null && mounted) {
+      final id = selected['id']?.toString() ?? '';
+      final name = selected['name']?.toString() ?? '';
+      if (id.isEmpty && name.isEmpty) return;
+
+      final currentItemIds = _stringList(
+        _selectedPromoData['itemIds'] ?? _selectedPromoData['targetItemIds'],
       );
-      if (!items.contains(result)) {
-        items.add(result);
-        String field = _selectedPromoData.containsKey('itemNames')
-            ? 'itemNames'
-            : (_selectedPromoData.containsKey('itemIds')
-                ? 'itemIds'
-                : 'targetItemIds');
-        _updateProperty(field, items);
+      final currentItemNames = _stringList(_selectedPromoData['itemNames']);
+
+      if (!currentItemIds.contains(id) && !currentItemNames.contains(name)) {
+        if (id.isNotEmpty) currentItemIds.add(id);
+        if (name.isNotEmpty) currentItemNames.add(name);
+
+        if (_selectedCategory == 'combos') {
+          _updateProperty('itemIds', currentItemIds);
+          _updateProperty('itemNames', currentItemNames);
+        } else {
+          _updateProperty('targetItemIds', currentItemIds);
+          _updateProperty('itemNames', currentItemNames);
+        }
       }
     }
   }
@@ -3155,6 +3155,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     Color innerBoxBg,
     Color glassBorder,
   ) {
+    final categoryName = _categoryMap[categoryId] ?? categoryId;
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 12),
@@ -3166,15 +3167,43 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              Icons.category_outlined,
+              color: Theme.of(context).colorScheme.primary,
+              size: 16,
+            ),
+          ),
+          const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              'Category ID: $categoryId',
-              style: TextStyle(
-                color: Theme.of(context).textTheme.bodyLarge?.color,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  categoryName,
+                  style: TextStyle(
+                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (categoryName != categoryId) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'ID: $categoryId',
+                    style: TextStyle(
+                      color: Theme.of(context).hintColor,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           IconButton(
@@ -3184,9 +3213,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
               size: 20,
             ),
             onPressed: () {
-              final cats = List<String>.from(
-                _selectedPromoData['targetCategoryIds'] ?? [],
-              );
+              final cats = _stringList(_selectedPromoData['targetCategoryIds']);
               cats.remove(categoryId);
               _updateProperty('targetCategoryIds', cats);
             },
@@ -3206,7 +3233,10 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         width: double.infinity,
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          border: Border.all(color: primaryColor.withOpacity(0.3), width: 2),
+          border: Border.all(
+            color: primaryColor.withValues(alpha: 0.3),
+            width: 2,
+          ),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Text(
@@ -3228,54 +3258,20 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
     final filterBranchIds = branchFilter.getFilterBranchIds(
       userScope.branchIds,
     );
-    final categoryStream = BranchQuerySnapshotHelper.streamByBranches(
-      baseQuery: FirebaseFirestore.instance.collection(
-        AppConstants.collectionMenuCategories,
-      ),
-      branchIds: filterBranchIds,
-      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
-          filterBranchIds.isEmpty,
-      operation: 'Promotions category picker',
-    );
-    final result = await showDialog<String>(
+
+    final selected = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Select Category'),
-        content: SizedBox(
-          width: 300,
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: categoryStream,
-            builder: (context, snapshot) {
-              if (snapshot.hasError) {
-                return const Text('Categories could not be loaded.');
-              }
-              if (!snapshot.hasData) return const CircularProgressIndicator();
-              final docs = snapshot.data?.docs ?? const [];
-              if (docs.isEmpty) return const Text('No categories found.');
-              return ListView.builder(
-                shrinkWrap: true,
-                itemCount: docs.length,
-                itemBuilder: (context, i) {
-                  final data = docs[i].data();
-                  final name = (data['name'] ?? 'Unnamed category').toString();
-                  final id = docs[i].id;
-                  return ListTile(
-                    title: Text(name),
-                    subtitle: Text(id),
-                    onTap: () => Navigator.pop(context, id),
-                  );
-                },
-              );
-            },
-          ),
-        ),
+      builder: (ctx) => _PromotionCategoryPickerDialog(
+        filterBranchIds: filterBranchIds,
       ),
     );
 
-    if (result != null && _selectedPromoId != null) {
+    if (selected != null && _selectedPromoId != null && mounted) {
+      final id = selected['id']?.toString() ?? '';
+      if (id.isEmpty) return;
       final cats = _stringList(_selectedPromoData['targetCategoryIds']);
-      if (!cats.contains(result)) {
-        cats.add(result);
+      if (!cats.contains(id)) {
+        cats.add(id);
         _updateProperty('targetCategoryIds', cats);
       }
     }
@@ -3579,7 +3575,7 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
         height: height,
         decoration: BoxDecoration(
           color: Theme.of(context).brightness == Brightness.dark
-              ? primaryColor.withOpacity(0.14)
+              ? primaryColor.withValues(alpha: 0.14)
               : Colors.grey[100],
           borderRadius: BorderRadius.circular(radius),
           border: Border.all(
@@ -3666,9 +3662,11 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
             children: [
               ...userAssignedBranches.map((id) {
                 final isSelected = _editingBranchIds.contains(id);
+                final branchFilter = context.read<BranchFilterService>();
+                final branchName = branchFilter.getBranchName(id);
                 return FilterChip(
                   label: Text(
-                    id,
+                    branchName,
                     style: TextStyle(
                       fontSize: 12,
                       color: isSelected
@@ -3701,6 +3699,669 @@ class PromotionsScreenLargeState extends State<PromotionsScreenLarge> {
           ),
         ),
       ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  SEARCHABLE PROMOTION ITEM PICKER MODAL DIALOG
+// ═══════════════════════════════════════════════════════════════════════════
+class _PromotionItemPickerDialog extends StatefulWidget {
+  final List<String> filterBranchIds;
+
+  const _PromotionItemPickerDialog({required this.filterBranchIds});
+
+  @override
+  State<_PromotionItemPickerDialog> createState() =>
+      _PromotionItemPickerDialogState();
+}
+
+class _PromotionItemPickerDialogState
+    extends State<_PromotionItemPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _selectedCategory = 'all';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final userScope = context.read<UserScopeService>();
+
+    final itemStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuItems),
+      branchIds: widget.filterBranchIds,
+      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+          widget.filterBranchIds.isEmpty,
+      operation: 'Promotions item picker',
+    );
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: isDark ? const Color(0xFF2B2D30) : Colors.white,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: Container(
+        width: 580,
+        constraints: const BoxConstraints(maxHeight: 640),
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: itemStream,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Padding(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child: Text('Failed to load menu items: ${snapshot.error}'),
+                ),
+              );
+            }
+            if (!snapshot.hasData) {
+              return const SizedBox(
+                height: 200,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+
+            final allDocs = snapshot.data!.docs;
+            final categories = <String>{'all'};
+            for (final doc in allDocs) {
+              final cat = (doc.data()['category'] ?? '').toString().trim();
+              if (cat.isNotEmpty) categories.add(cat);
+            }
+
+            final query = _searchCtrl.text.trim().toLowerCase();
+            final filtered = allDocs.where((doc) {
+              final data = doc.data();
+              if (_selectedCategory != 'all') {
+                final cat = (data['category'] ?? '').toString().trim();
+                if (cat.toLowerCase() != _selectedCategory.toLowerCase()) {
+                  return false;
+                }
+              }
+              if (query.isEmpty) return true;
+              final name = (data['name'] ?? '').toString().toLowerCase();
+              final sku = (data['sku'] ?? '').toString().toLowerCase();
+              final barcode = (data['barcode'] ?? '').toString().toLowerCase();
+              final category = (data['category'] ?? '').toString().toLowerCase();
+              return name.contains(query) ||
+                  sku.contains(query) ||
+                  barcode.contains(query) ||
+                  category.contains(query);
+            }).toList();
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 14, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.restaurant_menu,
+                          color: primary,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Select Menu Item',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Choose a dish to add to this promotion bundle',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: theme.textTheme.bodySmall?.color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+
+                // Search Bar
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    autofocus: true,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Search dish name, category, SKU...',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: isDark
+                          ? const Color(0xFF1E1F22)
+                          : const Color(0xFFF1F3F4),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Category Chips
+                if (categories.length > 2)
+                  SizedBox(
+                    height: 36,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      itemCount: categories.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 8),
+                      itemBuilder: (context, idx) {
+                        final cat = categories.elementAt(idx);
+                        final isSelected =
+                            _selectedCategory.toLowerCase() == cat.toLowerCase();
+                        return ChoiceChip(
+                          label: Text(
+                            cat == 'all' ? 'All Dishes' : cat,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: isSelected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                              color: isSelected
+                                  ? Colors.white
+                                  : (isDark ? Colors.white70 : Colors.black87),
+                            ),
+                          ),
+                          selected: isSelected,
+                          selectedColor: primary,
+                          backgroundColor: isDark
+                              ? const Color(0xFF1E1F22)
+                              : const Color(0xFFE8EAED),
+                          onSelected: (val) {
+                            if (val) {
+                              setState(() => _selectedCategory = cat);
+                            }
+                          },
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                        );
+                      },
+                    ),
+                  ),
+
+                const SizedBox(height: 6),
+
+                // Results List
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.search_off_rounded,
+                                size: 48,
+                                color: theme.disabledColor,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'No matching dishes found',
+                                style: TextStyle(
+                                  color: theme.textTheme.bodySmall?.color,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 6),
+                          itemBuilder: (context, idx) {
+                            final doc = filtered[idx];
+                            final data = doc.data();
+                            final name =
+                                (data['name'] ?? 'Unnamed item').toString();
+                            final category =
+                                (data['category'] ?? '').toString();
+                            final price =
+                                (data['price'] as num?)?.toDouble() ?? 0.0;
+
+                            return Material(
+                              color: isDark
+                                  ? const Color(0xFF1E1F22)
+                                  : const Color(0xFFF8F9FA),
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => Navigator.pop(context, {
+                                  'id': doc.id,
+                                  'name': name,
+                                  'price': price,
+                                }),
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? const Color(0xFF3C4043)
+                                          : const Color(0xFFE0E0E0),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: primary.withValues(alpha: 0.12),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Icon(
+                                          Icons.restaurant,
+                                          size: 16,
+                                          color: primary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              name,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 13,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Row(
+                                              children: [
+                                                if (category.isNotEmpty) ...[
+                                                  Container(
+                                                    padding:
+                                                        const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 1.5,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: isDark
+                                                          ? const Color(0xFF303134)
+                                                          : const Color(0xFFE8EAED),
+                                                      borderRadius:
+                                                          BorderRadius.circular(4),
+                                                    ),
+                                                    child: Text(
+                                                      category,
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        color: theme.textTheme
+                                                            .bodySmall?.color,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                ],
+                                                Text(
+                                                  'QAR ${price.toStringAsFixed(2)}',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: theme.textTheme
+                                                        .bodySmall?.color,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Icon(
+                                        Icons.add_circle_outline,
+                                        size: 20,
+                                        color: primary,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  SEARCHABLE PROMOTION CATEGORY PICKER MODAL DIALOG
+// ═══════════════════════════════════════════════════════════════════════════
+class _PromotionCategoryPickerDialog extends StatefulWidget {
+  final List<String> filterBranchIds;
+
+  const _PromotionCategoryPickerDialog({required this.filterBranchIds});
+
+  @override
+  State<_PromotionCategoryPickerDialog> createState() =>
+      _PromotionCategoryPickerDialogState();
+}
+
+class _PromotionCategoryPickerDialogState
+    extends State<_PromotionCategoryPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
+    final userScope = context.read<UserScopeService>();
+
+    final categoryStream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: FirebaseFirestore.instance
+          .collection(AppConstants.collectionMenuCategories),
+      branchIds: widget.filterBranchIds,
+      isSuperAdmin: (userScope.isSuperAdmin || userScope.isDevAdmin) &&
+          widget.filterBranchIds.isEmpty,
+      operation: 'Promotions category picker',
+    );
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: isDark ? const Color(0xFF2B2D30) : Colors.white,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      child: Container(
+        width: 520,
+        constraints: const BoxConstraints(maxHeight: 600),
+        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: categoryStream,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return Padding(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child:
+                      Text('Failed to load categories: ${snapshot.error}'),
+                ),
+              );
+            }
+            if (!snapshot.hasData) {
+              return const SizedBox(
+                height: 200,
+                child: Center(child: CircularProgressIndicator()),
+              );
+            }
+
+            final allDocs = snapshot.data!.docs;
+            final query = _searchCtrl.text.trim().toLowerCase();
+            final filtered = allDocs.where((doc) {
+              final data = doc.data();
+              if (query.isEmpty) return true;
+              final name = (data['name'] ?? '').toString().toLowerCase();
+              return name.contains(query);
+            }).toList();
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 14, 12),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: primary.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.category_outlined,
+                          color: primary,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Select Target Category',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Apply discount to all dishes in this category',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: theme.textTheme.bodySmall?.color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 20),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+
+                // Search Bar
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: TextField(
+                    controller: _searchCtrl,
+                    autofocus: true,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      hintText: 'Search category name...',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: isDark
+                          ? const Color(0xFF1E1F22)
+                          : const Color(0xFFF1F3F4),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide.none,
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 6),
+
+                // Results List
+                Expanded(
+                  child: filtered.isEmpty
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.search_off_rounded,
+                                size: 48,
+                                color: theme.disabledColor,
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'No matching categories found',
+                                style: TextStyle(
+                                  color: theme.textTheme.bodySmall?.color,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 6),
+                          itemBuilder: (context, idx) {
+                            final doc = filtered[idx];
+                            final data = doc.data();
+                            final name =
+                                (data['name'] ?? 'Unnamed category').toString();
+
+                            return Material(
+                              color: isDark
+                                  ? const Color(0xFF1E1F22)
+                                  : const Color(0xFFF8F9FA),
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => Navigator.pop(context, {
+                                  'id': doc.id,
+                                  'name': name,
+                                }),
+                                child: Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? const Color(0xFF3C4043)
+                                          : const Color(0xFFE0E0E0),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: primary.withValues(alpha: 0.12),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Icon(
+                                          Icons.category,
+                                          size: 16,
+                                          color: primary,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              name,
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 13,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              'ID: ${doc.id}',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: theme.textTheme
+                                                    .bodySmall?.color,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Icon(
+                                        Icons.add_circle_outline,
+                                        size: 20,
+                                        color: primary,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
     );
   }
 }

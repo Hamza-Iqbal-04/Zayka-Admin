@@ -39,6 +39,7 @@ enum _SupplierViewMode { grid, list }
 class _SuppliersScreenState extends State<SuppliersScreen> {
   String _filter = 'all';
   String _categoryFilter = 'All';
+  String _sortOrder = 'name';
   _SupplierViewMode _viewMode = _SupplierViewMode.grid;
   bool _isImportingSuppliers = false;
   String? _expandedSupplierId;
@@ -76,6 +77,32 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       }
       _loadIngredients();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    
+    _loadIngredients(branchIds);
+    
+    final actionService = context.watch<ScreenActionService>();
+    if (actionService.pendingAction == ScreenAction.importSuppliers) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        actionService.clearAction();
+        _handleSupplierImport(branchIds);
+      });
+    } else if (actionService.pendingAction == ScreenAction.addSupplier) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        actionService.clearAction();
+        _openSupplierForm(branchIds);
+      });
+    }
   }
 
   void _loadIngredients([List<String>? branchIds]) {
@@ -268,18 +295,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
         _getSupplierStream(poService, branchIds, streamIsActive);
     final isPhone = MediaQuery.sizeOf(context).width < 600;
 
-    // Handle AppBar actions
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _loadIngredients(branchIds);
-      if (actionService.pendingAction == ScreenAction.importSuppliers) {
-        actionService.clearAction();
-        _handleSupplierImport(branchIds);
-      } else if (actionService.pendingAction == ScreenAction.addSupplier) {
-        actionService.clearAction();
-        _openSupplierForm(branchIds);
-      }
-    });
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -298,8 +313,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                 children: [
                   _buildFilterRow(theme),
                   const SizedBox(height: 16),
-                  _buildCategoryFilter(theme),
-                  const SizedBox(height: 24),
                   Expanded(
                     child: StreamBuilder<List<Supplier>>(
                       stream: supplierStream,
@@ -318,19 +331,15 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                               theme);
                         }
 
-                        var suppliers = snapshot.data ?? [];
-                        if (currentSearchQuery.isNotEmpty) {
-                          suppliers = suppliers
-                              .where((s) =>
-                                  _matchesSupplierSearch(s, currentSearchQuery))
-                              .toList();
-                        }
+                        var suppliers = snapshot.data!
+                            .where((s) => _matchesSupplierSearch(s, currentSearchQuery))
+                            .where((s) => _categoryFilter == 'All' || s.supplierCategories.contains(_categoryFilter))
+                            .toList();
 
-                        if (_categoryFilter != 'All') {
-                          suppliers = suppliers
-                              .where((s) => s.supplierCategories
-                                  .contains(_categoryFilter))
-                              .toList();
+                        if (_sortOrder == 'rating') {
+                          suppliers.sort((a, b) => b.ratingAvg.compareTo(a.ratingAvg));
+                        } else {
+                          suppliers.sort((a, b) => a.companyName.toLowerCase().compareTo(b.companyName.toLowerCase()));
                         }
 
                         if (suppliers.isEmpty) {
@@ -339,9 +348,29 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                               theme);
                         }
 
-                        return _viewMode == _SupplierViewMode.list
-                            ? _buildSupplierList(suppliers, branchIds)
-                            : _buildSupplierGrid(suppliers, branchIds);
+                        final dynamicCategories = suppliers
+                            .expand((s) => s.supplierCategories)
+                            .map((c) => c.trim())
+                            .where((c) => c.isNotEmpty)
+                            .toSet();
+                        
+                        final displayCategories = [
+                          ...availableCategories,
+                          ...dynamicCategories.where((c) => !availableCategories.contains(c))
+                        ];
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _buildCategoryFilter(theme, displayCategories),
+                            const SizedBox(height: 24),
+                            Expanded(
+                              child: _viewMode == _SupplierViewMode.list
+                                  ? _buildSupplierList(suppliers, branchIds)
+                                  : _buildSupplierGrid(suppliers, branchIds),
+                            ),
+                          ],
+                        );
                       },
                     ),
                   ),
@@ -405,6 +434,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           alignment: WrapAlignment.end,
           children: [
+            _buildSortFilterGroup(),
             _buildStatusFilterGroup(),
             _buildViewModeToggle(),
           ],
@@ -430,6 +460,45 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildSortFilterGroup() {
+    final colors = context.appColors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: _sortOrder,
+          icon: Icon(Icons.sort, size: 18, color: colors.textSecondary),
+          isDense: true,
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+          onChanged: (String? newValue) {
+            if (newValue != null) {
+              setState(() => _sortOrder = newValue);
+            }
+          },
+          items: const [
+            DropdownMenuItem(
+              value: 'name',
+              child: Text('Sort by Name'),
+            ),
+            DropdownMenuItem(
+              value: 'rating',
+              child: Text('Sort by Rating'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -519,7 +588,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     return InkWell(
       onTap: () => setState(() {
         _viewMode = mode;
-        _expandedSupplierId = null;
       }),
       borderRadius: BorderRadius.circular(8),
       child: AnimatedContainer(
@@ -552,13 +620,13 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     );
   }
 
-  Widget _buildCategoryFilter(ThemeData theme) {
+  Widget _buildCategoryFilter(ThemeData theme, List<String> displayCategories) {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
         children: [
           _categoryChip('All', theme),
-          ...availableCategories.map((c) => Padding(
+          ...displayCategories.map((c) => Padding(
                 padding: const EdgeInsets.only(left: 8),
                 child: _categoryChip(c, theme),
               )),
@@ -931,7 +999,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
               label: 'Rating',
               value: supplier.hasReceiptRatings
                   ? '${supplier.ratingAvg.toStringAsFixed(1)}/5 (${supplier.ratingCount} receipt${supplier.ratingCount == 1 ? '' : 's'})'
-                  : 'Not rated',
+                  : 'No ratings yet',
             ),
           ],
         ),
@@ -1215,7 +1283,7 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.inventory_2_outlined, size: 64, color: theme.dividerColor),
+          Icon(Icons.business_outlined, size: 64, color: theme.dividerColor),
           const SizedBox(height: 16),
           Text(message,
               style: TextStyle(

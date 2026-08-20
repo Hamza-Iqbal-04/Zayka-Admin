@@ -296,7 +296,40 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
 
     return BarcodeScannerListener(
       onBarcodeScanned: _handleBarcodeScanned,
-      child: Scaffold(
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (didPop) return;
+          if (_sessionItems.isEmpty) {
+            Navigator.of(context).pop();
+            return;
+          }
+          final bool? shouldPop = await showDialog<bool>(
+            context: context,
+            builder: (context) {
+              return AlertDialog(
+                title: const Text('Discard unsaved items?'),
+                content: const Text('You have scanned items that have not been saved. If you leave, your progress will be lost.'),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(true),
+                    child: const Text('Discard', style: TextStyle(color: Colors.red)),
+                  ),
+                ],
+              );
+            },
+          );
+          if (shouldPop == true) {
+            if (context.mounted) {
+              Navigator.of(context).pop();
+            }
+          }
+        },
+        child: Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         appBar: AppBar(
           title: const Text('Quick Stock-In'),
@@ -550,6 +583,7 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                 ),
               ),
       ),
+      ),
     );
   }
 
@@ -563,89 +597,99 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
     final isNoBranch = branchIds.isEmpty;
+    final branchFilterService = context.watch<BranchFilterService>();
+    final userScope = context.watch<UserScopeService>();
+    final availableBranchIds =
+        userScope.branchIds.isNotEmpty ? userScope.branchIds : branchIds;
 
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(40),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 88,
-              height: 88,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    primary.withValues(alpha: 0.12),
-                    primary.withValues(alpha: 0.04)
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                shape: BoxShape.circle,
-                border: Border.all(
-                    color: primary.withValues(alpha: 0.2), width: 1.5),
-              ),
-              child: Icon(
-                isNoBranch ? Icons.store_outlined : Icons.call_split_rounded,
-                size: 40,
-                color: primary.withValues(alpha: 0.8),
-              ),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              isNoBranch ? 'No Branch Selected' : 'Multiple Branches Active',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                color: theme.textTheme.bodyLarge?.color,
-                letterSpacing: -0.3,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              isNoBranch
-                  ? 'Quick Stock-In requires a single branch. Please select one branch from the filter in the header to begin scanning.'
-                  : 'Quick Stock-In scans stock into one branch at a time. Please narrow your selection to a single branch from the header filter.',
-              style: TextStyle(
-                fontSize: 14,
-                color:
-                    theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
-                height: 1.55,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 28),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-              decoration: BoxDecoration(
-                color:
-                    isDark ? const Color(0xFF303134) : const Color(0xFFF1F5F9),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: theme.dividerColor),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.info_outline,
-                      size: 16, color: primary.withValues(alpha: 0.7)),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'Use the branch selector in the top navigation bar',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: theme.textTheme.bodyMedium?.color
-                            ?.withValues(alpha: 0.8),
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
+        padding: const EdgeInsets.all(32),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      primary.withValues(alpha: 0.12),
+                      primary.withValues(alpha: 0.04)
+                    ],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
                   ),
-                ],
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                      color: primary.withValues(alpha: 0.2), width: 1.5),
+                ),
+                child: Icon(
+                  isNoBranch ? Icons.store_outlined : Icons.call_split_rounded,
+                  size: 36,
+                  color: primary.withValues(alpha: 0.8),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 20),
+              Text(
+                isNoBranch ? 'No Branch Selected' : 'Select Branch for Stock-In',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: theme.textTheme.bodyLarge?.color,
+                  letterSpacing: -0.3,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                isNoBranch
+                    ? 'Quick Stock-In requires a target branch. Please select a branch below to begin scanning.'
+                    : 'Quick Stock-In receives inventory into one branch at a time. Select the destination branch to proceed:',
+                style: TextStyle(
+                  fontSize: 14,
+                  color:
+                      theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.65),
+                  height: 1.5,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (availableBranchIds.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: availableBranchIds.map((bId) {
+                    final name = branchFilterService.getBranchName(bId);
+                    return ElevatedButton.icon(
+                      onPressed: () {
+                        branchFilterService.selectBranch(bId);
+                      },
+                      icon: const Icon(Icons.storefront_outlined, size: 18),
+                      label: Text(name.isNotEmpty ? name : bId),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.white,
+                        foregroundColor: primary,
+                        elevation: 1,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(
+                              color: primary.withValues(alpha: 0.3)),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

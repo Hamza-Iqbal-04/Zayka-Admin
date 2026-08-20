@@ -13,6 +13,20 @@ class RecipeValidationService {
       for (final ingredient in availableIngredients) ingredient.id: ingredient,
     };
 
+    final seenIngredientIds = <String>{};
+    for (final line in lines) {
+      final ingredientId = line.ingredientId.trim();
+      if (ingredientId.isNotEmpty) {
+        if (seenIngredientIds.contains(ingredientId)) {
+          final label = line.ingredientName.trim().isNotEmpty
+              ? line.ingredientName.trim()
+              : (ingredientsById[ingredientId]?.name ?? 'An ingredient');
+          return '$label is added more than once to this recipe. Please combine quantities into a single row.';
+        }
+        seenIngredientIds.add(ingredientId);
+      }
+    }
+
     for (final line in lines) {
       final ingredientId = line.ingredientId.trim();
       final ingredientLabel = line.ingredientName.trim().isNotEmpty

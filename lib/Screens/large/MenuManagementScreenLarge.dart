@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
+import '../../Widgets/AppErrorDialog.dart';
 import '../management/MenuManagementWidgets.dart';
 import '../management/PremiumMenuItemCard.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
@@ -14,6 +16,7 @@ import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../inventory/bulk_upload_studio.dart';
 import '../../services/inventory/bulk_import_service.dart';
+import '../../services/upload/image_upload_service.dart';
 
 class MenuManagementScreenLarge extends StatefulWidget {
   const MenuManagementScreenLarge({super.key});
@@ -28,9 +31,20 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
   String _searchQuery = '';
   bool _showTrending = false;
   final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounceTimer;
+
+  void _onSearchChanged(String val) {
+    _searchDebounceTimer?.cancel();
+    _searchDebounceTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) {
+        setState(() => _searchQuery = val.trim());
+      }
+    });
+  }
 
   @override
   void dispose() {
+    _searchDebounceTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -63,8 +77,8 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                 border: Border(
                     right: BorderSide(
                   color: isDark
-                      ? const Color(0xFF3C4043).withOpacity(0.15)
-                      : Colors.black.withOpacity(0.06),
+                      ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+                      : Colors.black.withValues(alpha: 0.06),
                 )),
               ),
               child: Column(
@@ -135,8 +149,8 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
         border: Border(
             bottom: BorderSide(
           color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : Colors.black.withOpacity(0.06),
+              ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+              : Colors.black.withValues(alpha: 0.06),
         )),
       ),
       child: Column(
@@ -175,8 +189,8 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
         border: Border(
             bottom: BorderSide(
           color: isDark
-              ? const Color(0xFF3C4043).withOpacity(0.15)
-              : Colors.black.withOpacity(0.06),
+              ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+              : Colors.black.withValues(alpha: 0.06),
         )),
       ),
       child: Row(
@@ -196,7 +210,7 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
                     isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               ),
-              onChanged: (val) => setState(() => _searchQuery = val),
+              onChanged: _onSearchChanged,
             ),
           ),
           if (showAiTrending) ...[
@@ -209,15 +223,15 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               style: ElevatedButton.styleFrom(
                 backgroundColor: _showTrending
                     ? primary
-                    : primary.withOpacity(
-                        theme.brightness == Brightness.dark ? 0.16 : 0.08),
+                    : primary.withValues(
+                        alpha: theme.brightness == Brightness.dark ? 0.16 : 0.08),
                 foregroundColor: _showTrending ? Colors.white : primary,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
                 elevation: 0,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: primary.withOpacity(0.24))),
+                    side: BorderSide(color: primary.withValues(alpha: 0.24))),
               ),
             ),
           ],
@@ -227,14 +241,14 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
             label: const Text('Bulk Upload Studio'),
             onPressed: () => _handleBulkUpload(context),
             style: ElevatedButton.styleFrom(
-              backgroundColor: primary.withOpacity(isDark ? 0.16 : 0.08),
+              backgroundColor: primary.withValues(alpha: isDark ? 0.16 : 0.08),
               foregroundColor: primary,
               padding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
               elevation: 0,
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: primary.withOpacity(0.3))),
+                  side: BorderSide(color: primary.withValues(alpha: 0.3))),
             ),
           ),
           if (_selectedCategoryId != null && !_showTrending) ...[
@@ -244,7 +258,9 @@ class _MenuManagementScreenLargeState extends State<MenuManagementScreenLarge> {
               label: const Text('Add Item'),
               onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => const DishEditScreenLarge(),
+                  builder: (_) => DishEditScreenLarge(
+                    categoryId: _selectedCategoryId,
+                  ),
                 ),
               ),
               style: ElevatedButton.styleFrom(
@@ -331,10 +347,27 @@ class _CategoriesList extends StatelessWidget {
         final docs = snapshot.data!.docs;
         if (docs.isEmpty) {
           return Center(
-            child: Text(
-              'No categories found',
-              style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.category_outlined,
+                    size: 48, color: Theme.of(context).hintColor),
+                const SizedBox(height: 12),
+                Text(
+                  'No categories found',
+                  style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color),
+                ),
+                const SizedBox(height: 16),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Add Category'),
+                  onPressed: () => showDialog(
+                    context: context,
+                    builder: (ctx) => const CategoryDialog(),
+                  ),
+                ),
+              ],
             ),
           );
         }
@@ -344,13 +377,17 @@ class _CategoriesList extends StatelessWidget {
           itemCount: docs.length,
           itemBuilder: (context, index) {
             final doc = docs[index];
-            final data = doc.data() as Map<String, dynamic>;
+            final data = doc.data();
             final isSelected = doc.id == selectedCategoryId;
             final theme = Theme.of(context);
             final isDark = theme.brightness == Brightness.dark;
             final primary = theme.colorScheme.primary;
 
-            // Simplified Card for List View
+            final branchIds = List<String>.from(data['branchIds'] ?? []);
+            final branchCountText = branchIds.isEmpty
+                ? 'All Branches'
+                : '${branchIds.length} Branch${branchIds.length > 1 ? "es" : ""}';
+
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: InkWell(
@@ -367,8 +404,8 @@ class _CategoriesList extends StatelessWidget {
                         color: isSelected
                             ? primary
                             : (isDark
-                                ? const Color(0xFF3C4043).withOpacity(0.15)
-                                : Colors.black.withOpacity(0.06)),
+                                ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+                                : Colors.black.withValues(alpha: 0.06)),
                         width: isSelected ? 2 : 1,
                       ),
                       boxShadow: isSelected
@@ -376,8 +413,8 @@ class _CategoriesList extends StatelessWidget {
                           : [
                               BoxShadow(
                                 color: isDark
-                                    ? Colors.black.withOpacity(0.15)
-                                    : Colors.black.withOpacity(0.04),
+                                    ? Colors.black.withValues(alpha: 0.15)
+                                    : Colors.black.withValues(alpha: 0.04),
                                 blurRadius: 12,
                                 spreadRadius: -2,
                                 offset: const Offset(0, 4),
@@ -427,13 +464,13 @@ class _CategoriesList extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                             ),
                             Text(
-                              '${data['branchIds']?.length ?? 0} Branches',
+                              branchCountText,
                               style: TextStyle(
                                   fontSize: 12,
                                   color: isSelected
                                       ? Colors.white
                                       : theme.textTheme.bodyMedium?.color
-                                          ?.withOpacity(0.72)),
+                                          ?.withValues(alpha: 0.72)),
                             )
                           ],
                         ),
@@ -446,6 +483,14 @@ class _CategoriesList extends StatelessWidget {
                           builder: (ctx) => CategoryDialog(doc: doc),
                         ),
                       ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        color: isSelected
+                            ? Colors.white.withValues(alpha: 0.8)
+                            : Colors.red.shade400,
+                        tooltip: 'Delete Category',
+                        onPressed: () => _deleteCategory(context, doc),
+                      ),
                     ],
                   ),
                 ),
@@ -455,6 +500,50 @@ class _CategoriesList extends StatelessWidget {
         );
       },
     );
+  }
+
+  Future<void> _deleteCategory(
+      BuildContext context, DocumentSnapshot doc) async {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    final name = data['name'] ?? 'this category';
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Category'),
+        content: Text(
+            'Are you sure you want to delete "$name"? Items in this category will not be deleted, but may become uncategorized.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red, foregroundColor: Colors.white),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      try {
+        await doc.reference.delete();
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Category deleted'),
+                backgroundColor: Colors.red),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          showAppErrorDialog(context, e);
+        }
+      }
+    }
   }
 }
 
@@ -477,12 +566,6 @@ class _MenuItemsGrid extends StatelessWidget {
     final query = FirebaseFirestore.instance
         .collection('menu_items')
         .where('categoryId', isEqualTo: categoryId);
-
-    // Note: Firestore doesn't support multiple array-contains or complex ordering with inequality easily.
-    // The original code sorted by sortOrder locally or in query if possible.
-    // If I add orderBy('sortOrder') it might require composite index.
-    // I'll stick to client-side sorting for simplicity if data set is small-ish,
-    // OR just use default order. The original code used snapshots and then sort in memory.
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: BranchQuerySnapshotHelper.streamByBranches(
@@ -508,57 +591,86 @@ class _MenuItemsGrid extends StatelessWidget {
 
         var docs = snapshot.data!.docs;
 
-        // Client-side filtering for search
+        // Client-side filtering for search (supports English & Arabic fields)
         if (searchQuery.isNotEmpty) {
           final q = searchQuery.toLowerCase();
           docs = docs.where((doc) {
-            final data = doc.data() as Map<String, dynamic>;
+            final data = doc.data();
             final name = (data['name'] as String? ?? '').toLowerCase();
+            final nameAr = (data['name_ar'] as String? ?? '').toLowerCase();
             final desc = (data['description'] as String? ?? '').toLowerCase();
-            return name.contains(q) || desc.contains(q);
+            final descAr = (data['description_ar'] as String? ?? '').toLowerCase();
+            return name.contains(q) ||
+                nameAr.contains(q) ||
+                desc.contains(q) ||
+                descAr.contains(q);
           }).toList();
         }
 
         // Client-side sorting
         docs.sort((a, b) {
-          final dataA = a.data() as Map<String, dynamic>;
-          final dataB = b.data() as Map<String, dynamic>;
+          final dataA = a.data();
+          final dataB = b.data();
           final sortA = (dataA['sortOrder'] as num?)?.toInt() ?? 0;
           final sortB = (dataB['sortOrder'] as num?)?.toInt() ?? 0;
           return sortA.compareTo(sortB);
         });
 
         if (docs.isEmpty) {
+          final isSearching = searchQuery.isNotEmpty;
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.search_off,
-                    size: 64, color: Theme.of(context).hintColor),
+                Icon(
+                  isSearching
+                      ? Icons.search_off
+                      : Icons.restaurant_menu_outlined,
+                  size: 64,
+                  color: Theme.of(context).hintColor,
+                ),
                 const SizedBox(height: 16),
                 Text(
-                  searchQuery.isNotEmpty
+                  isSearching
                       ? 'No items found matching "$searchQuery"'
-                      : 'No items in this category',
+                      : 'No items in this category yet',
                   style: TextStyle(
                     color: Theme.of(context).textTheme.bodyLarge?.color,
                     fontSize: 16,
                   ),
                 ),
+                if (!isSearching) ...[
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add First Item'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => DishEditScreenLarge(
+                          categoryId: categoryId,
+                        ),
+                      ),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                  ),
+                ],
               ],
             ),
           );
         }
 
-// ... inside _MenuItemsGrid ...
-
         return GridView.builder(
           padding: const EdgeInsets.all(24),
           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-            maxCrossAxisExtent:
-                300, // Reduced slightly to fit more columns if space permits
-            mainAxisExtent:
-                440, // INCREASED to fit all tags and variants without overflow
+            maxCrossAxisExtent: 300,
+            mainAxisExtent: 440,
             crossAxisSpacing: 20,
             mainAxisSpacing: 20,
           ),
@@ -569,7 +681,10 @@ class _MenuItemsGrid extends StatelessWidget {
               item: doc,
               onEdit: () => Navigator.of(context).push(
                 MaterialPageRoute(
-                  builder: (_) => DishEditScreenLarge(doc: doc),
+                  builder: (_) => DishEditScreenLarge(
+                    doc: doc,
+                    categoryId: categoryId,
+                  ),
                 ),
               ),
               onDelete: () => _deleteItem(context, doc),
@@ -581,19 +696,26 @@ class _MenuItemsGrid extends StatelessWidget {
   }
 
   Future<void> _deleteItem(BuildContext context, DocumentSnapshot doc) async {
+    final data = doc.data() as Map<String, dynamic>? ?? {};
+    final itemName = data['name'] ?? 'this item';
+    final recipeId = data['recipeId'] as String?;
+    final imageStoragePath = data['imageStoragePath'] as String?;
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Confirm Delete'),
-        content: const Text('Are you sure you want to delete this item?'),
+        content: Text(
+            'Are you sure you want to delete "$itemName"?\n\nDeleting this dish will also remove its linked recipe and stored image.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('Cancel'),
           ),
-          TextButton(
+          ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red, foregroundColor: Colors.white),
             child: const Text('Delete'),
           ),
         ],
@@ -601,12 +723,53 @@ class _MenuItemsGrid extends StatelessWidget {
     );
 
     if (confirm == true) {
-      await doc.reference.delete();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Item deleted'), backgroundColor: Colors.red),
-        );
+      try {
+        final db = FirebaseFirestore.instance;
+
+        // 1. Delete image from Firebase Storage if path exists
+        if (imageStoragePath != null && imageStoragePath.trim().isNotEmpty) {
+          try {
+            await ImageUploadService().deleteImageByPath(imageStoragePath);
+          } catch (e) {
+            debugPrint('Error deleting item image: $e');
+          }
+        }
+
+        // 2. Delete linked recipe document if exists
+        if (recipeId != null && recipeId.trim().isNotEmpty) {
+          try {
+            await db.collection('recipes').doc(recipeId).delete();
+          } catch (e) {
+            debugPrint('Error deleting linked recipe: $e');
+          }
+        }
+
+        // 3. Batch delete edit_history sub-collection and dish document
+        try {
+          final historySnap =
+              await doc.reference.collection('edit_history').get();
+          final batch = db.batch();
+          for (var hDoc in historySnap.docs) {
+            batch.delete(hDoc.reference);
+          }
+          batch.delete(doc.reference);
+          await batch.commit();
+        } catch (e) {
+          // Fallback if batch fails
+          await doc.reference.delete();
+        }
+
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Item and related records deleted'),
+                backgroundColor: Colors.red),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          showAppErrorDialog(context, e);
+        }
       }
     }
   }

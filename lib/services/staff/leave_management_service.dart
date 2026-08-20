@@ -39,7 +39,7 @@ enum LeaveStatus {
   const LeaveStatus(this.key);
 
   static LeaveStatus fromKey(String key) => LeaveStatus.values
-      .firstWhere((s) => s.key == key, orElse: () => LeaveStatus.pending);
+      .firstWhere((s) => s.key == key, orElse: () => LeaveStatus.cancelled);
 }
 
 class LeaveRequest {
@@ -175,12 +175,12 @@ class LeaveRequest {
 
   static DateTime? _parseNullableDate(dynamic value) {
     final parsed = HrSafety.date(value);
-    if (parsed != null) return parsed;
+    if (parsed != null) return DateTime(parsed.year, parsed.month, parsed.day);
     if (value is String) {
       final trimmed = value.trim();
       if (trimmed.isEmpty) return null;
-      final parsed = DateTime.tryParse(trimmed);
-      if (parsed != null) return parsed;
+      final parsedStr = DateTime.tryParse(trimmed);
+      if (parsedStr != null) return DateTime(parsedStr.year, parsedStr.month, parsedStr.day);
       final p = trimmed.split('-');
       if (p.length >= 3) {
         final year = int.tryParse(p[0]);
@@ -331,18 +331,18 @@ class LeaveManagementService {
         weekendDays: weekendDays,
       );
       if (leaveType == LeaveType.annual &&
-          (balance.annualUsed + totalDays) > annualQuota) {
+          (balance.annualUsed + balance.totalPending + totalDays) > annualQuota) {
         throw Exception(
             'Annual Leave quota exceeded ($annualQuota days/year). '
-            'Already used: ${balance.annualUsed} day(s). '
-            'Remaining: ${(annualQuota - balance.annualUsed).clamp(0, annualQuota)} day(s).');
+            'Already used: ${balance.annualUsed} day(s), Pending: ${balance.totalPending} day(s). '
+            'Remaining: ${(annualQuota - balance.annualUsed - balance.totalPending).clamp(0, annualQuota)} day(s).');
       }
       if (leaveType == LeaveType.sick &&
-          (balance.sickUsed + totalDays) > sickQuota) {
+          (balance.sickUsed + balance.totalPending + totalDays) > sickQuota) {
         throw Exception(
             'Sick Leave quota exceeded ($sickQuota days/year). '
-            'Already used: ${balance.sickUsed} day(s). '
-            'Remaining: ${(sickQuota - balance.sickUsed).clamp(0, sickQuota)} day(s).');
+            'Already used: ${balance.sickUsed} day(s), Pending: ${balance.totalPending} day(s). '
+            'Remaining: ${(sickQuota - balance.sickUsed - balance.totalPending).clamp(0, sickQuota)} day(s).');
       }
     }
 
@@ -428,7 +428,29 @@ class LeaveManagementService {
       final effectiveBranchIds =
           mergedBranchIds.isNotEmpty ? mergedBranchIds : request.branchIds;
 
-      final days = _getDaysInRange(request.startDate, request.endDate);
+      // Fetch branch payroll config to get weekend days
+      Map<String, dynamic> config = {};
+      try {
+        final configDocId =
+            effectiveBranchIds.isNotEmpty ? effectiveBranchIds.first : 'default';
+        final configRef = _db.collection('payroll_config').doc(configDocId);
+        var configSnap = await tx.get(configRef);
+        if (!configSnap.exists) {
+          configSnap = await tx.get(_db.collection('payroll_config').doc('default'));
+        }
+        if (configSnap.exists) {
+          config = configSnap.data() as Map<String, dynamic>;
+        }
+      } catch (_) {}
+
+      final weekendDays = (config['weekend_days'] as List?)
+              ?.map((e) => (e as num).toInt())
+              .toList() ??
+          [DateTime.friday, DateTime.saturday];
+
+      final days = _getDaysInRange(request.startDate, request.endDate)
+          .where((d) => !weekendDays.contains(d.weekday))
+          .toList();
       final attendanceRefs = {
         for (final day in days)
           _dateStr(day): _db.collection(_attendance).doc(
@@ -575,19 +597,16 @@ class LeaveManagementService {
       throw Exception('Rejected leave requests cannot be cancelled.');
     }
 
-    final attRefs = <DocumentReference<Map<String, dynamic>>>{};
+    // Pre-flight lookup for attendance records matching leaveRequestId
+    final preflightAttRefs = <DocumentReference<Map<String, dynamic>>>{};
     if (request.status == LeaveStatus.approved) {
-      final attSnap = await _db
-          .collection(_attendance)
-          .where('leaveRequestId', isEqualTo: requestId)
-          .get();
-      attRefs.addAll(attSnap.docs.map((doc) => doc.reference));
-      for (final day in _getDaysInRange(request.startDate, request.endDate)) {
-        final dateStr = _dateStr(day);
-        attRefs.add(_db
+      try {
+        final attSnap = await _db
             .collection(_attendance)
-            .doc(_attendanceDocId(request.staffId, dateStr)));
-      }
+            .where('leaveRequestId', isEqualTo: requestId)
+            .get();
+        preflightAttRefs.addAll(attSnap.docs.map((doc) => doc.reference));
+      } catch (_) {}
     }
 
     await _db.runTransaction((tx) async {
@@ -597,6 +616,16 @@ class LeaveManagementService {
       if (latestRequest.status == LeaveStatus.cancelled) return;
       if (latestRequest.status == LeaveStatus.rejected) {
         throw Exception('Rejected leave requests cannot be cancelled.');
+      }
+
+      final attRefs = <DocumentReference<Map<String, dynamic>>>{...preflightAttRefs};
+      if (latestRequest.status == LeaveStatus.approved) {
+        for (final day in _getDaysInRange(latestRequest.startDate, latestRequest.endDate)) {
+          final dateStr = _dateStr(day);
+          attRefs.add(_db
+              .collection(_attendance)
+              .doc(_attendanceDocId(latestRequest.staffId, dateStr)));
+        }
       }
 
       final attendanceSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
@@ -753,14 +782,13 @@ class LeaveManagementService {
       if (req.startDate.year != year && req.endDate.year != year) continue;
 
       int daysInYear = 0;
-      var current = req.startDate;
-      while (!current.isAfter(req.endDate)) {
+      var current = DateTime(req.startDate.year, req.startDate.month, req.startDate.day);
+      final last = DateTime(req.endDate.year, req.endDate.month, req.endDate.day);
+      while (!current.isAfter(last)) {
         if (current.year == year && !weekendDays.contains(current.weekday)) {
           daysInYear++;
         }
-        current = current.isUtc
-            ? DateTime.utc(current.year, current.month, current.day + 1)
-            : DateTime(current.year, current.month, current.day + 1);
+        current = DateTime(current.year, current.month, current.day + 1);
       }
 
       if (daysInYear == 0) continue;
@@ -807,26 +835,24 @@ class LeaveManagementService {
 
   int _countWorkingDays(DateTime start, DateTime end, List<int> weekendDays) {
     int count = 0;
-    var current = start;
-    while (!current.isAfter(end)) {
+    var current = DateTime(start.year, start.month, start.day);
+    final last = DateTime(end.year, end.month, end.day);
+    while (!current.isAfter(last)) {
       if (!weekendDays.contains(current.weekday)) {
         count++;
       }
-      current = current.isUtc
-          ? DateTime.utc(current.year, current.month, current.day + 1)
-          : DateTime(current.year, current.month, current.day + 1);
+      current = DateTime(current.year, current.month, current.day + 1);
     }
     return count;
   }
 
   List<DateTime> _getDaysInRange(DateTime start, DateTime end) {
     final days = <DateTime>[];
-    var current = start;
-    while (!current.isAfter(end)) {
+    var current = DateTime(start.year, start.month, start.day);
+    final last = DateTime(end.year, end.month, end.day);
+    while (!current.isAfter(last)) {
       days.add(current);
-      current = current.isUtc
-          ? DateTime.utc(current.year, current.month, current.day + 1)
-          : DateTime(current.year, current.month, current.day + 1);
+      current = DateTime(current.year, current.month, current.day + 1);
     }
     return days;
   }

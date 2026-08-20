@@ -3684,10 +3684,10 @@ class _CustomerOutreachScreenLargeState
 
   static String _formatBytes(int bytes) {
     if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(3)} MB';
     }
     if (bytes >= 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+      return '${(bytes / 1024).toStringAsFixed(3)} KB';
     }
     return '$bytes B';
   }

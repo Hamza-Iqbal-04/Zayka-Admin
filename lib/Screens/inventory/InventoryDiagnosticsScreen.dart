@@ -26,6 +26,7 @@ class _InventoryDiagnosticsScreenState
   late Future<_PosOperationalDiagnosticsData> _posFuture;
   final Set<String> _repairing = <String>{};
   final Set<String> _repairingPos = <String>{};
+  String? _lastBranchKey;
 
   @override
   void initState() {
@@ -47,8 +48,12 @@ class _InventoryDiagnosticsScreenState
         branchFilter.effectiveSelectedBranchId(userScope.branchIds);
     final allowedBranches =
         branchId == null ? userScope.branchIds.toSet() : <String>{branchId};
-    final snap =
-        await _db.collectionGroup('inventoryOperations').limit(150).get();
+    final snap = await _db
+        .collectionGroup('inventoryOperations')
+        .orderBy('updatedAt', descending: true)
+        .limit(200)
+        .get()
+        .catchError((_) => _db.collectionGroup('inventoryOperations').limit(200).get());
     final rows = <_InventoryOperationRow>[];
     final summary = <String, int>{
       'queued': 0,
@@ -260,6 +265,32 @@ class _InventoryDiagnosticsScreenState
       return;
     }
 
+    final bool? shouldRepair = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Confirm Repair'),
+          content: const Text(
+            'WARNING: Forcing a repair will attempt to deduct stock for this order again. '
+            'Please verify that no partial deductions have already occurred, otherwise this may lead to double-deductions. '
+            'Are you sure you want to proceed?'
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Force Repair', style: TextStyle(color: Colors.red)),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldRepair != true) return;
+
     setState(() => _repairing.add(row.path));
     try {
       await _inventoryService.deductForOrder(
@@ -322,6 +353,11 @@ class _InventoryDiagnosticsScreenState
     final userScope = context.watch<UserScopeService>();
     final effectiveBranch =
         branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    if (_lastBranchKey != effectiveBranch) {
+      _lastBranchKey = effectiveBranch;
+      _future = _load();
+      _posFuture = _loadPos();
+    }
 
     return FutureBuilder<_InventoryDiagnosticsData>(
       future: _future,

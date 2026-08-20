@@ -30,10 +30,9 @@ function calculateCartTotals() {
     return { totalItems, totalPrice };
 }
 
-// ─── Batched UI Update (prevents flicker from rapid successive calls) ────────
+// ─── Immediate & Responsive UI Update ────────────────────────────────────────
 function updateCartUI() {
-    if (_pendingCartUIFrame) return; // Already scheduled
-    _pendingCartUIFrame = requestAnimationFrame(_doUpdateCartUI);
+    _doUpdateCartUI();
 }
 
 // Force-immediate version for critical paths (e.g., after order submission)
@@ -64,11 +63,15 @@ function _doUpdateCartUI() {
         countEl.classList.add('bump');
         const itemLabel = totalItems === 1 ? window.t('item') : window.t('items');
         document.getElementById('fcb-count').textContent = `${window.tNum(totalItems)} ${itemLabel}`;
-        document.getElementById('fcb-total').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
         fcb.style.display = 'flex';
     } else {
         countEl.style.display = 'none';
         fcb.style.display     = 'none';
+    }
+
+    const fcbTotalEl = document.getElementById('fcb-total');
+    if (fcbTotalEl) {
+        fcbTotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
     }
 
     // Show "View Orders" only when session has past orders
@@ -83,8 +86,11 @@ function _doUpdateCartUI() {
 
     // Sync menu card qty controls if on menu screen
     if (typeof getCurrentScreen === 'function' && getCurrentScreen() === 'menu') {
-        if (typeof renderMenu === 'function') {
-            renderMenu(document.getElementById('menu-search')?.value || '', true);
+        if (typeof updateCardQtyUI === 'function') {
+            document.querySelectorAll('.menu-item-card').forEach(card => {
+                const itemId = card.getAttribute('data-id');
+                if (itemId) updateCardQtyUI(itemId);
+            });
         }
     }
 }
@@ -105,6 +111,10 @@ function renderCartScreen(currency, totalPrice) {
 
     emptyState.style.display = 'none';
     footer.style.display     = 'flex';
+
+    window.AppState.cart.forEach((item) => {
+        if (!item.lineId) item.lineId = `line_${Math.random().toString(36).substr(2, 9)}`;
+    });
 
     // Only rebuild DOM when cart data actually changed (prevents flicker)
     const cartJSON = JSON.stringify(window.AppState.cart);
@@ -143,18 +153,19 @@ function renderCartScreen(currency, totalPrice) {
                 <div class="cart-item-actions">
                     <div class="qty-control" style="padding:2px;">
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
-                            onclick="updateCartItemQty(${idx}, -1)" aria-label="Decrease">−</button>
+                            onclick="updateCartItemQtyByLine('${item.lineId}', -1)" aria-label="Decrease">−</button>
                         <span class="qty-value" style="width:28px;font-size:14px;">${window.tNum(item.quantity)}</span>
                         <button class="qty-btn" style="width:30px;height:30px;font-size:15px;"
-                            onclick="updateCartItemQty(${idx}, 1)" aria-label="Increase">+</button>
+                            onclick="updateCartItemQtyByLine('${item.lineId}', 1)" aria-label="Increase">+</button>
                     </div>
-                    <button class="remove-btn" onclick="removeCartItem(${idx})">${window.t('remove') || 'Remove'}</button>
+                    <button class="remove-btn" onclick="removeCartItemByLine('${item.lineId}')">${window.t('remove') || 'Remove'}</button>
                 </div>
             </div>`;
     });
 
     container.innerHTML = html;
-    document.getElementById('cart-subtotal').textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
+    const subtotalEl = document.getElementById('cart-subtotal');
+    if (subtotalEl) subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`; // E3: null guard
 }
 
 function renderCheckoutSummary() {
@@ -171,7 +182,12 @@ function renderCheckoutSummary() {
     }
     if (tableEl) {
         const session = window.AppState.session || {};
-        tableEl.textContent = window.formatTableName(session.tableName || window.AppState.params.tableId || 'Your table');
+        const branchInfo = window.AppState.branchInfo || {};
+        let tName = session.tableName || branchInfo.tableName || window.AppState.params.tableId || 'Your table';
+        if (window.currentLang === 'ar' && branchInfo.tableName_ar) {
+            tName = branchInfo.tableName_ar;
+        }
+        tableEl.textContent = window.formatTableName(tName);
     }
     if (subtotalEl) {
         subtotalEl.textContent = `${currency} ${window.tNum(totalPrice.toFixed(2))}`;
@@ -195,27 +211,43 @@ function renderCheckoutSummary() {
     }).join('');
 }
 
-function updateCartItemQty(index, change) {
-    // Session guard
+window.updateCartItemQtyByLine = function(lineId, change) {
     if (_isSessionClosed()) return;
-
+    let index = window.AppState.cart.findIndex(c => c.lineId === lineId);
+    if (index === -1 && typeof lineId === 'number') {
+        index = lineId;
+    }
+    if (index === -1) return;
     const item = window.AppState.cart[index];
     if (!item) return;
     const newQty = (item.quantity || 1) + change;
     if (newQty <= 0) {
-        removeCartItem(index);
+        removeCartItemByLine(lineId);
     } else if (newQty <= 20) {
+        if (change > 0) {
+            const { totalItems } = calculateCartTotals();
+            if (totalItems + change > 50) {
+                if (typeof showToast === 'function') showToast(window.t('cartFullLimit') || 'Cart cannot exceed 50 items.', 'warning');
+                return;
+            }
+        }
         item.quantity = newQty;
         syncCart();
     } else {
-        showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
+        if (typeof showToast === 'function') showToast(window.t('maxQtyReached') || 'Maximum 20 per item.', 'warning');
     }
-}
+};
 
-function removeCartItem(index) {
-    window.AppState.cart.splice(index, 1);
-    syncCart();
-}
+window.removeCartItemByLine = function(lineId) {
+    let index = window.AppState.cart.findIndex(c => c.lineId === lineId);
+    if (index === -1 && typeof lineId === 'number') {
+        index = lineId;
+    }
+    if (index !== -1) {
+        window.AppState.cart.splice(index, 1);
+        syncCart();
+    }
+};
 
 // ─── Session Status Guard ─────────────────────────────────────────────────────
 function _isSessionClosed() {
@@ -236,6 +268,7 @@ function persistLocalCart() {
         const sessionId = window.AppState.session?.id || 'pending';
         const payload = {
             sessionId,
+            tableId: window.AppState.params?.tableId || '',
             cart: window.AppState.cart || [],
             ts: Date.now(),
         };
@@ -259,11 +292,21 @@ function syncCart() {
 
 let _cartSyncRetryTimer = null;
 let _cartSyncRetryCount = 0;
+let _isSyncingCart = false;
+let _cartSyncPending = false;
 
 // Internal — debounced Firestore write (also callable directly for force-sync)
 async function _doSyncCart() {
     if (!window.AppState.session?.id) return;
     if (_isSessionClosed()) return;
+
+    if (_isSyncingCart) {
+        _cartSyncPending = true;
+        return;
+    }
+
+    _isSyncingCart = true;
+    _cartSyncPending = false;
 
     const cartOperationId = `cart_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     window.AppState.pendingCartOperationId = cartOperationId;
@@ -337,6 +380,11 @@ async function _doSyncCart() {
                     }
                 }, 3000 * _cartSyncRetryCount);
             }
+        }
+    } finally {
+        _isSyncingCart = false;
+        if (_cartSyncPending && window.AppState.hasUnsavedCartChanges) {
+            debouncedSyncCart();
         }
     }
 }

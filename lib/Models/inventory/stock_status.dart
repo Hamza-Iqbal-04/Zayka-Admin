@@ -307,6 +307,11 @@ class StockVariance {
 
   bool get hasSignificantVariance => variancePercent.abs() > 5.0;
 
+  double get stockIn => purchases + transfersIn;
+  double get stockOut => posDeductions + transfersOut + wasteLogged;
+  double get theoreticalStock => theoreticalClosing;
+  double get actualStock => actualClosing;
+
   String get varianceCategory {
     if (variancePercent.abs() <= 2.0) return 'acceptable';
     if (variancePercent.abs() <= 5.0) return 'warning';

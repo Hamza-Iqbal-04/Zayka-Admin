@@ -307,6 +307,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   Timer? _resumeRefreshTimer;
   // Auto-recovery timer: resets streams when a Firestore error occurs
   Timer? _streamErrorRecoveryTimer;
+  Timer? _minuteRefreshTimer;
+
+  // Cached best seller memoization
+  String? _cachedBestSeller;
+  int _cachedBestSellerDocCount = -1;
+  String? _cachedBestSellerFirstId;
 
   // Track key parameters to know when to invalidate cache
   List<String> _lastBranchIds = [];
@@ -322,12 +328,30 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _minuteRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    try {
+      _updateStreamsAndFutures(context);
+    } catch (e, st) {
+      LargeScreenErrorState.logTechnical(
+        'DashboardScreenLarge._updateStreamsAndFutures',
+        e,
+        st,
+      );
+    }
   }
 
   @override
   void dispose() {
     _resumeRefreshTimer?.cancel();
     _streamErrorRecoveryTimer?.cancel();
+    _minuteRefreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -368,6 +392,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         _ordersStream = null;
         _expensesStream = null;
         _dashboardStatsStream = null;
+        _pnlFuture = null;
+        _lastPnlDate = null;
         _lastDateRange = null;
       });
     });
@@ -382,6 +408,9 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _aggregatorConfigsStream = null;
     _dashboardStatsStream = null;
     _pnlFuture = null;
+    _cachedBestSeller = null;
+    _cachedBestSellerDocCount = -1;
+    _cachedBestSellerFirstId = null;
     _lastBranchIds = [];
     _lastFilterBranchIds = [];
     _lastIsSuperAdmin = false;
@@ -392,11 +421,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }
 
   bool _areListsEqual(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    for (int i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
+    return const ListEquality<String>().equals(a, b);
   }
 
   void _updateStreamsAndFutures(BuildContext context) {
@@ -638,6 +663,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   ) {
     final base = FirebaseFirestore.instance
         .collection(AppConstants.collectionStockTransfers)
+        .where('status', isEqualTo: AppConstants.transferStatusPending)
         .limit(100);
     return BranchQuerySnapshotHelper.streamByBranches(
       baseQuery: base,
@@ -655,6 +681,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final access = context.select<AppFeatureService, _DashboardAccess>(
       _DashboardAccess.from,
     );
+    final industry = context.watch<IndustryContextService>().currentIndustry;
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
     final colors = context.appColors;
@@ -666,7 +693,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     final double pagePadding = compactLarge ? 16 : 28;
     final double sectionGap = compactLarge ? 18 : 28;
-    final visibleTabs = _visibleDashboardTabs(access);
+    final visibleTabs = _visibleDashboardTabs(access, industry);
     final activeTab = visibleTabs.contains(_selectedTab)
         ? _selectedTab
         : (visibleTabs.isEmpty ? _selectedTab : visibleTabs.first);
@@ -682,100 +709,26 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       )
     ];
 
-    Widget buildScaffold(
-      _DashboardOrderState orderState,
-      List<AggregatorConfig> aggregatorConfigs, {
-      DashboardStatsModel? stats,
-    }) {
-      return Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  pagePadding,
-                  pagePadding,
-                  pagePadding,
-                  pagePadding + 12,
-                ),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints:
-                        BoxConstraints(maxWidth: compactLarge ? 1180 : 1400),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (!access.hasAnyContent)
-                          _buildTierEmptyState(context, primary, cardBg,
-                              glassBorder, premiumShadow)
-                        else ...[
-                          _buildDashboardTabs(
-                            context,
-                            visibleTabs,
-                            activeTab,
-                            access,
-                            primary,
-                            glassBorder,
-                            compactLarge,
-                          ),
-                          if (_resumeRefreshing) ...[
-                            const SizedBox(height: 12),
-                            _DashboardInlineNotice(
-                              text: 'Refreshing dashboard after resume...',
-                              color: primary,
-                            ),
-                          ],
-                          SizedBox(height: sectionGap),
-                          _buildDashboardTabBody(
-                            context: context,
-                            tab: activeTab,
-                            access: access,
-                            orderState: orderState,
-                            aggregatorConfigs: aggregatorConfigs,
-                            stats: stats,
-                            userScope: userScope,
-                            branchFilter: branchFilter,
-                            primary: primary,
-                            isDark: isDark,
-                            cardBg: cardBg,
-                            glassBorder: glassBorder,
-                            premiumShadow: premiumShadow,
-                            sectionGap: sectionGap,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
     if (!access.needsOrderStream) {
-      return buildScaffold(
-        const _DashboardOrderState(docs: [], isLoading: false),
-        const <AggregatorConfig>[],
+      return _buildScaffold(
+        context: context,
+        orderState: const _DashboardOrderState(docs: [], isLoading: false),
+        aggregatorConfigs: const <AggregatorConfig>[],
+        access: access,
+        userScope: userScope,
+        branchFilter: branchFilter,
+        primary: primary,
+        isDark: isDark,
+        cardBg: cardBg,
+        glassBorder: glassBorder,
+        premiumShadow: premiumShadow,
+        pagePadding: pagePadding,
+        sectionGap: sectionGap,
+        compactLarge: compactLarge,
+        visibleTabs: visibleTabs,
+        activeTab: activeTab,
       );
     }
-
-    try {
-      _updateStreamsAndFutures(context);
-    } catch (e, st) {
-      LargeScreenErrorState.logTechnical(
-        'DashboardScreenLarge._updateStreamsAndFutures',
-        e,
-        st,
-      );
-    }
-
-    final dateWindow = _dateWindow(_selectedDateRange);
-    final dateStr = DateFormat('yyyy-MM-dd').format(dateWindow.start);
-    final filterBranchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    final targetBranchIds = filterBranchIds.isEmpty ? userScope.branchIds : filterBranchIds;
 
     return StreamBuilder<DashboardStatsModel>(
       stream: _dashboardStatsStream,
@@ -795,16 +748,117 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             return StreamBuilder<List<AggregatorConfig>>(
               stream: _aggregatorConfigsStream,
               builder: (context, aggregatorSnapshot) {
-                return buildScaffold(
-                  orderState,
-                  aggregatorSnapshot.data ?? const <AggregatorConfig>[],
+                return _buildScaffold(
+                  context: context,
+                  orderState: orderState,
+                  aggregatorConfigs: aggregatorSnapshot.data ?? const <AggregatorConfig>[],
                   stats: stats,
+                  access: access,
+                  userScope: userScope,
+                  branchFilter: branchFilter,
+                  primary: primary,
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  glassBorder: glassBorder,
+                  premiumShadow: premiumShadow,
+                  pagePadding: pagePadding,
+                  sectionGap: sectionGap,
+                  compactLarge: compactLarge,
+                  visibleTabs: visibleTabs,
+                  activeTab: activeTab,
                 );
               },
             );
           },
         );
       },
+    );
+  }
+
+  Widget _buildScaffold({
+    required BuildContext context,
+    required _DashboardOrderState orderState,
+    required List<AggregatorConfig> aggregatorConfigs,
+    DashboardStatsModel? stats,
+    required _DashboardAccess access,
+    required UserScopeService userScope,
+    required BranchFilterService branchFilter,
+    required Color primary,
+    required bool isDark,
+    required Color cardBg,
+    required Color glassBorder,
+    required List<BoxShadow> premiumShadow,
+    required double pagePadding,
+    required double sectionGap,
+    required bool compactLarge,
+    required List<_DashboardLargeTab> visibleTabs,
+    required _DashboardLargeTab activeTab,
+  }) {
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                pagePadding,
+                pagePadding,
+                pagePadding,
+                pagePadding + 12,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints:
+                      BoxConstraints(maxWidth: compactLarge ? 1180 : 1400),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!access.hasAnyContent)
+                        _buildTierEmptyState(context, primary, cardBg,
+                            glassBorder, premiumShadow)
+                      else ...[
+                        _buildDashboardTabs(
+                          context,
+                          visibleTabs,
+                          activeTab,
+                          access,
+                          primary,
+                          glassBorder,
+                          compactLarge,
+                        ),
+                        if (_resumeRefreshing) ...[
+                          const SizedBox(height: 12),
+                          _DashboardInlineNotice(
+                            text: 'Refreshing dashboard after resume...',
+                            color: primary,
+                          ),
+                        ],
+                        SizedBox(height: sectionGap),
+                        _buildDashboardTabBody(
+                          context: context,
+                          tab: activeTab,
+                          access: access,
+                          orderState: orderState,
+                          aggregatorConfigs: aggregatorConfigs,
+                          stats: stats,
+                          userScope: userScope,
+                          branchFilter: branchFilter,
+                          primary: primary,
+                          isDark: isDark,
+                          cardBg: cardBg,
+                          glassBorder: glassBorder,
+                          premiumShadow: premiumShadow,
+                          sectionGap: sectionGap,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -829,7 +883,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _DashboardLargeTab tab,
     _DashboardAccess access,
   ) {
-    final visibleTabs = _visibleDashboardTabs(access);
+    final industry = context.read<IndustryContextService>().currentIndustry;
+    final visibleTabs = _visibleDashboardTabs(access, industry);
     if (!visibleTabs.contains(tab)) {
       debugPrint(
         'Dashboard tab selection ignored because ${tab.name} is not visible.',
@@ -839,8 +894,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     _selectVisibleDashboardTab(tab, visibleTabs);
   }
 
-  List<_DashboardLargeTab> _visibleDashboardTabs(_DashboardAccess access) {
-    final industry = context.read<IndustryContextService>().currentIndustry;
+  List<_DashboardLargeTab> _visibleDashboardTabs(
+    _DashboardAccess access,
+    IndustryType industry,
+  ) {
     return [
       if (access.hasKpis || access.dailyBriefing || access.aiInsights)
         _DashboardLargeTab.overview,
@@ -1147,6 +1204,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             _ordersStream = null;
             _expensesStream = null;
             _dashboardStatsStream = null;
+            _pnlFuture = null;
+            _lastPnlDate = null;
             _lastDateRange = null;
           });
         },
@@ -1188,6 +1247,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           _ordersStream = null;
           _expensesStream = null;
           _dashboardStatsStream = null;
+          _pnlFuture = null;
+          _lastPnlDate = null;
           _lastDateRange = null;
         });
       },
@@ -1280,7 +1341,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             width: 72,
             height: 72,
             decoration: BoxDecoration(
-              color: primary.withOpacity(0.1),
+              color: primary.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(20),
             ),
             child: Icon(
@@ -1311,18 +1372,21 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     );
   }
 
+  TextStyle _sectionTitleStyle(BuildContext context) {
+    return TextStyle(
+      fontSize: 20,
+      fontWeight: FontWeight.w900,
+      letterSpacing: -0.5,
+      color: context.appColors.textPrimary,
+    );
+  }
+
   Widget _buildSectionTitle(BuildContext context, String title, bool isDark) {
-    final colors = context.appColors;
     return Padding(
       padding: const EdgeInsets.only(left: 8),
       child: Text(
         title,
-        style: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w900,
-          letterSpacing: -0.5,
-          color: colors.textPrimary,
-        ),
+        style: _sectionTitleStyle(context),
       ),
     );
   }
@@ -1333,7 +1397,6 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     required Color primary,
     required bool compact,
   }) {
-    final colors = context.appColors;
     return LayoutBuilder(
       builder: (context, constraints) {
         final showWrap = constraints.maxWidth < 680;
@@ -1341,12 +1404,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           padding: const EdgeInsets.only(left: 8),
           child: Text(
             title,
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w900,
-              letterSpacing: -0.5,
-              color: colors.textPrimary,
-            ),
+            style: _sectionTitleStyle(context),
           ),
         );
         final filter = _buildDateRangeFilter(primary, compact: compact);
@@ -1503,7 +1561,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         : _safeDashboardValue<String>(
             'overview.bestSeller',
             'Unavailable',
-            () => _bestSellerLabel(docs),
+            () => _bestSellerLabelCached(docs),
           );
     final delayedOrders = stats != null
         ? stats.delayedOrders
@@ -1809,7 +1867,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           : (isPnlLoading ? null : 'This Month'),
                       subtitle: isPnlLoading || data == null
                           ? null
-                          : 'After COGS + QAR ${(data.totalOperatingExpenses + data.totalLabourCost).toStringAsFixed(0)} expenses',
+                          : 'After COGS + ${CurrencyFormatter.format(data.totalOperatingExpenses + data.totalLabourCost)} expenses',
                       onTap: () =>
                           _openDashboardTarget(context, AppTab.reportFinance),
                       isDark: isDark,
@@ -1944,7 +2002,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       color: count > 0 ? Colors.redAccent : Colors.grey,
                       badge: hasError
                           ? 'Unavailable'
-                          : (!snap.hasData ? null : 'Needs refill'),
+                          : (!snap.hasData ? null : (count > 0 ? 'Needs refill' : 'Stock OK')),
                       onTap: () =>
                           _openDashboardTarget(context, AppTab.inventory),
                       isDark: isDark,
@@ -2160,23 +2218,31 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         ? usableWidth
         : (usableWidth - gap * (columns - 1)) / columns;
 
+    final remainder = cards.length % columns;
+    final fillers = (columns > 1 && remainder > 0) ? columns - remainder : 0;
+    final paddedCards = [
+      ...cards,
+      for (int i = 0; i < fillers; i++) SizedBox(width: cardWidth),
+    ];
+
     return Wrap(
       spacing: gap,
       runSpacing: gap,
-      children:
-          cards.map((card) => SizedBox(width: cardWidth, child: card)).toList(),
+      children: paddedCards
+          .map((card) => SizedBox(width: cardWidth, child: card))
+          .toList(),
     );
   }
 
   int _balancedKpiColumnCount(double maxWidth, int count) {
     if (count <= 1) return 1;
     if (count <= 4) {
-      if (maxWidth >= 760) return count;
-      if (maxWidth >= 500) return 2;
+      if (maxWidth >= ResponsiveHelper.desktopWidthBreakpoint) return count;
+      if (maxWidth >= ResponsiveHelper.phoneWidthBreakpoint) return 2;
       return 1;
     }
-    if (maxWidth >= 780) return math.min(5, count);
-    if (maxWidth >= 560) return math.min(3, count);
+    if (maxWidth >= ResponsiveHelper.desktopWidthBreakpoint) return math.min(5, count);
+    if (maxWidth >= ResponsiveHelper.phoneWidthBreakpoint) return math.min(3, count);
     return math.min(2, count);
   }
 
@@ -2274,14 +2340,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          'Revenue flow over the current business day.',
+                          'Revenue flow for ${_dateWindow(_selectedDateRange).label}.',
                           style: TextStyle(
                             fontSize: 14,
                             color: Theme.of(context)
                                 .textTheme
                                 .bodyMedium
                                 ?.color
-                                ?.withOpacity(0.6),
+                                ?.withValues(alpha: 0.6),
                           ),
                         ),
                       ],
@@ -2339,10 +2405,10 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.orange.withOpacity(0.1),
+                            color: Colors.orange.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                                color: Colors.orange.withOpacity(0.3)),
+                                color: Colors.orange.withValues(alpha: 0.3)),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -2406,7 +2472,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         color: Colors.white,
                         fontSize: 13,
                         fontWeight: FontWeight.bold),
-                    format: 'point.x\nQAR point.y',
+                    format: 'point.x\n${CurrencyFormatter.defaultSymbol.trim()} point.y',
                   ),
                   series: <CartesianSeries>[
                     SplineAreaSeries<_HourlyOrderData, String>(
@@ -2414,15 +2480,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       xValueMapper: (data, _) => data.hour,
                       yValueMapper: (data, _) => data.revenue,
                       splineType: SplineType.monotonic,
-                      color: primary.withOpacity(0.4),
+                      color: primary.withValues(alpha: 0.4),
                       borderColor: primary,
                       borderWidth: 3,
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          primary.withOpacity(0.3),
-                          primary.withOpacity(0.0),
+                          primary.withValues(alpha: 0.3),
+                          primary.withValues(alpha: 0.0),
                         ],
                       ),
                     ),
@@ -2483,7 +2549,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         );
       case _DashboardDateRange.month:
         return _DashboardDateWindow(
-          start: TimeUtils.restaurantDateTime(now.year, now.month, 1, 6),
+          start: TimeUtils.restaurantDateTime(now.year, now.month, 1, todayStart.hour),
           end: todayEnd,
           label: DateFormat('MMMM').format(now),
           shortLabel: 'Month',
@@ -2560,7 +2626,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     return docs.where((doc) {
       final data = doc.data();
       return AppConstants.normalizeOrderType(
-            (data['Order_type'] ?? data['orderType']).toString(),
+            (data['Order_type'] ?? data['orderType'] ?? '').toString(),
           ) ==
           AppConstants.orderTypeTakeaway;
     }).length;
@@ -2600,7 +2666,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         return false;
       }
       if (AggregatorService.isAggregatorOrderData(data, configs: configs)) {
-        return true;
+        return false;
       }
       final source = AggregatorService.normalizeSource(
         data['orderSource'] ??
@@ -2617,6 +2683,21 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         'web',
       }.contains(source);
     }).length;
+  }
+
+  String _bestSellerLabelCached(
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+  ) {
+    final firstId = docs.isEmpty ? '' : docs.first.id;
+    if (_cachedBestSeller != null &&
+        _cachedBestSellerDocCount == docs.length &&
+        _cachedBestSellerFirstId == firstId) {
+      return _cachedBestSeller!;
+    }
+    _cachedBestSellerDocCount = docs.length;
+    _cachedBestSellerFirstId = firstId;
+    _cachedBestSeller = _bestSellerLabel(docs);
+    return _cachedBestSeller!;
   }
 
   String _bestSellerLabel(
@@ -2763,13 +2844,6 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     Set<String> keys,
     List<AggregatorConfig> configs,
   ) {
-    const priority = {
-      'sendit': 0,
-      'talabat': 1,
-      'snoonu': 2,
-      'rafeeq': 3,
-      'keeta': 4,
-    };
     final activeConfigKeys = configs
         .where((config) => config.isActive)
         .map((config) => AggregatorService.normalizeSource(config.sourceKey))
@@ -2779,13 +2853,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     for (final key in activeConfigKeys) {
       if (keys.contains(key) && !ordered.contains(key)) ordered.add(key);
     }
-    final remaining = keys.where((key) => !ordered.contains(key)).toList()
-      ..sort((a, b) {
-        final pa = priority[a] ?? 99;
-        final pb = priority[b] ?? 99;
-        if (pa != pb) return pa.compareTo(pb);
-        return a.compareTo(b);
-      });
+    final remaining = keys.where((key) => !ordered.contains(key)).toList()..sort();
     return [...ordered, ...remaining];
   }
 
@@ -2797,9 +2865,11 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     Color glassBorder,
     List<BoxShadow> premiumShadow,
     _DashboardOrderState orderState,
-    List<AggregatorConfig> aggregatorConfigs,
-  ) {
-    final summary = _buildAggregatorSummary(orderState.docs, aggregatorConfigs);
+    List<AggregatorConfig> aggregatorConfigs, {
+    _AggregatorDashboardSummary? precomputedSummary,
+  }) {
+    final summary = precomputedSummary ??
+        _buildAggregatorSummary(orderState.docs, aggregatorConfigs);
     final windowLabel = _dateWindow(_selectedDateRange).shortLabel;
 
     if (orderState.isLoading) {
@@ -3118,7 +3188,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       case 'keeta':
         return const Color(0xFF16A34A);
       default:
-        return fallback;
+        const palette = [
+          Color(0xFF6366F1),
+          Color(0xFFF59E0B),
+          Color(0xFF10B981),
+          Color(0xFF8B5CF6),
+          Color(0xFFEC4899),
+          Color(0xFF14B8A6),
+        ];
+        return palette[sourceKey.hashCode.abs() % palette.length];
     }
   }
 
@@ -3210,7 +3288,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          '${orderState.docs.length} orders grouped by type',
+                          'Showing 5 per group · ${orderState.docs.length} orders total',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
@@ -3368,7 +3446,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       }
 
       final type = AppConstants.normalizeOrderType(
-        (data['Order_type'] ?? data['orderType'] ?? data['type']).toString(),
+        (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '').toString(),
       );
       final source = AggregatorService.normalizeSource(
         data['orderSource'] ??
@@ -3530,10 +3608,13 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final orderId = doc.id;
     final displayNumber =
         OrderNumberHelper.getDisplayNumber(data, orderId: orderId);
-    final customer = data['customerName'] as String? ?? 'Guest';
-    final status = data['status'] as String? ?? 'pending';
-    final orderType = data['Order_type'] as String? ?? 'delivery';
-    final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
+    final rawCustomer = SafeFirestoreValue.text(data['customerName']);
+    final customer = rawCustomer.isEmpty ? 'Guest' : rawCustomer;
+    final rawStatus = SafeFirestoreValue.text(data['status']);
+    final status = rawStatus.isEmpty ? 'pending' : rawStatus;
+    final rawOrderType = SafeFirestoreValue.text(data['Order_type'] ?? data['orderType']);
+    final orderType = rawOrderType.isEmpty ? 'delivery' : rawOrderType;
+    final amount = SafeFirestoreValue.number(data['totalAmount']);
 
     final statusColor = _getStatusColor(status);
     final typeIcon = _getOrderTypeIcon(orderType);
@@ -3546,7 +3627,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
         color: Colors.transparent,
         child: InkWell(
           onTap: () => _openDashboardTarget(context, AppTab.orders),
-          hoverColor: primary.withOpacity(0.05),
+          hoverColor: primary.withValues(alpha: 0.05),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             child: Row(
@@ -3559,7 +3640,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         height: 40,
                         width: 40,
                         decoration: BoxDecoration(
-                          color: primary.withOpacity(0.1),
+                          color: primary.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Icon(
@@ -3594,7 +3675,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                                     .textTheme
                                     .bodyMedium
                                     ?.color
-                                    ?.withOpacity(0.7),
+                                    ?.withValues(alpha: 0.7),
                               ),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -3614,7 +3695,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                               .textTheme
                               .bodyMedium
                               ?.color
-                              ?.withOpacity(0.6)),
+                              ?.withValues(alpha: 0.6)),
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
@@ -3638,7 +3719,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
+                        color: statusColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -3677,7 +3758,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                             .textTheme
                             .bodyMedium
                             ?.color
-                            ?.withOpacity(0.6),
+                            ?.withValues(alpha: 0.6),
                         size: 22,
                       ),
                       splashRadius: 20,
@@ -3791,7 +3872,7 @@ class _DashboardInlineNotice extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════════════
 // PREMIUM KPI CARD WIDGET (Clean White Box Style)
 // ═══════════════════════════════════════════════════════════════════════════════
-class _PremiumKpiCard extends StatefulWidget {
+class _PremiumKpiCard extends StatelessWidget {
   final String title;
   final String value;
   final IconData icon;
@@ -3819,23 +3900,20 @@ class _PremiumKpiCard extends StatefulWidget {
   });
 
   @override
-  State<_PremiumKpiCard> createState() => _PremiumKpiCardState();
-}
-
-class _PremiumKpiCardState extends State<_PremiumKpiCard> {
-  @override
   Widget build(BuildContext context) {
     try {
       return _buildCard(
-        value: widget.value,
-        trend: widget.badge ?? widget.subtitle ?? 'Live',
-        tooltip: widget.subtitle,
-        onTap: widget.onTap,
+        context,
+        value: value,
+        trend: badge ?? subtitle ?? 'Live',
+        tooltip: subtitle,
+        onTap: onTap,
       );
     } catch (error, stack) {
-      debugPrint('[DashboardKpiCard][${widget.title}] $error');
-      debugPrint('[DashboardKpiCard][${widget.title}] $stack');
+      debugPrint('[DashboardKpiCard][$title] $error');
+      debugPrint('[DashboardKpiCard][$title] $stack');
       return _buildCard(
+        context,
         value: '--',
         trend: 'Unavailable',
         tooltip: 'This metric could not refresh',
@@ -3843,18 +3921,19 @@ class _PremiumKpiCardState extends State<_PremiumKpiCard> {
     }
   }
 
-  Widget _buildCard({
+  Widget _buildCard(
+    BuildContext context, {
     required String value,
     required String trend,
     String? tooltip,
     VoidCallback? onTap,
   }) {
     final metric = LargeKpiMetric(
-      label: widget.title,
+      label: title,
       value: value,
       trend: trend,
-      icon: widget.icon,
-      color: widget.color,
+      icon: icon,
+      color: color,
       progress: value == '--' || value == '...' ? 0 : 1,
       onTap: onTap,
       tooltip: tooltip,
@@ -3864,12 +3943,12 @@ class _PremiumKpiCardState extends State<_PremiumKpiCard> {
     return LargeKpiCard(
       metric: metric,
       compact: MediaQuery.sizeOf(context).width < 1120,
-      cardBg: widget.cardBg,
-      glassBorder: widget.glassBorder,
-      premiumShadow: widget.premiumShadow,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
       appTextVariant: theme.hintColor,
       appText: theme.textTheme.bodyLarge?.color ??
-          (widget.isDark ? Colors.white : Colors.black87),
+          (isDark ? Colors.white : Colors.black87),
     );
   }
 }

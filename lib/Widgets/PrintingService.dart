@@ -2616,10 +2616,8 @@ class PrintingService {
               _cachedLogo!.offsetInBytes, _cachedLogo!.lengthInBytes))
           : null;
 
-      await _dispatchPrintJob(
-          context: context,
-          jobName: "QR_${tableName.replaceAll(' ', '_')}",
-          slot: PrinterSlot.receipt,
+      await Printing.layoutPdf(
+          name: "QR_${tableName.replaceAll(' ', '_')}",
           onLayout: (PdfPageFormat format) async {
             final pdf = pw.Document();
             pdf.addPage(pw.Page(

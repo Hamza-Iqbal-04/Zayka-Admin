@@ -10,6 +10,7 @@ import '../../../../main.dart';
 import '../../../../constants.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
+import '../../../../services/pos/pos_order_query_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../../../Widgets/CancellationDialog.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -54,24 +55,53 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   bool _isBusy = false;
   String? _busyAction; // e.g. 'pay_all', 'transfer', 'complete', 'cancel_<id>'
 
-  late final Stream<QuerySnapshot> _ordersStream;
+  // Bug 5 fix: changed stream type to List<QueryDocumentSnapshot> to allow
+  // using mergeQueryStreams for chunked whereIn queries across all active
+  // operational statuses. QuerySnapshot type limited to single whereIn chunks.
+  late final Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _ordersStream;
 
   @override
   void initState() {
     super.initState();
-    _ordersStream = FirebaseFirestore.instance
+    // Bug 5 fix: query ALL active operational statuses, not just the original
+    // 4 (pending/preparing/prepared/served). Stale orders can end up in
+    // extended states like 'waiting_payment', 'open', 'placed', etc. which
+    // would otherwise be invisible in this dialog while keeping the table locked.
+    //
+    // Firestore limits whereIn to 10 values, so we chunk the statuses and
+    // merge the streams client-side (deduplicating by doc ID).
+    _ordersStream = _buildOrdersStream();
+  }
+
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _buildOrdersStream() {
+    // Guard: if no branch is available, return an empty stream.
+    if (widget.branchIds.isEmpty) {
+      return Stream.value(const []);
+    }
+
+    final ordersRef = FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
-        .where('branchIds', arrayContains: widget.branchIds.first)
-        .where('tableId', isEqualTo: widget.tableId)
-        .where('Order_type', isEqualTo: 'dine_in')
-        .where('status', whereIn: [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-        ])
-        .orderBy('timestamp', descending: false)
-        .snapshots();
+        .withConverter<Map<String, dynamic>>(
+          fromFirestore: (s, _) => s.data() ?? {},
+          toFirestore: (v, _) => v,
+        );
+
+    final allActiveStatuses = PosOrderQueryService.activeOperationalStatuses;
+    final chunks = PosOrderQueryService.chunks(allActiveStatuses, 10);
+
+    final queries = chunks.map<Query<Map<String, dynamic>>>((chunk) =>
+      ordersRef
+          .where('branchIds', arrayContains: widget.branchIds.first)
+          .where('tableId', isEqualTo: widget.tableId)
+          .where('Order_type', isEqualTo: 'dine_in')
+          .where('status', whereIn: chunk)
+          .orderBy('timestamp', descending: false),
+    ).toList();
+
+    return PosOrderQueryService.mergeQueryStreams(
+      queries,
+      debugLabel: 'TableOrdersDialog active orders',
+    );
   }
 
   // ── Helpers ────────────────────────────────────────────────────
@@ -329,7 +359,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
   Widget _buildOrdersList(BuildContext context) {
     final colors = context.appColors;
-    return StreamBuilder<QuerySnapshot>(
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
       stream: _ordersStream,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
@@ -355,7 +385,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           );
         }
 
-        final orders = snapshot.data?.docs ?? [];
+        final orders = snapshot.data ?? [];
 
         if (orders.isEmpty) {
           return Center(
@@ -382,10 +412,10 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         // Compute aggregates
         double outstandingTotal = 0;
         bool allServedAndPaid = orders.isNotEmpty;
-        final payableOrders = <DocumentSnapshot>[];
+        final payableOrders = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
 
         for (final doc in orders) {
-          final data = doc.data() as Map<String, dynamic>? ?? <String, dynamic>{};
+          final data = doc.data();
           final outstanding = _safeOutstanding(data);
           outstandingTotal += outstanding;
           if (outstanding > 0.001) {
@@ -409,7 +439,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (context, index) {
                   final doc = orders[index];
-                  final data = doc.data() as Map<String, dynamic>? ?? <String, dynamic>{};
+                  final data = doc.data();
                   return _OrderCard(
                     orderId: doc.id,
                     data: data,
@@ -439,8 +469,8 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
   Widget _buildFooter(
     BuildContext context,
-    List<DocumentSnapshot> orders,
-    List<DocumentSnapshot> payableOrders,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> orders,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> payableOrders,
     double outstandingTotal,
     bool allServedAndPaid,
   ) {
@@ -567,7 +597,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
   Future<void> _handlePayAll(
     BuildContext context,
-    List<DocumentSnapshot> orders,
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> orders,
     double grandTotal,
   ) async {
     final posService = context.read<PosService>();
@@ -960,6 +990,13 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
   // ── Force Clear ────────────────────────────────────────────────
 
   Future<void> _handleForceClear(BuildContext context) async {
+    // Bug 6 fix: guard against empty branchIds to prevent RangeError crash
+    // on branchIds.first. Show a user-visible error instead of crashing.
+    if (widget.branchIds.isEmpty) {
+      _showError('Branch information is missing. Cannot force clear table.');
+      return;
+    }
+
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
 

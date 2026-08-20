@@ -1461,7 +1461,9 @@ class _PaymentMonitorSheetState extends State<_PaymentMonitorSheet>
   }
 
   void _reopenPaymentTab() {
-    html.window.open(widget.paymentUrl, '_blank');
+    if (kIsWeb) {
+      html.window.open(widget.paymentUrl, '_blank');
+    }
     _showInfoSnackbar('Payment tab reopened.', isError: false);
   }
 

@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../main.dart';
+import '../../services/export/csv_export_service.dart';
 import '../../services/inventory/variance_analysis_service.dart';
 import '../../services/inventory/replenishment_service.dart';
 import '../../Models/inventory/stock_status.dart';
@@ -27,6 +32,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   String? _reportBranchId;
   String _reportPeriod = '';
   String _selectedPeriod = '7d';
+  DateTimeRange? _customDateRange;
   bool _isLoading = false;
   Map<String, dynamic>? _report;
   // FIX H15: store the last error so we can show a retry button
@@ -61,6 +67,9 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   DateTimeRange _getDateRange() {
     final now = DateTime.now();
+    if (_selectedPeriod == 'custom' && _customDateRange != null) {
+      return _customDateRange!;
+    }
     switch (_selectedPeriod) {
       case '7d':
         return DateTimeRange(
@@ -80,7 +89,10 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
   Future<void> _loadReport() async {
     if (_selectedBranchId == null || _selectedBranchId!.isEmpty) return;
     // FIX H16: skip if we already have a report for this branch+period
-    final key = '$_selectedBranchId|$_selectedPeriod';
+    final rangeKey = _selectedPeriod == 'custom' && _customDateRange != null
+        ? '${_customDateRange!.start.millisecondsSinceEpoch}_${_customDateRange!.end.millisecondsSinceEpoch}'
+        : _selectedPeriod;
+    final key = '$_selectedBranchId|$rangeKey';
     if (_reportBranchId == key && !_isLoading) return;
     _reportBranchId = key;
     setState(() {
@@ -110,6 +122,157 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
               'Report could not load. Check your connection and try again.';
         });
       }
+    }
+  }
+
+  Future<void> _exportVarianceReport(
+    BuildContext context,
+    List<StockVariance> items,
+    String branchName,
+    DateTimeRange range,
+  ) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Export Audit Report',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.table_view, color: Colors.green),
+              title: const Text('CSV Format (.csv)'),
+              subtitle: const Text('Compatible with spreadsheet tools'),
+              onTap: () => Navigator.pop(ctx, 'csv'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.picture_as_pdf, color: Colors.red),
+              title: const Text('PDF Format (.pdf)'),
+              subtitle: const Text('Printable audit document with header'),
+              onTap: () => Navigator.pop(ctx, 'pdf'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+
+    final nowStr = DateFormat('yyyyMMdd_HHmm').format(DateTime.now());
+    final rangeStr =
+        '${DateFormat('yyyy-MM-dd').format(range.start)} to ${DateFormat('yyyy-MM-dd').format(range.end)}';
+
+    if (choice == 'csv') {
+      final rows = <List<dynamic>>[];
+      rows.add([
+        'Ingredient Name',
+        'Unit',
+        'Opening Stock',
+        'Stock In (+)',
+        'Stock Out (-)',
+        'Theoretical Stock',
+        'Actual Stock',
+        'Variance (Diff)',
+        'Variance %',
+        'Category',
+      ]);
+
+      for (final v in items) {
+        rows.add([
+          v.ingredientName,
+          v.unit,
+          v.openingStock,
+          v.stockIn,
+          v.stockOut,
+          v.theoreticalStock,
+          v.actualStock,
+          v.variance,
+          '${v.variancePercent.toStringAsFixed(1)}%',
+          v.varianceCategory.toUpperCase(),
+        ]);
+      }
+
+      await CsvExportService.exportCustomRows(
+        context,
+        'Inventory_Audit_${branchName.replaceAll(' ', '_')}_$nowStr.csv',
+        rows,
+      );
+    } else if (choice == 'pdf') {
+      final pdf = pw.Document();
+      pdf.addPage(
+        pw.MultiPage(
+          pageFormat: PdfPageFormat.a4.landscape,
+          margin: const pw.EdgeInsets.all(24),
+          header: (ctx) => pw.Container(
+            padding: const pw.EdgeInsets.only(bottom: 12),
+            decoration: const pw.BoxDecoration(
+              border: pw.Border(
+                  bottom: pw.BorderSide(width: 1, color: PdfColors.grey300)),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text('Actual vs. Theoretical Inventory Audit',
+                        style: pw.TextStyle(
+                            fontSize: 16, fontWeight: pw.FontWeight.bold)),
+                    pw.Text('Branch: $branchName  |  Period: $rangeStr',
+                        style: const pw.TextStyle(
+                            fontSize: 10, color: PdfColors.grey700)),
+                  ],
+                ),
+                pw.Text(
+                    'Generated: ${DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())}',
+                    style: const pw.TextStyle(
+                        fontSize: 10, color: PdfColors.grey700)),
+              ],
+            ),
+          ),
+          build: (ctx) => [
+            pw.SizedBox(height: 10),
+            pw.TableHelper.fromTextArray(
+              border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.5),
+              headerStyle: pw.TextStyle(
+                  fontSize: 9,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.white),
+              headerDecoration:
+                  const pw.BoxDecoration(color: PdfColors.indigo700),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              headers: [
+                'Ingredient',
+                'Opening',
+                'In (+)',
+                'Out (-)',
+                'Theoretical',
+                'Actual',
+                'Variance',
+                'Variance %',
+                'Category',
+              ],
+              data: items
+                  .map((v) => [
+                        v.ingredientName,
+                        '${v.openingStock.toStringAsFixed(2)} ${v.unit}',
+                        '${v.stockIn.toStringAsFixed(2)} ${v.unit}',
+                        '${v.stockOut.toStringAsFixed(2)} ${v.unit}',
+                        '${v.theoreticalStock.toStringAsFixed(2)} ${v.unit}',
+                        '${v.actualStock.toStringAsFixed(2)} ${v.unit}',
+                        '${v.variance.toStringAsFixed(2)} ${v.unit}',
+                        '${v.variancePercent.toStringAsFixed(1)}%',
+                        v.varianceCategory.toUpperCase(),
+                      ])
+                  .toList(),
+            ),
+          ],
+        ),
+      );
+      await Printing.layoutPdf(
+        onLayout: (format) async => pdf.save(),
+        name: 'Inventory_Audit_${branchName.replaceAll(' ', '_')}_$nowStr.pdf',
+      );
     }
   }
 
@@ -193,41 +356,98 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
               ),
               const SizedBox(width: 12),
               // Period selector
-              ...['7d', '14d', '30d'].map((p) => Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: Center(
-                          child: Text(
-                              p == '7d'
-                                  ? '7 Days'
-                                  : p == '14d'
-                                      ? '14 Days'
-                                      : '30 Days',
-                              style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                  color: _selectedPeriod == p
-                                      ? Colors.white
-                                      : theme.textTheme.bodyMedium?.color)),
-                        ),
-                        selected: _selectedPeriod == p,
-                        selectedColor: primary,
-                        onSelected: (_) {
-                          // FIX M10: setState so the chip highlight updates
-                          // immediately, before the async _loadReport completes.
-                          setState(() {
-                            _selectedPeriod = p;
-                            _reportBranchId = null; // force reload
-                          });
-                          _loadReport();
-                        },
-                        visualDensity: VisualDensity.compact,
-                      ),
+              ...['7d', '14d', '30d'].map((p) => Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(
+                          p == '7d'
+                              ? '7 Days'
+                              : p == '14d'
+                                  ? '14 Days'
+                                  : '30 Days',
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                              color: _selectedPeriod == p
+                                  ? Colors.white
+                                  : theme.textTheme.bodyMedium?.color)),
+                      selected: _selectedPeriod == p,
+                      selectedColor: primary,
+                      onSelected: (_) {
+                        // FIX M10: setState so the chip highlight updates
+                        // immediately, before the async _loadReport completes.
+                        setState(() {
+                          _selectedPeriod = p;
+                          _reportBranchId = null; // force reload
+                        });
+                        _loadReport();
+                      },
+                      visualDensity: VisualDensity.compact,
                     ),
                   )),
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  label: Text(
+                    _selectedPeriod == 'custom' && _customDateRange != null
+                        ? '${DateFormat('MM/dd').format(_customDateRange!.start)} - ${DateFormat('MM/dd').format(_customDateRange!.end)}'
+                        : 'Custom',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: _selectedPeriod == 'custom'
+                          ? Colors.white
+                          : theme.textTheme.bodyMedium?.color,
+                    ),
+                  ),
+                  selected: _selectedPeriod == 'custom',
+                  selectedColor: primary,
+                  onSelected: (_) async {
+                    final picked = await showDateRangePicker(
+                      context: context,
+                      firstDate: DateTime(2022),
+                      lastDate: DateTime.now(),
+                      initialDateRange: _customDateRange ??
+                          DateTimeRange(
+                            start: DateTime.now().subtract(const Duration(days: 7)),
+                            end: DateTime.now(),
+                          ),
+                    );
+                    if (picked != null) {
+                      setState(() {
+                        _selectedPeriod = 'custom';
+                        _customDateRange = picked;
+                        _reportBranchId = null;
+                      });
+                      _loadReport();
+                    }
+                  },
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              const Spacer(),
+              if (_report != null)
+                OutlinedButton.icon(
+                  onPressed: _isLoading
+                      ? null
+                      : () {
+                          final items = (_report!['report'] as List<StockVariance>?) ?? <StockVariance>[];
+                          final bName = _selectedBranchId != null ? (_branchNames[_selectedBranchId!] ?? _selectedBranchId!) : 'Branch';
+                          _exportVarianceReport(context, items, bName, _getDateRange());
+                        },
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Export Audit'),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                  ),
+                ),
+              const SizedBox(width: 8),
               IconButton(
-                  onPressed: _loadReport,
+                  onPressed: () {
+                    setState(() => _reportBranchId = null);
+                    _loadReport();
+                  },
                   icon: const Icon(Icons.refresh, size: 18),
                   tooltip: 'Refresh'),
             ],
@@ -308,10 +528,34 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
             _summaryCard('Critical', '$critical', Icons.error, Colors.red, theme),
             _summaryCard('Concerning', '$concerning', Icons.warning, Colors.orange, theme),
             _summaryCard('Acceptable', '$acceptable', Icons.check_circle, Colors.green, theme),
-            _summaryCard('Avg Difference', '${avgVariance.toStringAsFixed(1)}%', Icons.analytics, Colors.blue, theme),
+            _summaryCard('Avg Difference', '${avgVariance.toStringAsFixed(3)}%', Icons.analytics, Colors.blue, theme),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.blue.withOpacity(0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.blue.withOpacity(0.2)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.info_outline, size: 18, color: Colors.blue),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Audit baseline is anchored to the most recent physical count prior to the audit window, factoring in all subsequent sales deductions, prep logs, waste entries, and supplier receipts.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.blue.shade200 : Colors.blue.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         // Table header
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -439,25 +683,25 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                         ])),
                 Expanded(
                     flex: 2,
-                    child: Text(v.openingStock.toStringAsFixed(1),
+                    child: Text(v.openingStock.toStringAsFixed(3),
                         style: TextStyle(
                             fontSize: 14,
                             color: theme.textTheme.bodyMedium?.color),
                         textAlign: TextAlign.right)),
                 Expanded(
                     flex: 2,
-                    child: Text('+${totalIn.toStringAsFixed(1)}',
+                    child: Text('+${totalIn.toStringAsFixed(3)}',
                         style:
                             const TextStyle(fontSize: 14, color: Colors.green),
                         textAlign: TextAlign.right)),
                 Expanded(
                     flex: 2,
-                    child: Text('-${totalOut.toStringAsFixed(1)}',
+                    child: Text('-${totalOut.toStringAsFixed(3)}',
                         style: const TextStyle(fontSize: 14, color: Colors.red),
                         textAlign: TextAlign.right)),
                 Expanded(
                     flex: 2,
-                    child: Text(v.theoreticalClosing.toStringAsFixed(1),
+                    child: Text(v.theoreticalClosing.toStringAsFixed(3),
                         style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
@@ -465,7 +709,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                         textAlign: TextAlign.right)),
                 Expanded(
                     flex: 2,
-                    child: Text(v.actualClosing.toStringAsFixed(1),
+                    child: Text(v.actualClosing.toStringAsFixed(3),
                         style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
@@ -480,7 +724,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                           color: vColor.withOpacity(0.1),
                           borderRadius: BorderRadius.circular(4)),
                       child: Text(
-                        '${v.variance >= 0 ? '+' : ''}${v.variance.toStringAsFixed(1)} (${v.variancePercent.toStringAsFixed(1)}%)',
+                        '${v.variance >= 0 ? '+' : ''}${v.variance.toStringAsFixed(3)} (${v.variancePercent.toStringAsFixed(3)}%)',
                         style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,

@@ -88,6 +88,7 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
       quantity: _qty,
       notes: _notes.trim(),
       addons: selectedAddons,
+      dishCost: item.dishCost,
     );
 
     context.read<CustomerKioskProvider>().addItem(cartItem);

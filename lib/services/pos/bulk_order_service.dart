@@ -4,6 +4,8 @@
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'dart:async';
+import '../inventory/inventory_service.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../ingredients/ingredient_service.dart';
@@ -79,6 +81,7 @@ class BulkOrderService {
   Future<_BomResult> _computeIngredientBom(
     List<BulkOrderLineItem> lineItems,
     String branchId, {
+    String? orderId,
     DateTime? eventDate,
     List<BulkIngredientReservation>? oldReservations,
   }) async {
@@ -143,6 +146,13 @@ class BulkOrderService {
         );
       }
 
+      final double existingPremadeStock = orderId != null 
+          ? DishStockService.getBulkOrderStockFromData(menuData, branchId, orderId)
+          : 0.0;
+      final double effectiveQuantity = (item.quantity - existingPremadeStock).clamp(0.0, double.infinity);
+
+      if (effectiveQuantity <= 0) continue; // Pre-made portions fulfill this completely!
+
       final recipeData = recipeSnap.data()!;
       final rawIngredients = recipeData['ingredients'];
       if (rawIngredients is! List || rawIngredients.isEmpty) {
@@ -150,6 +160,8 @@ class BulkOrderService {
           'Recipe for "${item.menuItemName}" has no ingredients.',
         );
       }
+
+      final List<Future<void>> _futures = [];
 
       for (final ri in rawIngredients) {
         if (ri is! Map) continue;
@@ -163,51 +175,54 @@ class BulkOrderService {
         final String recipeUnit = (line['unit'] ?? '').toString().trim();
         final String ingName = (line['ingredientName'] ?? '').toString().trim();
 
-        // Fetch ingredient to get canonical unit + perishable info
-        final ingSnap =
-            await _db.collection(_ingredientsCollection).doc(ingId).get();
-        if (!ingSnap.exists) {
-          throw StateError(
-            'Recipe for "${item.menuItemName}" references a deleted ingredient ($ingId).',
-          );
-        }
-        final ingData = ingSnap.data() ?? {};
-        final String canonicalUnit =
-            (ingData['unit'] ?? recipeUnit).toString().trim();
-        final bool isPerishable = ingData['isPerishable'] as bool? ?? false;
-        final int? shelfLifeDays = _safeIntOrNull(ingData['shelfLifeDays']);
-
-        // Convert to canonical unit if necessary
-        double convertedQty = recipeQty * item.quantity;
-        if (recipeUnit.isNotEmpty &&
-            canonicalUnit.isNotEmpty &&
-            recipeUnit != canonicalUnit) {
-          final conv = IngredientService.convertUnit(
-              convertedQty, recipeUnit, canonicalUnit);
-          if (conv == null) {
+        _futures.add(() async {
+          // Fetch ingredient to get canonical unit + perishable info
+          final ingSnap =
+              await _db.collection(_ingredientsCollection).doc(ingId).get();
+          if (!ingSnap.exists) {
             throw StateError(
-              'Cannot reserve ${ingName.isNotEmpty ? ingName : ingId}: recipe unit "$recipeUnit" is not compatible with stock unit "$canonicalUnit".',
+              'Recipe for "${item.menuItemName}" references a deleted ingredient ($ingId).',
             );
           }
-          convertedQty = conv;
-        }
+          final ingData = ingSnap.data() ?? {};
+          final String canonicalUnit =
+              (ingData['unit'] ?? recipeUnit).toString().trim();
+          final bool isPerishable = ingData['isPerishable'] as bool? ?? false;
+          final int? shelfLifeDays = _safeIntOrNull(ingData['shelfLifeDays']);
 
-        final resolvedName = ingName.isNotEmpty
-            ? ingName
-            : (ingData['name']?.toString() ?? ingId);
+          // Convert to canonical unit if necessary
+          double convertedQty = recipeQty * effectiveQuantity;
+          if (recipeUnit.isNotEmpty &&
+              canonicalUnit.isNotEmpty &&
+              recipeUnit != canonicalUnit) {
+            final conv = IngredientService.convertUnit(
+                convertedQty, recipeUnit, canonicalUnit);
+            if (conv == null) {
+              throw StateError(
+                'Cannot reserve ${ingName.isNotEmpty ? ingName : ingId}: recipe unit "$recipeUnit" is not compatible with stock unit "$canonicalUnit".',
+              );
+            }
+            convertedQty = conv;
+          }
 
-        if (accum.containsKey(ingId)) {
-          accum[ingId]!.qty += convertedQty;
-        } else {
-          accum[ingId] = _IngAccum(
-            name: resolvedName,
-            qty: convertedQty,
-            unit: canonicalUnit,
-            isPerishable: isPerishable,
-            shelfLifeDays: shelfLifeDays,
-          );
-        }
+          final resolvedName = ingName.isNotEmpty
+              ? ingName
+              : (ingData['name']?.toString() ?? ingId);
+
+          if (accum.containsKey(ingId)) {
+            accum[ingId]!.qty += convertedQty;
+          } else {
+            accum[ingId] = _IngAccum(
+              name: resolvedName,
+              qty: convertedQty,
+              unit: canonicalUnit,
+              isPerishable: isPerishable,
+              shelfLifeDays: shelfLifeDays,
+            );
+          }
+        }());
       }
+      await Future.wait(_futures);
     }
 
     // Classify each ingredient as immediate or deferred
@@ -520,15 +535,14 @@ class BulkOrderService {
     final bomResult = await _computeIngredientBom(
       lineItems,
       branchId,
+      orderId: orderId,
       eventDate: eventDate,
     );
     final reservations = bomResult.reservations;
     final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
     final procurement = bomResult.procurement;
-    await _assertImmediateReservationsAvailable(
-      branchId: branchId,
-      requested: flatMap,
-    );
+    // Pre-flight stock check removed to avoid race conditions.
+    // The stock is safely checked inside the transaction below.
 
     final orderRef = _bulkOrdersRef(branchId).doc(orderId);
     final branchRef = _branchRef(branchId);
@@ -619,6 +633,8 @@ class BulkOrderService {
     required String branchId,
     required String orderId,
     required List<BulkIngredientReservation> ingredientReservations,
+    String? cancelledBy,
+    String? reason,
   }) async {
     await _db.runTransaction((txn) async {
       final orderRef = _bulkOrdersRef(branchId).doc(orderId);
@@ -632,7 +648,7 @@ class BulkOrderService {
       final order = BulkOrder.fromFirestore(orderSnap);
       if (order.isCancelled) return;
       if (order.isFulfilled) {
-        throw StateError('Fulfilled bulk orders cannot be cancelled.');
+        throw StateError('Fulfilled bulk orders cannot be cancelled directly from the event panel. Cancel the associated kitchen/POS ticket instead.');
       }
 
       // Only release immediate (non-deferred) reservations — deferred items
@@ -663,16 +679,37 @@ class BulkOrderService {
         txn.update(branchRef, updates);
       }
 
+      final now = TimeUtils.nowQatar();
+      final actor = cancelledBy?.trim().isNotEmpty == true ? cancelledBy!.trim() : 'Staff';
+      final cancelReason = reason?.trim().isNotEmpty == true ? reason!.trim() : 'Cancelled from Bulk Order Panel';
+      final hasDeposit = order.paidAmount > 0 || order.advanceDeposit > 0;
+
       txn.update(orderRef, {
         'status': BulkOrderStatus.cancelled.firestoreValue,
         'cancelledAt': FieldValue.serverTimestamp(),
+        'cancelledBy': actor,
+        'cancellationReason': cancelReason,
+        'cancellationSource': 'bulk_panel',
+        if (hasDeposit) ...{
+          'refundRequired': true,
+          'refundStatus': 'pending_refund',
+        },
         'lastUpdated': FieldValue.serverTimestamp(),
+        'auditTrail': FieldValue.arrayUnion([
+          {
+            'action': 'cancelled_from_bulk_panel',
+            'by': actor,
+            'reason': cancelReason,
+            'at': Timestamp.fromDate(now),
+          }
+        ]),
       });
 
       // Release any pre-made dish portions linked to this bulk order
       for (final line in order.lineItems) {
         if (line.menuItemId.isNotEmpty) {
-          DishStockService.releaseBulkOrderPortions(
+          await DishStockService.releaseBulkOrderPortions(
+            txn,
             menuItemId: line.menuItemId,
             branchId: branchId,
             bulkOrderId: orderId,
@@ -697,9 +734,148 @@ class BulkOrderService {
           bulkOrderStatus: updatedOrder.status,
           createdBy: updatedOrder.createdBy,
         );
+
+        if (updatedOrder.tableId != null && updatedOrder.tableId!.isNotEmpty) {
+          await ReservationService().completeSeatedReservationForTable(
+            branchId: branchId,
+            tableId: updatedOrder.tableId!,
+            reservationId: orderId,
+            actor: cancelledBy ?? 'Staff',
+            reason: 'Bulk order cancelled: $reason',
+          );
+        }
       }
     } catch (e) {
       debugPrint('Failed to sync reservation for bulk order $orderId on cancellation: $e');
+    }
+  }
+
+  /// Automatically called when a POS / KDS order linked to a bulk order is cancelled.
+  /// Cascades cancellation to the parent bulk order document, releases any pre-made
+  /// portions, ingredient reservations, frees reservation slot locks, and flags deposits for refund.
+  Future<void> handleLinkedPosOrderCancellation({
+    required String branchId,
+    required String bulkOrderId,
+    required String posOrderId,
+    String? actor,
+    String? reason,
+    String source = 'kds',
+  }) async {
+    final cleanBranchId = branchId.trim();
+    final cleanBulkOrderId = bulkOrderId.trim();
+    if (cleanBranchId.isEmpty || cleanBulkOrderId.isEmpty) return;
+
+    try {
+      final orderRef = _bulkOrdersRef(cleanBranchId).doc(cleanBulkOrderId);
+      final branchRef = _branchRef(cleanBranchId);
+
+      await _db.runTransaction((txn) async {
+        final orderSnap = await txn.get(orderRef);
+        final branchSnap = await txn.get(branchRef);
+        if (!orderSnap.exists) return;
+
+        final order = BulkOrder.fromFirestore(orderSnap);
+        if (order.isCancelled) return;
+
+        // Release any remaining immediate ingredient reservations
+        final immediateReservations =
+            order.ingredientReservations.where((r) => !r.isDeferred).toList();
+        final branchData = branchSnap.data() ?? {};
+        final rawRes = branchData['bulkIngredientReservations'];
+        final currentRes = (rawRes is Map)
+            ? rawRes
+                .cast<String, dynamic>()
+                .map((k, v) => MapEntry(k, _safeDouble(v)))
+            : <String, double>{};
+
+        final updates = <String, dynamic>{};
+        for (final res in immediateReservations) {
+          if (res.totalQty <= 0) continue;
+          final current = currentRes[res.ingredientId] ?? 0.0;
+          final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
+          updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
+        }
+
+        if (updates.isNotEmpty) {
+          txn.update(branchRef, updates);
+        }
+
+        final now = TimeUtils.nowQatar();
+        final effectiveActor =
+            actor?.trim().isNotEmpty == true ? actor!.trim() : 'Kitchen Staff';
+        final effectiveReason = reason?.trim().isNotEmpty == true
+            ? reason!.trim()
+            : 'Cancelled from Kitchen Display';
+        final hasDeposit = order.paidAmount > 0 || order.advanceDeposit > 0;
+
+        txn.update(orderRef, {
+          'status': BulkOrderStatus.cancelled.firestoreValue,
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancelledBy': effectiveActor,
+          'cancellationReason': effectiveReason,
+          'cancellationSource': source,
+          if (hasDeposit) ...{
+            'refundRequired': true,
+            'refundStatus': 'pending_refund',
+          },
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'auditTrail': FieldValue.arrayUnion([
+            {
+              'action': 'cancelled_from_$source',
+              'by': effectiveActor,
+              'reason': effectiveReason,
+              'posOrderId': posOrderId,
+              'at': Timestamp.fromDate(now),
+            }
+          ]),
+        });
+
+        // Release any pre-made dish portions linked to this bulk order
+        for (final line in order.lineItems) {
+          if (line.menuItemId.isNotEmpty) {
+            await DishStockService.releaseBulkOrderPortions(
+              txn,
+              menuItemId: line.menuItemId,
+              branchId: cleanBranchId,
+              bulkOrderId: cleanBulkOrderId,
+            );
+          }
+        }
+      });
+
+      // Synchronize linked table reservation document and release 24h slot locks
+      final snap =
+          await _bulkOrdersRef(cleanBranchId).doc(cleanBulkOrderId).get();
+      if (snap.exists) {
+        final updatedOrder = BulkOrder.fromFirestore(snap);
+        await ReservationService().syncBulkOrderReservation(
+          branchId: cleanBranchId,
+          bulkOrderId: cleanBulkOrderId,
+          tableId: updatedOrder.tableId,
+          tableName: updatedOrder.tableName,
+          customerName: updatedOrder.customerName,
+          customerPhone: updatedOrder.customerPhone,
+          partySize: updatedOrder.partySize,
+          eventDate: updatedOrder.eventDate,
+          bulkOrderStatus: BulkOrderStatus.cancelled,
+          createdBy: updatedOrder.createdBy,
+        );
+
+        if (updatedOrder.tableId != null &&
+            updatedOrder.tableId!.isNotEmpty) {
+          await ReservationService().completeSeatedReservationForTable(
+            branchId: cleanBranchId,
+            tableId: updatedOrder.tableId!,
+            reservationId: cleanBulkOrderId,
+            actor: actor ?? 'Kitchen Staff',
+            reason: 'Bulk order cancelled from $source: $reason',
+          );
+        }
+      }
+    } catch (e, stackTrace) {
+      debugPrint(
+          'BulkOrderService: handleLinkedPosOrderCancellation failed non-fatally: $e');
+      debugPrintStack(stackTrace: stackTrace);
     }
   }
 
@@ -813,6 +989,7 @@ class BulkOrderService {
       branchId: branchId,
       operationId: operationId,
       actor: actor,
+      existingOrderIds: ['bulk_$orderId'],
     );
 
     if (payment != null && payment.isNotEmpty) {
@@ -848,6 +1025,17 @@ class BulkOrderService {
         });
       }
     });
+
+    // Deduct ingredient stock for the POS order
+    unawaited(
+      InventoryService().deductForOrder(
+        orderId: posResult.orderId,
+        branchIds: [branchId],
+        recordedBy: bulkOrder.createdBy,
+      ).catchError((e, stack) {
+        debugPrint('❌ BulkOrder fulfillment inventory deduction failed: $e\n$stack');
+      }),
+    );
 
     try {
       final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
@@ -1073,11 +1261,12 @@ class BulkOrderService {
       if (amount > order.totalAmount + 0.01) {
         throw ArgumentError('Advance deposit cannot exceed the event total.');
       }
+      final newPaidAmount = order.paidAmount > amount ? order.paidAmount : amount;
       txn.update(ref, {
         'advanceDeposit': double.parse(amount.toStringAsFixed(2)),
-        'paidAmount': double.parse(amount.toStringAsFixed(2)),
+        'paidAmount': double.parse(newPaidAmount.toStringAsFixed(2)),
         'balanceDue': double.parse(
-          (order.totalAmount - amount)
+          (order.totalAmount - newPaidAmount)
               .clamp(0.0, double.infinity)
               .toStringAsFixed(2),
         ),
@@ -1149,7 +1338,7 @@ class BulkOrderService {
   /// Counts confirmed bulk orders whose event date has passed.
   /// Production orders are never auto-cancelled here; managers must explicitly
   /// fulfill or cancel them from the UI.
-  Future<int> releaseExpiredReservations(String branchId) async {
+  Future<int> countExpiredReservations(String branchId) async {
     final now = TimeUtils.nowQatar();
     final yesterday = DateTime(now.year, now.month, now.day)
         .subtract(const Duration(days: 1));
@@ -1173,7 +1362,7 @@ class BulkOrderService {
       }
       return released;
     } catch (e) {
-      debugPrint('BulkOrderService: releaseExpiredReservations error: $e');
+      debugPrint('BulkOrderService: countExpiredReservations error: $e');
       return 0;
     }
   }

@@ -51,9 +51,10 @@ function collectCustomerContact() {
         return invalidContactField('customer-name', window.t('enterNameWarning') || 'Please enter your name before placing the order.');
     }
 
-    const phoneDigits = phone.replace(/[^\d]/g, '');
-    if (phoneDigits.length < 7 || phoneDigits.length > 15) {
-        return invalidContactField('customer-phone', window.t('enterPhoneWarning') || 'Please enter a valid phone number.');
+    const phoneDigits = phone.replace(/[^\d+]/g, '');
+    const validPhoneRegex = /^\+?[0-9]{7,15}$/;
+    if (!validPhoneRegex.test(phoneDigits)) {
+        return invalidContactField('customer-phone', window.t('enterPhoneWarning') || 'Please enter a valid phone number (e.g. +974...).');
     }
 
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
@@ -65,13 +66,25 @@ function collectCustomerContact() {
     return customer;
 }
 
-['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) {
-        el.addEventListener('input', () => {
-            el.classList.remove('contact-invalid');
-            const msgEl = document.getElementById(`${id}-error`);
-            if (msgEl) msgEl.textContent = '';
+document.addEventListener('DOMContentLoaded', () => {
+    ['customer-name', 'customer-phone', 'customer-email'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('input', () => {
+                el.classList.remove('contact-invalid');
+                const msgEl = document.getElementById(`${id}-error`);
+                if (msgEl) msgEl.textContent = '';
+            });
+        }
+    });
+
+    const notesEl = document.getElementById('order-notes');
+    if (notesEl) {
+        const savedNotes = sessionStorage.getItem('qr_order_notes');
+        if (savedNotes) notesEl.value = savedNotes;
+        
+        notesEl.addEventListener('input', (e) => {
+            try { sessionStorage.setItem('qr_order_notes', e.target.value); } catch(err) {}
         });
     }
 });
@@ -209,7 +222,13 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
         // This ensures the server has the absolute latest cart
 	        const submitCartSnapshot = JSON.parse(JSON.stringify(cart));
 	        const cartSyncResult = await _doSyncCart();
-	        const cartOperationId = `qr_submit_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+	        
+	        let cartOperationId = sessionStorage.getItem('qr_pending_operation_id');
+	        if (!cartOperationId) {
+	            cartOperationId = `qr_submit_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+	            try { sessionStorage.setItem('qr_pending_operation_id', cartOperationId); } catch(_) {}
+	        }
+	        
 	        if (typeof rememberOwnCartOperation === 'function') rememberOwnCartOperation(cartOperationId);
 
         const orderNotes = (document.getElementById('order-notes')?.value || '').trim();
@@ -228,6 +247,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
         // Clear local cart & notes & local backup
         window.AppState.cart = [];
         try { localStorage.removeItem('qr_cart_backup'); } catch (e) {}
+        try { sessionStorage.removeItem('qr_pending_operation_id'); } catch (e) {}
         window.AppState.hasUnsavedCartChanges = false;
         window.AppState.pendingCartOperationId = null;
 	        window.AppState.lastAcknowledgedCartOperationId =
@@ -248,6 +268,7 @@ document.getElementById('place-order-btn')?.addEventListener('click', async (e) 
         }
         const notesEl = document.getElementById('order-notes');
         if (notesEl) notesEl.value = '';
+        try { sessionStorage.removeItem('qr_order_notes'); } catch(e) {}
         dismissCartConflictBanner();
 	        updateCartUI();
 	        if (typeof resetMenuCache === 'function') resetMenuCache();

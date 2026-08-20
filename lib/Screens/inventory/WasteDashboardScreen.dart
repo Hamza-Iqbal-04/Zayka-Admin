@@ -158,7 +158,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _service.streamWasteEntries(
         branchIds,
-        limit: 2000,
+        limit: 10000,
         isSuperAdmin: userScope.isSuperAdmin,
         // FIX H20: push the date range into Firestore so we only
         // fetch documents relevant to the current+previous window.
@@ -383,8 +383,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                   : Column(
                       children: recent.map((e) {
                         final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
-                        final loss =
-                            (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+                        final loss = _entryLoss(e);
                         final dt = SafeFirestoreValue.timestamp(e['wasteDate']);
                         final reason = (e['reason'] ?? '').toString();
                         return Container(
@@ -901,14 +900,51 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     required int count,
   }) {
     final improving = deltaPct <= 0;
+    String lossTitle;
+    String vsSubtitle;
+    String countSubtitle;
+
+    switch (_datePreset) {
+      case 'today':
+        lossTitle = "Today's Loss";
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs yesterday';
+        countSubtitle = 'Entries logged today';
+        break;
+      case 'last7':
+        lossTitle = 'Last 7 Days Loss';
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs previous 7d';
+        countSubtitle = 'Entries in period';
+        break;
+      case 'last30':
+        lossTitle = 'Last 30 Days Loss';
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs previous 30d';
+        countSubtitle = 'Entries in period';
+        break;
+      case 'all':
+        lossTitle = 'Total Recorded Loss';
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs earlier period';
+        countSubtitle = 'All-time waste logs';
+        break;
+      case 'custom':
+        lossTitle = 'Selected Period Loss';
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs previous period';
+        countSubtitle = 'Entries in selected range';
+        break;
+      case 'this_month':
+      default:
+        lossTitle = 'This Month Loss';
+        vsSubtitle = '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs last month';
+        countSubtitle = 'Entries this month';
+        break;
+    }
+
     return Row(
       children: [
         Expanded(
           child: _kpiCard(
-            title: 'This Month Loss',
+            title: lossTitle,
             value: CurrencyFormatter.format(currentLoss),
-            subtitle:
-                '${improving ? '↓' : '↑'} ${deltaPct.abs().toStringAsFixed(1)}% vs last month',
+            subtitle: vsSubtitle,
             color: improving
                 ? _WColors.success(context)
                 : _WColors.danger(context),
@@ -920,7 +956,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           child: _kpiCard(
             title: 'Waste Count',
             value: '$count',
-            subtitle: 'Entries this month',
+            subtitle: countSubtitle,
             color: _WColors.primary(context),
             icon: Icons.delete_outline,
           ),
@@ -1134,6 +1170,10 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     final expiry = row['expiryDate'] as DateTime?;
     final busyKey = _expiredWriteOffKey(row);
     final isBusy = _writeOffBusyKeys.contains(busyKey);
+    final isMissingExpiry = (row['reviewType'] ?? '') == 'missing_expiry';
+    final detailText = isMissingExpiry
+        ? '${UnitUtils.formatQuantity(qty, unit)} missing expiry info • ${CurrencyFormatter.format(cost)}'
+        : '${UnitUtils.formatQuantity(qty, unit)} expired${expiry == null ? '' : ' on ${expiry.toLocal().toString().split(' ').first}'} • ${CurrencyFormatter.format(cost)}';
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
@@ -1161,9 +1201,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${UnitUtils.formatQuantity(qty, unit)} expired'
-                  '${expiry == null ? '' : ' on ${expiry.toLocal().toString().split(' ').first}'}'
-                  ' • ${CurrencyFormatter.format(cost)}',
+                  detailText,
                   style: TextStyle(
                     color: _WColors.textMuted(context),
                     fontSize: 12,
@@ -1203,6 +1241,14 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     return '$ingredientId|$branchId|$batchId';
   }
 
+  static double _entryLoss(Map<String, dynamic> e) {
+    final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+    if (loss > 0) return loss;
+    final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
+    final unitCost = (e['unitCost'] as num?)?.toDouble() ?? 0.0;
+    return qty * unitCost;
+  }
+
   Future<void> _confirmExpiredWriteOff(
     Map<String, dynamic> row,
     UserScopeService userScope,
@@ -1212,6 +1258,9 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
 
     final qty = (row['quantity'] as num?)?.toDouble() ?? 0.0;
     final unit = row['unit']?.toString() ?? '';
+    final unitCost = (row['unitCost'] as num?)?.toDouble() ?? 0.0;
+    final totalCost =
+        (row['totalCost'] as num?)?.toDouble() ?? (qty * unitCost);
     final ingredientName =
         row['ingredientName']?.toString() ?? 'this ingredient';
     final confirmed = await showDialog<bool>(
@@ -1222,7 +1271,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           builder: (dialogContext, setDialogState) => AlertDialog(
             title: const Text('Write Off Expired Stock?'),
             content: Text(
-              'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as expired waste and reduce inventory once.',
+              'This will log ${UnitUtils.formatQuantity(qty, unit)} of $ingredientName as expired waste (Loss: ${CurrencyFormatter.format(totalCost)}) and reduce inventory once.',
             ),
             actions: [
               TextButton(
@@ -1269,7 +1318,13 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         ingredientId: row['ingredientId']?.toString() ?? '',
         branchId: row['branchId']?.toString() ?? '',
         batchId: row['batchId']?.toString() ?? '',
+        quantity: qty,
+        unitCost: unitCost,
+        estimatedLoss: totalCost,
         recordedBy: recorder,
+        recordedByName: userScope.displayName,
+        recordedByEmail: userScope.userEmail,
+        recordedByUid: userScope.userIdentifier,
       );
       if (!mounted) return;
       Navigator.of(context).pop(); // dismiss loading dialog
@@ -1278,7 +1333,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
           content: Text(
             alreadyHandled
                 ? 'Expired stock was already written off.'
-                : 'Expired stock written off.',
+                : 'Expired stock written off (Loss: ${CurrencyFormatter.format(totalCost)}).',
           ),
           backgroundColor:
               alreadyHandled ? _WColors.info(context) : Colors.green,
@@ -1320,7 +1375,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
   double _sumLoss(List<Map<String, dynamic>> entries) {
     return entries.fold<double>(
       0,
-      (acc, e) => acc + ((e['estimatedLoss'] as num?)?.toDouble() ?? 0.0),
+      (acc, e) => acc + _entryLoss(e),
     );
   }
 
@@ -1328,7 +1383,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     final map = <String, double>{};
     for (final e in entries) {
       final reason = (e['reason'] ?? 'other').toString();
-      final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+      final loss = _entryLoss(e);
       map[reason] = (map[reason] ?? 0) + loss;
     }
     return map.entries.map((e) => _ReasonPoint(e.key, e.value)).toList()
@@ -1349,7 +1404,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         _ =>
           '${dt.month.toString().padLeft(2, '0')}/${dt.day.toString().padLeft(2, '0')}',
       };
-      final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+      final loss = _entryLoss(e);
       map[key] = (map[key] ?? 0) + loss;
     }
     return map.entries.map((e) => _TrendPoint(e.key, e.value)).toList()
@@ -1362,7 +1417,7 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     for (final e in entries) {
       final item = (e['itemName'] ?? '').toString();
       final qty = (e['quantity'] as num?)?.toDouble() ?? 0.0;
-      final loss = (e['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+      final loss = _entryLoss(e);
       qtyMap[item] = (qtyMap[item] ?? 0) + qty;
       lossMap[item] = (lossMap[item] ?? 0) + loss;
     }

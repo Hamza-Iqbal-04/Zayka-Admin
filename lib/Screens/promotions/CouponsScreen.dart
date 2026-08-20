@@ -18,7 +18,7 @@ class CouponManagementScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
     if (ResponsiveHelper.isLargeWorkspace(context)) {
-      return const PromotionsScreenLarge();
+      return const PromotionsScreenLarge(initialCategory: 'coupons');
     }
     final couponCollection = FirebaseFirestore.instance.collection('coupons');
     final userScope = context.watch<UserScopeService>();

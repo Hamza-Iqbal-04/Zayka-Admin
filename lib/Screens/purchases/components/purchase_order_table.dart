@@ -7,6 +7,7 @@ class PurchaseOrderTable extends StatelessWidget {
   final List<PurchaseOrder> orders;
   final Function(PurchaseOrder) onEdit;
   final Function(PurchaseOrder) onReceive;
+  final Function(PurchaseOrder) onDuplicate;
   final Function(PurchaseOrder) onDelete;
   final Function(PurchaseOrder) onDownload;
   final Function(PurchaseOrder) onEmail;
@@ -17,6 +18,7 @@ class PurchaseOrderTable extends StatelessWidget {
     required this.orders,
     required this.onEdit,
     required this.onReceive,
+    required this.onDuplicate,
     required this.onDelete,
     required this.onDownload,
     required this.onEmail,
@@ -247,6 +249,12 @@ class PurchaseOrderTable extends StatelessWidget {
                 tooltip: hasEmail ? 'Email history' : 'Email supplier',
                 onTap: () => onEmail(order),
                 color: hasEmail ? theme.colorScheme.primary : Colors.blueGrey,
+              ),
+              _ActionButton(
+                icon: Icons.copy_outlined,
+                tooltip: 'Duplicate',
+                onTap: () => onDuplicate(order),
+                color: Colors.deepPurple,
               ),
               _ActionButton(
                 icon: Icons.download_outlined,

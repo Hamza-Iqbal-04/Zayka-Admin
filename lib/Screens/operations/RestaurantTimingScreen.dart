@@ -374,7 +374,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
       ).timeout(const Duration(seconds: 15));
 
       if (mounted) {
-        final branchName = context.read<BranchFilterService>().getBranchName(_selectedBranchId!) ?? 'Branch';
+        final branchName = context.read<BranchFilterService>().getBranchName(_selectedBranchId!);
 
         // Update original to match saved state
         _workingHours = validation.normalizedWorkingHours;
@@ -1050,45 +1050,65 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     if (desktopBranchId == null || !userScope.branchIds.contains(desktopBranchId)) {
       desktopBranchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
     }
+
+    final Widget bodyContent;
     if (_isLoading) {
-      return const QoreMobileScaffold(
-        child: QoreMobileAsyncState(
-          title: 'Loading timings',
-          message: 'Preparing branch opening hours.',
-          isLoading: true,
+      bodyContent = const QoreMobileAsyncState(
+        title: 'Loading timings',
+        message: 'Preparing branch opening hours.',
+        isLoading: true,
+      );
+    } else if (_hasError) {
+      bodyContent = QoreMobileAsyncState(
+        title: 'Could not load timings',
+        message: _errorMessage ?? 'Please retry.',
+        icon: Icons.error_outline_rounded,
+        onRetry: _initializeScreen,
+      );
+    } else {
+      bodyContent = PopScope(
+        canPop: !_hasUnsavedChanges,
+        onPopInvokedWithResult: (didPop, result) async {
+          if (didPop) return;
+          final shouldPop = await _onWillPop();
+          if (shouldPop && context.mounted) {
+            Navigator.pop(context, result);
+          }
+        },
+        child: ResponsiveLayout(
+          mobile: _buildMobileLayout(),
+          desktop: desktopBranchId != null
+              ? RestaurantTimingScreenLarge(
+                  branchId: desktopBranchId,
+                  onChangeBranch: _changeBranch,
+                )
+              : _buildMobileLayout(),
         ),
       );
     }
 
-    if (_hasError) {
-      return QoreMobileScaffold(
-        child: QoreMobileAsyncState(
-          title: 'Could not load timings',
-          message: _errorMessage ?? 'Please retry.',
-          icon: Icons.error_outline_rounded,
-          onRetry: _initializeScreen,
-        ),
-      );
+    if (ResponsiveHelper.isLargeWorkspace(context)) {
+      return bodyContent;
     }
 
-    return PopScope(
-      canPop: !_hasUnsavedChanges,
-      onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
-        final shouldPop = await _onWillPop();
-        if (shouldPop && context.mounted) {
-          Navigator.pop(context, result);
-        }
-      },
-      child: ResponsiveLayout(
-        mobile: _buildMobileLayout(),
-        desktop: desktopBranchId != null
-            ? RestaurantTimingScreenLarge(
-                branchId: desktopBranchId,
-                onChangeBranch: _changeBranch,
-              )
-            : _buildMobileLayout(),
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Time Management'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () async {
+            if (_hasUnsavedChanges) {
+              final shouldPop = await _onWillPop();
+              if (shouldPop && context.mounted) {
+                Navigator.pop(context);
+              }
+            } else {
+              Navigator.pop(context);
+            }
+          },
+        ),
       ),
+      body: bodyContent,
     );
   }
 

@@ -514,7 +514,7 @@ class OrderHistoryScreenState extends State<OrderHistoryScreen> {
         ),
         LargeKpiMetric(
           label: 'Fulfillment Rate',
-          value: '${_fulfillmentRate.toStringAsFixed(1)}%',
+          value: '${_fulfillmentRate.toStringAsFixed(3)}%',
           trend: 'Fulfilled',
           icon: Icons.verified,
           color: primary,

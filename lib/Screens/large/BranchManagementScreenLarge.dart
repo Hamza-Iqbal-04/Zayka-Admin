@@ -37,10 +37,62 @@ class _BranchManagementScreenLargeState
   String _searchQuery = '';
   String _statusFilter = 'All';
   String _cityFilter = 'All';
-  String _sortBy = 'brand';
-  bool _isGridView = true; // ✅ Toggle for Grid vs List View
+  String _sortBy = 'name';
+  bool _isGridView = true; // Toggle for Grid vs List View
   final BranchMetricsService _metricsService = BranchMetricsService();
   final Set<String> _statusUpdatingBranchIds = <String>{};
+
+  // Centralized metric streams (eliminating 40+ N+1 listeners)
+  Stream<QuerySnapshot>? _branchesStream;
+  Stream<Map<String, int>>? _activeOrdersStream;
+  Stream<Map<String, int>>? _ridersCountStream;
+
+  String? _selectedMapBranchId;
+
+  @override
+  void initState() {
+    super.initState();
+    _branchesStream =
+        FirebaseFirestore.instance.collection('Branch').snapshots();
+
+    _activeOrdersStream = FirebaseFirestore.instance
+        .collection(AppConstants.collectionOrders)
+        .where('status', whereIn: [
+          'pending',
+          'confirmed',
+          'preparing',
+          'ready',
+          'out_for_delivery'
+        ])
+        .snapshots()
+        .map((snapshot) {
+          final map = <String, int>{};
+          for (final doc in snapshot.docs) {
+            final data = _branchDocData(doc.data());
+            final bId = data['branchId']?.toString() ?? '';
+            if (bId.isNotEmpty) {
+              map[bId] = (map[bId] ?? 0) + 1;
+            }
+          }
+          return map;
+        });
+
+    _ridersCountStream = FirebaseFirestore.instance
+        .collection('Riders')
+        .snapshots()
+        .map((snapshot) {
+          final map = <String, int>{};
+          for (final doc in snapshot.docs) {
+            final data = _branchDocData(doc.data());
+            final bId =
+                (data['assignedBranch'] ?? data['branchId'])?.toString() ?? '';
+            if (bId.isNotEmpty) {
+              map[bId] = (map[bId] ?? 0) + 1;
+            }
+          }
+          return map;
+        });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -48,19 +100,21 @@ class _BranchManagementScreenLargeState
     final textTheme = theme.textTheme;
     final isDark = theme.brightness == Brightness.dark;
     final primary = theme.colorScheme.primary;
+    final userScope = context.watch<UserScopeService>();
+    final isSuperAdmin = userScope.isSuperAdmin || userScope.isDevAdmin;
 
-    // ✅ Premium Design Tokens (Google Dark Mode Palette)
-    final Color scaffoldBg = Colors.transparent; // Let parent handle background
+    // Premium Design Tokens
+    const Color scaffoldBg = Colors.transparent;
     final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final Color innerBoxBg =
         isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
     final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
+        isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
-            ? Colors.black.withOpacity(0.4)
-            : Colors.black.withOpacity(0.06),
+            ? Colors.black.withValues(alpha: 0.4)
+            : Colors.black.withValues(alpha: 0.06),
         blurRadius: 32,
         spreadRadius: -4,
         offset: const Offset(0, 12),
@@ -69,110 +123,234 @@ class _BranchManagementScreenLargeState
 
     return Scaffold(
       backgroundColor: scaffoldBg,
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildPremiumKPIGrid(
-                primary, isDark, cardBg, glassBorder, premiumShadow),
-            const SizedBox(height: 32),
-            _buildFilterBar(primary, isDark, cardBg, innerBoxBg, glassBorder,
-                premiumShadow),
-            const SizedBox(height: 32),
-            Consumer<UserScopeService>(
-              builder: (context, userScope, _) {
-                return _isGridView
-                    ? _buildBranchGrid(primary, isDark, cardBg, innerBoxBg,
-                        glassBorder, premiumShadow, userScope.branchIds)
-                    : _buildBranchList(primary, isDark, cardBg, innerBoxBg,
-                        glassBorder, premiumShadow, userScope.branchIds);
-              },
-            ),
-            const SizedBox(height: 48),
-            // ✅ Fixed layout gaps for bottom section
-            _buildActivityAndMap(textTheme, primary, isDark, cardBg, innerBoxBg,
-                glassBorder, premiumShadow),
-          ],
-        ),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: _branchesStream,
+        builder: (context, branchSnap) {
+          if (branchSnap.connectionState == ConnectionState.waiting) {
+            return Center(child: CircularProgressIndicator(color: primary));
+          }
+          if (branchSnap.hasError) {
+            return Center(
+              child: Text(
+                'Error loading branches: ${branchSnap.error}',
+                style: const TextStyle(color: Colors.red),
+              ),
+            );
+          }
+
+          final allBranches = branchSnap.data?.docs ?? [];
+          final visibleBranches = allBranches.where((doc) {
+            final hasAccess =
+                isSuperAdmin || userScope.branchIds.contains(doc.id);
+            return hasAccess;
+          }).toList();
+
+          return StreamBuilder<Map<String, int>>(
+            stream: _activeOrdersStream,
+            builder: (context, ordersCountSnap) {
+              final activeOrdersMap = ordersCountSnap.data ?? {};
+
+              return StreamBuilder<Map<String, int>>(
+                stream: _ridersCountStream,
+                builder: (context, ridersCountSnap) {
+                  final ridersMap = ridersCountSnap.data ?? {};
+
+                  // Filtered and sorted branch list
+                  final filteredBranches = visibleBranches.where((doc) {
+                    final data = _branchDocData(doc.data());
+                    final name =
+                        data['name']?.toString().toLowerCase() ?? '';
+                    final addressMap = data['address'] is Map
+                        ? data['address'] as Map
+                        : null;
+                    final city =
+                        addressMap?['city']?.toString().toLowerCase() ?? '';
+                    final id = doc.id.toLowerCase();
+                    final status =
+                        (data['isOpen'] ?? false) ? 'Open' : 'Closed';
+
+                    final matchesSearch = name.contains(_searchQuery) ||
+                        city.contains(_searchQuery) ||
+                        id.contains(_searchQuery);
+                    final matchesStatus =
+                        _statusFilter == 'All' || status == _statusFilter;
+                    final matchesCity = _cityFilter == 'All' ||
+                        city.contains(_cityFilter.toLowerCase());
+
+                    return matchesSearch && matchesStatus && matchesCity;
+                  }).toList();
+
+                  // Sort branches
+                  filteredBranches.sort((a, b) {
+                    final dataA = _branchDocData(a.data());
+                    final dataB = _branchDocData(b.data());
+                    if (_sortBy == 'city') {
+                      final addrA = dataA['address'] is Map ? dataA['address'] as Map : null;
+                      final addrB = dataB['address'] is Map ? dataB['address'] as Map : null;
+                      final cityA = (addrA?['city'] ?? dataA['city'] ?? '').toString();
+                      final cityB = (addrB?['city'] ?? dataB['city'] ?? '').toString();
+                      return cityA.compareTo(cityB);
+                    }
+                    if (_sortBy == 'brand') {
+                      final brandA = (dataA['brand'] ?? '').toString();
+                      final brandB = (dataB['brand'] ?? '').toString();
+                      return brandA.compareTo(brandB);
+                    }
+                    final nameA = (dataA['name'] ?? '').toString();
+                    final nameB = (dataB['name'] ?? '').toString();
+                    return nameA.compareTo(nameB);
+                  });
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 32, vertical: 32),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildPremiumKPIGrid(
+                          primary,
+                          isDark,
+                          cardBg,
+                          glassBorder,
+                          premiumShadow,
+                          visibleBranches,
+                          activeOrdersMap,
+                          ridersMap,
+                        ),
+                        const SizedBox(height: 32),
+                        _buildFilterBar(
+                          primary,
+                          isDark,
+                          cardBg,
+                          innerBoxBg,
+                          glassBorder,
+                          premiumShadow,
+                        ),
+                        const SizedBox(height: 32),
+                        _isGridView
+                            ? _buildBranchGrid(
+                                primary,
+                                isDark,
+                                cardBg,
+                                innerBoxBg,
+                                glassBorder,
+                                premiumShadow,
+                                filteredBranches,
+                                activeOrdersMap,
+                                ridersMap,
+                              )
+                            : _buildBranchList(
+                                primary,
+                                isDark,
+                                cardBg,
+                                innerBoxBg,
+                                glassBorder,
+                                premiumShadow,
+                                filteredBranches,
+                                activeOrdersMap,
+                              ),
+                        const SizedBox(height: 48),
+                        _buildActivityAndMap(
+                          textTheme,
+                          primary,
+                          isDark,
+                          cardBg,
+                          innerBoxBg,
+                          glassBorder,
+                          premiumShadow,
+                          userScope.branchIds,
+                          isSuperAdmin,
+                          visibleBranches,
+                          activeOrdersMap,
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              );
+            },
+          );
+        },
       ),
     );
   }
 
-  Widget _buildPremiumKPIGrid(Color primary, bool isDark, Color cardBg,
-      Color glassBorder, List<BoxShadow> premiumShadow) {
-    return StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance.collection('Branch').snapshots(),
-        builder: (context, snapshot) {
-          final branches = snapshot.data?.docs ?? [];
-          final totalBranches = branches.length;
-          final activeBranches = branches
-              .where((doc) => _branchDocData(doc.data())['isOpen'] == true)
-              .length;
+  Widget _buildPremiumKPIGrid(
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<QueryDocumentSnapshot> visibleBranches,
+    Map<String, int> activeOrdersMap,
+    Map<String, int> ridersMap,
+  ) {
+    final totalBranches = visibleBranches.length;
+    final activeBranches = visibleBranches
+        .where((doc) => _branchDocData(doc.data())['isOpen'] == true)
+        .length;
 
-          return StreamBuilder<QuerySnapshot>(
-            stream: FirebaseFirestore.instance
-                .collection('Orders')
-                .where('status', isEqualTo: 'pending')
-                .snapshots(),
-            builder: (context, ordersSnap) {
-              final pendingOrders = ordersSnap.data?.docs.length ?? 0;
+    int totalPendingOrders = 0;
+    for (final doc in visibleBranches) {
+      totalPendingOrders += activeOrdersMap[doc.id] ?? 0;
+    }
 
-              return StreamBuilder<QuerySnapshot>(
-                stream: FirebaseFirestore.instance.collection('Riders').snapshots(),
-                builder: (context, ridersSnap) {
-                  final fleetSize = ridersSnap.data?.docs.length ?? 0;
+    int totalFleetSize = 0;
+    for (final doc in visibleBranches) {
+      totalFleetSize += ridersMap[doc.id] ?? 0;
+    }
 
-                  return LargeKpiGrid(
-                    cardBg: cardBg,
-                    glassBorder: glassBorder,
-                    premiumShadow: premiumShadow,
-                    appTextVariant: Theme.of(context).hintColor,
-                    appText: Theme.of(context).textTheme.bodyLarge?.color ?? Colors.black,
-                    metrics: [
-                      LargeKpiMetric(
-                        label: 'Total Branches',
-                        value: totalBranches.toString(),
-                        trend: '',
-                        progress: 1.0,
-                        color: primary,
-                        icon: Icons.business_center,
-                      ),
-                      LargeKpiMetric(
-                        label: 'Active Hubs',
-                        value: activeBranches.toString(),
-                        trend: '',
-                        progress: totalBranches > 0 ? (activeBranches / totalBranches) : 0.0,
-                        color: Colors.green,
-                        icon: Icons.sensors,
-                      ),
-                      LargeKpiMetric(
-                        label: 'Pending Orders',
-                        value: pendingOrders.toString(),
-                        trend: '',
-                        progress: pendingOrders > 0 ? 1.0 : 0.0,
-                        color: Colors.orange,
-                        icon: Icons.pending_actions,
-                      ),
-                      LargeKpiMetric(
-                        label: 'Fleet Size',
-                        value: fleetSize.toString(),
-                        trend: '',
-                        progress: 1.0,
-                        color: primary,
-                        icon: Icons.motorcycle,
-                      ),
-                    ],
-                  );
-                }
-              );
-            }
-          );
-        });
+    return LargeKpiGrid(
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appTextVariant: Theme.of(context).hintColor,
+      appText: Theme.of(context).textTheme.bodyLarge?.color ?? Colors.black,
+      metrics: [
+        LargeKpiMetric(
+          label: 'Total Branches',
+          value: totalBranches.toString(),
+          trend: '',
+          progress: 1.0,
+          color: primary,
+          icon: Icons.business_center,
+        ),
+        LargeKpiMetric(
+          label: 'Active Hubs',
+          value: activeBranches.toString(),
+          trend: '',
+          progress: totalBranches > 0 ? (activeBranches / totalBranches) : 0.0,
+          color: Colors.green,
+          icon: Icons.sensors,
+        ),
+        LargeKpiMetric(
+          label: 'Active Orders',
+          value: totalPendingOrders.toString(),
+          trend: '',
+          progress: totalPendingOrders > 0 ? 1.0 : 0.0,
+          color: Colors.orange,
+          icon: Icons.pending_actions,
+        ),
+        LargeKpiMetric(
+          label: 'Fleet Size',
+          value: totalFleetSize.toString(),
+          trend: '',
+          progress: 1.0,
+          color: primary,
+          icon: Icons.motorcycle,
+        ),
+      ],
+    );
   }
 
-  Widget _buildFilterBar(Color primary, bool isDark, Color cardBg,
-      Color innerBoxBg, Color glassBorder, List<BoxShadow> premiumShadow) {
+  Widget _buildFilterBar(
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+  ) {
     final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
@@ -198,7 +376,8 @@ class _BranchManagementScreenLargeState
               decoration: InputDecoration(
                 hintText: 'Filter by branch name, ID or city...',
                 hintStyle: TextStyle(
-                    color: theme.hintColor.withOpacity(0.5), fontSize: 14),
+                    color: theme.hintColor.withValues(alpha: 0.5),
+                    fontSize: 14),
                 border: InputBorder.none,
                 isDense: true,
               ),
@@ -206,7 +385,7 @@ class _BranchManagementScreenLargeState
           ),
           const SizedBox(width: 32),
 
-          // ✅ View Toggle Button Group
+          // View Toggle Button Group
           Container(
             decoration: BoxDecoration(
               color: innerBoxBg,
@@ -226,22 +405,27 @@ class _BranchManagementScreenLargeState
           const SizedBox(width: 16),
 
           _buildDropdown(
-              'Status: $_statusFilter',
-              ['All', 'Open', 'Closed'],
-              (val) => setState(() => _statusFilter = val!),
-              innerBoxBg,
-              glassBorder),
+            label: 'Status',
+            selectedValue: _statusFilter,
+            items: const ['All', 'Open', 'Closed'],
+            onChanged: (val) => setState(() => _statusFilter = val ?? 'All'),
+            innerBoxBg: innerBoxBg,
+            glassBorder: glassBorder,
+          ),
           const SizedBox(width: 16),
           StreamBuilder<List<String>>(
             stream: _metricsService.getUniqueCities(),
             builder: (context, snap) {
               final cities = snap.data ?? ['All'];
               return _buildDropdown(
-                  'City: $_cityFilter',
-                  cities,
-                  (val) => setState(() => _cityFilter = val!),
-                  innerBoxBg,
-                  glassBorder);
+                label: 'City',
+                selectedValue: _cityFilter,
+                items: cities,
+                onChanged: (val) =>
+                    setState(() => _cityFilter = val ?? 'All'),
+                innerBoxBg: innerBoxBg,
+                glassBorder: glassBorder,
+              );
             },
           ),
           const SizedBox(width: 16),
@@ -262,10 +446,14 @@ class _BranchManagementScreenLargeState
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: isSelected ? primary.withOpacity(0.1) : Colors.transparent,
+          color: isSelected
+              ? primary.withValues(alpha: 0.1)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isSelected ? primary.withOpacity(0.5) : Colors.transparent,
+            color: isSelected
+                ? primary.withValues(alpha: 0.5)
+                : Colors.transparent,
           ),
         ),
         child: Icon(
@@ -277,19 +465,23 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  Widget _buildDropdown(String label, List<String> items,
-      ValueChanged<String?> onChanged, Color innerBoxBg, Color glassBorder) {
+  Widget _buildDropdown({
+    required String label,
+    required String selectedValue,
+    required List<String> items,
+    required ValueChanged<String?> onChanged,
+    required Color innerBoxBg,
+    required Color glassBorder,
+  }) {
     final theme = Theme.of(context);
     final safeItems = SafeDropdown.uniqueItems<String>(
       items.map((String value) {
         return DropdownMenuItem<String>(
           value: value,
-          child: Text(value),
+          child: Text('$label: $value'),
         );
       }),
     );
-    final selectedValue =
-        items.contains(label.split(': ').last) ? label.split(': ').last : null;
     final safeValue = SafeDropdown.value<String>(selectedValue, safeItems) ??
         SafeDropdown.fallbackValue(safeItems);
     return Container(
@@ -347,123 +539,102 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  // ✅ NEW: List View Implementation
+  // List View Implementation
   Widget _buildBranchList(
-      Color primary,
-      bool isDark,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      List<String> userBranchIds) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('Branch')
-          .orderBy(_sortBy == 'city' ? 'address.city' : _sortBy)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(child: CircularProgressIndicator(color: primary));
-        }
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return Center(
-              child: Text('No branches found',
-                  style: TextStyle(color: Theme.of(context).hintColor)));
-        }
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<QueryDocumentSnapshot> branches,
+    Map<String, int> activeOrdersMap,
+  ) {
+    if (branches.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(48),
+        alignment: Alignment.center,
+        child: Text('No matching branches found',
+            style: TextStyle(color: Theme.of(context).hintColor)),
+      );
+    }
 
-        final branches = snapshot.data!.docs.where((doc) {
-          final data = _branchDocData(doc.data());
-          final name = data['name']?.toString().toLowerCase() ?? '';
-          final addressMap = data['address'] is Map ? data['address'] as Map : null;
-          final city = addressMap?['city']?.toString().toLowerCase() ?? '';
-          final id = doc.id.toLowerCase();
-          final status = (data['isOpen'] ?? false) ? 'Open' : 'Closed';
-
-          bool hasAccess =
-              userBranchIds.isEmpty || userBranchIds.contains(doc.id);
-          if (!hasAccess) return false;
-
-          final matchesSearch = name.contains(_searchQuery) ||
-              city.contains(_searchQuery) ||
-              id.contains(_searchQuery);
-          final matchesStatus =
-              _statusFilter == 'All' || status == _statusFilter;
-          final matchesCity =
-              _cityFilter == 'All' || city.contains(_cityFilter.toLowerCase());
-
-          return matchesSearch && matchesStatus && matchesCity;
-        }).toList();
-
-        return Container(
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: glassBorder),
-            boxShadow: premiumShadow,
+    return Container(
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: glassBorder),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        children: [
+          // Header
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? primary.withValues(alpha: 0.05)
+                  : const Color(0xFFF9FAFB),
+              border: Border(bottom: BorderSide(color: glassBorder)),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            child: Row(
+              children: [
+                _listHeaderCell('BRANCH DETAILS', flex: 3),
+                _listHeaderCell('STATUS', flex: 1),
+                _listHeaderCell('ACTIVE ORDERS', flex: 1),
+                _listHeaderCell('WAIT TIME', flex: 1),
+                _listHeaderCell('CAPACITY', flex: 2),
+                _listHeaderCell('ACTIONS', flex: 2, align: TextAlign.right),
+              ],
+            ),
           ),
-          child: Column(
-            children: [
-              // Header
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? primary.withOpacity(0.05)
-                      : const Color(0xFFF9FAFB),
-                  border: Border(bottom: BorderSide(color: glassBorder)),
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
-                ),
-                child: Row(
-                  children: [
-                    _listHeaderCell('BRANCH DETAILS', flex: 3),
-                    _listHeaderCell('STATUS', flex: 1),
-                    _listHeaderCell('ACTIVE ORDERS', flex: 1),
-                    _listHeaderCell('WAIT TIME', flex: 1),
-                    _listHeaderCell('CAPACITY', flex: 2),
-                    _listHeaderCell('ACTIONS', flex: 2, align: TextAlign.right),
-                  ],
-                ),
-              ),
-              // Body
-              ListView.separated(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: branches.length + 1,
-                separatorBuilder: (_, __) =>
-                    Divider(height: 1, color: glassBorder),
-                itemBuilder: (context, index) {
-                  if (index == branches.length) {
-                    return Padding(
-                      padding: const EdgeInsets.all(24.0),
-                      child: Center(
-                        child: OutlinedButton.icon(
-                          onPressed: () => showDialog(
-                              context: context,
-                              builder: (_) => const BranchDialog()),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add New Branch'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: primary,
-                            side: BorderSide(color: primary.withOpacity(0.5)),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 24, vertical: 16),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12)),
-                          ),
-                        ),
+          // Body
+          ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: branches.length + 1,
+            separatorBuilder: (_, __) =>
+                Divider(height: 1, color: glassBorder),
+            itemBuilder: (context, index) {
+              if (index == branches.length) {
+                return Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: Center(
+                    child: OutlinedButton.icon(
+                      onPressed: () => showDialog(
+                          context: context,
+                          builder: (_) => const BranchDialog()),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add New Branch'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: primary,
+                        side: BorderSide(
+                            color: primary.withValues(alpha: 0.5)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 24, vertical: 16),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
-                    );
-                  }
-                  return _buildBranchListRow(branches[index], primary, isDark,
-                      innerBoxBg, glassBorder);
-                },
-              ),
-            ],
+                    ),
+                  ),
+                );
+              }
+              final doc = branches[index];
+              final activeOrders = activeOrdersMap[doc.id] ?? 0;
+              return _buildBranchListRow(
+                doc,
+                primary,
+                isDark,
+                innerBoxBg,
+                glassBorder,
+                activeOrders,
+              );
+            },
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 
@@ -484,16 +655,24 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  Widget _buildBranchListRow(QueryDocumentSnapshot doc, Color primary,
-      bool isDark, Color innerBoxBg, Color glassBorder) {
+  Widget _buildBranchListRow(
+    QueryDocumentSnapshot doc,
+    Color primary,
+    bool isDark,
+    Color innerBoxBg,
+    Color glassBorder,
+    int activeOrders,
+  ) {
     final theme = Theme.of(context);
     final data = _branchDocData(doc.data());
-    final name = data['name'] ?? 'Unnamed';
+    final name = data['name']?.toString() ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
     final addressMap = data['address'] is Map ? data['address'] as Map : null;
-    final city = addressMap?['city'] ?? 'Unknown';
+    final city = addressMap?['city']?.toString() ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
     final logoUrl = data['logoUrl'] as String? ?? '';
+    final int maxCapacity = (data['maxCapacity'] as num?)?.toInt() ?? 50;
+    final capacity = (activeOrders / maxCapacity * 100).clamp(0.0, 100.0).toInt();
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -508,7 +687,7 @@ class _BranchManagementScreenLargeState
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: primary.withOpacity(0.1),
+                    color: primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: logoUrl.isNotEmpty
@@ -570,66 +749,50 @@ class _BranchManagementScreenLargeState
           // Orders / Wait Time / Capacity
           Expanded(
             flex: 4,
-            child: StreamBuilder<int>(
-                stream: _metricsService.getActiveOrdersCount(doc.id),
-                builder: (context, ordersSnap) {
-                  final activeOrders = ordersSnap.data ?? 0;
-                  final int maxCapacity =
-                      (data['maxCapacity'] as num?)?.toInt() ?? 50;
-                  final capacity = (activeOrders / maxCapacity * 100)
-                      .clamp(0.0, 100.0)
-                      .toInt();
-
-                  return Row(
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 1,
+                  child: Text('$activeOrders',
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold)),
+                ),
+                Expanded(
+                  flex: 1,
+                  child: Text('${estimatedTime}m',
+                      style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.orange)),
+                ),
+                Expanded(
+                  flex: 2,
+                  child: Row(
                     children: [
                       Expanded(
-                        flex: 1,
-                        child: Text('$activeOrders',
-                            style: const TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.bold)),
-                      ),
-                      Expanded(
-                        flex: 1,
-                        child: Text('${estimatedTime}m',
-                            style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.orange)),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: capacity / 100,
-                                  backgroundColor: isDark
-                                      ? Colors.white10
-                                      : Colors.grey[200],
-                                  valueColor: AlwaysStoppedAnimation(
-                                      capacity > 80
-                                          ? Colors.red
-                                          : Colors.green),
-                                  minHeight: 6,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text('$capacity%',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: capacity > 80
-                                        ? Colors.red
-                                        : Colors.green)),
-                          ],
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: capacity / 100,
+                            backgroundColor:
+                                isDark ? Colors.white10 : Colors.grey[200],
+                            valueColor: AlwaysStoppedAnimation(
+                                capacity > 80 ? Colors.red : Colors.green),
+                            minHeight: 6,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Text('$capacity%',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: capacity > 80 ? Colors.red : Colors.green)),
                     ],
-                  );
-                }),
+                  ),
+                ),
+              ],
+            ),
           ),
 
           // Actions
@@ -648,9 +811,13 @@ class _BranchManagementScreenLargeState
                 _buildSmallIconButton(
                     Icons.edit, () => _editBranch(doc), isDark, glassBorder),
                 const SizedBox(width: 8),
-                _buildSmallIconButton(Icons.delete_outline,
-                    () => _deleteBranch(doc.id), isDark, glassBorder,
-                    color: Colors.red),
+                _buildSmallIconButton(
+                  Icons.delete_outline,
+                  () => _deleteBranch(doc.id, name),
+                  isDark,
+                  glassBorder,
+                  color: Colors.red,
+                ),
               ],
             ),
           ),
@@ -659,93 +826,86 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  // ✅ Original Grid View Implementation
+  // Grid View Implementation
   Widget _buildBranchGrid(
-      Color primary,
-      bool isDark,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow,
-      List<String> userBranchIds) {
-    return StreamBuilder<QuerySnapshot>(
-      stream: FirebaseFirestore.instance
-          .collection('Branch')
-          .orderBy(_sortBy == 'city' ? 'address.city' : _sortBy)
-          .snapshots(),
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return Center(child: CircularProgressIndicator(color: primary));
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<QueryDocumentSnapshot> branches,
+    Map<String, int> activeOrdersMap,
+    Map<String, int> ridersMap,
+  ) {
+    if (branches.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(48),
+        alignment: Alignment.center,
+        child: Text('No matching branches found',
+            style: TextStyle(color: Theme.of(context).hintColor)),
+      );
+    }
+
+    final width = MediaQuery.of(context).size.width;
+    final int crossAxisCount =
+        width > 1450 ? 3 : (width > 900 ? 2 : 1);
+    final double childAspectRatio = width > 1450 ? 1.05 : 1.15;
+
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: crossAxisCount,
+        crossAxisSpacing: 24,
+        mainAxisSpacing: 24,
+        childAspectRatio: childAspectRatio,
+      ),
+      itemCount: branches.length + 1,
+      itemBuilder: (context, index) {
+        if (index == branches.length) {
+          return _buildAddBranchPlaceholder(
+              primary, isDark, cardBg, glassBorder, premiumShadow);
         }
-        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return Center(
-              child: Text('No branches found',
-                  style: TextStyle(color: Theme.of(context).hintColor)));
-        }
-
-        final branches = snapshot.data!.docs.where((doc) {
-          final data = _branchDocData(doc.data());
-          final name = data['name']?.toString().toLowerCase() ?? '';
-          final addressMap = data['address'] is Map ? data['address'] as Map : null;
-          final city = addressMap?['city']?.toString().toLowerCase() ?? '';
-          final id = doc.id.toLowerCase();
-          final status = (data['isOpen'] ?? false) ? 'Open' : 'Closed';
-
-          bool hasAccess =
-              userBranchIds.isEmpty || userBranchIds.contains(doc.id);
-          if (!hasAccess) return false;
-
-          final matchesSearch = name.contains(_searchQuery) ||
-              city.contains(_searchQuery) ||
-              id.contains(_searchQuery);
-          final matchesStatus =
-              _statusFilter == 'All' || status == _statusFilter;
-          final matchesCity =
-              _cityFilter == 'All' || city.contains(_cityFilter.toLowerCase());
-
-          return matchesSearch && matchesStatus && matchesCity;
-        }).toList();
-
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 3,
-            crossAxisSpacing: 24,
-            mainAxisSpacing: 24,
-            childAspectRatio: 1.05,
-          ),
-          itemCount: branches.length + 1,
-          itemBuilder: (context, index) {
-            if (index == branches.length) {
-              return _buildAddBranchPlaceholder(
-                  primary, isDark, cardBg, glassBorder, premiumShadow);
-            }
-            final doc = branches[index];
-            return _buildBranchCard(doc, index, primary, isDark, cardBg,
-                glassBorder, premiumShadow);
-          },
+        final doc = branches[index];
+        final activeOrders = activeOrdersMap[doc.id] ?? 0;
+        final ridersCount = ridersMap[doc.id] ?? 0;
+        return _buildBranchCard(
+          doc,
+          index,
+          primary,
+          isDark,
+          cardBg,
+          glassBorder,
+          premiumShadow,
+          activeOrders,
+          ridersCount,
         );
       },
     );
   }
 
   Widget _buildBranchCard(
-      QueryDocumentSnapshot doc,
-      int index,
-      Color primary,
-      bool isDark,
-      Color cardBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+    QueryDocumentSnapshot doc,
+    int index,
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    int activeOrders,
+    int ridersCount,
+  ) {
     final theme = Theme.of(context);
     final data = _branchDocData(doc.data());
-    final name = data['name'] ?? 'Unnamed';
+    final name = data['name']?.toString() ?? 'Unnamed';
     final isOpen = data['isOpen'] ?? false;
     final addressMap = data['address'] is Map ? data['address'] as Map : null;
-    final city = addressMap?['city'] ?? 'Unknown';
+    final city = addressMap?['city']?.toString() ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
     final logoUrl = data['logoUrl'] as String? ?? '';
+    final int maxCapacity = (data['maxCapacity'] as num?)?.toInt() ?? 50;
+    final capacity = (activeOrders / maxCapacity * 100).clamp(0.0, 100.0).toInt();
 
     return Container(
       decoration: BoxDecoration(
@@ -757,14 +917,14 @@ class _BranchManagementScreenLargeState
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(20),
             child: Row(
               children: [
                 Container(
-                  width: 54,
-                  height: 54,
+                  width: 50,
+                  height: 50,
                   decoration: BoxDecoration(
-                    color: primary.withOpacity(0.1),
+                    color: primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: logoUrl.isNotEmpty
@@ -773,11 +933,11 @@ class _BranchManagementScreenLargeState
                           child: Image.network(logoUrl,
                               fit: BoxFit.cover,
                               errorBuilder: (c, e, s) => Icon(Icons.business,
-                                  color: primary, size: 28)),
+                                  color: primary, size: 26)),
                         )
-                      : Icon(Icons.business, color: primary, size: 28),
+                      : Icon(Icons.business, color: primary, size: 26),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -788,13 +948,13 @@ class _BranchManagementScreenLargeState
                             child: Text(
                               name,
                               style: const TextStyle(
-                                  fontSize: 18,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: -0.5),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                           if (data['isCentralKitchen'] == true)
                             Icon(Icons.factory, size: 14, color: primary),
                         ],
@@ -819,8 +979,8 @@ class _BranchManagementScreenLargeState
                 Switch(
                   value: isOpen,
                   onChanged: _statusUpdatingBranchIds.contains(doc.id)
-                      ? null
-                      : (val) => _toggleBranchStatus(doc.id, val),
+                    ? null
+                    : (val) => _toggleBranchStatus(doc.id, val),
                   activeColor: Colors.green,
                   inactiveThumbColor: Colors.red,
                 ),
@@ -830,85 +990,66 @@ class _BranchManagementScreenLargeState
           Divider(height: 1, color: glassBorder),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.all(24),
-              child: StreamBuilder<int>(
-                  stream: _metricsService.getActiveOrdersCount(doc.id),
-                  builder: (context, ordersSnap) {
-                    final activeOrders = ordersSnap.data ?? 0;
-                    final int maxCapacity =
-                        (data['maxCapacity'] as num?)?.toInt() ?? 50;
-                    final capacity = (activeOrders / maxCapacity * 100)
-                        .clamp(0.0, 100.0)
-                        .toInt();
-
-                    return Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            _buildMiniStat('Active Orders',
-                                activeOrders.toString(), primary),
-                            _buildMiniStat('Wait Time', '${estimatedTime}m',
-                                Colors.orange),
-                            StreamBuilder<int>(
-                              stream: _metricsService.getRiderCount(doc.id),
-                              builder: (context, riderSnap) => _buildMiniStat(
-                                  'Fleet',
-                                  (riderSnap.data ?? 0).toString(),
-                                  Colors.blue),
-                            ),
-                          ],
-                        ),
-                        const Spacer(),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text('LIVE LOAD CAPACITY',
-                                style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
-                                    color: theme.hintColor,
-                                    letterSpacing: 1)),
-                            Text('$capacity%',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w900,
-                                    color: capacity > 80
-                                        ? Colors.red
-                                        : Colors.green)),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          height: 8,
-                          width: double.infinity,
-                          decoration: BoxDecoration(
-                              color: isDark ? Colors.white10 : Colors.grey[200],
-                              borderRadius: BorderRadius.circular(4)),
-                          child: FractionallySizedBox(
-                            alignment: Alignment.centerLeft,
-                            widthFactor: capacity / 100,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  colors: capacity > 80
-                                      ? [Colors.red, Colors.redAccent]
-                                      : [primary, primary.withOpacity(0.7)],
-                                ),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                            ),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _buildMiniStat('Active Orders', activeOrders.toString(), primary),
+                      _buildMiniStat('Wait Time', '${estimatedTime}m', Colors.orange),
+                      _buildMiniStat('Fleet', ridersCount.toString(), Colors.blue),
+                    ],
+                  ),
+                  const Spacer(),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('LIVE LOAD CAPACITY',
+                          style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                              color: theme.hintColor,
+                              letterSpacing: 1)),
+                      Text('$capacity%',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w900,
+                              color: capacity > 80 ? Colors.red : Colors.green)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    height: 6,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                        color: isDark ? Colors.white10 : Colors.grey[200],
+                        borderRadius: BorderRadius.circular(3)),
+                    child: FractionallySizedBox(
+                      alignment: Alignment.centerLeft,
+                      widthFactor: capacity / 100,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: capacity > 80
+                                ? [Colors.red, Colors.redAccent]
+                                : [primary, primary.withValues(alpha: 0.7)],
                           ),
+                          borderRadius: BorderRadius.circular(3),
                         ),
-                      ],
-                    );
-                  }),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: isDark ? Colors.white.withOpacity(0.02) : Colors.grey[50],
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.02)
+                  : Colors.grey[50],
               borderRadius:
                   const BorderRadius.vertical(bottom: Radius.circular(24)),
               border: Border(top: BorderSide(color: glassBorder)),
@@ -927,9 +1068,13 @@ class _BranchManagementScreenLargeState
                 _buildSmallIconButton(
                     Icons.edit, () => _editBranch(doc), isDark, glassBorder),
                 const SizedBox(width: 8),
-                _buildSmallIconButton(Icons.delete_outline,
-                    () => _deleteBranch(doc.id), isDark, glassBorder,
-                    color: Colors.red),
+                _buildSmallIconButton(
+                  Icons.delete_outline,
+                  () => _deleteBranch(doc.id, name),
+                  isDark,
+                  glassBorder,
+                  color: Colors.red,
+                ),
               ],
             ),
           ),
@@ -947,10 +1092,10 @@ class _BranchManagementScreenLargeState
                 fontWeight: FontWeight.w900,
                 color: Theme.of(context).hintColor,
                 letterSpacing: 0.5)),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
         Text(value,
             style: TextStyle(
-                fontSize: 22,
+                fontSize: 20,
                 fontWeight: FontWeight.w900,
                 color: valueColor,
                 letterSpacing: -1)),
@@ -964,7 +1109,7 @@ class _BranchManagementScreenLargeState
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
             color: isDark ? const Color(0xFF202124) : Colors.white,
@@ -984,7 +1129,7 @@ class _BranchManagementScreenLargeState
       onTap: onTap,
       borderRadius: BorderRadius.circular(12),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
             color: isDark ? const Color(0xFF202124) : Colors.white,
             borderRadius: BorderRadius.circular(12),
@@ -1005,7 +1150,7 @@ class _BranchManagementScreenLargeState
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(24),
           border: Border.all(
-              color: primary.withOpacity(0.3),
+              color: primary.withValues(alpha: 0.3),
               width: 2,
               style: BorderStyle.solid),
         ),
@@ -1015,13 +1160,14 @@ class _BranchManagementScreenLargeState
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                  color: primary.withOpacity(0.1), shape: BoxShape.circle),
+                  color: primary.withValues(alpha: 0.1),
+                  shape: BoxShape.circle),
               child: Icon(Icons.add_location_alt, color: primary, size: 32),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             const Text('Add New Branch',
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text('Configure a new logistics hub',
                 style: TextStyle(
                     fontSize: 12, color: Theme.of(context).hintColor)),
@@ -1031,31 +1177,51 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  // ✅ Fixed the layout gaps by using a fixed height for both panels and making the anomaly list scrollable
   Widget _buildActivityAndMap(
-      TextTheme textTheme,
-      Color primary,
-      bool isDark,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+    TextTheme textTheme,
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<String> userBranchIds,
+    bool isSuperAdmin,
+    List<QueryDocumentSnapshot> visibleBranches,
+    Map<String, int> activeOrdersMap,
+  ) {
     return SizedBox(
-      height: 450, // Fixed height prevents awkward stretching and gaps
+      height: 460,
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment
-            .stretch, // Ensures both boxes are exactly 450px tall
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
             flex: 2,
-            child: _buildOperationalAnomalies(textTheme, primary, isDark,
-                cardBg, innerBoxBg, glassBorder, premiumShadow),
+            child: _buildOperationalAnomalies(
+              textTheme,
+              primary,
+              isDark,
+              cardBg,
+              innerBoxBg,
+              glassBorder,
+              premiumShadow,
+              userBranchIds,
+              isSuperAdmin,
+            ),
           ),
           const SizedBox(width: 32),
           Expanded(
             flex: 1,
             child: _buildNetworkMap(
-                textTheme, primary, isDark, cardBg, glassBorder, premiumShadow),
+              textTheme,
+              primary,
+              isDark,
+              cardBg,
+              glassBorder,
+              premiumShadow,
+              visibleBranches,
+              activeOrdersMap,
+            ),
           ),
         ],
       ),
@@ -1063,15 +1229,18 @@ class _BranchManagementScreenLargeState
   }
 
   Widget _buildOperationalAnomalies(
-      TextTheme textTheme,
-      Color primary,
-      bool isDark,
-      Color cardBg,
-      Color innerBoxBg,
-      Color glassBorder,
-      List<BoxShadow> premiumShadow) {
+    TextTheme textTheme,
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color innerBoxBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<String> userBranchIds,
+    bool isSuperAdmin,
+  ) {
     return Container(
-      padding: const EdgeInsets.all(32),
+      padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1091,10 +1260,10 @@ class _BranchManagementScreenLargeState
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: Colors.red.withOpacity(0.1),
+                  color: Colors.red.withValues(alpha: 0.1),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Text('LAST 24 HOURS',
+                child: const Text('ACTIVE BOTTLENECKS',
                     style: TextStyle(
                         fontSize: 10,
                         color: Colors.red,
@@ -1102,29 +1271,33 @@ class _BranchManagementScreenLargeState
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           Expanded(
             child: StreamBuilder<QuerySnapshot>(
               stream: FirebaseFirestore.instance
                   .collection(AppConstants.collectionOrders)
-                  .where('timestamp',
-                      isGreaterThanOrEqualTo: Timestamp.fromDate(
-                          TimeUtils.nowQatar()
-                              .subtract(const Duration(hours: 24))))
+                  .where('status', whereIn: ['pending', 'confirmed', 'preparing'])
+                  .limit(100)
                   .snapshots(),
               builder: (context, snapshot) {
                 final orders = snapshot.data?.docs ?? [];
+                final now = TimeUtils.nowQatar();
                 final anomalies = orders.where((doc) {
                   final data = _branchDocData(doc.data());
-                  final status = data['status']?.toString() ?? '';
-                  if (AppConstants.isTerminalStatus(status)) return false;
+                  final branchId = data['branchId']?.toString() ?? '';
+                  if (!isSuperAdmin &&
+                      userBranchIds.isNotEmpty &&
+                      !userBranchIds.contains(branchId)) {
+                    return false;
+                  }
 
-                  final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
+                  final timestamp =
+                      (data['timestamp'] as Timestamp?)?.toDate();
                   if (timestamp == null) return false;
 
-                  final duration = TimeUtils.nowQatar().difference(timestamp);
+                  final duration = now.difference(timestamp);
                   return duration.inMinutes >
-                      30; // 30 min threshold for anomaly
+                      25; // 25 min threshold for active kitchen bottleneck
                 }).toList();
 
                 if (anomalies.isEmpty) {
@@ -1132,7 +1305,7 @@ class _BranchManagementScreenLargeState
                     children: [
                       _buildAnomalyItem(
                           'System Normal',
-                          'All logistics hubs operating within optimal parameters.',
+                          'All hubs operating within optimal preparation thresholds.',
                           'Now',
                           Colors.green,
                           isDark,
@@ -1142,25 +1315,31 @@ class _BranchManagementScreenLargeState
                   );
                 }
 
-                // ✅ Guaranteed scrollable list format below the heading
                 return ListView.builder(
                   itemCount: anomalies.length,
                   itemBuilder: (context, index) {
-                    final data = _branchDocData(anomalies[index].data());
-                    final orderId =
-                        anomalies[index].id.substring(0, 8).toUpperCase();
+                    final doc = anomalies[index];
+                    final data = _branchDocData(doc.data());
+                    final orderId = doc.id.length > 8
+                        ? doc.id.substring(0, 8).toUpperCase()
+                        : doc.id.toUpperCase();
                     final timestamp =
                         (data['timestamp'] as Timestamp?)?.toDate();
-                    if (timestamp == null) return const SizedBox.shrink();
-                    final duration =
-                        TimeUtils.nowQatar().difference(timestamp).inMinutes;
+                    final branchId = data['branchId']?.toString() ?? '';
+                    final branchFilter = context.read<BranchFilterService>();
+                    final branchName = branchFilter.getBranchName(branchId);
+                    final duration = timestamp != null
+                        ? now.difference(timestamp).inMinutes
+                        : 30;
 
                     return Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.only(bottom: 12),
                       child: _buildAnomalyItem(
-                          'Delayed Order: #$orderId',
-                          'Order has been active for $duration minutes. Check branch preparation capacity.',
-                          DateFormat('HH:mm').format(timestamp),
+                          'Delayed Order: #$orderId ($branchName)',
+                          'Active for $duration minutes. Kitchen or dispatch bottleneck detected.',
+                          timestamp != null
+                              ? DateFormat('HH:mm').format(timestamp)
+                              : 'Recent',
                           Colors.red,
                           isDark,
                           innerBoxBg,
@@ -1180,39 +1359,38 @@ class _BranchManagementScreenLargeState
       Color borderColor, bool isDark, Color innerBoxBg, Color glassBorder) {
     final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: innerBoxBg,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: glassBorder),
       ),
       child: Row(
-        crossAxisAlignment:
-            CrossAxisAlignment.start, // ✅ Fixes the "messed up" icon alignment!
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-                color: borderColor.withOpacity(0.1),
+                color: borderColor.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(12)),
             child: Icon(
                 borderColor == Colors.red
                     ? Icons.warning_amber_rounded
                     : Icons.verified_user,
                 color: borderColor,
-                size: 20),
+                size: 18),
           ),
-          const SizedBox(width: 20),
+          const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title,
                     style: TextStyle(
-                        fontSize: 15,
+                        fontSize: 14,
                         color: theme.textTheme.bodyLarge?.color,
                         fontWeight: FontWeight.w900)),
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 Text(desc,
                     style: TextStyle(
                         fontSize: 12,
@@ -1232,10 +1410,89 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  Widget _buildNetworkMap(TextTheme textTheme, Color primary, bool isDark,
-      Color cardBg, Color glassBorder, List<BoxShadow> premiumShadow) {
+  Widget _buildNetworkMap(
+    TextTheme textTheme,
+    Color primary,
+    bool isDark,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    List<QueryDocumentSnapshot> visibleBranches,
+    Map<String, int> activeOrdersMap,
+  ) {
+    final markers = visibleBranches
+        .map((doc) {
+          final data = _branchDocData(doc.data());
+          final addressMap =
+              data['address'] is Map ? data['address'] as Map : null;
+          final geoRaw = addressMap?['geolocation'];
+          final geo = geoRaw is GeoPoint ? geoRaw : null;
+          if (geo == null) return null;
+          final isSelected = _selectedMapBranchId == doc.id;
+          final isOpen = data['isOpen'] == true;
+
+          return Marker(
+            width: 44,
+            height: 44,
+            point: LatLng(geo.latitude, geo.longitude),
+            child: GestureDetector(
+              onTap: () {
+                setState(() {
+                  _selectedMapBranchId =
+                      _selectedMapBranchId == doc.id ? null : doc.id;
+                });
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: isSelected
+                      ? primary
+                      : (isOpen ? Colors.green : Colors.red),
+                  border: Border.all(color: Colors.white, width: 2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 6,
+                    )
+                  ],
+                ),
+                child: Icon(
+                  Icons.business,
+                  color: Colors.white,
+                  size: isSelected ? 24 : 20,
+                ),
+              ),
+            ),
+          );
+        })
+        .whereType<Marker>()
+        .toList();
+
+    LatLng center = const LatLng(25.276987, 51.520008); // Doha default
+    if (markers.isNotEmpty) {
+      double lat = 0, lng = 0;
+      for (var m in markers) {
+        lat += m.point.latitude;
+        lng += m.point.longitude;
+      }
+      center = LatLng(lat / markers.length, lng / markers.length);
+    }
+
+    // Find selected branch doc if any
+    QueryDocumentSnapshot? selectedDoc;
+    if (_selectedMapBranchId != null) {
+      try {
+        selectedDoc = visibleBranches
+            .firstWhere((doc) => doc.id == _selectedMapBranchId);
+      } catch (_) {
+        selectedDoc = null;
+      }
+    }
+
+    final theme = Theme.of(context);
     return Container(
-      padding: const EdgeInsets.all(32),
+      padding: const EdgeInsets.all(28),
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -1245,100 +1502,146 @@ class _BranchManagementScreenLargeState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('NETWORK MAP',
-              style: textTheme.titleMedium
-                  ?.copyWith(fontWeight: FontWeight.w900, letterSpacing: 1)),
-          const SizedBox(height: 24),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('NETWORK MAP',
+                  style: textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w900, letterSpacing: 1)),
+              Text('${markers.length} LOCATIONS',
+                  style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w900,
+                      color: theme.hintColor,
+                      letterSpacing: 1)),
+            ],
+          ),
+          const SizedBox(height: 20),
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color:
-                    isDark ? Colors.white.withOpacity(0.02) : Colors.grey[100],
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.02)
+                    : Colors.grey[100],
                 borderRadius: BorderRadius.circular(20),
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(20),
-                child: StreamBuilder<QuerySnapshot>(
-                    stream: FirebaseFirestore.instance
-                        .collection('Branch')
-                        .snapshots(),
-                    builder: (context, snapshot) {
-                      final branches = snapshot.data?.docs ?? [];
-                      final markers = branches
-                          .map((doc) {
-                            final data = _branchDocData(doc.data());
-                            final addressMap = data['address'] is Map ? data['address'] as Map : null;
-                            final geoRaw = addressMap?['geolocation'];
-                            final geo = geoRaw is GeoPoint ? geoRaw : null;
-                            if (geo == null) return null;
-                            return Marker(
-                              width: 40,
-                              height: 40,
-                              point: LatLng(geo.latitude, geo.longitude),
-                              child: Tooltip(
-                                message: data['name'] ?? 'Branch',
-                                child: Icon(Icons.location_on,
-                                    color: primary, size: 30),
-                              ),
-                            );
-                          })
-                          .whereType<Marker>()
-                          .toList();
+                child: Stack(
+                  children: [
+                    FlutterMap(
+                      options: MapOptions(
+                        initialCenter: center,
+                        initialZoom: markers.length > 1 ? 10 : 12,
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          subdomains: const ['a', 'b', 'c'],
+                          tileProvider: NetworkTileProvider(
+                            headers: const {
+                              'User-Agent': 'ZaykaAdminApp/1.0',
+                            },
+                          ),
+                          errorTileCallback: (tile, error, stackTrace) {},
+                        ),
+                        MarkerLayer(markers: markers),
+                      ],
+                    ),
 
-                      LatLng center =
-                          const LatLng(25.276987, 51.520008); // Doha default
-                      if (markers.isNotEmpty) {
-                        double lat = 0, lng = 0;
-                        for (var m in markers) {
-                          lat += m.point.latitude;
-                          lng += m.point.longitude;
-                        }
-                        center =
-                            LatLng(lat / markers.length, lng / markers.length);
-                      }
-
-                      return Stack(
-                        children: [
-                          FlutterMap(
-                            options: MapOptions(
-                              initialCenter: center,
-                              initialZoom: markers.length > 1 ? 10 : 12,
-                            ),
-                            children: [
-                              TileLayer(
-                                urlTemplate:
-                                    'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-                                subdomains: const ['a', 'b', 'c'],
-                                tileProvider: NetworkTileProvider(),
-                                errorTileCallback: (tile, error, stackTrace) {
-                                  // Silently catch tile load exceptions so they don't break the app
-                                },
-                              ),
-                              MarkerLayer(markers: markers),
+                    // Quick info callout when a marker is tapped
+                    if (selectedDoc != null) ...[
+                      Positioned(
+                        top: 12,
+                        left: 12,
+                        right: 12,
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: cardBg,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: glassBorder),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.2),
+                                blurRadius: 10,
+                              )
                             ],
                           ),
-                          Positioned(
-                            bottom: 16,
-                            left: 16,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 6),
-                              decoration: BoxDecoration(
-                                color: cardBg.withOpacity(0.8),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: glassBorder),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _branchDocData(
+                                              selectedDoc.data())['name'] ??
+                                          'Branch',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Active Orders: ${activeOrdersMap[selectedDoc.id] ?? 0}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: primary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              child: const Text('LIVE DEPLOYMENT VIEW',
-                                  style: TextStyle(
-                                      fontSize: 9,
-                                      fontWeight: FontWeight.w900,
-                                      color: Colors.grey,
-                                      letterSpacing: 1)),
-                            ),
+                              TextButton(
+                                onPressed: () =>
+                                    _navigateToDashboard(selectedDoc!.id),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                child: const Text('ANALYTICS'),
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 16),
+                                onPressed: () => setState(
+                                    () => _selectedMapBranchId = null),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                              ),
+                            ],
                           ),
-                        ],
-                      );
-                    }),
+                        ),
+                      ),
+                    ],
+
+                    Positioned(
+                      bottom: 12,
+                      left: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: cardBg.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: glassBorder),
+                        ),
+                        child: const Text('LIVE LOGISTICS HUBS',
+                            style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                                color: Colors.grey,
+                                letterSpacing: 1)),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1351,6 +1654,8 @@ class _BranchManagementScreenLargeState
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Advanced Filters & Sorting'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1460,24 +1765,93 @@ class _BranchManagementScreenLargeState
     );
   }
 
-  void _deleteBranch(String id) async {
+  void _deleteBranch(String id, String branchName) async {
+    // Check for active in-flight orders
+    final activeOrdersCount = await FirebaseFirestore.instance
+        .collection(AppConstants.collectionOrders)
+        .where('branchId', isEqualTo: id)
+        .where('status', whereIn: [
+          'pending',
+          'confirmed',
+          'preparing',
+          'ready',
+          'out_for_delivery'
+        ])
+        .limit(1)
+        .get();
+
+    if (activeOrdersCount.docs.isNotEmpty && mounted) {
+      await showDialog(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.orange),
+              SizedBox(width: 8),
+              Text('Cannot Delete Branch'),
+            ],
+          ),
+          content: Text(
+            'Branch "$branchName" currently has active orders in progress.\n\n'
+            'Please complete, cancel, or reassign in-flight orders before deleting this branch.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text('Delete Branch'),
-        content: const Text('Are you sure you want to delete this branch?'),
+        content: Text(
+          'Are you sure you want to permanently delete "$branchName"?\n\n'
+          'This will remove branch configuration and staff assignments. This action cannot be undone.',
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
           TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Delete', style: TextStyle(color: Colors.red))),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Delete Permanently',
+              style: TextStyle(
+                  color: Colors.red, fontWeight: FontWeight.bold),
+            ),
+          ),
         ],
       ),
     );
-    if (confirmed == true) {
-      FirebaseFirestore.instance.collection('Branch').doc(id).delete();
+
+    if (confirmed == true && mounted) {
+      try {
+        await FirebaseFirestore.instance.collection('Branch').doc(id).delete();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text('Branch "$branchName" deleted successfully.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(
+              context, Exception('Failed to delete branch: $e'));
+        }
+      }
     }
   }
 }

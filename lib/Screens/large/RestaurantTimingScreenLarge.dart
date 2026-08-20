@@ -132,8 +132,12 @@ class _RestaurantTimingScreenLargeState
   // --- Calculations ---
 
   double _calculateLaborCost() {
+    final rawWorkingHours = _branchData['workingHours'];
+    final workingHoursMap = rawWorkingHours is Map
+        ? Map<String, dynamic>.from(rawWorkingHours)
+        : <String, dynamic>{};
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      workingHoursMap,
       includeStaffingDefaults: true,
     );
     double totalCost = 0;
@@ -141,6 +145,7 @@ class _RestaurantTimingScreenLargeState
       if (data['isOpen'] != true) return;
       final slots = (data['slots'] as List?) ?? [];
       for (var slot in slots) {
+        if (slot is! Map) continue;
         final duration = WorkingHoursUtils.calculateSlotDurationMinutes(
               Map<String, dynamic>.from(slot),
             ) /

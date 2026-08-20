@@ -34,6 +34,7 @@ class _StaffManagementScreenLargeState
   @override
   void dispose() {
     _searchController.dispose();
+    _staffDirectoryActionLocks.clear();
     super.dispose();
   }
 
@@ -149,8 +150,11 @@ class _StaffManagementScreenLargeState
     final currentSearchQuery =
         searchService.query.isNotEmpty ? searchService.query : _searchQuery;
 
-    // Handle AppBar actions
+    // Handle global search sync and AppBar actions
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (searchService.query.isNotEmpty && _searchController.text != searchService.query) {
+        _searchController.text = searchService.query;
+      }
       if (actionService.pendingAction == ScreenAction.addStaff) {
         actionService.clearAction();
         _showAddStaffDialog(context, staffService, userScope);
@@ -191,6 +195,7 @@ class _StaffManagementScreenLargeState
                               userScope: userScope,
                               branchFilter: branchFilter,
                               searchQuery: currentSearchQuery,
+                              searchController: _searchController,
                               primaryColor: primaryColor,
                               staffService: staffService,
                               staffStream: _staffStream!,
@@ -435,6 +440,7 @@ class _StaffDirectoryTable extends StatelessWidget {
   final bool attendanceEnabled;
   final bool payrollSalaryEnabled;
   final ValueChanged<String> onSearchChanged;
+  final TextEditingController searchController;
 
   const _StaffDirectoryTable(
       {required this.userScope,
@@ -450,6 +456,7 @@ class _StaffDirectoryTable extends StatelessWidget {
       required this.totalDriverStream,
       required this.attendanceEnabled,
       required this.payrollSalaryEnabled,
+      required this.searchController,
       required this.onSearchChanged});
 
   @override
@@ -526,6 +533,7 @@ class _StaffDirectoryTable extends StatelessWidget {
                     : constraints.maxWidth.clamp(320.0, 420.0).toDouble(),
                 height: 40,
                 child: TextField(
+                  controller: searchController,
                   onChanged: onSearchChanged,
                   decoration: InputDecoration(
                     hintText: 'Search team...',
@@ -593,8 +601,7 @@ class _StaffDirectoryTable extends StatelessWidget {
                     ),
                   );
                 }
-                if (!staffSnapshot.hasData ||
-                    driverSnapshot.connectionState == ConnectionState.waiting) {
+                if (!staffSnapshot.hasData) {
                   return const Padding(
                     padding: EdgeInsets.all(32),
                     child: _LargeStateView(
@@ -755,11 +762,15 @@ class _StaffDirectoryTable extends StatelessWidget {
     required bool isDark,
     required Color glassBorder,
   }) {
-    return Table(
-      columnWidths: _tableColumnWidths(),
+    // If the list is huge, we cap it at 100 for safety since shrinkWrap is essentially used.
+    // In a future update, this should be fully virtualized with a CustomScrollView or pagination.
+    final displayList = filtered.length > 100 ? filtered.sublist(0, 100) : filtered;
+    
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildTableHeader(context, isDark, glassBorder),
-        ...filtered.map((entry) => _buildTableRow(
+        ...displayList.map((entry) => _buildTableRow(
               context,
               entry.data,
               entry.id,
@@ -767,45 +778,38 @@ class _StaffDirectoryTable extends StatelessWidget {
               entry.isDriver,
               glassBorder,
             )),
+        if (filtered.length > 100)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Center(
+              child: Text(
+                'Showing 100 of ${filtered.length} staff members. Use search to find others.',
+                style: TextStyle(color: Theme.of(context).hintColor, fontSize: 12),
+              ),
+            ),
+          ),
       ],
     );
   }
 
-  Map<int, TableColumnWidth> _tableColumnWidths() {
-    final widths = <int, TableColumnWidth>{
-      0: const FlexColumnWidth(2.5),
-      1: const FlexColumnWidth(1),
-      2: const FlexColumnWidth(1.8),
-    };
-    var index = 3;
-    if (payrollSalaryEnabled) {
-      widths[index++] = const FlexColumnWidth(1.5);
-    }
-    if (attendanceEnabled) {
-      widths[index++] = const FlexColumnWidth(1.5);
-    }
-    widths[index] = const FlexColumnWidth(1.2);
-    return widths;
-  }
-
-  TableRow _buildTableHeader(
+  Widget _buildTableHeader(
       BuildContext context, bool isDark, Color glassBorder) {
-    final labels = [
-      'Employee',
-      'Type',
-      'Role & Branch',
-      if (payrollSalaryEnabled) 'Salary',
-      if (attendanceEnabled) 'Status',
-      'Actions',
-    ];
-    return TableRow(
+    return Container(
       decoration: BoxDecoration(
         color: context.appColors.surfaceSubtle,
         border: Border(bottom: BorderSide(color: glassBorder)),
       ),
-      children: labels.map((label) {
-        return _buildHeaderCell(label, context: context);
-      }).toList(),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Expanded(flex: 25, child: _buildHeaderCell('Employee', context: context)),
+          Expanded(flex: 10, child: _buildHeaderCell('Type', context: context)),
+          Expanded(flex: 18, child: _buildHeaderCell('Role & Branch', context: context)),
+          if (payrollSalaryEnabled) Expanded(flex: 15, child: _buildHeaderCell('Salary', context: context)),
+          if (attendanceEnabled) Expanded(flex: 15, child: _buildHeaderCell('Status', context: context)),
+          Expanded(flex: 12, child: _buildHeaderCell('Actions', context: context)),
+        ],
+      ),
     );
   }
 
@@ -820,7 +824,7 @@ class _StaffDirectoryTable extends StatelessWidget {
                 letterSpacing: 0)));
   }
 
-  TableRow _buildTableRow(
+  Widget _buildTableRow(
       BuildContext context, Map<String, dynamic> data, String id,
       [Map<String, dynamic>? attData,
       bool isDriver = false,
@@ -840,204 +844,225 @@ class _StaffDirectoryTable extends StatelessWidget {
         ? Colors.orange
         : (isDark ? Theme.of(context).colorScheme.primary : primaryColor);
 
-    return TableRow(
-      decoration:
-          BoxDecoration(border: Border(bottom: BorderSide(color: glassBorder))),
-      children: [
-        Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(children: [
-              Container(
-                width: 40,
-                height: 40,
+    return Container(
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: glassBorder)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 25,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Row(children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                      color: avatarColor.withOpacity(isDark ? 0.2 : 0.1),
+                      borderRadius: BorderRadius.circular(12)),
+                  child: Center(
+                      child: Text(_safeInitial(data['name']),
+                          style: TextStyle(
+                              color: isDark
+                                  ? avatarColor.withOpacity(0.9)
+                                  : avatarColor,
+                              fontWeight: FontWeight.bold))),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text(_safeString(data['name'], fallback: 'Unknown'),
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
+                              color:
+                                  Theme.of(context).textTheme.bodyLarge?.color),
+                          overflow: TextOverflow.ellipsis),
+                      Text(_safeString(data['email'], fallback: id),
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.color
+                                  ?.withOpacity(0.6)),
+                          overflow: TextOverflow.ellipsis),
+                    ])),
+              ]),
+            ),
+          ),
+          // Type badge column
+          Expanded(
+            flex: 10,
+            child: Container(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                    color: avatarColor.withOpacity(isDark ? 0.2 : 0.1),
-                    borderRadius: BorderRadius.circular(12)),
-                child: Center(
-                    child: Text(_safeInitial(data['name']),
+                  color: isDriver
+                      ? Colors.orange.withOpacity(isDark ? 0.2 : 0.1)
+                      : (isDark
+                              ? Theme.of(context).colorScheme.primary
+                              : primaryColor)
+                          .withOpacity(isDark ? 0.2 : 0.1),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(isDriver ? Icons.delivery_dining : Icons.person,
+                      size: 12,
+                      color: isDriver
+                          ? (isDark ? Colors.orange[300] : Colors.orange)
+                          : (isDark
+                              ? Theme.of(context).colorScheme.primary
+                              : primaryColor)),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                        isDriver
+                            ? 'DRIVER'
+                            : _formatRole(
+                                    _safeString(data['role'], fallback: 'Staff'))
+                                .toUpperCase(),
                         style: TextStyle(
-                            color: isDark
-                                ? avatarColor.withOpacity(0.9)
-                                : avatarColor,
-                            fontWeight: FontWeight.bold))),
+                            fontSize: 9,
+                            fontWeight: FontWeight.w900,
+                            color: isDriver
+                                ? (isDark ? Colors.orange[300] : Colors.orange)
+                                : (isDark
+                                    ? Theme.of(context).colorScheme.primary
+                                    : primaryColor)),
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                ]),
               ),
-              const SizedBox(width: 12),
-              Expanded(
+            ),
+          ),
+          Expanded(
+            flex: 18,
+            child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child:
+                    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_formatRole(role),
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: Theme.of(context).textTheme.bodyLarge?.color),
+                      overflow: TextOverflow.ellipsis),
+                  Text(branches.toUpperCase(),
+                      style: TextStyle(
+                          fontSize: 9,
+                          color: isDark
+                              ? Theme.of(context).colorScheme.primary
+                              : primaryColor,
+                          fontWeight: FontWeight.w900),
+                      overflow: TextOverflow.ellipsis),
+                ])),
+          ),
+          if (payrollSalaryEnabled)
+            Expanded(flex: 15, child: _SalaryCell(salary: _safeNum(data['salary']))),
+          if (attendanceEnabled)
+            Expanded(
+              flex: 15,
+              child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                    Text(_safeString(data['name'], fallback: 'Unknown'),
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                            color:
-                                Theme.of(context).textTheme.bodyLarge?.color),
-                        overflow: TextOverflow.ellipsis),
-                    Text(_safeString(data['email'], fallback: id),
-                        style: TextStyle(
-                            fontSize: 10,
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.color
-                                ?.withOpacity(0.6)),
-                        overflow: TextOverflow.ellipsis),
-                  ])),
-            ])),
-        // Type badge column
-        Container(
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 20),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: isDriver
-                  ? Colors.orange.withOpacity(isDark ? 0.2 : 0.1)
-                  : (isDark
-                          ? Theme.of(context).colorScheme.primary
-                          : primaryColor)
-                      .withOpacity(isDark ? 0.2 : 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(isDriver ? Icons.delivery_dining : Icons.person,
-                  size: 12,
-                  color: isDriver
-                      ? (isDark ? Colors.orange[300] : Colors.orange)
-                      : (isDark
-                          ? Theme.of(context).colorScheme.primary
-                          : primaryColor)),
-              const SizedBox(width: 4),
-              Flexible(
-                child: Text(
-                    isDriver
-                        ? 'DRIVER'
-                        : _formatRole(
-                                _safeString(data['role'], fallback: 'Staff'))
-                            .toUpperCase(),
-                    style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w900,
-                        color: isDriver
-                            ? (isDark ? Colors.orange[300] : Colors.orange)
-                            : (isDark
-                                ? Theme.of(context).colorScheme.primary
-                                : primaryColor)),
-                    overflow: TextOverflow.ellipsis),
-              ),
-            ]),
-          ),
-        ),
-        Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_formatRole(role),
-                  style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: Theme.of(context).textTheme.bodyLarge?.color),
-                  overflow: TextOverflow.ellipsis),
-              Text(branches.toUpperCase(),
-                  style: TextStyle(
-                      fontSize: 9,
-                      color: isDark
-                          ? Theme.of(context).colorScheme.primary
-                          : primaryColor,
-                      fontWeight: FontWeight.w900),
-                  overflow: TextOverflow.ellipsis),
-            ])),
-        if (payrollSalaryEnabled) _SalaryCell(salary: _safeNum(data['salary'])),
-        if (attendanceEnabled)
-          Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                              color: isClockedIn
-                                  ? Colors.green
-                                  : Theme.of(context)
-                                      .hintColor
-                                      .withOpacity(0.5),
-                              shape: BoxShape.circle)),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(isClockedIn ? 'CLOCKED IN' : 'CLOCKED OUT',
+                        Row(children: [
+                          Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                  color: isClockedIn
+                                      ? Colors.green
+                                      : Theme.of(context)
+                                          .hintColor
+                                          .withOpacity(0.5),
+                                  shape: BoxShape.circle)),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(isClockedIn ? 'CLOCKED IN' : 'CLOCKED OUT',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w900,
+                                    color: isClockedIn
+                                        ? Colors.green
+                                        : Theme.of(context).hintColor),
+                                overflow: TextOverflow.ellipsis),
+                          ),
+                        ]),
+                        if (clockIn != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'IN: ${_formatTime(clockIn.toDate())}',
                             style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w900,
-                                color: isClockedIn
-                                    ? Colors.green
-                                    : Theme.of(context).hintColor),
-                            overflow: TextOverflow.ellipsis),
-                      ),
-                    ]),
-                    if (clockIn != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'IN: ${_formatTime(clockIn.toDate())}',
-                        style: TextStyle(
-                            fontSize: 9,
-                            color: Colors.green[700],
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                    if (clockOut != null) ...[
-                      Text(
-                        'OUT: ${_formatTime(clockOut.toDate())}',
-                        style: TextStyle(
-                            fontSize: 9,
-                            color: Colors.red[700],
-                            fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ])),
-
-        Padding(
-            padding: const EdgeInsets.all(8),
-            child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child:
-                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  if (attendanceEnabled) ...[
-                    IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: 'Clock In/Out',
-                        icon: Icon(Icons.access_time,
-                            size: 18, color: Colors.blue),
-                        onPressed: () =>
-                            _showManualClockInOutDialog(context, data, id)),
-                    IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: 'Regularize Attendance',
-                        icon: Icon(Icons.edit_note,
-                            size: 18, color: const Color(0xFF14B8A6)),
-                        onPressed: () =>
-                            _showAttendanceEditDialog(context, data, id)),
-                  ],
-                  IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Edit Profile',
-                      icon: Icon(Icons.edit_square,
-                          size: 18, color: Colors.grey[400]),
-                      onPressed: () => _showEditDialog(context, data, id)),
-                  IconButton(
-                      visualDensity: VisualDensity.compact,
-                      tooltip: 'Deactivate Staff',
-                      icon: Icon(Icons.delete_outline,
-                          size: 18, color: Colors.red[300]),
-                      onPressed: () => _confirmDelete(
-                          context,
-                          id,
-                          _safeString(data['name'],
-                              fallback: 'this staff member'))),
-                ]))),
-      ],
+                                fontSize: 9,
+                                color: Colors.green[700],
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                        if (clockOut != null) ...[
+                          Text(
+                            'OUT: ${_formatTime(clockOut.toDate())}',
+                            style: TextStyle(
+                                fontSize: 9,
+                                color: Colors.red[700],
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ])),
+            ),
+          Expanded(
+            flex: 12,
+            child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child:
+                        Row(mainAxisAlignment: MainAxisAlignment.start, children: [
+                      if (attendanceEnabled) ...[
+                        IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Clock In/Out',
+                            icon: Icon(Icons.access_time,
+                                size: 18, color: Colors.blue),
+                            onPressed: () =>
+                                _showManualClockInOutDialog(context, data, id)),
+                        IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Regularize Attendance',
+                            icon: Icon(Icons.edit_note,
+                                size: 18, color: const Color(0xFF14B8A6)),
+                            onPressed: () =>
+                                _showAttendanceEditDialog(context, data, id)),
+                      ],
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Edit Profile',
+                          icon: Icon(Icons.edit_square,
+                              size: 18, color: Colors.grey[400]),
+                          onPressed: () => _showEditDialog(context, data, id)),
+                      IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Deactivate Staff',
+                          icon: Icon(Icons.delete_outline,
+                              size: 18, color: Colors.red[300]),
+                          onPressed: () => _confirmDelete(
+                              context,
+                              id,
+                              _safeString(data['name'],
+                                  fallback: 'this staff member'))),
+                    ]))),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2398,6 +2423,11 @@ class _AttendanceSidebar extends StatelessWidget {
                   final baseDate = clockOutTs?.toDate() ?? newClockIn ?? now;
                   newClockOut = DateTime(baseDate.year, baseDate.month,
                       baseDate.day, clockOutTime!.hour, clockOutTime!.minute);
+                  
+                  // Handle cross-day shifts
+                  if (newClockIn != null && newClockOut.isBefore(newClockIn)) {
+                    newClockOut = newClockOut.add(const Duration(days: 1));
+                  }
                 }
 
                 try {
@@ -2708,11 +2738,16 @@ class _StaffFormDialogState extends State<_StaffFormDialog> {
     },
     {'key': Permissions.canManageWaste, 'label': 'Waste Management'},
     {'key': Permissions.canManageExpenses, 'label': 'Expense Management'},
+    {'key': Permissions.canManageWallet, 'label': 'Wallet Management'},
     {'key': Permissions.canManageStaff, 'label': 'Staff Management'},
     {'key': Permissions.canManageAttendance, 'label': 'Attendance Management'},
     {'key': Permissions.canManagePayroll, 'label': 'Payroll Management'},
     {'key': Permissions.canManageSettings, 'label': 'System Settings'},
     {'key': Permissions.canManageCoupons, 'label': 'Coupons'},
+    {'key': Permissions.canManagePromotions, 'label': 'Promotions'},
+    {'key': Permissions.canManageCustomerOutreach, 'label': 'Customer Outreach'},
+    {'key': Permissions.canManageCentralKitchen, 'label': 'Central Kitchen'},
+    {'key': Permissions.canManageAnalytics, 'label': 'Analytics & Reports'},
   ];
 
   bool get isEditing => widget.existingData != null;

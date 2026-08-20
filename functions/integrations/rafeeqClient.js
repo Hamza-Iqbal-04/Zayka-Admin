@@ -183,10 +183,6 @@ function getIntegrationConfig(rawConfig = {}) {
             ? { ...apiIntegration.branchWalletBillingEnabled }
             : {},
         walletBillingEnabled: apiIntegration.walletBillingEnabled !== false,
-        fallbackEnabled: apiIntegration.fallbackEnabled === true || rawConfig.fallback === true,
-        branchFallback: apiIntegration.branchFallback && typeof apiIntegration.branchFallback === "object"
-            ? { ...apiIntegration.branchFallback }
-            : (rawConfig.branchFallback && typeof rawConfig.branchFallback === "object" ? { ...rawConfig.branchFallback } : {}),
     };
 }
 

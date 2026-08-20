@@ -58,7 +58,7 @@ class DocumentUploadService {
       if (pickedFile.size > maxFileSizeBytes) {
         _showErrorSnackBar(
           context, 
-          '❌ File too large (${(pickedFile.size / (1024 * 1024)).toStringAsFixed(1)}MB). '
+          '❌ File too large (${(pickedFile.size / (1024 * 1024)).toStringAsFixed(3)}MB). '
           'Maximum size is ${maxFileSizeBytes ~/ (1024 * 1024)}MB.'
         );
         return null;

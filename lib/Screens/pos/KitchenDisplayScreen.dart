@@ -230,6 +230,9 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         _latestToCookDocs.clear();
         _previousOrderCount = -1;
         _isInitialStreamLoad = true; // H1 FIX: Next snapshot seeds silently
+        // Bug 8 fix: reset the banner dismissal counter whenever the stream
+        // query changes so the stale alert reappears after a branch/date switch.
+        _dismissedStaleCount = 0;
       }
     }
   }
@@ -876,7 +879,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                 onTap: () {
                   showStaleOrdersPanel(
                     context,
-                    activeOrders: allDocs,
+                    activeOrdersStream: _ordersStream!,
+                    initialOrders: allDocs
+                        .where((d) => PosOrderLifecycle.isStaleOrder(
+                            d.data(), threshold: const Duration(minutes: 30)))
+                        .toList(),
                     branchIds: branchIds,
                   );
                 },
@@ -1024,7 +1031,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             onPressed: () {
               showStaleOrdersPanel(
                 context,
-                activeOrders: allDocs,
+                activeOrdersStream: _ordersStream!,
+                initialOrders: allDocs
+                    .where((d) => PosOrderLifecycle.isStaleOrder(
+                        d.data(), threshold: const Duration(minutes: 30)))
+                    .toList(),
                 branchIds: branchIds,
               );
             },
@@ -1825,18 +1836,26 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       }
 
       if (mounted) {
+        final isBulk = orderData?['bulkOrderId'] != null &&
+            orderData!['bulkOrderId'].toString().trim().isNotEmpty;
+        final isCancelAction = newStatus == _kdsRejectPendingAction ||
+            newStatus == _kdsCancelOrderAction ||
+            newStatus == _kdsApproveCancellationAction ||
+            newStatus == _kdsForceStaleCancel;
+
+        final displayMessage = isBulk && isCancelAction
+            ? 'Bulk Order cancelled. Stock and table holds released.'
+            : successMessage;
+
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(successMessage),
-          backgroundColor: (newStatus == _kdsRejectPendingAction ||
-                  newStatus == _kdsCancelOrderAction ||
-                  newStatus == _kdsApproveCancellationAction ||
-                  newStatus == _kdsForceStaleCancel)
+          content: Text(displayMessage),
+          backgroundColor: isCancelAction
               ? Colors.red.shade700
               : newStatus == _kdsRejectCancellationAction
                   ? Colors.orange.shade700
                   : Colors.green.shade700,
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 1),
+          duration: Duration(seconds: isBulk && isCancelAction ? 3 : 1),
         ));
       }
       return true;

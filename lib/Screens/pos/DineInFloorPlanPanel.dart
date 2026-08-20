@@ -1686,9 +1686,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
 
     final occupiedSource = tableData['occupiedSource']?.toString();
     final occupiedResId = tableData['occupiedReservationId']?.toString();
-    final bool isReservationSeated = occupiedSource == 'reservation' ||
-        occupiedSource == 'reservation_seated' ||
-        (occupiedResId != null && occupiedResId.isNotEmpty);
+    final bool isReservationSeated = tableStatus == 'occupied' &&
+        (occupiedSource == 'reservation' ||
+            occupiedSource == 'reservation_seated' ||
+            (occupiedResId != null && occupiedResId.isNotEmpty));
 
     final dynamic occupiedAtRaw = tableData['occupiedAt'];
     DateTime? occupiedAt;
@@ -1913,7 +1914,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 }
               }
             } else if (isReservationOccupied && !isOccupiedByOrder) {
-              onSelect(tableId, tableName);
+              onOccupiedTap(tableId, tableName);
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
             } else if (tableStatus == 'occupied' && !isStaleOccupied) {

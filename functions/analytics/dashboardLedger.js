@@ -194,7 +194,7 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
     for (const [name, qty] of Object.entries(quantities)) {
         if (qty > maxQty) {
             maxQty = qty;
-            bestSeller = `${name} x${Number.isInteger(qty) ? qty : qty.toFixed(1)}`;
+            bestSeller = `${name} x${Number.isInteger(qty) ? qty : qty.toFixed(3)}`;
         }
     }
 

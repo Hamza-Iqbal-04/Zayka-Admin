@@ -661,7 +661,7 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
       metrics: [
         LargeKpiMetric(
           label: 'Avg. Delivery Time',
-          value: '${_avgDeliveryTime.toStringAsFixed(1)} min',
+          value: '${_avgDeliveryTime.toStringAsFixed(3)} min',
           trend: _avgDeliveryTime <= deliveryTarget ? 'On Target' : 'Slow',
           progress: deliveryProgress.toDouble(),
           color: primary,
@@ -2309,7 +2309,7 @@ class _DriverDetailPaneNewState extends State<_DriverDetailPaneNew> {
                         child: _StatBox(
                           label: 'Rating',
                           value:
-                              _realAverageRating?.toStringAsFixed(1) ?? '0.0',
+                              _realAverageRating?.toStringAsFixed(3) ?? '0.0',
                         ),
                       ),
                     ],
@@ -3566,7 +3566,7 @@ class _OrderHistoryCard extends StatelessWidget {
                             const Icon(Icons.star_rounded,
                                 color: Colors.amber, size: 16),
                             const SizedBox(width: 4),
-                            Text(rating.toStringAsFixed(1),
+                            Text(rating.toStringAsFixed(3),
                                 style: const TextStyle(
                                     fontWeight: FontWeight.bold,
                                     fontSize: 12,

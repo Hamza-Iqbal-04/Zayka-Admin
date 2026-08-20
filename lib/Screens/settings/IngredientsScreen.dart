@@ -1221,7 +1221,7 @@ class _IngredientCard extends StatelessWidget {
                               size: 13, color: Colors.grey[500]),
                           const SizedBox(width: 4),
                           Text(
-                            'Stock: ${i.getStockForBranches(InventoryBranchQueryHelper.normalizeBranchIds(branchIds)).toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
+                            'Stock: ${i.getStockForBranches(InventoryBranchQueryHelper.normalizeBranchIds(branchIds)).toStringAsFixed(3).replaceAll(RegExp(r'\.0$'), '')} ${i.unit}',
                             style: TextStyle(
                               fontSize: 12,
                               color: Colors.grey[600],

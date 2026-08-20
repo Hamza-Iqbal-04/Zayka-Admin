@@ -19,6 +19,7 @@ import '../../Widgets/LargeScreenErrorState.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../utils/currency_formatter.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/Permissions.dart';
 
 class RecipesScreen extends StatefulWidget {
   const RecipesScreen({super.key});
@@ -75,11 +76,30 @@ class _RecipesScreenState extends State<RecipesScreen> {
                 final all = snapshot.data ?? [];
                 final filtered = _searchQuery.isEmpty
                     ? all
-                    : all
-                        .where(
-                            (r) => r.name.toLowerCase().contains(_searchQuery))
-                        .toList();
-                if (filtered.isEmpty) return _buildEmpty();
+                    : all.where((r) {
+                        final q = _searchQuery;
+                        if (r.name.toLowerCase().contains(q)) {
+                          return true;
+                        }
+                        if (r.categoryTags
+                            .any((t) => t.toLowerCase().contains(q))) {
+                          return true;
+                        }
+                        if (r.linkedMenuItemName
+                                ?.toLowerCase()
+                                .contains(q) ==
+                            true) {
+                          return true;
+                        }
+                        if (r.ingredients.any(
+                            (l) => l.ingredientName.toLowerCase().contains(q))) {
+                          return true;
+                        }
+                        return false;
+                      }).toList();
+                if (filtered.isEmpty) {
+                  return _buildEmpty();
+                }
                 return _buildList(filtered, userScope, branchIds);
               },
             ),
@@ -105,6 +125,8 @@ class _RecipesScreenState extends State<RecipesScreen> {
     List<String> branchIds,
   ) {
     final colors = context.appColors;
+    final canManage = userScope.can(Permissions.canManageInventory);
+
     return Container(
       color: colors.surface,
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -113,7 +135,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
           // Search
           TextField(
             decoration: InputDecoration(
-              hintText: 'Search recipes…',
+              hintText: 'Search recipes, tags, ingredients…',
               hintStyle:
                   TextStyle(color: colors.textMuted.withValues(alpha: 0.7)),
               prefixIcon: Icon(Icons.search_rounded, color: colors.primary),
@@ -126,35 +148,37 @@ class _RecipesScreenState extends State<RecipesScreen> {
             ),
             onChanged: (v) => setState(() => _searchQuery = v.toLowerCase()),
           ),
-          const SizedBox(height: 10),
-          // Recalculate All Costs button
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: _isRecalculating
-                  ? null
-                  : () => _recalculateAll(context, branchIds),
-              icon: _isRecalculating
-                  ? SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: colors.primary),
-                    )
-                  : const Icon(Icons.calculate_outlined, size: 18),
-              label: Text(
-                _isRecalculating ? 'Recalculating…' : 'Recalculate All Costs',
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: colors.primary,
-                side: BorderSide(color: colors.primary),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-                padding: const EdgeInsets.symmetric(vertical: 12),
+          if (canManage) ...[
+            const SizedBox(height: 10),
+            // Recalculate All Costs button
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _isRecalculating
+                    ? null
+                    : () => _recalculateAll(context, branchIds),
+                icon: _isRecalculating
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: colors.primary),
+                      )
+                    : const Icon(Icons.calculate_outlined, size: 18),
+                label: Text(
+                  _isRecalculating ? 'Recalculating…' : 'Recalculate All Costs',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.primary,
+                  side: BorderSide(color: colors.primary),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -279,7 +303,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
                     .textTheme
                     .bodyLarge
                     ?.color
-                    ?.withOpacity(0.8)),
+                    ?.withValues(alpha: 0.8)),
           ),
           const SizedBox(height: 8),
           Text(
@@ -291,7 +315,7 @@ class _RecipesScreenState extends State<RecipesScreen> {
                     .textTheme
                     .bodyMedium
                     ?.color
-                    ?.withOpacity(0.5),
+                    ?.withValues(alpha: 0.5),
                 fontSize: 14),
           ),
         ],
@@ -342,8 +366,8 @@ class _RecipeCard extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
     final glassBorder = isDark
-        ? const Color(0xFF3C4043).withOpacity(0.15)
-        : Colors.black.withOpacity(0.06);
+        ? const Color(0xFF3C4043).withValues(alpha: 0.15)
+        : Colors.black.withValues(alpha: 0.06);
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -351,8 +375,8 @@ class _RecipeCard extends StatelessWidget {
         boxShadow: [
           BoxShadow(
             color: isDark
-                ? Colors.black.withOpacity(0.25)
-                : Colors.black.withOpacity(0.06),
+                ? Colors.black.withValues(alpha: 0.25)
+                : Colors.black.withValues(alpha: 0.06),
             blurRadius: 32,
             spreadRadius: -4,
             offset: const Offset(0, 12),
@@ -400,10 +424,10 @@ class _RecipeCard extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: Colors.blue.withOpacity(0.1),
+                                color: Colors.blue.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
-                                    color: Colors.blue.withOpacity(0.3)),
+                                    color: Colors.blue.withValues(alpha: 0.3)),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
@@ -438,7 +462,7 @@ class _RecipeCard extends StatelessWidget {
                                         .textTheme
                                         .bodyMedium
                                         ?.color
-                                        ?.withOpacity(0.6)),
+                                        ?.withValues(alpha: 0.6)),
                                 const SizedBox(width: 3),
                                 Text('${r.prepTimeMinutes} min',
                                     style: TextStyle(
@@ -447,7 +471,7 @@ class _RecipeCard extends StatelessWidget {
                                             .textTheme
                                             .bodyMedium
                                             ?.color
-                                            ?.withOpacity(0.6))),
+                                            ?.withValues(alpha: 0.6))),
                               ],
                             ),
                         ],
@@ -465,7 +489,7 @@ class _RecipeCard extends StatelessWidget {
                                       .textTheme
                                       .bodyMedium
                                       ?.color
-                                      ?.withOpacity(0.6))),
+                                      ?.withValues(alpha: 0.6))),
                           const Spacer(),
                           // Total cost badge
                           Container(
@@ -642,6 +666,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   // For menu item search
   List<Map<String, dynamic>> _allMenuItems = [];
   bool _loadingMenuItems = true;
+  bool _menuItemLoadError = false;
 
   List<IngredientModel> _allIngredients = [];
   bool _loadingIngredients = true;
@@ -650,6 +675,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
 
   final _imagePicker = ImagePicker();
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
+  final Map<int, TextEditingController> _instructionControllers = {};
 
   static const List<String> _standardUnits = [
     'kg',
@@ -708,14 +734,22 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   }
 
   Future<void> _loadIngredients() async {
-    final stream = _ingredientService.streamAllIngredients(widget.branchIds);
-    final snap = await stream.first;
-    if (mounted) {
-      setState(() {
-        _allIngredients = snap;
-        _loadingIngredients = false;
-      });
-      _recalcLiveCost();
+    try {
+      final stream = _ingredientService.streamAllIngredients(widget.branchIds);
+      final snap = await stream.first;
+      if (mounted) {
+        setState(() {
+          _allIngredients = snap;
+          _loadingIngredients = false;
+        });
+        _recalcLiveCost();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadingIngredients = false;
+        });
+      }
     }
   }
 
@@ -727,6 +761,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           setState(() {
             _allMenuItems = [];
             _loadingMenuItems = false;
+            _menuItemLoadError = false;
           });
         }
         return;
@@ -743,10 +778,16 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
         setState(() {
           _allMenuItems = docs.map((d) => {'id': d.id, ...d.data()}).toList();
           _loadingMenuItems = false;
+          _menuItemLoadError = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingMenuItems = false);
+      if (mounted) {
+        setState(() {
+          _loadingMenuItems = false;
+          _menuItemLoadError = true;
+        });
+      }
     }
   }
 
@@ -846,6 +887,9 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
     _yieldCtr.dispose();
     _servingSizeCtr.dispose();
     for (var controller in _ingredientQtyControllers.values) {
+      controller.dispose();
+    }
+    for (var controller in _instructionControllers.values) {
       controller.dispose();
     }
     super.dispose();
@@ -1145,13 +1189,13 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                     Container(
                       decoration: BoxDecoration(
                         color: _isGlobal
-                            ? Colors.blue.withOpacity(0.06)
-                            : Colors.grey.withOpacity(0.04),
+                            ? Colors.blue.withValues(alpha: 0.06)
+                            : Colors.grey.withValues(alpha: 0.04),
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(
                           color: _isGlobal
-                              ? Colors.blue.withOpacity(0.25)
-                              : Colors.grey.withOpacity(0.15),
+                              ? Colors.blue.withValues(alpha: 0.25)
+                              : Colors.grey.withValues(alpha: 0.15),
                         ),
                       ),
                       child: SwitchListTile(
@@ -1161,7 +1205,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             color: (_isGlobal ? Colors.blue : Colors.grey)
-                                .withOpacity(0.12),
+                                .withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Icon(
@@ -1239,12 +1283,21 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
 
   Widget _buildMenuItemPicker() {
     return InkWell(
-      onTap: _loadingMenuItems ? null : () => _showMenuItemPickerDialog(),
+      onTap: _loadingMenuItems
+          ? null
+          : () {
+              if (_menuItemLoadError) {
+                setState(() => _loadingMenuItems = true);
+                _loadMenuItems();
+              } else {
+                _showMenuItemPickerDialog();
+              }
+            },
       borderRadius: BorderRadius.circular(14),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: Theme.of(context).colorScheme.surface,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
             color: _linkedMenuItemId != null
@@ -1269,7 +1322,7 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: Theme.of(context).colorScheme.surface,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: _linkedMenuItemId != null
@@ -1293,19 +1346,25 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
               child: _loadingMenuItems
                   ? const Text('Loading menu items…',
                       style: TextStyle(color: Colors.grey, fontSize: 14))
-                  : Text(
-                      _linkedMenuItemName ??
-                          'Tap to link a menu item (optional)',
-                      style: TextStyle(
-                        color: _linkedMenuItemId != null
-                            ? Colors.black87
-                            : Colors.grey[500],
-                        fontSize: 14,
-                        fontWeight: _linkedMenuItemId != null
-                            ? FontWeight.bold
-                            : FontWeight.normal,
-                      ),
-                    ),
+                  : _menuItemLoadError
+                      ? Text(
+                          'Failed to load menu items. Tap to retry.',
+                          style: TextStyle(
+                              color: Colors.orange.shade700, fontSize: 13),
+                        )
+                      : Text(
+                          _linkedMenuItemName ??
+                              'Tap to link a menu item (optional)',
+                          style: TextStyle(
+                            color: _linkedMenuItemId != null
+                                ? Theme.of(context).textTheme.bodyLarge?.color
+                                : Colors.grey[500],
+                            fontSize: 14,
+                            fontWeight: _linkedMenuItemId != null
+                                ? FontWeight.bold
+                                : FontWeight.normal,
+                          ),
+                        ),
             ),
             if (_linkedMenuItemId != null)
               GestureDetector(
@@ -1639,6 +1698,10 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           if (newIdx > oldIdx) newIdx--;
           final item = _instructions.removeAt(oldIdx);
           _instructions.insert(newIdx, item);
+          for (var c in _instructionControllers.values) {
+            c.dispose();
+          }
+          _instructionControllers.clear();
         });
       },
       itemBuilder: (ctx, idx) {
@@ -1649,13 +1712,19 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
   }
 
   Widget _buildInstructionRow(int idx, String text, {required Key key}) {
-    final ctr = TextEditingController(text: text);
+    final ctr = _instructionControllers.putIfAbsent(
+      idx,
+      () => TextEditingController(text: text),
+    );
+    if (ctr.text != text) {
+      ctr.text = text;
+    }
     return Container(
       key: key,
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.grey.shade200),
       ),
@@ -1693,7 +1762,18 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
             ),
           ),
           InkWell(
-            onTap: () => setState(() => _instructions.removeAt(idx)),
+            onTap: () {
+              setState(() {
+                _instructions.removeAt(idx);
+                _instructionControllers.remove(idx)?.dispose();
+                for (int i = idx; i < _instructions.length; i++) {
+                  final next = _instructionControllers.remove(i + 1);
+                  if (next != null) {
+                    _instructionControllers[i] = next;
+                  }
+                }
+              });
+            },
             child: Icon(Icons.remove_circle_outline,
                 color: Colors.red.shade400, size: 20),
           ),
@@ -2186,12 +2266,16 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
       return _search.isEmpty || name.contains(_search);
     }).toList();
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final surfaceColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
+    final textColor = isDark ? Colors.white : Colors.black87;
+
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 20),
       height: MediaQuery.of(context).size.height * 0.7,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      decoration: BoxDecoration(
+        color: surfaceColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: Column(
         children: [
@@ -2200,29 +2284,38 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
             height: 4,
             margin: const EdgeInsets.only(bottom: 20),
             decoration: BoxDecoration(
-              color: Colors.grey[300],
+              color: isDark ? Colors.grey[700] : Colors.grey[300],
               borderRadius: BorderRadius.circular(2),
             ),
           ),
-          const Text('Link Menu Item',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text('Link Menu Item',
+              style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: textColor)),
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: TextField(
+              style: TextStyle(color: textColor),
               decoration: InputDecoration(
                 hintText: 'Search menu items…',
+                hintStyle: TextStyle(
+                    color: isDark ? Colors.grey[400] : Colors.grey[600]),
                 prefixIcon: Icon(Icons.search,
                     color: Theme.of(context).colorScheme.primary),
                 filled: true,
-                fillColor: Colors.white,
+                fillColor:
+                    isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade50,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.grey[300]!),
+                  borderSide: BorderSide(
+                      color: isDark ? Colors.grey[700]! : Colors.grey[300]!),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: Colors.grey[300]!),
+                  borderSide: BorderSide(
+                      color: isDark ? Colors.grey[700]! : Colors.grey[300]!),
                 ),
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -2233,9 +2326,11 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
           const SizedBox(height: 12),
           Expanded(
             child: filtered.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text('No items found',
-                        style: TextStyle(color: Colors.grey)))
+                        style: TextStyle(
+                            color:
+                                isDark ? Colors.grey[400] : Colors.grey[600])))
                 : ListView.builder(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     itemCount: filtered.length,
@@ -2253,7 +2348,9 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
                         leading: Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: Colors.white,
+                            color: isDark
+                                ? const Color(0xFF2C2C2C)
+                                : Colors.white,
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: selected
@@ -2261,7 +2358,9 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
                                       .colorScheme
                                       .primary
                                       .withValues(alpha: 0.3)
-                                  : Colors.grey.shade200,
+                                  : (isDark
+                                      ? Colors.grey[700]!
+                                      : Colors.grey.shade200),
                             ),
                           ),
                           child: Icon(
@@ -2280,11 +2379,15 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
                                   : FontWeight.normal,
                               color: selected
                                   ? Theme.of(context).colorScheme.primary
-                                  : Colors.black87,
+                                  : textColor,
                             )),
                         subtitle: item['category'] != null
                             ? Text(item['category'],
-                                style: const TextStyle(fontSize: 12))
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark
+                                        ? Colors.grey[400]
+                                        : Colors.grey[600]))
                             : null,
                         trailing: selected
                             ? Icon(Icons.check_circle,

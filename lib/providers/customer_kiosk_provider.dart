@@ -30,6 +30,7 @@ class KioskCartItem {
   int quantity;
   String notes;
   List<PosAddon> addons;
+  final double? dishCost;
 
   KioskCartItem({
     required this.productId,
@@ -42,6 +43,7 @@ class KioskCartItem {
     this.quantity = 1,
     this.notes = '',
     this.addons = const [],
+    this.dishCost,
   });
 
   double get unitPrice {
@@ -58,6 +60,7 @@ class KioskCartItem {
     int? quantity,
     String? notes,
     List<PosAddon>? addons,
+    double? dishCost,
   }) {
     return KioskCartItem(
       productId: productId,
@@ -70,6 +73,7 @@ class KioskCartItem {
       quantity: quantity ?? this.quantity,
       notes: notes ?? this.notes,
       addons: addons ?? this.addons,
+      dishCost: dishCost ?? this.dishCost,
     );
   }
 
@@ -86,6 +90,7 @@ class KioskCartItem {
       quantity: quantity,
       notes: notes,
       addons: List<PosAddon>.from(addons),
+      dishCost: dishCost,
     );
   }
 }

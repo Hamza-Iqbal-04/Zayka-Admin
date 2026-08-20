@@ -1714,7 +1714,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       if (ts == null) continue;
       final d = ts.toDate();
       final day = DateTime(d.year, d.month, d.day);
-      final loss = ((entry['estimatedLoss'] ?? entry['totalCost'] ?? entry['lossAmount'] ?? 0.0) as num).toDouble();
+      final recordedLoss = ((entry['estimatedLoss'] ??
+              entry['totalCost'] ??
+              entry['lossAmount'] ??
+              0.0) as num)
+          .toDouble();
+      final qty = (entry['quantity'] as num?)?.toDouble() ?? 0.0;
+      final unitCost =
+          ((entry['unitCost'] ?? entry['costPerUnit'] ?? 0.0) as num).toDouble();
+      final loss = recordedLoss > 0 ? recordedLoss : (qty * unitCost);
       wasteCostByDay[day] = (wasteCostByDay[day] ?? 0.0) + loss;
     }
 
@@ -1904,9 +1912,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       end: _dateRange.end,
     );
 
+    double resolveWasteLoss(Map<String, dynamic> w) {
+      final recorded = ((w['estimatedLoss'] ??
+              w['totalCost'] ??
+              w['lossAmount'] ??
+              0.0) as num)
+          .toDouble();
+      if (recorded > 0) return recorded;
+      final qty = (w['quantity'] as num?)?.toDouble() ?? 0.0;
+      final unitCost =
+          ((w['unitCost'] ?? w['costPerUnit'] ?? 0.0) as num).toDouble();
+      return qty * unitCost;
+    }
+
     final totalWasteCost = wasteEntries.fold<double>(
       0.0,
-      (sum, w) => sum + ((w['estimatedLoss'] as num?)?.toDouble() ?? 0.0),
+      (sum, w) => sum + resolveWasteLoss(w),
     );
     final wasteCount = wasteEntries.length;
 
@@ -1924,7 +1945,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     for (final w in wasteEntries) {
       final date = (w['wasteDate'] as Timestamp?)?.toDate();
       if (date == null) continue;
-      final value = (w['estimatedLoss'] as num?)?.toDouble() ?? 0.0;
+      final value = resolveWasteLoss(w);
       final reason = (w['reason'] ?? 'other').toString();
       final itemName = (w['ingredientName'] ?? 'Unknown').toString();
       final groupDate = _bucketDate(date, grouping);

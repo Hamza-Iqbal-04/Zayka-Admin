@@ -64,10 +64,48 @@ class _SupplierCardState extends State<SupplierCard> {
   }
 
   Future<void> _toggleStatus() async {
-    setState(() => _isTogglingStatus = true);
+    final poService = Provider.of<PurchaseOrderService>(context, listen: false);
+    
+    if (widget.supplier.isActive) {
+      setState(() => _isTogglingStatus = true);
+      try {
+        final allPos = await poService.streamPurchaseOrders(widget.branchIds, supplierId: widget.supplier.id).first;
+        final hasPending = allPos.any((po) => po.status != 'received' && po.status != 'cancelled' && po.status != 'deleted');
+        
+        if (hasPending && mounted) {
+          final confirm = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Deactivate Supplier?'),
+              content: const Text('This supplier has pending purchase orders. Are you sure you want to deactivate them?'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  style: TextButton.styleFrom(foregroundColor: Colors.red),
+                  child: const Text('Deactivate'),
+                ),
+              ],
+            ),
+          );
+          if (confirm != true) {
+            setState(() => _isTogglingStatus = false);
+            return;
+          }
+        }
+      } catch (e) {
+        _showError('Failed to check pending orders: $e');
+        setState(() => _isTogglingStatus = false);
+        return;
+      }
+    } else {
+      setState(() => _isTogglingStatus = true);
+    }
+
     try {
-      final poService =
-          Provider.of<PurchaseOrderService>(context, listen: false);
       await poService.saveSupplier(
         widget.supplier.copyWith(isActive: !widget.supplier.isActive),
       );

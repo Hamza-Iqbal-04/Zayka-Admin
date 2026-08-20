@@ -75,8 +75,14 @@ class PosOrderQueryService {
       );
     }
 
+    // BROADCAST: Multiple listeners (e.g. KDS StreamBuilder + StaleOrdersPanel
+    // bottomsheet StreamBuilder) must be able to subscribe simultaneously.
+    // A broadcast controller allows this without throwing
+    // "Bad state: Stream has already been listened to."
+    // The onCancel hook still cancels all underlying Firestore subscriptions
+    // when the last listener unsubscribes.
     final controller =
-        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>();
+        StreamController<List<QueryDocumentSnapshot<Map<String, dynamic>>>>.broadcast();
     final latestSnapshots = <int, QuerySnapshot<Map<String, dynamic>>>{};
     final failedQueryIndexes = <int>{};
     final subscriptions =
@@ -118,6 +124,8 @@ class PosOrderQueryService {
       );
     }
 
+    // NOTE: onCancel fires when the last listener unsubscribes on a broadcast
+    // controller, which is the correct lifecycle for cleanup.
     controller.onCancel = () async {
       for (final subscription in subscriptions) {
         await subscription.cancel();
@@ -248,8 +256,6 @@ class PosOrderQueryService {
           AppConstants.statusServed,
           AppConstants.statusNeedsAssignment,
           AppConstants.statusRiderAssigned,
-          AppConstants.statusPickedUp,
-          AppConstants.statusPickedUpLegacy,
           'placed',
           'accepted',
           'waiting_payment',
@@ -274,8 +280,6 @@ class PosOrderQueryService {
           AppConstants.statusServed,
           AppConstants.statusNeedsAssignment,
           AppConstants.statusRiderAssigned,
-          AppConstants.statusPickedUp,
-          AppConstants.statusPickedUpLegacy,
           'placed',
           'accepted',
           'waiting_payment',

@@ -18,7 +18,7 @@ class PromoSalesScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
     if (ResponsiveHelper.isLargeWorkspace(context)) {
-      return const PromotionsScreenLarge();
+      return const PromotionsScreenLarge(initialCategory: 'sales');
     }
     final salesCollection = FirebaseFirestore.instance.collection('promoSales');
     final userScope = Provider.of<UserScopeService>(context);

@@ -28,6 +28,17 @@ class IngredientModel {
       isGlobal; // ✅ true = visible to all branches (shared across network)
   final DateTime createdAt;
   final DateTime updatedAt;
+  final double yieldPercent;
+  final int? shelfLifeHours;
+  final String? purchaseUnit;
+  final double? purchaseUnitSize;
+  final int? reorderLeadTimeDays;
+  final String? storageTemp;
+  final List<String> certifications;
+  final String? storageZone;
+  final String? brand;
+  final Map<String, String> supplierProductCodes;
+  final String? notes;
 
   const IngredientModel({
     required this.id,
@@ -54,9 +65,23 @@ class IngredientModel {
     this.isGlobal = false,
     required this.createdAt,
     required this.updatedAt,
+    this.yieldPercent = 100.0,
+    this.shelfLifeHours,
+    this.purchaseUnit,
+    this.purchaseUnitSize,
+    this.reorderLeadTimeDays,
+    this.storageTemp,
+    this.certifications = const [],
+    this.storageZone,
+    this.brand,
+    this.supplierProductCodes = const {},
+    this.notes,
   });
 
   // ─── Stock status helpers ─────────────────────────────────────────────────
+  double get currentStock =>
+      branchStocks.values.fold(0.0, (sum, val) => sum + val);
+  double get totalStock => currentStock;
   double getStock(String branchId) => branchStocks[branchId] ?? 0.0;
   double getMinThreshold(String branchId) =>
       branchMinThresholds[branchId] ?? 0.0;
@@ -360,6 +385,17 @@ class IngredientModel {
       isGlobal: data['isGlobal'] as bool? ?? false,
       createdAt: _safeDate(data['createdAt']) ?? DateTime.now(),
       updatedAt: _safeDate(data['updatedAt']) ?? DateTime.now(),
+      yieldPercent: _safeDouble(data['yieldPercent'], fallback: 100.0),
+      shelfLifeHours: _safeInt(data['shelfLifeHours']),
+      purchaseUnit: data['purchaseUnit'] as String?,
+      purchaseUnitSize: _safeDouble(data['purchaseUnitSize']),
+      reorderLeadTimeDays: _safeInt(data['reorderLeadTimeDays']),
+      storageTemp: data['storageTemp'] as String?,
+      certifications: _stringList(data['certifications']),
+      storageZone: data['storageZone'] as String?,
+      brand: data['brand'] as String?,
+      supplierProductCodes: _stringMap(data['supplierProductCodes']),
+      notes: data['notes'] as String?,
     );
   }
 
@@ -388,6 +424,17 @@ class IngredientModel {
       'isGlobal': isGlobal,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
+      'yieldPercent': yieldPercent,
+      'shelfLifeHours': shelfLifeHours,
+      'purchaseUnit': purchaseUnit,
+      'purchaseUnitSize': purchaseUnitSize,
+      'reorderLeadTimeDays': reorderLeadTimeDays,
+      'storageTemp': storageTemp,
+      'certifications': certifications,
+      'storageZone': storageZone,
+      'brand': brand,
+      'supplierProductCodes': supplierProductCodes,
+      'notes': notes,
     };
   }
 
@@ -416,6 +463,17 @@ class IngredientModel {
     bool? isGlobal,
     DateTime? createdAt,
     DateTime? updatedAt,
+    double? yieldPercent,
+    int? shelfLifeHours,
+    String? purchaseUnit,
+    double? purchaseUnitSize,
+    int? reorderLeadTimeDays,
+    String? storageTemp,
+    List<String>? certifications,
+    String? storageZone,
+    String? brand,
+    Map<String, String>? supplierProductCodes,
+    String? notes,
   }) {
     return IngredientModel(
       id: id ?? this.id,
@@ -444,6 +502,17 @@ class IngredientModel {
       isGlobal: isGlobal ?? this.isGlobal,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      yieldPercent: yieldPercent ?? this.yieldPercent,
+      shelfLifeHours: shelfLifeHours ?? this.shelfLifeHours,
+      purchaseUnit: purchaseUnit ?? this.purchaseUnit,
+      purchaseUnitSize: purchaseUnitSize ?? this.purchaseUnitSize,
+      reorderLeadTimeDays: reorderLeadTimeDays ?? this.reorderLeadTimeDays,
+      storageTemp: storageTemp ?? this.storageTemp,
+      certifications: certifications ?? this.certifications,
+      storageZone: storageZone ?? this.storageZone,
+      brand: brand ?? this.brand,
+      supplierProductCodes: supplierProductCodes ?? this.supplierProductCodes,
+      notes: notes ?? this.notes,
     );
   }
 
@@ -600,18 +669,39 @@ class IngredientModel {
     return result;
   }
 
-  static double _safeDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) {
-      final parsed = double.tryParse(value.replaceAll(',', '').trim());
-      if (parsed != null && parsed.isFinite) return parsed;
+  static double _safeDouble(dynamic value, {double fallback = 0.0}) {
+    if (value == null) return fallback;
+    if (value is double) {
+      if (value.isNaN || value.isInfinite) throw Exception("Invalid double value: $value");
+      return value;
     }
-    return 0.0;
+    if (value is int) return value.toDouble();
+    if (value is String) {
+      final parsed = double.tryParse(value);
+      if (parsed != null) {
+        if (parsed.isNaN || parsed.isInfinite) throw Exception("Invalid double value: $parsed");
+        return parsed;
+      }
+    }
+    return fallback;
   }
 
   static int? _safeInt(dynamic value) {
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value.trim());
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is double) {
+      if (value.isNaN || value.isInfinite) throw Exception("Invalid int value: $value");
+      return value.toInt();
+    }
+    if (value is String) {
+      final parsed = int.tryParse(value);
+      if (parsed != null) return parsed;
+      final parsedDouble = double.tryParse(value);
+      if (parsedDouble != null) {
+        if (parsedDouble.isNaN || parsedDouble.isInfinite) throw Exception("Invalid int value: $parsedDouble");
+        return parsedDouble.toInt();
+      }
+    }
     return null;
   }
 
@@ -628,5 +718,10 @@ class IngredientModel {
       result[key] = PerishableBatchUtils.formatBatches(list);
     });
     return result;
+  }
+
+  static Map<String, String> _stringMap(dynamic data) {
+    if (data == null || data is! Map) return {};
+    return data.map((key, value) => MapEntry(key.toString(), value.toString()));
   }
 }

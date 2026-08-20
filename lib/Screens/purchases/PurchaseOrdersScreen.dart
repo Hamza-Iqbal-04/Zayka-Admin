@@ -84,16 +84,73 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
     );
   }
 
+  bool _isDrawerReadOnly = false;
+
   void _openPurchaseDrawer({Supplier? supplier, PurchaseOrder? editingPo}) {
     if (editingPo != null) {
-      if (editingPo.status == 'received' || editingPo.status == 'partial') {
-        _showSnackBar(
-          'Warning: Editing a ${editingPo.status.toUpperCase()} order may lead to inventory discrepancies.',
-          backgroundColor: Colors.orange,
-        );
+      if (editingPo.status == 'received') {
+        showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: context.appColors.surface,
+            title: Text('Read-Only Order', style: TextStyle(color: context.appColors.textPrimary)),
+            content: Text(
+              'This PO was fully received. Editing line items will not update inventory.\n\nTo adjust stock, use Waste Entry or Quick Stock In. You may only edit notes or dates.',
+              style: TextStyle(color: context.appColors.textSecondary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Edit Notes Only'),
+              ),
+            ],
+          ),
+        ).then((proceed) {
+          if (proceed == true) {
+            _proceedOpenDrawer(supplier: supplier, editingPo: editingPo, isReadOnly: true);
+          }
+        });
+        return;
+      } else if (editingPo.status == 'partial') {
+        showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: context.appColors.surface,
+            title: Text('Partial Order Warning', style: TextStyle(color: context.appColors.textPrimary)),
+            content: Text(
+              'This PO is partially received. Editing line items may cause inconsistencies. Any changes you save will NOT retroactively update inventory.',
+              style: TextStyle(color: context.appColors.textSecondary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.orange, foregroundColor: Colors.white),
+                child: const Text('Proceed'),
+              ),
+            ],
+          ),
+        ).then((proceed) {
+          if (proceed == true) {
+            _proceedOpenDrawer(supplier: supplier, editingPo: editingPo, isReadOnly: false);
+          }
+        });
+        return;
       }
     }
+    _proceedOpenDrawer(supplier: supplier, editingPo: editingPo, isReadOnly: false);
+  }
+
+  void _proceedOpenDrawer({Supplier? supplier, PurchaseOrder? editingPo, bool isReadOnly = false}) {
     setState(() {
+      _isDrawerReadOnly = isReadOnly;
       if (editingPo != null) {
         _drawerSupplierId = editingPo.supplierId;
         _drawerSupplierName = editingPo.supplierName;
@@ -199,6 +256,7 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
           child: CreatePurchaseOrderScreen(
             key: ValueKey(_drawerSessionKey),
             isDrawer: true,
+            isReadOnly: _isDrawerReadOnly,
             initialSupplierId: _drawerSupplierId,
             initialSupplierName: _drawerSupplierName,
             initialSupplierEmail: _drawerSupplierEmail,
@@ -291,6 +349,23 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
         ),
       ],
     );
+  }
+
+  Future<void> _duplicatePO(PurchaseOrder po) async {
+    try {
+      final newId = await _service.duplicateAsDraft(
+        po.id,
+        userId: userScope.userIdentifier,
+        userName: userScope.userEmail,
+      );
+      _showSnackBar('Purchase Order duplicated as draft', backgroundColor: Colors.green);
+      final duplicatedPo = await _service.getPurchaseOrder(newId);
+      if (duplicatedPo != null) {
+        _openPurchaseDrawer(editingPo: duplicatedPo);
+      }
+    } catch (e) {
+      _showSnackBar('Failed to duplicate PO: $e');
+    }
   }
 
   Widget _buildHistoryHeader(ThemeData theme) {
@@ -1178,13 +1253,18 @@ class _PurchaseOrdersScreenState extends State<PurchaseOrdersScreen> {
               emailedOrderIds: emailedIds,
               onEmail: _openPurchaseOrderEmailDialog,
               onEdit: (o) => _openPurchaseDrawer(editingPo: o),
-              onReceive: (o) => Navigator.push(
+              onReceive: (po) {
+                Navigator.push(
                   context,
                   MaterialPageRoute(
-                      builder: (_) => ReceivePurchaseOrderScreen(
-                          purchaseOrder: o.toMap()))),
-              onDownload: (o) =>
-                  SinglePurchaseOrderPdfService.downloadPoPdf(o.toMap()),
+                    builder: (_) => ReceivePurchaseOrderScreen(
+                      purchaseOrder: po.toMap(),
+                    ),
+                  ),
+                );
+              },
+              onDuplicate: _duplicatePO,
+              onDownload: (o) => SinglePurchaseOrderPdfService.downloadPoPdf(o.toMap()),
               onDelete: _confirmDeletePO,
             );
           },

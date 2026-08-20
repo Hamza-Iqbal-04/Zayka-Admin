@@ -69,6 +69,7 @@ class _AggregatorSettingsScreenState extends State<AggregatorSettingsScreen> {
     }
 
     return DefaultTabController(
+      key: ValueKey(isAdmin),
       length: isAdmin ? 3 : 2,
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -309,6 +310,14 @@ class _RafeeqManagementTabState extends State<_RafeeqManagementTab> {
       _vehicleChoiceController.text = apiIntegration.vehicleChoice.toString();
       _lowBalanceThresholdController.text = apiIntegration.lowBalanceThreshold.toStringAsFixed(2);
       
+      // Dispose existing controllers before reallocating to avoid memory leaks
+      for (final c in _branchLocationControllers.values) {
+        c.dispose();
+      }
+      for (final c in _branchVehicleControllers.values) {
+        c.dispose();
+      }
+
       _branchLocationControllers = {
         for (final branch in _branchOptions)
           branch.id: TextEditingController(text: apiIntegration.branchLocationIds[branch.id] ?? ''),

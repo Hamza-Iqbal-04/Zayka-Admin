@@ -44,6 +44,13 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
   String _selectedSection = 'timings';
   bool _isSidebarCollapsed = false;
 
+  // Instance-level keys to prevent static duplicate GlobalKey collisions in AnimatedSwitcher
+  final GlobalKey<OrderHistoryScreenState> _orderHistoryKey =
+      GlobalKey<OrderHistoryScreenState>();
+  final GlobalKey _tableManagementKey = GlobalKey();
+  final GlobalKey<PromotionsScreenLargeState> _promotionsKey =
+      GlobalKey<PromotionsScreenLargeState>();
+
   bool get _settingsSidebarCollapsed => _isSidebarCollapsed;
 
   double get _settingsSidebarExpandedWidth =>
@@ -429,8 +436,14 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
             if (selectedSection == 'tables')
               _buildAppBarSearch(
                 hint: 'Search branches or tables...',
-                onChanged: (v) => TableManagementScreen.globalKey.currentState
-                    ?.updateSearchQuery(v),
+                onChanged: (v) {
+                  final dynamic state = _tableManagementKey.currentState;
+                  if (state != null) {
+                    try {
+                      state.updateSearchQuery(v);
+                    } catch (_) {}
+                  }
+                },
                 width: 240,
               ),
             if (selectedSection == 'history') ...[
@@ -445,8 +458,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                 icon: Icons.calendar_month_rounded,
                 label: 'Filter Date',
                 primary: primary,
-                onTap: () => OrderHistoryScreen.globalKey.currentState
-                    ?.selectDateRange(context),
+                onTap: () => _orderHistoryKey.currentState?.selectDateRange(context),
               ),
             ],
             if (selectedSection == 'branches' ||
@@ -494,8 +506,7 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   label: 'New Campaign',
                   filled: true,
                   primary: primary,
-                  onTap: () => PromotionsScreenLargeState.globalKey.currentState
-                      ?.launchCampaign(),
+                  onTap: () => _promotionsKey.currentState?.launchCampaign(),
                 ),
               Container(
                 height: 24,
@@ -586,15 +597,15 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       case 'timings':
         return const RestaurantTimingScreen();
       case 'history':
-        return OrderHistoryScreen(key: OrderHistoryScreen.globalKey);
+        return OrderHistoryScreen(key: _orderHistoryKey);
       case 'branches':
         return const BranchManagementScreenLarge();
       case 'aggregators':
         return const AggregatorSettingsScreen();
       case 'promotions':
-        return PromotionsScreenLarge(key: PromotionsScreenLargeState.globalKey);
+        return PromotionsScreenLarge(key: _promotionsKey);
       case 'tables':
-        return TableManagementScreen(key: TableManagementScreen.globalKey);
+        return TableManagementScreen(key: _tableManagementKey);
       case 'app_theme':
         return const ThemeSettingsScreen();
       case 'terms_conditions':

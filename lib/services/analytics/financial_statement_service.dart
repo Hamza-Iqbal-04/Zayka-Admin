@@ -35,6 +35,7 @@ class CashFlowStatement {
   final double cashCollections;
   final double cardCollections;
   final double onlineCollections;
+  final double walletCollections;
   final double aggregatorCollections;
   final double otherCollections;
   final double totalOperatingCashInflow;
@@ -59,6 +60,7 @@ class CashFlowStatement {
     required this.cashCollections,
     required this.cardCollections,
     required this.onlineCollections,
+    required this.walletCollections,
     required this.aggregatorCollections,
     required this.otherCollections,
     required this.totalOperatingCashInflow,
@@ -84,6 +86,7 @@ class CashFlowStatement {
         cashCollections: 0,
         cardCollections: 0,
         onlineCollections: 0,
+        walletCollections: 0,
         aggregatorCollections: 0,
         otherCollections: 0,
         totalOperatingCashInflow: 0,
@@ -180,10 +183,11 @@ class _PaymentBreakdown {
   double cash = 0;
   double card = 0;
   double online = 0;
+  double wallet = 0;
   double aggregator = 0;
   double other = 0;
 
-  double get total => cash + card + online + aggregator + other;
+  double get total => cash + card + online + wallet + aggregator + other;
 }
 
 class FinancialStatementService {
@@ -328,6 +332,7 @@ class FinancialStatementService {
         collections.cash += payments.cash;
         collections.card += payments.card;
         collections.online += payments.online;
+        collections.wallet += payments.wallet;
         collections.aggregator += payments.aggregator;
         collections.other += payments.other;
         cashCollectionOrderCount++;
@@ -380,6 +385,7 @@ class FinancialStatementService {
       cashCollections: _roundMoney(collections.cash),
       cardCollections: _roundMoney(collections.card),
       onlineCollections: _roundMoney(collections.online),
+      walletCollections: _roundMoney(collections.wallet),
       aggregatorCollections: _roundMoney(collections.aggregator),
       otherCollections: _roundMoney(collections.other),
       totalOperatingCashInflow: inflow,
@@ -1634,8 +1640,11 @@ class FinancialStatementService {
         method.contains('rafeeq') ||
         method.contains('keeta')) {
       breakdown.aggregator += amount;
+    } else if (method.contains('wallet') ||
+        method.contains('loyalty') ||
+        method.contains('points')) {
+      breakdown.wallet += amount;
     } else if (method.contains('online') ||
-        method.contains('wallet') ||
         method.contains('bank') ||
         method.contains('tap') ||
         method.contains('stripe') ||
@@ -1975,6 +1984,7 @@ class FinancialStatementService {
     'cashCollections': cf.cashCollections,
     'cardCollections': cf.cardCollections,
     'onlineCollections': cf.onlineCollections,
+    'walletCollections': cf.walletCollections,
     'aggregatorCollections': cf.aggregatorCollections,
     'otherCollections': cf.otherCollections,
     'totalOperatingCashInflow': cf.totalOperatingCashInflow,
@@ -2000,6 +2010,7 @@ class FinancialStatementService {
     cashCollections: (map['cashCollections'] as num?)?.toDouble() ?? 0,
     cardCollections: (map['cardCollections'] as num?)?.toDouble() ?? 0,
     onlineCollections: (map['onlineCollections'] as num?)?.toDouble() ?? 0,
+    walletCollections: (map['walletCollections'] as num?)?.toDouble() ?? 0,
     aggregatorCollections: (map['aggregatorCollections'] as num?)?.toDouble() ?? 0,
     otherCollections: (map['otherCollections'] as num?)?.toDouble() ?? 0,
     totalOperatingCashInflow: (map['totalOperatingCashInflow'] as num?)?.toDouble() ?? 0,

@@ -1,0 +1,590 @@
+// lib/services/analytics/ledger_service.dart
+// Unified Business Activity Log & Audit Ledger Service
+// Aggregates real-time financial and operational transactions across:
+// 1. Orders (Sales Revenue)
+// 2. Waste Entries (Spoilage / Loss)
+// 3. Operating Expenses (Expenses / Accruals)
+// 4. Purchase Orders (Procurement Outflow)
+// 5. Payroll Runs (Labour Cost)
+// 6. Stock Transfers (Inter-branch movements)
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import '../../constants.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../expenses/expense_service.dart';
+
+enum LedgerEntryType {
+  sales,
+  waste,
+  expense,
+  purchase,
+  payroll,
+  transfer,
+  unknown,
+}
+
+extension LedgerEntryTypeExtension on LedgerEntryType {
+  String get displayName {
+    switch (this) {
+      case LedgerEntryType.sales:
+        return 'Sales Revenue';
+      case LedgerEntryType.waste:
+        return 'Waste & Spoilage';
+      case LedgerEntryType.expense:
+        return 'Operating Expense';
+      case LedgerEntryType.purchase:
+        return 'Purchase Order';
+      case LedgerEntryType.payroll:
+        return 'Payroll & Labour';
+      case LedgerEntryType.transfer:
+        return 'Stock Transfer';
+      case LedgerEntryType.unknown:
+        return 'Activity Log';
+    }
+  }
+
+  IconData get icon {
+    switch (this) {
+      case LedgerEntryType.sales:
+        return Icons.payments_outlined;
+      case LedgerEntryType.waste:
+        return Icons.delete_outline;
+      case LedgerEntryType.expense:
+        return Icons.receipt_long_outlined;
+      case LedgerEntryType.purchase:
+        return Icons.inventory_2_outlined;
+      case LedgerEntryType.payroll:
+        return Icons.engineering_outlined;
+      case LedgerEntryType.transfer:
+        return Icons.swap_horiz_outlined;
+      case LedgerEntryType.unknown:
+        return Icons.assignment_outlined;
+    }
+  }
+}
+
+class LedgerEntry {
+  final String id;
+  final DateTime timestamp;
+  final LedgerEntryType type;
+  final String title;
+  final String description;
+  final double amount;
+  final bool isDebit; // true for cost/loss/expense, false for revenue/credit
+  final String? branchId;
+  final String sourceCollection;
+  final String sourceDocId;
+  final String? status;
+  final String? category;
+  final Map<String, dynamic>? rawDetails;
+
+  const LedgerEntry({
+    required this.id,
+    required this.timestamp,
+    required this.type,
+    required this.title,
+    required this.description,
+    required this.amount,
+    required this.isDebit,
+    this.branchId,
+    required this.sourceCollection,
+    required this.sourceDocId,
+    this.status,
+    this.category,
+    this.rawDetails,
+  });
+
+  /// Effective signed impact: positive for revenue, negative for costs/losses.
+  double get signedAmount => isDebit ? -amount.abs() : amount.abs();
+}
+
+class LedgerSummary {
+  final double totalRevenue;
+  final double totalWasteLoss;
+  final double totalExpenses;
+  final double totalPurchases;
+  final double totalPayroll;
+  final double netCashFlow;
+  final int totalCount;
+
+  const LedgerSummary({
+    required this.totalRevenue,
+    required this.totalWasteLoss,
+    required this.totalExpenses,
+    required this.totalPurchases,
+    required this.totalPayroll,
+    required this.netCashFlow,
+    required this.totalCount,
+  });
+
+  factory LedgerSummary.fromEntries(List<LedgerEntry> entries) {
+    double rev = 0;
+    double waste = 0;
+    double exp = 0;
+    double po = 0;
+    double pay = 0;
+
+    for (final entry in entries) {
+      switch (entry.type) {
+        case LedgerEntryType.sales:
+          rev += entry.amount;
+          break;
+        case LedgerEntryType.waste:
+          waste += entry.amount;
+          break;
+        case LedgerEntryType.expense:
+          exp += entry.amount;
+          break;
+        case LedgerEntryType.purchase:
+          po += entry.amount;
+          break;
+        case LedgerEntryType.payroll:
+          pay += entry.amount;
+          break;
+        case LedgerEntryType.transfer:
+        case LedgerEntryType.unknown:
+          break;
+      }
+    }
+
+    final net = rev - (waste + exp + po + pay);
+
+    return LedgerSummary(
+      totalRevenue: rev,
+      totalWasteLoss: waste,
+      totalExpenses: exp,
+      totalPurchases: po,
+      totalPayroll: pay,
+      netCashFlow: net,
+      totalCount: entries.length,
+    );
+  }
+}
+
+class LedgerService {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+
+  /// Fetches an aggregated, chronological business activity ledger
+  /// combining Sales, Waste, Expenses, Purchases, Payroll, and Transfers.
+  Future<List<LedgerEntry>> getLedgerEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end, {
+    LedgerEntryType? filterType,
+    String? searchQuery,
+  }) async {
+    try {
+      final normalizedBranchIds = ExpenseService.normalizeBranchIds(branchIds);
+      final startOfDay = TimeUtils.startOfRestaurantDay(start);
+      final endOfDay = TimeUtils.endOfRestaurantDay(end);
+
+      // Fetch all sources in parallel for optimal speed
+      final results = await Future.wait([
+        _fetchSalesEntries(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchWasteEntries(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchExpenseEntries(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchPurchaseEntries(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchPayrollEntries(normalizedBranchIds, startOfDay, endOfDay),
+        _fetchTransferEntries(normalizedBranchIds, startOfDay, endOfDay),
+      ]);
+
+      final allEntries = <LedgerEntry>[];
+      for (final list in results) {
+        allEntries.addAll(list);
+      }
+
+      // Filter by type if requested
+      Iterable<LedgerEntry> filtered = allEntries;
+      if (filterType != null) {
+        filtered = filtered.where((e) => e.type == filterType);
+      }
+
+      // Filter by search query if provided
+      if (searchQuery != null && searchQuery.trim().isNotEmpty) {
+        final query = searchQuery.trim().toLowerCase();
+        filtered = filtered.where((e) {
+          return e.title.toLowerCase().contains(query) ||
+              e.description.toLowerCase().contains(query) ||
+              e.sourceDocId.toLowerCase().contains(query) ||
+              (e.category != null && e.category!.toLowerCase().contains(query));
+        });
+      }
+
+      // Sort descending by timestamp (newest transactions first)
+      final sortedList = filtered.toList()
+        ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+
+      return sortedList;
+    } catch (e, st) {
+      debugPrint('⚠️ [LedgerService] Error fetching ledger: $e\n$st');
+      return [];
+    }
+  }
+
+  // ── 1. Sales / Orders ──────────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchSalesEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db
+          .collection(AppConstants.collectionOrders)
+          .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .get();
+
+      final entries = <LedgerEntry>[];
+      const terminalStatuses = {
+        'delivered',
+        'paid',
+        'completed',
+        'collected',
+        'done',
+        'served',
+        'pickedup'
+      };
+
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final docBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+
+        if (branchIds.isNotEmpty &&
+            !docBranches.any((b) => branchIds.contains(b))) {
+          continue;
+        }
+
+        final status = (data['status'] ?? '').toString().toLowerCase();
+        final isExchange = data['isExchange'] == true;
+        final isBillable = terminalStatuses.contains(status) ||
+            (isExchange && status == AppConstants.statusPreparing);
+
+        if (!isBillable) continue;
+
+        final amount = _doubleFromValue(data['totalAmount'] ??
+            data['grandTotal'] ??
+            data['amount']);
+        if (amount <= 0) continue;
+
+        final timestamp = _timestampToDate(data['timestamp']) ?? start;
+        final orderNum = data['orderNumber'] ?? data['orderId'] ?? doc.id;
+        final customerName = data['customerName'] ?? 'Walk-in Customer';
+        final itemsCount = (data['items'] as List? ?? []).length;
+        final payMethod = data['paymentMethod'] ?? 'Cash/Card';
+
+        entries.add(LedgerEntry(
+          id: 'sales_${doc.id}',
+          timestamp: timestamp,
+          type: LedgerEntryType.sales,
+          title: 'Order #$orderNum',
+          description: '$customerName · $itemsCount items · $payMethod',
+          amount: amount,
+          isDebit: false, // Credit / Revenue
+          branchId: docBranches.isNotEmpty ? docBranches.first : null,
+          sourceCollection: AppConstants.collectionOrders,
+          sourceDocId: doc.id,
+          status: status,
+          category: payMethod.toString(),
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch sales failed: $e');
+      return [];
+    }
+  }
+
+  // ── 2. Waste Entries ────────────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchWasteEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db
+          .collection(AppConstants.collectionWasteEntries)
+          .where('wasteDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('wasteDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .get();
+
+      final entries = <LedgerEntry>[];
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final docBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+
+        if (branchIds.isNotEmpty &&
+            !docBranches.any((b) => branchIds.contains(b))) {
+          continue;
+        }
+
+        final lossAmount = _doubleFromValue(
+            data['estimatedLoss'] ?? data['lossAmount'] ?? data['cost']);
+        final timestamp = _timestampToDate(data['wasteDate']) ?? start;
+        final itemName = data['ingredientName'] ??
+            data['dishName'] ??
+            data['name'] ??
+            'Wasted Dish/Item';
+        final qty = data['quantity'] ?? data['qty'] ?? 1;
+        final unit = data['unit'] ?? 'pcs';
+        final reason = data['reason'] ?? 'Spoilage / Expired';
+        final reporter = data['reportedBy'] ?? data['createdByName'] ?? 'Staff';
+
+        entries.add(LedgerEntry(
+          id: 'waste_${doc.id}',
+          timestamp: timestamp,
+          type: LedgerEntryType.waste,
+          title: 'Discarded: $itemName',
+          description: '$qty $unit · Reason: $reason · By: $reporter',
+          amount: lossAmount,
+          isDebit: true, // Debit / Loss
+          branchId: docBranches.isNotEmpty ? docBranches.first : null,
+          sourceCollection: AppConstants.collectionWasteEntries,
+          sourceDocId: doc.id,
+          status: 'discarded',
+          category: reason.toString(),
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch waste entries failed: $e');
+      return [];
+    }
+  }
+
+  // ── 3. Operating Expenses ──────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchExpenseEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db.collection(AppConstants.collectionExpenses).get();
+      final entries = <LedgerEntry>[];
+
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final docBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+
+        if (branchIds.isNotEmpty &&
+            !docBranches.any((b) => branchIds.contains(b))) {
+          continue;
+        }
+
+        final startDate = _timestampToDate(data['startDate'] ?? data['date']);
+        if (startDate == null) continue;
+
+        final category = data['category']?.toString() ?? 'other';
+        if (category == 'salaries') continue; // Handled in payroll
+
+        final amount = _doubleFromValue(data['amount']);
+        if (amount <= 0) continue;
+
+        // Check if date falls in range
+        if (startDate.isBefore(start) || startDate.isAfter(end)) continue;
+
+        final title = data['title'] ?? 'Operating Expense';
+        final description = data['description'] ?? 'Category: $category';
+        final status = data['status'] ?? 'paid';
+
+        entries.add(LedgerEntry(
+          id: 'exp_${doc.id}',
+          timestamp: startDate,
+          type: LedgerEntryType.expense,
+          title: title.toString(),
+          description: description.toString(),
+          amount: amount,
+          isDebit: true, // Debit / Expense
+          branchId: docBranches.isNotEmpty ? docBranches.first : null,
+          sourceCollection: AppConstants.collectionExpenses,
+          sourceDocId: doc.id,
+          status: status.toString(),
+          category: category,
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch expenses failed: $e');
+      return [];
+    }
+  }
+
+  // ── 4. Purchase Orders ──────────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchPurchaseEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db
+          .collection(AppConstants.collectionPurchaseOrders)
+          .where('orderDate', isGreaterThanOrEqualTo: Timestamp.fromDate(start))
+          .where('orderDate', isLessThanOrEqualTo: Timestamp.fromDate(end))
+          .get();
+
+      final entries = <LedgerEntry>[];
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final docBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+
+        if (branchIds.isNotEmpty &&
+            !docBranches.any((b) => branchIds.contains(b))) {
+          continue;
+        }
+
+        final amount = _doubleFromValue(data['totalAmount'] ?? data['amount']);
+        if (amount <= 0) continue;
+
+        final timestamp = _timestampToDate(data['orderDate']) ?? start;
+        final poNum = data['poNumber'] ?? data['orderNumber'] ?? doc.id;
+        final supplierName = data['supplierName'] ?? 'Supplier Procurement';
+        final status = data['status'] ?? 'completed';
+
+        entries.add(LedgerEntry(
+          id: 'po_${doc.id}',
+          timestamp: timestamp,
+          type: LedgerEntryType.purchase,
+          title: 'PO #$poNum — $supplierName',
+          description: 'Inventory procurement order · Status: $status',
+          amount: amount,
+          isDebit: true, // Debit / Outflow
+          branchId: docBranches.isNotEmpty ? docBranches.first : null,
+          sourceCollection: AppConstants.collectionPurchaseOrders,
+          sourceDocId: doc.id,
+          status: status.toString(),
+          category: 'Procurement',
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch purchase orders failed: $e');
+      return [];
+    }
+  }
+
+  // ── 5. Payroll Runs ────────────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchPayrollEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db.collection('payroll_runs').limit(200).get();
+      final entries = <LedgerEntry>[];
+
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final periodStart = _timestampToDate(data['periodStart']);
+        if (periodStart == null) continue;
+
+        if (periodStart.isBefore(start) || periodStart.isAfter(end)) continue;
+
+        final amount = _doubleFromValue(data['totalNetPay'] ?? data['totalCost']);
+        if (amount <= 0) continue;
+
+        final title = data['title'] ?? 'Monthly Staff Payroll';
+        final staffCount = data['staffCount'] ?? 0;
+        final monthName = data['monthName'] ?? '${periodStart.month}/${periodStart.year}';
+
+        entries.add(LedgerEntry(
+          id: 'payroll_${doc.id}',
+          timestamp: periodStart,
+          type: LedgerEntryType.payroll,
+          title: '$title ($monthName)',
+          description: 'Disbursed labour payout for $staffCount staff members',
+          amount: amount,
+          isDebit: true, // Debit / Labour Cost
+          branchId: branchIds.isNotEmpty ? branchIds.first : null,
+          sourceCollection: 'payroll_runs',
+          sourceDocId: doc.id,
+          status: data['status']?.toString() ?? 'completed',
+          category: 'Labour',
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch payroll runs failed: $e');
+      return [];
+    }
+  }
+
+  // ── 6. Stock Transfers ─────────────────────────────────────────────────────
+  Future<List<LedgerEntry>> _fetchTransferEntries(
+    List<String> branchIds,
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final snap = await _db
+          .collection(AppConstants.collectionStockTransfers)
+          .get();
+
+      final entries = <LedgerEntry>[];
+      for (final doc in snap.docs) {
+        final data = doc.data();
+        final createdAt = _timestampToDate(data['createdAt'] ?? data['transferDate']);
+        if (createdAt == null) continue;
+
+        if (createdAt.isBefore(start) || createdAt.isAfter(end)) continue;
+
+        final fromBranch = data['fromBranchId'] ?? '';
+        final toBranch = data['toBranchId'] ?? '';
+
+        if (branchIds.isNotEmpty &&
+            !branchIds.contains(fromBranch) &&
+            !branchIds.contains(toBranch)) {
+          continue;
+        }
+
+        final amount = _doubleFromValue(data['totalValue'] ?? data['cost']);
+        final transferNum = data['transferNumber'] ?? doc.id;
+        final itemName = data['itemName'] ?? data['ingredientName'] ?? 'Stock Items';
+
+        entries.add(LedgerEntry(
+          id: 'transfer_${doc.id}',
+          timestamp: createdAt,
+          type: LedgerEntryType.transfer,
+          title: 'Stock Transfer #$transferNum',
+          description: '$itemName ($fromBranch → $toBranch)',
+          amount: amount,
+          isDebit: false, // Neutral / Inter-branch movement
+          branchId: fromBranch.isNotEmpty ? fromBranch : toBranch,
+          sourceCollection: AppConstants.collectionStockTransfers,
+          sourceDocId: doc.id,
+          status: data['status']?.toString() ?? 'completed',
+          category: 'Inter-branch',
+          rawDetails: data,
+        ));
+      }
+      return entries;
+    } catch (e) {
+      debugPrint('⚠️ [LedgerService] Fetch stock transfers failed: $e');
+      return [];
+    }
+  }
+
+  // ── Helper Converters ──────────────────────────────────────────────────────
+  double _doubleFromValue(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value) ?? 0.0;
+    return 0.0;
+  }
+
+  DateTime? _timestampToDate(dynamic val) {
+    if (val is Timestamp) return val.toDate();
+    if (val is DateTime) return val;
+    if (val is String) return DateTime.tryParse(val);
+    if (val is num) return DateTime.fromMillisecondsSinceEpoch(val.toInt());
+    return null;
+  }
+}

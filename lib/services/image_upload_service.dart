@@ -49,7 +49,7 @@ class ImageUploadService {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                '❌ Image too large (${fileSizeMB.toStringAsFixed(1)}MB). '
+                '❌ Image too large (${fileSizeMB.toStringAsFixed(3)}MB). '
                 'Maximum size is ${maxSizeMB.toStringAsFixed(0)}MB.',
               ),
               backgroundColor: Colors.red,

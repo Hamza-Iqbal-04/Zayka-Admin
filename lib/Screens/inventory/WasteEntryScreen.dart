@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/AppErrorDialog.dart';
@@ -758,7 +759,13 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
     if (_itemType == 'ingredient') {
       unitCost = (selected['costPerUnit'] as num?)?.toDouble() ?? 0.0;
     } else {
-      unitCost = (selected['price'] as num?)?.toDouble() ?? 0.0;
+      // Prioritize actual recipe COGS / item cost over customer retail price
+      final cost = (selected['cost'] as num?)?.toDouble() ??
+          (selected['costPrice'] as num?)?.toDouble() ??
+          (selected['recipeCost'] as num?)?.toDouble() ??
+          (selected['price'] as num?)?.toDouble() ??
+          0.0;
+      unitCost = cost;
     }
     _lossCtrl.text = (qty * unitCost).toStringAsFixed(2);
   }
@@ -788,10 +795,25 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
       // if addWasteEntry fails after the uploads succeed.
       uploadedWasteId = FirebaseFirestore.instance.collection('tmp').doc().id;
       for (int i = 0; i < _photos.length; i++) {
+        final photo = _photos[i];
+        Uint8List bytes = await photo.readAsBytes();
+        if (bytes.lengthInBytes > 600 * 1024) {
+          try {
+            final compressed = await FlutterImageCompress.compressWithList(
+              bytes,
+              minHeight: 1280,
+              minWidth: 1280,
+              quality: 80,
+            );
+            if (compressed.isNotEmpty) {
+              bytes = Uint8List.fromList(compressed);
+            }
+          } catch (_) {}
+        }
         final ref = FirebaseStorage.instance
             .ref()
             .child('waste_entries/$uploadedWasteId/photo_$i.jpg');
-        await ref.putFile(_photos[i]);
+        await ref.putData(bytes, SettableMetadata(contentType: 'image/jpeg'));
         urls.add(await ref.getDownloadURL());
       }
 

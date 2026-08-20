@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../Models/inventory/supplier_item_price.dart';
+import '../../Models/IngredientModel.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
@@ -34,6 +35,10 @@ class PurchaseOrderService {
     bool? isActive,
   }) {
     Query<Map<String, dynamic>> q = _suppliersCol;
+    if (branchIds.isNotEmpty) {
+      final chunk = branchIds.take(10).toList();
+      q = q.where('branchIds', arrayContainsAny: chunk);
+    }
     if (isActive != null) {
       q = q.where('isActive', isEqualTo: isActive);
     }
@@ -127,6 +132,20 @@ class PurchaseOrderService {
         .where((order) =>
             order.isRequest && (status == 'all' || order.status == status))
         .toList());
+  }
+
+  Stream<List<PurchaseOrder>> streamRejectedRequests(List<String> branchIds) {
+    return streamPurchaseOrders(
+      branchIds,
+      includeRequests: true,
+    ).map((orders) =>
+        orders.where((o) => o.status == 'request_rejected').toList());
+  }
+
+  Future<PurchaseOrder?> getPurchaseOrder(String poId) async {
+    final snap = await _poCol.doc(poId).get();
+    if (!snap.exists) return null;
+    return PurchaseOrder.fromMap(snap.id, snap.data()!);
   }
 
   Future<List<PurchaseOrder>> getPurchaseOrdersByRange(
@@ -297,6 +316,7 @@ class PurchaseOrderService {
     required String id,
     required String? userId,
     required String? userName,
+    List<int> excludedIndices = const [],
   }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
@@ -327,6 +347,7 @@ class PurchaseOrderService {
     final plan = await _prepareApprovalPlan(
       requestData: requestData,
       branchIds: branchIds,
+      excludedIndices: excludedIndices,
     );
     final poNumbers = await generatePoNumbers(branchIds, plan.groups.length);
     final now = Timestamp.fromDate(DateTime.now());
@@ -346,6 +367,7 @@ class PurchaseOrderService {
         tx: tx,
         requestData: data,
         branchIds: branchIds,
+        excludedIndices: excludedIndices,
       );
 
       final groupEntries = transactionPlan.groups.entries.toList();
@@ -462,11 +484,21 @@ class PurchaseOrderService {
   Future<_ApprovalPlan> _prepareApprovalPlan({
     required Map<String, dynamic> requestData,
     required List<String> branchIds,
+    List<int> excludedIndices = const [],
   }) async {
     final lines = (requestData['lineItems'] as List? ?? const [])
         .whereType<Map>()
         .map((entry) => Map<String, dynamic>.from(entry))
         .toList();
+
+    // Filter out excluded indices
+    final validLines = <Map<String, dynamic>>[];
+    for (var i = 0; i < lines.length; i++) {
+      if (!excludedIndices.contains(i)) {
+        validLines.add(lines[i]);
+      }
+    }
+
     if (lines.isEmpty) {
       throw Exception('Purchase request has no line items.');
     }
@@ -501,7 +533,7 @@ class PurchaseOrderService {
     }
 
     final groups = <String, _ApprovalSupplierGroup>{};
-    for (final line in lines) {
+    for (final line in validLines) {
       final approvedLine = _validatedApprovalLine(
         line: line,
         requestData: requestData,
@@ -536,11 +568,21 @@ class PurchaseOrderService {
     required Transaction tx,
     required Map<String, dynamic> requestData,
     required List<String> branchIds,
+    List<int> excludedIndices = const [],
   }) async {
     final lines = (requestData['lineItems'] as List? ?? const [])
         .whereType<Map>()
         .map((entry) => Map<String, dynamic>.from(entry))
         .toList();
+
+    // Filter out excluded indices
+    final validLines = <Map<String, dynamic>>[];
+    for (var i = 0; i < lines.length; i++) {
+      if (!excludedIndices.contains(i)) {
+        validLines.add(lines[i]);
+      }
+    }
+
     final supplierIds = <String>{};
     final priceIds = <String>{};
     for (final line in lines) {
@@ -564,7 +606,7 @@ class PurchaseOrderService {
       }
     }
     final groups = <String, _ApprovalSupplierGroup>{};
-    for (final line in lines) {
+    for (final line in validLines) {
       final approvedLine = _validatedApprovalLine(
         line: line,
         requestData: requestData,
@@ -884,7 +926,7 @@ class PurchaseOrderService {
     );
   }
 
-  Future<void> duplicateAsDraft(
+  Future<String> duplicateAsDraft(
     String poId, {
     required String? userId,
     required String? userName,
@@ -912,7 +954,7 @@ class PurchaseOrderService {
       return newItem;
     }).toList();
 
-    await createPurchaseOrder(
+    return await createPurchaseOrder(
       branchIds: List<String>.from(data['branchIds'] ?? []),
       data: {
         ...data,
@@ -935,6 +977,7 @@ class PurchaseOrderService {
     String? notes,
     Map<String, dynamic>? supplierRating,
     String? receiptOperationId,
+    String? photoUrl,
   }) async {
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
@@ -953,6 +996,7 @@ class PurchaseOrderService {
           'notes': notes,
           'supplierRating': supplierRating,
           'receiptOperationId': receiptOperationId,
+          'photoUrl': photoUrl,
         },
       );
       return;
@@ -1077,7 +1121,37 @@ class PurchaseOrderService {
           throw Exception(
               'Received quantity for ${row['ingredientName'] ?? ingredientId} cannot be less than the already received quantity.');
         }
-        final deltaQty = receivedQty - previousReceived;
+        
+        final rejectedQty = _safeDouble(row['rejectedQty']);
+        final deltaQty = receivedQty - previousReceived - rejectedQty;
+        
+        if (rejectedQty > 0.0001) {
+          final rejectedMovRef = _movementsCol.doc();
+          tx.set(rejectedMovRef, {
+            'branchIds': branchIds,
+            'ingredientId': ingredientId,
+            'ingredientName': (row['ingredientName'] ?? '').toString(),
+            'movementType': 'rejected_goods',
+            'operationId':
+                '${_safeDocSegment(operationId)}_${rowIndex}_${ingredientId}_rejected',
+            'sourceType': 'purchase_order',
+            'sourceScreen': 'procurement_receiving',
+            'quantity': 0, // No stock change
+            'unit': (row['unit'] ?? '').toString(),
+            'purchaseQuantity': rejectedQty,
+            'purchaseUnit': (row['unit'] ?? '').toString(),
+            'balanceBefore': 0,
+            'balanceAfter': 0,
+            'referenceId': poId,
+            'referenceNumber': (po['poNumber'] ?? '').toString(),
+            'reason': (row['discrepancyNote'] ?? '').toString().isNotEmpty 
+                ? (row['discrepancyNote'] ?? '').toString() 
+                : 'Rejected during receiving',
+            'recordedBy': recordedBy,
+            'createdAt': operationTs,
+          });
+        }
+        
         if (deltaQty <= 0.0001) continue;
         totalReceivedDelta += deltaQty;
 
@@ -1102,8 +1176,8 @@ class PurchaseOrderService {
         final rowUnitCost = _safeDouble(row['unitCost']);
         final unitCost =
             rowUnitCost > 0 ? rowUnitCost : _safeDouble(ing['costPerUnit']);
-        final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
-        final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+        final model = IngredientModel.fromMap(ingredientId, ing);
+        final current = model.getStock(targetBranch);
         final newStock = current + stockDeltaQty;
         final shelfLifeDays = _safeInt(ing['shelfLifeDays']);
         final expiryDate = PerishableBatchUtils.expiryFromShelfLife(
@@ -1217,6 +1291,7 @@ class PurchaseOrderService {
         'lineItems': normalizedRows,
         'receivedDate': Timestamp.fromDate(receivedDate),
         'notes': notes,
+        'receivedTotal': FieldValue.increment(receiptExpenseTotal),
         if (ratingSnapshot != null) 'latestSupplierRating': ratingSnapshot,
         'expenseSynced': true,
         'expenseSyncedAt': operationTs,
@@ -1229,9 +1304,11 @@ class PurchaseOrderService {
             'timestamp': operationTs,
             'notes': notes,
             'expenseAmount': receiptExpenseTotal,
+            if (photoUrl != null) 'photoUrl': photoUrl,
             if (ratingSnapshot != null) 'supplierRating': ratingSnapshot,
           }
         ]),
+        if (photoUrl != null) 'deliveryNotePhotoUrl': photoUrl,
       });
 
       if (ratingSnapshot != null &&
@@ -1299,7 +1376,18 @@ class PurchaseOrderService {
     required Map<String, dynamic>? existingExpense,
   }) async {
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
-    final amount = _purchaseOrderAmount(po);
+    
+    final previousLines = existingExpense?['receiptLines'] as List? ?? const [];
+    final previousTotal = previousLines.fold<double>(0.0, (acc, raw) {
+      if (raw is! Map) return acc;
+      return acc + _safeDouble(raw['lineTotal']);
+    });
+    final thisReceiptTotal = lines.fold<double>(0.0, (acc, l) => acc + _safeDouble(l['lineTotal']));
+    
+    final poStatus = (po['status'] ?? '').toString();
+    final isReceiptSync = poStatus == 'received' || poStatus == 'partial';
+    final amount = isReceiptSync ? (previousTotal + thisReceiptTotal) : _purchaseOrderAmount(po);
+    
     if (normalizedBranchIds.isEmpty || amount <= 0) return;
 
     final poNumber = (po['poNumber'] ?? '').toString().trim();
@@ -1323,8 +1411,6 @@ class PurchaseOrderService {
     final dueAt = paymentFields['paymentDueDate'] is Timestamp
         ? paymentFields['paymentDueDate'] as Timestamp
         : Timestamp.fromDate(dueDate);
-    final poStatus = (po['status'] ?? '').toString();
-    final isReceiptSync = poStatus == 'received' || poStatus == 'partial';
 
     tx.set(
       expenseRef,
@@ -1462,11 +1548,13 @@ class PurchaseOrderService {
         status == 'received' ||
         status == 'closed' ||
         status == 'completed') {
-      final receivedTotal = _lineItemsFromPo(po).fold<double>(
+      final receivedTotal = _safeDouble(po['receivedTotal']);
+      if (receivedTotal > 0) return receivedTotal;
+      final total = _lineItemsFromPo(po).fold<double>(
         0.0,
         (runningTotal, line) => runningTotal + _safeDouble(line['lineTotal']),
       );
-      if (receivedTotal > 0) return receivedTotal;
+      if (total > 0) return total;
     }
     final total = _safeDouble(po['totalAmount']);
     if (total > 0) return total;

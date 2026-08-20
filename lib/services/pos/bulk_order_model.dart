@@ -258,6 +258,11 @@ class BulkOrder {
   final String? confirmationStatus;
   final String? confirmationError;
   final List<Map<String, dynamic>> paymentHistory;
+  final String? cancellationReason;
+  final String? cancelledBy;
+  final String? cancellationSource;
+  final bool refundRequired;
+  final String? refundStatus;
 
   const BulkOrder({
     required this.id,
@@ -285,6 +290,11 @@ class BulkOrder {
     this.confirmationStatus,
     this.confirmationError,
     this.paymentHistory = const [],
+    this.cancellationReason,
+    this.cancelledBy,
+    this.cancellationSource,
+    this.refundRequired = false,
+    this.refundStatus,
   });
 
   bool get isDraft => status == BulkOrderStatus.draft;
@@ -376,9 +386,17 @@ class BulkOrder {
 
     return BulkOrder(
       id: doc.id,
-      branchId: m['branchIds'] is List && (m['branchIds'] as List).isNotEmpty
-          ? (m['branchIds'] as List).first.toString()
-          : '',
+      branchId: (() {
+        if (m['branchIds'] is List && (m['branchIds'] as List).isNotEmpty) {
+          final id = (m['branchIds'] as List).first.toString().trim();
+          if (id.isNotEmpty) return id;
+        }
+        if (m['branchId'] != null) {
+          final id = m['branchId'].toString().trim();
+          if (id.isNotEmpty) return id;
+        }
+        throw FormatException('Bulk order ${doc.id} missing valid branchId');
+      })(),
       eventName: m['eventName']?.toString() ?? 'Event',
       customerName: m['customerName']?.toString() ?? 'Guest',
       customerPhone: m['customerPhone']?.toString(),
@@ -402,6 +420,11 @@ class BulkOrder {
       confirmationStatus: m['confirmationStatus']?.toString(),
       confirmationError: m['confirmationError']?.toString(),
       paymentHistory: payments,
+      cancellationReason: m['cancellationReason']?.toString(),
+      cancelledBy: m['cancelledBy']?.toString(),
+      cancellationSource: m['cancellationSource']?.toString(),
+      refundRequired: m['refundRequired'] == true,
+      refundStatus: m['refundStatus']?.toString(),
     );
   }
 
@@ -433,6 +456,11 @@ class BulkOrder {
                 : 'unpaid',
         if (confirmationStatus != null) 'confirmationStatus': confirmationStatus,
         if (confirmationError != null) 'confirmationError': confirmationError,
+        if (cancellationReason != null) 'cancellationReason': cancellationReason,
+        if (cancelledBy != null) 'cancelledBy': cancelledBy,
+        if (cancellationSource != null) 'cancellationSource': cancellationSource,
+        if (refundRequired) 'refundRequired': true,
+        if (refundStatus != null) 'refundStatus': refundStatus,
         'paymentHistory':
             paymentHistory.map((e) => Map<String, dynamic>.from(e)).toList(),
         'createdBy': createdBy,

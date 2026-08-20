@@ -1,7 +1,10 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
@@ -34,6 +37,9 @@ class _ReceivePurchaseOrderScreenState
   int _etaRating = 0;
   int _qualityRating = 0;
   DateTime _receivedDate = DateTime.now();
+
+  File? _deliveryNotePhoto;
+  final ImagePicker _picker = ImagePicker();
 
   List<Map<String, dynamic>> get _lineItems => List<Map<String, dynamic>>.from(
       widget.purchaseOrder['lineItems'] as List? ?? []);
@@ -163,13 +169,23 @@ class _ReceivePurchaseOrderScreenState
       final orderedQty = _safeDouble(_lineItems[index]['orderedQty']);
       final focusNode = _focusNodeFor(index);
       final ctrl = _qtyControllerFor(index, orderedQty);
+      
+      final currentQty = _safeDouble(ctrl.text);
+      final newQty = currentQty + 1;
+      ctrl.text = newQty.toStringAsFixed(0); // Assuming whole numbers for barcode items
+
+      if (newQty > orderedQty) {
+        _flagsFor(index).add('over_delivery');
+      }
 
       focusNode.requestFocus();
       ctrl.selection =
           TextSelection(baseOffset: 0, extentOffset: ctrl.text.length);
 
+      setState(() {});
+
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Matched: ${ingredient.name}'),
+          content: Text('Matched: ${ingredient.name} (+1)'),
           backgroundColor: Colors.green));
     } else {
       showAppErrorDialog(
@@ -241,7 +257,9 @@ class _ReceivePurchaseOrderScreenState
                           _buildReceiptSettingsCard(),
                           const SizedBox(height: 24),
                           _buildVendorRatingCard(),
-                          const SizedBox(height: 32),
+                          const SizedBox(height: 16),
+                          _buildPhotoAttachmentCard(),
+                          const SizedBox(height: 24),
                           _buildActionArea(),
                         ],
                       ),
@@ -266,6 +284,8 @@ class _ReceivePurchaseOrderScreenState
                     _buildReceiptSettingsCard(),
                     const SizedBox(height: 24),
                     _buildVendorRatingCard(),
+                    const SizedBox(height: 24),
+                    _buildPhotoAttachmentCard(),
                     const SizedBox(height: 32),
                     _buildActionArea(),
                     const SizedBox(height: 40),
@@ -422,6 +442,7 @@ class _ReceivePurchaseOrderScreenState
           final qtyController = _qtyControllerFor(index, orderedQty);
           final receivedText = qtyController.text.trim();
           final receivedQty = _safeDouble(receivedText);
+          final alreadyReceivedQty = _safeDouble(row['receivedQty']);
           final hasDiscrepancy = receivedText.isNotEmpty && (orderedQty - receivedQty).abs() > 0.0001;
 
           // Auto-select/deselect over_delivery flag
@@ -481,6 +502,23 @@ class _ReceivePurchaseOrderScreenState
                                           color: colors.textSecondary)),
                                 ],
                               ),
+                              if (alreadyReceivedQty > 0) ...[
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Text('Prev. Received: ',
+                                        style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            color: colors.textMuted)),
+                                    Text(
+                                        '${alreadyReceivedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                                        style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
+                                            color: colors.info)),
+                                  ],
+                                ),
+                              ],
                             ],
                           ),
                         ),
@@ -490,7 +528,7 @@ class _ReceivePurchaseOrderScreenState
                           child: _buildTextInput(
                             controller: qtyController,
                             focusNode: _focusNodeFor(index),
-                            label: 'Received',
+                            label: alreadyReceivedQty > 0 ? 'New Total' : 'Received',
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
                             onChanged: (_) => setState(() {}),
@@ -744,6 +782,128 @@ class _ReceivePurchaseOrderScreenState
     );
   }
 
+  Widget _buildPhotoAttachmentCard() {
+    final colors = context.appColors;
+    return _card(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.receipt_long_outlined,
+                    color: colors.primary, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Delivery Note',
+                      style: GoogleFonts.outfit(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Optional photo of receipt or delivery note',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_deliveryNotePhoto != null)
+            Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.file(
+                    _deliveryNotePhoto!,
+                    width: 140,
+                    height: 140,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                Positioned(
+                  top: -8,
+                  right: -8,
+                  child: IconButton(
+                    onPressed: () => setState(() => _deliveryNotePhoto = null),
+                    icon: const Icon(Icons.cancel, color: Colors.red, size: 28),
+                    splashRadius: 20,
+                  ),
+                ),
+              ],
+            )
+          else
+            InkWell(
+              onTap: () async {
+                final source = await showModalBottomSheet<ImageSource>(
+                  context: context,
+                  builder: (_) => SafeArea(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.camera_alt_outlined),
+                          title: const Text('Camera'),
+                          onTap: () => Navigator.pop(context, ImageSource.camera),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.photo_library_outlined),
+                          title: const Text('Gallery'),
+                          onTap: () => Navigator.pop(context, ImageSource.gallery),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+                if (source == null) return;
+                final picked = await _picker.pickImage(source: source, imageQuality: 70);
+                if (picked != null && mounted) {
+                  setState(() => _deliveryNotePhoto = File(picked.path));
+                }
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                height: 140,
+                width: 140,
+                decoration: BoxDecoration(
+                  color: colors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.border, style: BorderStyle.solid),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.add_a_photo_outlined, color: colors.textSecondary, size: 36),
+                    const SizedBox(height: 8),
+                    Text('Add Photo', style: GoogleFonts.inter(color: colors.textSecondary, fontSize: 13, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _ratingRow({
     required String label,
     required int value,
@@ -954,6 +1114,20 @@ class _ReceivePurchaseOrderScreenState
         if (confirmed != true) return;
       }
       if (!mounted) return;
+
+      String? photoUrl;
+      if (_deliveryNotePhoto != null) {
+        try {
+          final ref = FirebaseStorage.instance
+              .ref()
+              .child('purchase_orders/${widget.purchaseOrder['id']}/receipt_${DateTime.now().millisecondsSinceEpoch}.jpg');
+          await ref.putFile(_deliveryNotePhoto!);
+          photoUrl = await ref.getDownloadURL();
+        } catch (e) {
+          debugPrint('Failed to upload delivery note: $e');
+        }
+      }
+
       final user = context.read<UserScopeService>();
       await _service.receivePurchaseOrder(
         poId: widget.purchaseOrder['id'].toString(),
@@ -966,6 +1140,7 @@ class _ReceivePurchaseOrderScreenState
         supplierRating: supplierRating,
         receiptOperationId:
             'po_receive_${widget.purchaseOrder['id']}_${DateTime.now().millisecondsSinceEpoch}',
+        photoUrl: photoUrl,
       );
 
       if (mounted) {

@@ -466,7 +466,7 @@ class _ReorderCard extends StatelessWidget {
                 _Stat(
                   label: 'Current Stock',
                   value:
-                      '${p.currentStock.toStringAsFixed(1)} ${p.ingredientUnit}',
+                      '${p.currentStock.toStringAsFixed(3)} ${p.ingredientUnit}',
                   color: isOutOfStock
                       ? urgencyColor
                       : (theme.textTheme.bodyLarge?.color ?? Colors.black),
@@ -478,7 +478,7 @@ class _ReorderCard extends StatelessWidget {
                 _Stat(
                   label: 'Daily Usage',
                   value: p.avgDailyConsumption > 0
-                      ? '${p.avgDailyConsumption.toStringAsFixed(1)}/day'
+                      ? '${p.avgDailyConsumption.toStringAsFixed(3)}/day'
                       : 'No history',
                   color: p.avgDailyConsumption > 0 ? theme.hintColor : theme.hintColor.withOpacity(0.5),
                   icon: Icons.trending_down_rounded,
@@ -951,7 +951,7 @@ class _BranchBreakdownRow extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      '$branchName: ${stock.toStringAsFixed(1)} $unit',
+                      '$branchName: ${stock.toStringAsFixed(3)} $unit',
                       style: GoogleFonts.outfit(
                         fontSize: 12,
                         fontWeight: FontWeight.bold,

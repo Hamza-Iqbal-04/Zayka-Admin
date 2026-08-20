@@ -183,7 +183,7 @@ class AnalyticsPdfService {
             _kpiCard(
                 'Problem Rate',
                 totalOrders > 0
-                    ? '${((cancelledCount + refundedCount) / totalOrders * 100).toStringAsFixed(1)}%'
+                    ? '${((cancelledCount + refundedCount) / totalOrders * 100).toStringAsFixed(3)}%'
                     : '0%',
                 PdfColors.amber),
           ]));
@@ -231,7 +231,7 @@ class AnalyticsPdfService {
                 final rev = revenueByDay[day]!;
                 final cnt = countByDay[day] ?? 0;
                 final pct = totalRevenue > 0
-                    ? (rev / totalRevenue * 100).toStringAsFixed(1)
+                    ? (rev / totalRevenue * 100).toStringAsFixed(3)
                     : '0.0';
                 return [day, cnt.toString(), rev.toStringAsFixed(2), '$pct%'];
               }).toList(),
@@ -279,7 +279,7 @@ class AnalyticsPdfService {
               headers: ['Order Type', 'Count', '% of Total'],
               data: orderTypeDistribution.entries.map((e) {
                 final pct =
-                    tot > 0 ? (e.value / tot * 100).toStringAsFixed(1) : '0.0';
+                    tot > 0 ? (e.value / tot * 100).toStringAsFixed(3) : '0.0';
                 return [_fmtType(e.key), e.value.toString(), '$pct%'];
               }).toList(),
             ));

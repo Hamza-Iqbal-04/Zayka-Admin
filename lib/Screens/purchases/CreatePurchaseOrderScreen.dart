@@ -25,6 +25,7 @@ class CreatePurchaseOrderScreen extends StatefulWidget {
   final String initialSupplierEmail;
   final Map<String, dynamic>? editingPo;
   final bool createAsRequest;
+  final bool isReadOnly;
 
   // AI Feature Pre-fills
   final String? prefilledIngredient;
@@ -43,6 +44,7 @@ class CreatePurchaseOrderScreen extends StatefulWidget {
     this.initialSupplierEmail = '',
     this.editingPo,
     this.createAsRequest = false,
+    this.isReadOnly = false,
     this.prefilledIngredient,
     this.prefilledIngredientName,
     this.prefilledUnit,
@@ -69,7 +71,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   String _supplierName = '';
   String _paymentTerms = 'Net 30';
   String _poNumber = '';
-  final DateTime _orderDate = DateTime.now();
+  DateTime _orderDate = DateTime.now();
   DateTime? _expectedDate;
   bool _isSaving = false;
   String? _selectedBranchIdForPo;
@@ -325,7 +327,30 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                 ),
                 IconButton(
                   icon: Icon(Icons.close_rounded, color: colors.textSecondary),
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: () async {
+                    if (_lines.any((l) => l.ingredientIdCtrl.text.isNotEmpty) && widget.editingPo == null) {
+                      final discard = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Discard Order?'),
+                          content: const Text('You have unsaved changes. Are you sure you want to discard them?'),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: const Text('Keep Editing'),
+                            ),
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, true),
+                              style: TextButton.styleFrom(foregroundColor: Colors.red),
+                              child: const Text('Discard'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (discard != true) return;
+                    }
+                    if (mounted) Navigator.pop(context);
+                  },
                   style: IconButton.styleFrom(
                     backgroundColor: colors.surfaceSubtle,
                     padding: const EdgeInsets.all(8),
@@ -413,6 +438,27 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                           ),
                           const SizedBox(height: 24),
                         ],
+                        if (widget.isReadOnly)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 24),
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withOpacity(0.1),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.info_outline, color: colors.primary),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Read-only: This PO has been received. You may only edit notes or dates.',
+                                    style: TextStyle(color: colors.primary, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         _card(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -495,7 +541,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                             ),
                                           );
                                         }).toList(),
-                                        onChanged: (val) {
+                                        onChanged: widget.isReadOnly ? null : (val) {
                                           if (val != null) {
                                             setState(() {
                                               _selectedBranchIdForPo = val;
@@ -517,7 +563,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                                 _selectedBranchIdForPo!),
                                         selectedId: _selectedBranchIdForPo,
                                         items: branchOptions,
-                                        onChanged: (selected) {
+                                        onChanged: widget.isReadOnly ? null : (selected) {
                                           setState(() {
                                             _selectedBranchIdForPo = selected.id;
                                             _poNumber = 'Generating...';
@@ -543,7 +589,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                     selectedId: _supplierId,
                                     items: supplierOptions,
                                     emptyMessage: 'No active suppliers found',
-                                    onChanged: (selected) {
+                                    onChanged: widget.isReadOnly ? null : (selected) {
                                       final hit = suppliers.firstWhere(
                                         (s) => s.id == selected.id,
                                         orElse: () => Supplier(
@@ -562,14 +608,17 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                     },
                                     icon: Icons.business_outlined,
                                   );
-                                  final dateSelector =
+                                  final orderDateSelector = _buildOrderDateSelector(theme);
+                                  final expectedDateSelector =
                                       _buildExpectedDateSelector(theme);
                                   if (constraints.maxWidth < 560) {
                                     return Column(
                                       children: [
                                         supplierSelector,
                                         const SizedBox(height: 12),
-                                        dateSelector,
+                                        orderDateSelector,
+                                        const SizedBox(height: 12),
+                                        expectedDateSelector,
                                       ],
                                     );
                                   }
@@ -579,7 +628,9 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                                     children: [
                                       Expanded(child: supplierSelector),
                                       const SizedBox(width: 16),
-                                      Expanded(child: dateSelector),
+                                      Expanded(child: orderDateSelector),
+                                      const SizedBox(width: 16),
+                                      Expanded(child: expectedDateSelector),
                                     ],
                                   );
                                 },
@@ -1169,7 +1220,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     final colors = context.appColors;
     final hasSelection = line.ingredientIdCtrl.text.isNotEmpty;
     return InkWell(
-      onTap: () {
+      onTap: widget.isReadOnly ? null : () {
         showModalBottomSheet(
           context: context,
           isScrollControlled: true,
@@ -1238,6 +1289,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         label: 'Qty',
         onChanged: (_) => setState(() {}),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        enabled: !widget.isReadOnly,
       ),
       _buildUnitSelector(line),
       _buildTextInput(
@@ -1245,6 +1297,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         label: 'Cost / Unit',
         onChanged: (_) => setState(() {}),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        enabled: !widget.isReadOnly,
       ),
     ];
 
@@ -1321,7 +1374,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             ),
           )
           .toList(),
-      onChanged: (value) {
+      onChanged: widget.isReadOnly ? null : (value) {
         if (value == null) return;
         setState(() {
           line.unitCtrl.text = value;
@@ -1526,7 +1579,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
                         const SizedBox(height: 3),
                         Text(
                           ratingCount > 0
-                              ? 'Rating ${supplierRatingAvg.toStringAsFixed(1)}/5 • ETA ${etaRatingAvg.toStringAsFixed(1)} • Quality ${qualityRatingAvg.toStringAsFixed(1)} • $ratingCount receipt${ratingCount == 1 ? '' : 's'}'
+                              ? 'Rating ${supplierRatingAvg.toStringAsFixed(3)}/5 • ETA ${etaRatingAvg.toStringAsFixed(3)} • Quality ${qualityRatingAvg.toStringAsFixed(3)} • $ratingCount receipt${ratingCount == 1 ? '' : 's'}'
                               : 'Not rated yet',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1734,7 +1787,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
 
   Widget _removeLineButton(int index, _PoLine line) {
     return IconButton(
-      onPressed: _lines.length == 1
+      onPressed: (_lines.length == 1 || widget.isReadOnly)
           ? null
           : () {
               setState(() {
@@ -1819,6 +1872,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     int maxLines = 1,
     bool required = false,
     ValueChanged<String>? onChanged,
+    bool enabled = true,
   }) {
     final colors = context.appColors;
     return TextFormField(
@@ -1826,6 +1880,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
       keyboardType: keyboardType,
       maxLines: maxLines,
       onChanged: onChanged,
+      enabled: enabled,
       style: TextStyle(color: colors.textPrimary),
       decoration: InputDecoration(
         labelText: label,
@@ -1920,14 +1975,14 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
     required String label,
     required String value,
     required List<_SelectorOption> items,
-    required void Function(_SelectorOption) onChanged,
+    required void Function(_SelectorOption)? onChanged,
     String? selectedId,
     IconData? icon,
     String emptyMessage = 'No options available',
   }) {
     final colors = context.appColors;
     return InkWell(
-      onTap: () {
+      onTap: onChanged == null ? null : () {
         if (items.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
@@ -2062,6 +2117,57 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 14, color: colors.textPrimary),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOrderDateSelector(ThemeData theme) {
+    final colors = context.appColors;
+    return Container(
+      decoration: BoxDecoration(
+        color: widget.isReadOnly ? colors.surfaceSubtle : colors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.border),
+      ),
+      child: ListTile(
+        onTap: widget.isReadOnly
+            ? null
+            : () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: _orderDate,
+                  firstDate: DateTime.now().subtract(const Duration(days: 365)),
+                  lastDate: DateTime.now(),
+                  builder: (context, child) {
+                    return Theme(
+                      data: theme.copyWith(
+                        colorScheme: theme.colorScheme.copyWith(
+                          primary: theme.primaryColor,
+                          surface: theme.brightness == Brightness.dark
+                              ? const Color(0xFF303134)
+                              : Colors.white,
+                          onSurface: theme.textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                      child: child!,
+                    );
+                  },
+                );
+                if (picked != null) {
+                  setState(() => _orderDate = picked);
+                }
+              },
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        leading: Icon(Icons.calendar_today_outlined,
+            color: widget.isReadOnly ? colors.textMuted : colors.primary),
+        title: const Text('Order date', style: TextStyle(fontSize: 14)),
+        subtitle: Text(
+          DateFormat('dd MMM yyyy').format(_orderDate),
+          style: TextStyle(
+            color: widget.isReadOnly ? colors.textMuted : colors.textSecondary,
+            fontSize: 12,
+          ),
         ),
       ),
     );

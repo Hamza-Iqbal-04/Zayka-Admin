@@ -758,7 +758,7 @@ class ExportReportService {
               PdfColors.orange),
           _pdfKpi(
               'Cancel Rate',
-              '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%',
+              '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%',
               PdfColors.red),
         ],
       ),
@@ -844,7 +844,7 @@ class ExportReportService {
           ['Cancelled Orders', '${stats['cancelledOrders']}'],
           [
             'Cancellation Rate',
-            '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'
+            '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%'
           ],
           [
             'Total Revenue',
@@ -868,7 +868,7 @@ class ExportReportService {
           ],
           [
             'Avg Items/Order',
-            '${(stats['avgItemsPerOrder'] as double).toStringAsFixed(1)}'
+            '${(stats['avgItemsPerOrder'] as double).toStringAsFixed(3)}'
           ],
           ...ordersByType.entries
               .map((e) => ['Orders: ${_formatOrderType(e.key)}', '${e.value}']),
@@ -938,7 +938,7 @@ class ExportReportService {
         data: revenueBySource.entries.map((e) {
           final total = stats['totalRevenue'] as double;
           final pct =
-              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+              total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
           return [
             e.key,
             '${countBySource[e.key] ?? 0}',
@@ -968,7 +968,7 @@ class ExportReportService {
         data: revenueByBranch.entries.map((e) {
           final total = stats['totalRevenue'] as double;
           final pct =
-              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+              total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
           final name = branchFilter.getBranchName(e.key);
           return [
             name,
@@ -1045,7 +1045,7 @@ class ExportReportService {
                 ? 'QAR ${(m['profit'] as double).toStringAsFixed(2)}'
                 : 'N/A',
             m['cost'] > 0
-                ? '${(m['margin'] as double).toStringAsFixed(1)}%'
+                ? '${(m['margin'] as double).toStringAsFixed(3)}%'
                 : 'N/A',
           ];
         }).toList(),
@@ -1107,7 +1107,7 @@ class ExportReportService {
         data: inventoryData.take(50).map((i) {
           return [
             i['name'],
-            '${(i['stock'] as double).toStringAsFixed(1)}',
+            '${(i['stock'] as double).toStringAsFixed(3)}',
             i['unit'],
             'QAR ${(i['value'] as double).toStringAsFixed(2)}',
             i['status'],
@@ -1471,7 +1471,7 @@ class ExportReportService {
                             AppConstants.transferItemTypeDish
                         ? '🍽️ Dish'
                         : '🥬 Ingredient',
-                    '${(i['quantity'] as num?)?.toStringAsFixed(1) ?? '0'}',
+                    '${(i['quantity'] as num?)?.toStringAsFixed(3) ?? '0'}',
                   ])
               .toList(),
         ),
@@ -1523,7 +1523,7 @@ class ExportReportService {
     summarySheet.appendRow([
       xl.TextCellValue('Cancellation Rate'),
       xl.TextCellValue(
-          '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')
+          '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%')
     ]);
     summarySheet.appendRow([
       xl.TextCellValue('Total Revenue (QAR)'),

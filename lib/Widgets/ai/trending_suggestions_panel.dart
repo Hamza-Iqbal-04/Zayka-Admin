@@ -938,7 +938,7 @@ class _RecipeDialogState extends State<_RecipeDialog>
                         .map((e) => _IngData(
                               name: e.recipeName,
                               meta:
-                                  'Matched: ${e.matchedInventoryName}\nStock: ${e.stock.toStringAsFixed(1)} ${e.unit}',
+                                  'Matched: ${e.matchedInventoryName}\nStock: ${e.stock.toStringAsFixed(3)} ${e.unit}',
                               badge: e.matchType,
                               badgeColor: e.matchType == 'exact'
                                   ? colors.success

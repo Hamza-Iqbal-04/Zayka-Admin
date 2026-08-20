@@ -362,7 +362,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
             child: StreamBuilder<QuerySnapshot>(
               stream: FirebaseFirestore.instance
                   .collection('Branch')
-                  .orderBy('brand')
+                  .orderBy('name')
                   .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
@@ -946,7 +946,7 @@ class _BranchCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          'Free: ${freeDeliveryRange.toStringAsFixed(1)}km',
+                          'Free: ${freeDeliveryRange.toStringAsFixed(3)}km',
                           style: TextStyle(
                             color: Colors.grey[700],
                             fontSize: 12,
@@ -1121,14 +1121,14 @@ class _BranchCard extends StatelessWidget {
                     Icons.local_shipping_outlined,
                     'Free Delivery Range',
                     freeDeliveryRange > 0
-                        ? '${freeDeliveryRange.toStringAsFixed(1)} km'
+                        ? '${freeDeliveryRange.toStringAsFixed(3)} km'
                         : 'Not set',
                   ),
                   _buildDetailRow(
                     Icons.do_not_disturb_outlined,
                     'No Delivery Range',
                     noDeliveryRange > 0
-                        ? '${noDeliveryRange.toStringAsFixed(1)} km'
+                        ? '${noDeliveryRange.toStringAsFixed(3)} km'
                         : 'Not set',
                   ),
                   _buildDetailRow(

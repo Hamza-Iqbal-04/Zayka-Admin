@@ -755,7 +755,7 @@ class _ManualAssignmentScreenLargeState
     if (count == 0) return '0m';
     final avg = total / count;
     if (avg < 60) return '${avg.round()}m';
-    return '${(avg / 60).toStringAsFixed(1)}h';
+    return '${(avg / 60).toStringAsFixed(3)}h';
   }
 
   Future<void> _pickCustomRange() async {

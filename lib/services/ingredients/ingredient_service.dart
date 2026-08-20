@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../constants.dart';
@@ -8,6 +9,7 @@ import '../../utils/perishable_batch_utils.dart';
 import '../inventory/offline_inventory_queue.dart';
 import '../inventory/inventory_branch_query_helper.dart';
 import '../inventory/inventory_feature_guard.dart';
+
 
 class IngredientService {
   final _db = FirebaseFirestore.instance;
@@ -174,9 +176,21 @@ class IngredientService {
         await _db.collection(AppConstants.collectionBranch).get();
     final allBranchIds = branchesSnap.docs.map((d) => d.id).toList();
 
-    // Use name for document ID
-    final docId = ingredient.name.trim();
-    final docRef = _col.doc(docId);
+    // [PHASE A] Duplicate Name Check
+    final existing = await _col
+        .where('name', isEqualTo: ingredient.name.trim())
+        .limit(1)
+        .get();
+    if (existing.docs.isNotEmpty) {
+      throw Exception(
+        '"${ingredient.name.trim()}" already exists. '
+        'Edit the existing ingredient instead of creating a duplicate.',
+      );
+    }
+
+    // [PHASE B] Auto-generated Firestore ID
+    final docRef = ingredient.id.isNotEmpty ? _col.doc(ingredient.id) : _col.doc();
+    final docId = docRef.id;
 
     final now = DateTime.now();
 
@@ -339,6 +353,9 @@ class IngredientService {
     await _syncSuppliersRemove(batch, normalized.id, removed);
 
     await batch.commit();
+
+    // Trigger cascading recipe cost recalculation in the background
+    // unawaited(RecipeService().recalculateAllCosts(normalized.branchIds));
   }
 
   Future<IngredientModel> _withAllBranchSlots(
@@ -508,9 +525,8 @@ class IngredientService {
       if (!snap.exists) throw Exception('Ingredient not found');
 
       final ingData = snap.data() as Map<String, dynamic>;
-      final branchStocks =
-          ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-      final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+      final model = IngredientModel.fromMap(ingredientId, ingData);
+      final current = model.getStock(targetBranch);
       final desired = current + delta;
 
       // Clamp: never go below 0
@@ -620,7 +636,7 @@ class IngredientService {
 
   /// One-time fetch of all unique ingredients in the master catalog.
   Future<List<IngredientModel>> getAllGlobalIngredients() async {
-    final snap = await _col.get();
+    final snap = await _col.where('isGlobal', isEqualTo: true).limit(50).get();
     return snap.docs.map((d) => IngredientModel.fromFirestore(d)).toList();
   }
 

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../core/branch_query_snapshot_helper.dart';
 import '../core/safe_change_notifier.dart';
@@ -26,7 +25,8 @@ import 'staff_service.dart';
 // This runs in-app. For production, also add a Firebase Cloud Function cron.
 // ═══════════════════════════════════════════════════════════════════════════
 
-class AttendanceAutoAbsentService extends ChangeNotifier {
+class AttendanceAutoAbsentService extends ChangeNotifier
+    with WidgetsBindingObserver {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
   /// Inject StaffService so we can delegate to its single-source-of-truth
@@ -38,11 +38,27 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
   bool _isCycleRunning = false; // EC-7: mutex to prevent concurrent cycles
   bool _disposed = false; // EC-8: guard notifyListeners after dispose
   List<String> _currentBranchIds = [];
+  AttendanceConfigService? _lastConfig;
   final SafeChangeNotifierDispatch _notifyDispatch =
       SafeChangeNotifierDispatch();
 
   AttendanceAutoAbsentService({required StaffService staffService})
-      : _staffService = staffService;
+      : _staffService = staffService {
+    try {
+      WidgetsBinding.instance.addObserver(this);
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _running &&
+        !_disposed &&
+        _lastConfig != null) {
+      debugPrint('🔄 [AutoAbsent] App resumed from background; running check.');
+      _runCycle(branchIds: _currentBranchIds, config: _lastConfig!);
+    }
+  }
 
   bool get isRunning => _running;
 
@@ -54,6 +70,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
     required AttendanceConfigService config,
   }) {
     if (_disposed) return; // EC-8: ignore if already disposed
+    _lastConfig = config;
     final normalizedBranchIds = _normalizeBranchIds(branchIds);
 
     final bool branchIdsChanged =
@@ -110,11 +127,7 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
       unawaited(_runCycle(branchIds: branchIds, config: config));
     }
 
-    try {
-      SchedulerBinding.instance.addPostFrameCallback((_) => run());
-    } catch (_) {
-      Future<void>.microtask(run);
-    }
+    Future<void>.microtask(run);
   }
 
   // ── Internal ─────────────────────────────────────────────────────────────
@@ -315,6 +328,9 @@ class AttendanceAutoAbsentService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true; // EC-8: mark disposed before cancelling timer
+    try {
+      WidgetsBinding.instance.removeObserver(this);
+    } catch (_) {}
     _timer?.cancel();
     super.dispose();
   }

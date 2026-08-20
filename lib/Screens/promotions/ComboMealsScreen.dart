@@ -19,7 +19,7 @@ class ComboMealsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     // ── Responsive routing ──────────────────────────────────────────────────
     if (ResponsiveHelper.isLargeWorkspace(context)) {
-      return const PromotionsScreenLarge();
+      return const PromotionsScreenLarge(initialCategory: 'combos');
     }
     final comboCollection = FirebaseFirestore.instance.collection('combos');
     final userScope = Provider.of<UserScopeService>(context);

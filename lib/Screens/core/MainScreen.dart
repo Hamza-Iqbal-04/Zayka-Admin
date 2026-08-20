@@ -1294,12 +1294,12 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               decoration: BoxDecoration(
-                color: statusService.isManualOpen
+                color: statusService.isOpen
                     ? Colors.green.withOpacity(0.15)
                     : Colors.red.withOpacity(0.15),
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: statusService.isManualOpen ? Colors.green : Colors.red,
+                  color: statusService.isOpen ? Colors.green : Colors.red,
                   width: 1.5,
                 ),
               ),
@@ -1307,11 +1307,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    statusService.isManualOpen
+                    statusService.isOpen
                         ? Icons.power_settings_new
                         : Icons.power_off,
                     color:
-                        statusService.isManualOpen ? Colors.green : Colors.red,
+                        statusService.isOpen ? Colors.green : Colors.red,
                     size: 18,
                   ),
                   const SizedBox(width: 4),
@@ -1324,7 +1324,7 @@ class _HomeScreenState extends State<HomeScreen> {
         else
           // Single branch: Show normal Switch toggle
           Switch(
-            value: statusService.isManualOpen,
+            value: statusService.isOpen,
             onChanged: (newValue) {
               _showStatusChangeConfirmation(newValue);
             },
@@ -1512,7 +1512,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (!mounted) return;
                 showAppErrorDialog(
                   context,
-                  Exception('Failed to update status: $e'),
+                  Exception(RestaurantStatusService.displayError(e)),
                 );
               }
             },
@@ -3136,16 +3136,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     add(
       label:
-          statusService.isManualOpen ? 'Close Restaurant' : 'Open Restaurant',
-      icon: statusService.isManualOpen
+          statusService.isOpen ? 'Close Restaurant' : 'Open Restaurant',
+      icon: statusService.isOpen
           ? Icons.power_settings_new_rounded
           : Icons.storefront_rounded,
-      danger: statusService.isManualOpen,
+      danger: statusService.isOpen,
       onTap: () {
         if (context.read<UserScopeService>().branchIds.length > 1) {
           _showBranchSelectorForToggle();
         } else {
-          _showStatusChangeConfirmation(!statusService.isManualOpen);
+          _showStatusChangeConfirmation(!statusService.isOpen);
         }
       },
     );
@@ -5325,8 +5325,18 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
           ),
         );
       }
+    } catch (e) {
+      debugPrint('Error toggling branch: $e');
+      if (mounted) {
+        showAppErrorDialog(
+          context,
+          Exception(RestaurantStatusService.displayError(e)),
+        );
+      }
     } finally {
-      setState(() => _togglingIds.remove(branchId));
+      if (mounted) {
+        setState(() => _togglingIds.remove(branchId));
+      }
     }
   }
 

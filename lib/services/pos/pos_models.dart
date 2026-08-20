@@ -16,6 +16,7 @@ class PosCartItem {
   List<PosAddon> addons;
   bool isAddOn; // Flag for items added to an existing order
   final String lineId; // Stable KDS line identifier for item-level bumping
+  final double? dishCost; // Immutable historical COGS
 
   PosCartItem({
     required this.productId,
@@ -30,6 +31,7 @@ class PosCartItem {
     this.discountPercent = 0,
     this.addons = const [],
     this.isAddOn = false,
+    this.dishCost,
     String? lineId,
   }) : lineId = lineId ?? _newLineId(productId);
 
@@ -67,6 +69,7 @@ class PosCartItem {
       if (notes.isNotEmpty) 'notes': notes,
       if (discountPercent > 0) 'discountPercent': discountPercent,
       if (imageUrl != null) 'imageUrl': imageUrl,
+      if (dishCost != null) 'dishCost': dishCost,
       if (addons.isNotEmpty) 'addons': addons.map((a) => a.toMap()).toList(),
       if (isAddOn) 'isAddOn': true,
     };
@@ -77,6 +80,7 @@ class PosCartItem {
     String? notes,
     double? discountPercent,
     List<PosAddon>? addons,
+    double? dishCost,
   }) {
     return PosCartItem(
       productId: productId,
@@ -90,6 +94,7 @@ class PosCartItem {
       notes: notes ?? this.notes,
       discountPercent: discountPercent ?? this.discountPercent,
       addons: addons ?? this.addons,
+      dishCost: dishCost ?? this.dishCost,
       isAddOn: isAddOn,
       lineId: lineId,
     );

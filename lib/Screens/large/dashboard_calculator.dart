@@ -151,7 +151,8 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
     }
 
     // 2. Types
-    final type = AppConstants.normalizeOrderType((data['Order_type'] ?? data['orderType']).toString());
+    // Null-safe: both fields may be absent in some legacy order docs
+    final type = AppConstants.normalizeOrderType((data['Order_type'] ?? data['orderType'] ?? '').toString());
     final isAgg = AggregatorService.isAggregatorOrderData(data, configs: configs);
     final source = AggregatorService.normalizeSource(data['orderSource'] ?? data['source'] ?? data['Order_source'] ?? data['platform'] ?? data['channel']);
     
@@ -193,7 +194,7 @@ DashboardStatsResult calculateDashboardStatsIsolate(DashboardStatsPayload payloa
   String bestSeller = 'No sales';
   if (quantities.isNotEmpty) {
     final entry = quantities.entries.reduce((a, b) => a.value >= b.value ? a : b);
-    final qty = entry.value % 1 == 0 ? entry.value.toInt().toString() : entry.value.toStringAsFixed(1);
+    final qty = entry.value % 1 == 0 ? entry.value.toInt().toString() : entry.value.toStringAsFixed(3);
     bestSeller = '${entry.key} x$qty';
   }
 

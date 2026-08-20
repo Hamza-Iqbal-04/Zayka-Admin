@@ -117,9 +117,31 @@ class RecipeService {
     return allergenTags.toList();
   }
 
+  Future<void> _assertMenuItemNotAlreadyLinked(
+    String menuItemId, {
+    String? excludeRecipeId,
+  }) async {
+    if (menuItemId.trim().isEmpty) return;
+    final existing = await _col
+        .where('linkedMenuItemId', isEqualTo: menuItemId)
+        .where('isActive', isEqualTo: true)
+        .limit(2)
+        .get();
+    final docs = existing.docs.where((d) => d.id != excludeRecipeId).toList();
+    if (docs.isNotEmpty) {
+      final existingName = docs.first.data()['name'] ?? 'Another recipe';
+      throw Exception(
+        '"$existingName" is already linked to this menu item. Unlink it first before saving.',
+      );
+    }
+  }
+
   // ─── CRUD ─────────────────────────────────────────────────────────────────
 
   Future<void> addRecipe(RecipeModel recipe) async {
+    if (recipe.linkedMenuItemId?.isNotEmpty == true) {
+      await _assertMenuItemNotAlreadyLinked(recipe.linkedMenuItemId!);
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'recipe.add',
@@ -170,6 +192,12 @@ class RecipeService {
     RecipeModel recipe, {
     String? previousLinkedMenuItemId,
   }) async {
+    if (recipe.linkedMenuItemId?.isNotEmpty == true) {
+      await _assertMenuItemNotAlreadyLinked(
+        recipe.linkedMenuItemId!,
+        excludeRecipeId: recipe.id,
+      );
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'recipe.update',
@@ -224,6 +252,11 @@ class RecipeService {
   }
 
   Future<void> deleteRecipe(String id) async {
+    // Read recipe doc first to obtain linkedMenuItemId
+    final docSnap = await _col.doc(id).get();
+    final linkedMenuItemId =
+        (docSnap.data()?['linkedMenuItemId'] ?? '').toString().trim();
+
     if (!await ConnectionUtils.hasInternetConnection()) {
       await OfflineInventoryQueue.queueOperation(
         type: 'recipe.delete',
@@ -237,6 +270,17 @@ class RecipeService {
       'isActive': false,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
     });
+
+    // Unlink recipe from menu item and zero out dishCost
+    if (linkedMenuItemId.isNotEmpty) {
+      await _db
+          .collection(AppConstants.collectionMenuItems)
+          .doc(linkedMenuItemId)
+          .update({
+        'recipeId': FieldValue.delete(),
+        'dishCost': 0.0,
+      }).catchError((_) {});
+    }
   }
 
   // ─── RECALCULATE ALL COSTS ────────────────────────────────────────────────

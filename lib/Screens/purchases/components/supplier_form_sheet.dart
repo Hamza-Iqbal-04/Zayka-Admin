@@ -380,7 +380,7 @@ class _SupplierFormSheetState extends State<SupplierFormSheet> {
     final supplier = widget.existingSupplier;
     final hasRatings = supplier?.hasReceiptRatings == true;
     final text = hasRatings
-        ? 'Current receipt rating: ${supplier!.ratingAvg.toStringAsFixed(1)}/5 from ${supplier.ratingCount} procurement receipt${supplier.ratingCount == 1 ? '' : 's'}.'
+        ? 'Current receipt rating: ${supplier!.ratingAvg.toStringAsFixed(3)}/5 from ${supplier.ratingCount} procurement receipt${supplier.ratingCount == 1 ? '' : 's'}.'
         : 'Supplier ratings are calculated only from procurement order receiving. Manual supplier profile edits cannot change vendor ratings.';
     return AppFormInfoBanner(
       icon: Icons.star_rate_rounded,

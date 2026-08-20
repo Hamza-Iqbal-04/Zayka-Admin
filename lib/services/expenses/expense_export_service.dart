@@ -588,7 +588,7 @@ class ExpenseExportService {
           data: sortedEntries.map((e) {
             final total = breakdown.values.fold(0.0, (runningSum, val) => runningSum + val);
             final pct =
-                total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+                total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
             return [
               _capitalize(e.key.name),
               'QAR ${e.value.toStringAsFixed(2)}',

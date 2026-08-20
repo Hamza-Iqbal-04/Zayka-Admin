@@ -60,6 +60,7 @@ import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
 import 'services/core/app_feature_service.dart';
 import 'services/core/app_config_service.dart';
+import 'services/core/industry_context_service.dart';
 import 'services/core/critical_modal_service.dart';
 import 'services/core/workspace_bootstrap_error.dart';
 import 'services/core/branch_query_snapshot_helper.dart';
@@ -68,6 +69,7 @@ import 'services/export/report_export_queue_service.dart';
 import 'services/print/printer_config_service.dart'; // ✅ Thermal & KOT Dual-Slot Printer Config
 import 'providers/kiosk_mode_provider.dart';
 import 'providers/customer_kiosk_provider.dart'; // ✅ Customer Kiosk (isolated)
+import 'services/analytics/analytics_cache_service.dart'; // ✅ Global Analytics Cache
 import 'theme/app_theme_tokens.dart';
 import 'utils/responsive_helper.dart';
 
@@ -488,6 +490,9 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider<AppConfigService>(
           create: (_) => AppConfigService(),
         ),
+        ChangeNotifierProvider<IndustryContextService>(
+          create: (_) => IndustryContextService(),
+        ),
         ChangeNotifierProxyProvider2<ConnectivityService, UserScopeService,
             OfflinePosSyncService>(
           lazy: false,
@@ -612,6 +617,9 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<CustomerKioskProvider>(
           create: (_) => CustomerKioskProvider(), // ✅ Customer self-service kiosk
+        ),
+        ChangeNotifierProvider<AnalyticsCacheService>(
+          create: (_) => AnalyticsCacheService(), // ✅ Global Analytics Cache
         ),
         ChangeNotifierProvider<PrinterConfigService>(
           create: (_) {

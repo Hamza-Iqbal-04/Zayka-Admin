@@ -94,6 +94,7 @@ class KioskMenuItem {
   final bool isAvailable;
   final List<Map<String, dynamic>> addons; // [{name, name_ar, price}]
   final int sortOrder;
+  final double? dishCost;
 
   const KioskMenuItem({
     required this.id,
@@ -108,6 +109,7 @@ class KioskMenuItem {
     this.isAvailable = true,
     this.addons = const [],
     this.sortOrder = 0,
+    this.dishCost,
   });
 
   factory KioskMenuItem.fromDoc(DocumentSnapshot doc) {
@@ -130,6 +132,9 @@ class KioskMenuItem {
       isAvailable: data['isAvailable'] != false,
       addons: addons,
       sortOrder: (data['sortOrder'] as num?)?.toInt() ?? 0,
+      dishCost: data['dishCost'] is num
+          ? (data['dishCost'] as num).toDouble()
+          : double.tryParse(data['dishCost']?.toString() ?? ''),
     );
   }
 

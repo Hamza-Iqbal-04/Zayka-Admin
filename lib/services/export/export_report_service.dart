@@ -1831,7 +1831,7 @@ class ExportReportService {
                 PdfColors.orange),
             _pdfKpi(
                 'Cancel Rate',
-                '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%',
+                '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%',
                 PdfColors.red),
             _pdfKpi('Aggregator Orders', '${stats['aggregatorOrders'] ?? 0}',
                 PdfColors.teal),
@@ -1950,7 +1950,7 @@ class ExportReportService {
           ['Cancelled Orders', '${stats['cancelledOrders']}'],
           [
             'Cancellation Rate',
-            '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%'
+            '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%'
           ],
           [
             'Total Revenue',
@@ -1979,7 +1979,7 @@ class ExportReportService {
           ],
           [
             'Avg Items/Order',
-            ((stats['avgItemsPerOrder'] as double).toStringAsFixed(1))
+            ((stats['avgItemsPerOrder'] as double).toStringAsFixed(3))
           ],
           ['Dine-in Guests Served', '${stats['dineInGuests'] ?? 0}'],
           [
@@ -2090,7 +2090,7 @@ class ExportReportService {
         data: revenueBySource.entries.map((e) {
           final total = stats['totalRevenue'] as double;
           final pct =
-              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+              total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
           final fees = aggregatorDeductions[e.key] ?? 0;
           return [
             e.key,
@@ -2279,7 +2279,7 @@ class ExportReportService {
         data: revenueByBranch.entries.map((e) {
           final total = stats['totalRevenue'] as double;
           final pct =
-              total > 0 ? (e.value / total * 100).toStringAsFixed(1) : '0';
+              total > 0 ? (e.value / total * 100).toStringAsFixed(3) : '0';
           final name = branchFilter.getBranchName(e.key);
           return [
             name,
@@ -2383,7 +2383,7 @@ class ExportReportService {
                 'Avg Food Cost',
                 'QAR ${withCost.isNotEmpty ? (totalCost / withCost.length).toStringAsFixed(2) : "0.00"}',
                 PdfColors.orange),
-            _pdfKpi('Avg Margin', '${avgMargin.toStringAsFixed(1)}%',
+            _pdfKpi('Avg Margin', '${avgMargin.toStringAsFixed(3)}%',
                 avgMargin >= 50 ? PdfColors.green : PdfColors.orange),
           ],
         ),
@@ -2414,7 +2414,7 @@ class ExportReportService {
             'QAR ${_safeDouble(m['price']).toStringAsFixed(2)}',
             'QAR ${_safeDouble(m['cost']).toStringAsFixed(2)}',
             'QAR ${_safeDouble(m['profit']).toStringAsFixed(2)}',
-            '${margin.toStringAsFixed(1)}%',
+            '${margin.toStringAsFixed(3)}%',
           ];
         }).toList(),
       ));
@@ -2509,7 +2509,7 @@ class ExportReportService {
         data: inventoryData.take(50).map((i) {
           return [
             i['name'],
-            _safeDouble(i['stock']).toStringAsFixed(1),
+            _safeDouble(i['stock']).toStringAsFixed(3),
             i['unit'],
             'QAR ${_safeDouble(i['value']).toStringAsFixed(2)}',
             i['status'],
@@ -2930,7 +2930,7 @@ class ExportReportService {
   // ─── P&L Statement Section ────────────────────────────────────────────────
   static List<pw.Widget> _buildPnlStatementSection(ProfitLossSnapshot pnl) {
     String _qar(double v) => 'QAR ${v.toStringAsFixed(2)}';
-    String _pct(double v) => '${v.toStringAsFixed(1)}%';
+    String _pct(double v) => '${v.toStringAsFixed(3)}%';
     final rev = pnl.totalRevenue;
 
     // Row builder: [label, amount, pct of revenue]
@@ -3619,7 +3619,7 @@ class ExportReportService {
                             AppConstants.transferItemTypeDish
                         ? 'Dish'
                         : 'Ingredient',
-                    _safeDouble(i['quantity']).toStringAsFixed(1),
+                    _safeDouble(i['quantity']).toStringAsFixed(3),
                   ])
               .toList(),
         ),
@@ -3678,7 +3678,7 @@ class ExportReportService {
     summarySheet.appendRow([
       xl.TextCellValue('Cancellation Rate'),
       xl.TextCellValue(
-          '${(stats['cancellationRate'] as double).toStringAsFixed(1)}%')
+          '${(stats['cancellationRate'] as double).toStringAsFixed(3)}%')
     ]);
     summarySheet.appendRow([
       xl.TextCellValue('Total Revenue (QAR)'),
@@ -3726,7 +3726,7 @@ class ExportReportService {
           xl.TextCellValue(type),
           xl.DoubleCellValue(amount),
           xl.TextCellValue(
-              rev > 0 ? '${((amount / rev) * 100).toStringAsFixed(1)}%' : '-'),
+              rev > 0 ? '${((amount / rev) * 100).toStringAsFixed(3)}%' : '-'),
         ]);
       }
 

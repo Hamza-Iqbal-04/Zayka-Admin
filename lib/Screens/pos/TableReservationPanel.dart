@@ -307,7 +307,6 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       body: SafeArea(
         child: Column(
           children: [
-            _buildHeader(colors),
             Expanded(
               child: _activeBranchId == null
                   ? _buildNoBranchState(colors)
@@ -346,72 +345,7 @@ class _TableReservationPanelState extends State<TableReservationPanel>
       ),
     );
   }
-
-  Widget _buildHeader(AppThemeColors colors) {
-    final onPrimary = AppThemeColors.readableOn(colors.primary);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      decoration: BoxDecoration(
-        color: colors.primary,
-        boxShadow: colors.panelShadow(blur: 16, y: 6),
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            tooltip: 'Back',
-            onPressed: () {
-              if (widget.onClose != null) {
-                widget.onClose!();
-              } else if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: Icon(Icons.arrow_back_ios_new_rounded, color: onPrimary),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: onPrimary.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(Icons.event_available_rounded, color: onPrimary),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Table Reservations',
-                  style: GoogleFonts.outfit(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w800,
-                    color: onPrimary,
-                  ),
-                ),
-                Text(
-                  'Book, hold, seat, cancel, and track guest arrivals',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
-                    fontSize: 13,
-                    color: onPrimary.withValues(alpha: 0.78),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          _HeaderBadge(
-            icon: Icons.schedule_rounded,
-            label: _todayDateString(),
-            color: onPrimary,
-          ),
-        ],
-      ),
-    );
-  }
+  // _buildHeader removed
 
   Widget _buildNoBranchState(AppThemeColors colors) {
     return Center(
@@ -562,19 +496,33 @@ class _TableReservationPanelState extends State<TableReservationPanel>
         children: [
           Container(
             color: colors.surface,
-            child: TabBar(
-              controller: _tabController,
-              indicatorColor: colors.primary,
-              labelColor: colors.primary,
-              unselectedLabelColor: colors.textMuted,
-              labelStyle: GoogleFonts.outfit(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
-              tabs: const [
-                Tab(text: 'Today'),
-                Tab(text: 'Upcoming'),
-                Tab(text: 'All'),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TabBar(
+                    controller: _tabController,
+                    indicatorColor: colors.primary,
+                    labelColor: colors.primary,
+                    unselectedLabelColor: colors.textMuted,
+                    labelStyle: GoogleFonts.outfit(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                    tabs: const [
+                      Tab(text: 'Today'),
+                      Tab(text: 'Upcoming'),
+                      Tab(text: 'All'),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: _HeaderBadge(
+                    icon: Icons.schedule_rounded,
+                    label: _todayDateString(),
+                    color: colors.textPrimary,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1429,6 +1377,32 @@ class _ReservationCardState extends State<_ReservationCard> {
                 ),
               ],
             ),
+          ] else if (reservation.isSeated) ...[
+            const SizedBox(height: 14),
+            Divider(color: colors.border),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _ActionButton(
+                  label: 'Complete',
+                  icon: Icons.check_circle_outline_rounded,
+                  color: colors.success,
+                  busy: _busyAction == 'complete',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('complete'),
+                ),
+                _ActionButton(
+                  label: 'Cancel Seating',
+                  icon: Icons.cancel_outlined,
+                  color: colors.danger,
+                  busy: _busyAction == 'cancel_seating',
+                  disabled: _busyAction != null,
+                  onTap: () => _runAction('cancel_seating'),
+                ),
+              ],
+            ),
           ],
         ],
       ),
@@ -1475,8 +1449,22 @@ class _ReservationCardState extends State<_ReservationCard> {
           }
           rethrow;
         }
+      } else if (action == 'complete') {
+        result = await widget.service.completeReservation(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
       } else if (action == 'no_show') {
         result = await widget.service.markNoShow(
+          branchId: widget.branchId,
+          reservationId: reservation.id,
+          tableId: reservation.tableId,
+          handledBy: actor,
+        );
+      } else if (action == 'cancel_seating') {
+        result = await widget.service.cancelSeatedReservation(
           branchId: widget.branchId,
           reservationId: reservation.id,
           tableId: reservation.tableId,
@@ -1745,12 +1733,26 @@ class _ReservationCardState extends State<_ReservationCard> {
           label: 'Seat Now',
           color: colors.success,
         ),
+      'complete' => (
+          title: 'Complete Reservation?',
+          message:
+              'This will mark the reservation for ${reservation.customerName} as completed and clear table reservation metadata.',
+          label: 'Complete',
+          color: colors.success,
+        ),
       'no_show' => (
           title: 'Mark as No Show?',
           message:
               'This will mark ${reservation.customerName} as a no-show without freeing an occupied table.',
           label: 'Mark No Show',
           color: colors.warning,
+        ),
+      'cancel_seating' => (
+          title: 'Cancel Seating?',
+          message:
+              'This will cancel the reservation and free the table. Do not proceed if the guests have already placed an order.',
+          label: 'Cancel Seating',
+          color: colors.danger,
         ),
       _ => (
           title: 'Cancel Reservation?',
@@ -1797,6 +1799,7 @@ class _ReservationCardState extends State<_ReservationCard> {
   }
 
   _ArrivalState _arrivalState(TableReservation reservation) {
+    if (reservation.isCompleted) return _ArrivalState.completed;
     if (reservation.isSeated) return _ArrivalState.seated;
     if (reservation.isCancelled) return _ArrivalState.cancelled;
     if (reservation.isNoShow) return _ArrivalState.noShow;
@@ -1810,6 +1813,8 @@ class _ReservationCardState extends State<_ReservationCard> {
 
   Color _arrivalColor(AppThemeColors colors, _ArrivalState state) {
     switch (state) {
+      case _ArrivalState.completed:
+        return colors.success;
       case _ArrivalState.arrivingSoon:
       case _ArrivalState.dueNow:
         return colors.warning;
@@ -1817,7 +1822,7 @@ class _ReservationCardState extends State<_ReservationCard> {
       case _ArrivalState.noShow:
         return colors.danger;
       case _ArrivalState.seated:
-        return colors.success;
+        return colors.primary;
       case _ArrivalState.cancelled:
         return colors.textMuted;
       case _ArrivalState.upcoming:
@@ -1832,6 +1837,7 @@ enum _ArrivalState {
   dueNow('DUE NOW'),
   late('LATE'),
   seated('SEATED'),
+  completed('COMPLETED'),
   cancelled('CANCELLED'),
   noShow('NO SHOW');
 

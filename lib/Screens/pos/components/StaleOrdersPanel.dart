@@ -1,6 +1,7 @@
 // lib/Screens/pos/components/StaleOrdersPanel.dart
 // Premium bottom-sheet panel for reviewing and resolving stale orders
 
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -10,10 +11,12 @@ import '../../../main.dart';
 import '../../../services/pos/pos_order_lifecycle.dart';
 import '../../../services/pos/pos_service.dart';
 import '../../../services/pos/stale_order_resolution_service.dart';
+import '../force_clear_pin_dialog.dart';
 
 void showStaleOrdersPanel(
   BuildContext context, {
-  required List<QueryDocumentSnapshot<Map<String, dynamic>>> activeOrders,
+  required Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> activeOrdersStream,
+  required List<QueryDocumentSnapshot<Map<String, dynamic>>> initialOrders,
   required List<String> branchIds,
 }) {
   showModalBottomSheet(
@@ -22,19 +25,22 @@ void showStaleOrdersPanel(
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.5),
     builder: (ctx) => StaleOrdersPanel(
-      activeOrders: activeOrders,
+      activeOrdersStream: activeOrdersStream,
+      initialOrders: initialOrders,
       branchIds: branchIds,
     ),
   );
 }
 
 class StaleOrdersPanel extends StatefulWidget {
-  final List<QueryDocumentSnapshot<Map<String, dynamic>>> activeOrders;
+  final Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> activeOrdersStream;
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> initialOrders;
   final List<String> branchIds;
 
   const StaleOrdersPanel({
     super.key,
-    required this.activeOrders,
+    required this.activeOrdersStream,
+    required this.initialOrders,
     required this.branchIds,
   });
 
@@ -45,6 +51,7 @@ class StaleOrdersPanel extends StatefulWidget {
 class _StaleOrdersPanelState extends State<StaleOrdersPanel>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  Timer? _refreshTimer;
   bool _isProcessing = false;
   final Set<String> _localProcessingOrderIds = {};
 
@@ -52,10 +59,14 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
+    _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _refreshTimer?.cancel();
     _tabController.dispose();
     super.dispose();
   }
@@ -68,6 +79,8 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
     required String confirmTitle,
     required String confirmMessage,
   }) async {
+    if (_localProcessingOrderIds.contains(orderId)) return;
+    
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -266,26 +279,140 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bgColor = isDark ? const Color(0xFF1E1F22) : Colors.white;
-    final userScope = context.read<UserScopeService>();
+    final userScope = context.watch<UserScopeService>();
     final isManager = PosService.canApproveCancellation(userScope);
 
-    // Map active orders to Map<String, dynamic>
-    final rawOrders = widget.activeOrders.map((d) => d.data()).toList();
-    final orderIds = widget.activeOrders.map((d) => d.id).toList();
+    return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+      initialData: widget.initialOrders,
+      // Defensive: ensure the stream is always a broadcast stream so the
+      // StaleOrdersPanel can subscribe alongside the KDS StreamBuilder without
+      // throwing "Bad state: Stream has already been listened to".
+      stream: widget.activeOrdersStream.isBroadcast
+          ? widget.activeOrdersStream
+          : widget.activeOrdersStream.asBroadcastStream(),
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Center(
+            child: Text(
+              'Error loading stale orders: ${snapshot.error}',
+              style: const TextStyle(color: Colors.red),
+            ),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
 
-    // Group the orders
-    final summary = StaleOrderResolutionService.getStaleOrderSummary(
-      rawOrders,
-      orderIds: orderIds,
-    );
+        try {
+          final activeDocs = snapshot.data!
+              .where((d) => PosOrderLifecycle.isStaleOrder(
+                  d.data(), threshold: const Duration(minutes: 30)))
+              .toList();
+            
+        if (activeDocs.isEmpty) {
+          // Bug 2 fix: render the full bottom-sheet frame even when there are
+          // no stale orders so the sheet has proper chrome and size.
+          return Container(
+            height: MediaQuery.of(context).size.height * 0.4,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.3),
+                  blurRadius: 16,
+                  offset: const Offset(0, -4),
+                ),
+              ],
+            ),
+            child: Column(
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(top: 12, bottom: 8),
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.withValues(alpha: 0.3),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.green.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.check_circle_rounded,
+                          color: Colors.green,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          'Stale Orders Dashboard',
+                          style: GoogleFonts.outfit(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: isDark ? Colors.white : Colors.grey[900],
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        icon: Icon(
+                          Icons.close,
+                          color: isDark ? Colors.white54 : Colors.grey[600],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(),
+                const Spacer(),
+                Icon(Icons.check_circle_outline_rounded,
+                    size: 56, color: Colors.green[300]),
+                const SizedBox(height: 16),
+                Text(
+                  'No stale orders detected.',
+                  style: GoogleFonts.outfit(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.grey[500],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'All active orders are within normal time limits.',
+                  style: GoogleFonts.inter(color: Colors.grey[400], fontSize: 13),
+                ),
+                const Spacer(),
+              ],
+            ),
+          );
+        }
 
-    // Find Dead orders details for bulk resolve
-    final deadGroup = summary.groups.firstWhere(
-      (g) => g.tier == StaleOrderResolutionService.tierDead,
-    );
-    final deadOrders = deadGroup.orders;
-    final paidDeadCount = deadOrders.where((o) => PosOrderLifecycle.isPaymentCaptured(o)).length;
-    final unpaidDeadCount = deadOrders.length - paidDeadCount;
+        final rawOrders = activeDocs.map((d) => d.data()).toList();
+        final orderIds = activeDocs.map((d) => d.id).toList();
+
+        // Group the orders
+        final summary = StaleOrderResolutionService.getStaleOrderSummary(
+          rawOrders,
+          orderIds: orderIds,
+        );
+
+        // Find Dead orders details for bulk resolve
+        final deadGroup = summary.groups.firstWhere(
+          (g) => g.tier == StaleOrderResolutionService.tierDead,
+        );
+        final deadOrders = deadGroup.orders;
+        final paidDeadCount = deadOrders.where((o) => PosOrderLifecycle.isPaymentCaptured(o)).length;
+        final unpaidDeadCount = deadOrders.length - paidDeadCount;
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.85,
@@ -441,6 +568,8 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
           // Tab Bar
           TabBar(
             controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
             labelColor: isDark ? Colors.white : Colors.grey[900],
             unselectedLabelColor: Colors.grey[500],
             indicatorColor: const Color(0xFF8AB4F8),
@@ -512,6 +641,117 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
         ],
       ),
     );
+      } catch (e) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error_outline, color: Colors.red, size: 48),
+                const SizedBox(height: 16),
+                Text(
+                  'Failed to render stale orders.',
+                  style: GoogleFonts.outfit(fontWeight: FontWeight.bold, color: Colors.red),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  e.toString(),
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(color: Colors.grey[600]),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      },
+    );
+  }
+
+  Future<void> _handleForceClearTable(
+    BuildContext context, {
+    required String tableId,
+    required String tableName,
+  }) async {
+    // Bug 4 fix: show a user-visible error instead of silently returning
+    // when branchIds is empty — the manager needs feedback to understand why
+    // the action failed so they can resolve it from the floor plan.
+    if (widget.branchIds.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Branch information is missing. Open the table from the Floor Plan to force clear it.',
+            ),
+            backgroundColor: Colors.red,
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: 5),
+          ),
+        );
+      }
+      return;
+    }
+    final primaryBranchId = widget.branchIds.first;
+
+    final pin = await showForceClearPinDialog(
+      context,
+      tableName: tableName.isNotEmpty ? tableName : 'Table $tableId',
+      message:
+          'This will close all stuck orders, QR sessions, and service requests on table $tableName. Use only when the table cannot be cleared normally.',
+    );
+
+    if (pin == null || pin.isEmpty) return;
+
+    if (!context.mounted) return;
+    final posService = context.read<PosService>();
+    final userScope = context.read<UserScopeService>();
+    final scaffoldMessenger = ScaffoldMessenger.of(context);
+
+    setState(() => _isProcessing = true);
+
+    try {
+      final result = await posService.forceClearTable(
+        branchId: primaryBranchId,
+        tableId: tableId,
+        tableName: tableName,
+        userScope: userScope,
+        managerPin: pin,
+        reason: 'Force cleared via Stale Orders Panel',
+      );
+
+      if (context.mounted) {
+        scaffoldMessenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Table cleared successfully (${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s) closed).',
+            ),
+            backgroundColor: Colors.green,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Force Clear Failed'),
+            content: Text(e.toString()),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              )
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
+    }
   }
 
   Widget _buildOrderCard(
@@ -526,14 +766,33 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
     final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
 
     final elapsedMinutes = PosOrderLifecycle.staleElapsedMinutes(data);
-    final hours = (elapsedMinutes / 60).floor();
-    final mins = elapsedMinutes % 60;
-    final timeStr = hours > 0 ? '${hours}h ${mins}m ago' : '${mins}m ago';
+    // Bug 7 fix: detect the sentinel value (9999) that means no timestamp
+    // was found on the order — display "Unknown age" to avoid showing "0m ago"
+    // which would be deeply misleading for an order that may be days old.
+    final bool hasMissingTimestamp =
+        elapsedMinutes >= PosOrderLifecycle.staleMissingTimestampMinutes;
+    final String timeStr;
+    if (hasMissingTimestamp) {
+      timeStr = 'Unknown age';
+    } else {
+      final hours = (elapsedMinutes / 60).floor();
+      final mins = elapsedMinutes % 60;
+      timeStr = hours > 0 ? '${hours}h ${mins}m ago' : '${mins}m ago';
+    }
 
     final orderType = PosOrderLifecycle.orderTypeFromData(data);
     final value = PosOrderLifecycle.totalAmountFromData(data);
     final itemsList = data['items'] as List?;
     final itemCount = itemsList?.length ?? 0;
+    final stage = PosOrderLifecycle.stageFromData(data);
+
+    final actionInfo = PosOrderLifecycle.kdsPrimaryAction(data);
+    final nextStatus = actionInfo?['nextStatus'];
+    final canAdvance = nextStatus != null && nextStatus.isNotEmpty;
+
+    final tableId = data['tableId']?.toString().trim() ?? '';
+    final tableName = data['tableName']?.toString().trim() ?? tableId;
+    final isDineIn = orderType == AppConstants.orderTypeDineIn;
 
     // Get order title / short ID
     final docId = orderId.length > 5 ? orderId.substring(orderId.length - 5) : orderId;
@@ -570,7 +829,7 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
             children: [
               // Order Type & Number
               Icon(
-                orderType == AppConstants.orderTypeDineIn
+                isDineIn
                     ? Icons.restaurant_rounded
                     : Icons.takeout_dining_rounded,
                 size: 18,
@@ -585,6 +844,24 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
                   color: isDark ? Colors.white : Colors.grey[900],
                 ),
               ),
+              if (isDineIn && tableName.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    tableName,
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.blue[400],
+                    ),
+                  ),
+                ),
+              ],
               const Spacer(),
               // Elapsed Inactivity time
               Container(
@@ -633,6 +910,23 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
                   ),
                 ),
               ),
+              const SizedBox(width: 6),
+              // Kitchen Stage badge
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.grey.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  stage.toUpperCase(),
+                  style: GoogleFonts.inter(
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white70 : Colors.grey[700],
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -641,69 +935,152 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (!isManager) ...[
+                Icon(Icons.lock_outline, size: 14, color: Colors.grey[500]),
+                const SizedBox(width: 4),
+                Text(
+                  'Manager required',
+                  style: GoogleFonts.inter(fontSize: 11, color: Colors.grey[500]),
+                ),
+                const Spacer(),
+              ],
               if (isProcessing)
                 const CircularProgressIndicator()
               else ...[
+                // Advance status action if eligible
+                if (canAdvance) ...[
+                  Tooltip(
+                    message: isManager ? 'Advance order stage' : 'Manager access required',
+                    child: OutlinedButton.icon(
+                      onPressed: isManager
+                          ? () => _handleSingleResolve(
+                                context,
+                                orderId: orderId,
+                                data: data,
+                                resolution: 'advance',
+                                confirmTitle: 'Advance Order Status?',
+                                confirmMessage:
+                                    'This will advance order #$orderNo to its next stage: "${actionInfo!['label']}".',
+                              )
+                          : null,
+                      icon: const Icon(Icons.fast_forward_rounded, size: 14),
+                      label: Text(
+                        actionInfo!['label'] ?? 'Advance',
+                        style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+
+                // Force Clear Table button (for dine-in tables)
+                if (isDineIn && tableId.isNotEmpty) ...[
+                  Tooltip(
+                    message: isManager ? 'Force clear table & close all stuck items' : 'Manager access required',
+                    child: OutlinedButton.icon(
+                      onPressed: isManager
+                          ? () => _handleForceClearTable(
+                                context,
+                                tableId: tableId,
+                                tableName: tableName,
+                              )
+                          : null,
+                      icon: const Icon(Icons.cleaning_services_rounded, size: 14),
+                      label: Text(
+                        'Force Clear Table',
+                        style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.orange,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        side: const BorderSide(color: Colors.orange),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+
                 // Main resolution action button
                 if (isPaid) ...[
                   // Paid stale order resolution
-                  ElevatedButton.icon(
-                    onPressed: isManager
-                        ? () => _handleSingleResolve(
-                              context,
-                              orderId: orderId,
-                              data: data,
-                              resolution: 'complete',
-                              confirmTitle: 'Mark Order Complete?',
-                              confirmMessage:
-                                  'This paid order is stale. Marking it complete will set it to its terminal status and remove it from active KDS.',
-                            )
-                        : null,
-                    icon: const Icon(Icons.check_circle_outline, size: 14),
-                    label: Text(
-                      'Mark Complete',
-                      style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+                  Tooltip(
+                    message: isManager ? 'Mark paid order complete' : 'Manager access required',
+                    child: ElevatedButton.icon(
+                      onPressed: isManager
+                          ? () => _handleSingleResolve(
+                                context,
+                                orderId: orderId,
+                                data: data,
+                                resolution: 'complete',
+                                confirmTitle: 'Mark Order Complete?',
+                                confirmMessage:
+                                    'This paid order is stale. Marking it complete will set it to terminal status and clear the table.',
+                              )
+                          : null,
+                      icon: const Icon(Icons.check_circle_outline, size: 14),
+                      label: Text(
+                        'Mark Complete',
+                        style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.green,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
                     ),
                   ),
                 ] else ...[
                   // Unpaid stale order resolution
-                  ElevatedButton.icon(
-                    onPressed: isManager
-                        ? () => _handleSingleResolve(
-                              context,
-                              orderId: orderId,
-                              data: data,
-                              resolution: 'cancel',
-                              confirmTitle: 'Force Cancel Order?',
-                              confirmMessage:
-                                  'This unpaid order is stale. Force cancelling will terminate the order and log an audit trail.',
-                            )
-                        : null,
-                    icon: const Icon(Icons.cancel_outlined, size: 14),
-                    label: Text(
-                      'Force Cancel',
-                      style: GoogleFonts.outfit(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
+                  Tooltip(
+                    message: isManager ? 'Force cancel unpaid stale order' : 'Manager access required',
+                    child: ElevatedButton.icon(
+                      onPressed: isManager
+                          ? () => _handleSingleResolve(
+                                context,
+                                orderId: orderId,
+                                data: data,
+                                resolution: 'cancel',
+                                confirmTitle: 'Force Cancel Order?',
+                                confirmMessage:
+                                    'This unpaid order is stale. Force cancelling will terminate the order and record an audit trail.',
+                              )
+                          : null,
+                      icon: const Icon(Icons.cancel_outlined, size: 14),
+                      label: Text(
+                        'Force Cancel',
+                        style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
                       ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.red,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
                     ),
                   ),

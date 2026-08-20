@@ -3,7 +3,6 @@ const PDFDocument = require("pdfkit");
 const ExcelJS = require("exceljs");
 const { CloudTasksClient } = require("@google-cloud/tasks");
 const { getNextScheduleTransition, evaluateBranchSchedule, validateTimezone } = require("./scheduleUtils");
-const { assertDeliveryOwnershipLock } = require("./dispatchUtils");
 
 const ACTIVE_ORDER_STATUSES = new Set([
     "pending",
@@ -1545,7 +1544,28 @@ async function writeOffExpiredBatch(ctx, request) {
         const stockBefore = safePositiveNumber(branchStocks[branchId]);
         const batches = batchesForBranch(ing, branchId);
         const target = batches.find((row) => cleanString(row.batchId) === batchId);
-        const requestedQty = safePositiveNumber(target?.quantity);
+        const requestedQty = target
+            ? safePositiveNumber(target?.quantity)
+            : safePositiveNumber(request.data?.quantity);
+
+        // Robust multi-tier unit cost resolution:
+        const clientUnitCost = safePositiveNumber(request.data?.unitCost);
+        const batchUnitCost = target
+            ? safePositiveNumber(target.costPerUnit || target.unitCost || target.cost || target.pricePerUnit)
+            : 0;
+        const ingDefaultUnitCost = safePositiveNumber(
+            ing.costPerUnit || ing.unitCost || ing.cost || ing.costPrice || ing.purchasePrice
+        );
+        const unitCost = clientUnitCost > 0
+            ? clientUnitCost
+            : (batchUnitCost > 0 ? batchUnitCost : ingDefaultUnitCost);
+
+        const clientEstimatedLoss = safePositiveNumber(request.data?.estimatedLoss);
+        const calculatedLoss = requestedQty * unitCost;
+        const estimatedLoss = calculatedLoss > 0
+            ? calculatedLoss
+            : (clientEstimatedLoss > 0 ? clientEstimatedLoss : 0);
+
         const actualDeducted = Math.min(stockBefore, requestedQty);
         const nextBatches = batches
             .map((row) => cleanString(row.batchId) === batchId ? { ...row, quantity: 0 } : row)
@@ -1566,6 +1586,8 @@ async function writeOffExpiredBatch(ctx, request) {
             batchId,
             quantity: requestedQty,
             actualDeducted,
+            unitCost,
+            estimatedLoss,
             reason: "expired",
             reasonNote: "Expired batch write-off",
             wasteDate: ctx.FieldValue.serverTimestamp(),
@@ -1586,6 +1608,8 @@ async function writeOffExpiredBatch(ctx, request) {
             movementType: "waste_writeoff",
             quantity: -actualDeducted,
             unit: cleanString(ing.unit, 80),
+            unitCost,
+            estimatedLoss,
             balanceBefore: stockBefore,
             balanceAfter: Math.max(0, stockBefore - actualDeducted),
             referenceId: wasteRef.id,
@@ -1640,6 +1664,87 @@ async function resolveExpiryReviewStock(ctx, request) {
     return { alreadyHandled: false, status: "resolved" };
 }
 
+function computeBranchOpenStatusPayload({
+    data = {},
+    isOpen = false,
+    actorName = "",
+    operationId = "",
+    Timestamp,
+    FieldValue,
+}) {
+    const schedule = evaluateBranchSchedule({
+        timezone: data.timezone,
+        workingHours: data.workingHours,
+        holidayClosures: data.holidayClosures,
+    });
+    const isScheduleOpen = schedule.isScheduledOpen;
+
+    let manuallyOpened = false;
+    let manuallyClosed = false;
+    let statusReason = "";
+
+    if (isScheduleOpen) {
+        if (!isOpen) {
+            manuallyClosed = true;
+            manuallyOpened = false;
+            statusReason = "Manually Closed (Override)";
+        } else {
+            manuallyClosed = false;
+            manuallyOpened = false;
+            statusReason = schedule.openReason || "Opened (Schedule Active)";
+        }
+    } else {
+        if (isOpen) {
+            manuallyOpened = true;
+            manuallyClosed = false;
+            statusReason = "Manually Opened (Override)";
+        } else {
+            manuallyClosed = false;
+            manuallyOpened = false;
+            statusReason = schedule.closedReason || "Closed (Schedule Active)";
+        }
+    }
+
+    const merged = {
+        ...data,
+        isOpen,
+        manuallyOpened,
+        manuallyClosed,
+    };
+    const transition = getNextScheduleTransition({
+        timezone: merged.timezone,
+        workingHours: merged.workingHours,
+        holidayClosures: merged.holidayClosures,
+    });
+
+    const nextTransitionAt = transition?.at?.toJSDate
+        ? (Timestamp ? Timestamp.fromDate(transition.at.toJSDate()) : transition.at.toJSDate())
+        : (Timestamp ? Timestamp.fromDate(new Date("9999-12-31T23:59:59Z")) : new Date("9999-12-31T23:59:59Z"));
+
+    const updatePayload = {
+        isOpen,
+        manuallyOpened,
+        manuallyClosed,
+        isScheduledOpen: isScheduleOpen,
+        statusReason,
+        lastStatusUpdate: FieldValue?.serverTimestamp ? FieldValue.serverTimestamp() : new Date(),
+        statusRevision: FieldValue?.increment ? FieldValue.increment(1) : 1,
+        updatedAt: FieldValue?.serverTimestamp ? FieldValue.serverTimestamp() : new Date(),
+        statusUpdatedBy: cleanString(actorName, 180),
+        statusOperationId: cleanString(operationId, 180),
+        nextStatusTransitionAt: nextTransitionAt,
+        nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
+    };
+
+    return {
+        updatePayload,
+        isScheduleOpen,
+        statusReason,
+        nextStatusTransitionAtIso: transition?.at?.toISO?.() || null,
+        transition,
+    };
+}
+
 function registerRecoveredFunctions(exports, ctx) {
     callable(ctx, exports, "branchSetOpenStatus", async (request) => {
         const { staffData, actor } = await requireStaff(ctx, request, "branchSetOpenStatus");
@@ -1648,45 +1753,51 @@ function registerRecoveredFunctions(exports, ctx) {
         assertBranchAccess(ctx, staffData, [branchId], "branchSetOpenStatus");
         const branchRef = ctx.db.collection("Branch").doc(branchId);
         let previousOpen = false;
+        let finalStatusReason = "";
+        let finalScheduleOpen = false;
+        let finalNextTransitionAtIso = null;
+
         await ctx.db.runTransaction(async (tx) => {
             const snap = await tx.get(branchRef);
             if (!snap.exists) throw makeHttpsError(ctx, "not-found", "Branch was not found.", "branch_not_found");
             const data = snap.data() || {};
             previousOpen = data.isOpen === true;
 
-            // Compute next transition based on new manual override state
-            const merged = {
-                ...data,
-                manuallyOpened: isOpen,
-                manuallyClosed: !isOpen,
-            };
-            const transition = getNextScheduleTransition({
-                timezone: merged.timezone,
-                workingHours: merged.workingHours,
-                holidayClosures: merged.holidayClosures,
-            });
-            const nextTransitionAt = transition?.at?.toJSDate 
-                ? ctx.admin.firestore.Timestamp.fromDate(transition.at.toJSDate()) 
-                : ctx.admin.firestore.Timestamp.fromDate(new Date("9999-12-31T23:59:59Z"));
-
-            tx.set(branchRef, {
+            const computed = computeBranchOpenStatusPayload({
+                data,
                 isOpen,
-                manuallyOpened: isOpen,
-                manuallyClosed: !isOpen,
-                statusReason: isOpen ? "Manually Opened" : "Manually Closed",
-                lastStatusUpdate: ctx.FieldValue.serverTimestamp(),
-                statusRevision: ctx.FieldValue.increment(1),
-                updatedAt: ctx.FieldValue.serverTimestamp(),
-                statusUpdatedBy: actor.email || actor.name,
-                statusOperationId: cleanString(request.data?.operationId, 180),
-                nextStatusTransitionAt: nextTransitionAt,
-                nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
-            }, { merge: true });
+                actorName: actor.email || actor.name,
+                operationId: request.data?.operationId,
+                Timestamp: ctx.admin.firestore.Timestamp,
+                FieldValue: ctx.FieldValue,
+            });
+
+            finalStatusReason = computed.statusReason;
+            finalScheduleOpen = computed.isScheduleOpen;
+            finalNextTransitionAtIso = computed.nextStatusTransitionAtIso;
+
+            tx.set(branchRef, computed.updatePayload, { merge: true });
         });
+
         if (previousOpen !== isOpen && ctx.logStatusChange) {
-            await ctx.logStatusChange(branchRef, branchId, previousOpen, isOpen, isOpen ? "Manual Open" : "Manual Close", actor.email || actor.name);
+            await ctx.logStatusChange(
+                branchRef,
+                branchId,
+                previousOpen,
+                isOpen,
+                finalStatusReason,
+                actor.email || actor.name
+            );
         }
-        return { branchId, isOpen, previousOpen };
+
+        return {
+            branchId,
+            isOpen,
+            previousOpen,
+            isScheduledOpen: finalScheduleOpen,
+            statusReason: finalStatusReason,
+            nextStatusTransitionAt: finalNextTransitionAtIso,
+        };
     });
 
     callable(ctx, exports, "branchUpdateTimingConfig", async (request) => {
@@ -1897,22 +2008,11 @@ function registerRecoveredFunctions(exports, ctx) {
             const order = orderSnap.data() || {};
             const branchId = primaryBranchFromData(order, ctx.normalizeIdList);
             assertBranchAccess(ctx, staffData, [branchId], "riderAssignmentAction");
-            let lockResult;
-            if (action === "manual_assign" || action === "start_auto" || action === "restart_auto") {
-                lockResult = assertDeliveryOwnershipLock(order, (msg) => makeHttpsError(ctx, "failed-precondition", msg, "assignment_locked"));
-            } else if (isTerminalOrder(order)) {
-                throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
-            }
+            if (isTerminalOrder(order)) throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
             const update = {
                 lastAssignmentUpdate: ctx.FieldValue.serverTimestamp(),
                 assignmentUpdatedBy: actor.email || actor.name,
             };
-            
-            if (lockResult && lockResult.isStaleSenditLock) {
-                update.senditDispatching = false;
-                update.senditStartedAt = ctx.FieldValue.delete();
-            }
-            
             if (action === "manual_assign") {
                 const riderId = cleanString(request.data?.riderId, 180);
                 if (!riderId) throw makeHttpsError(ctx, "invalid-argument", "Choose a rider.", "rider_not_found");
@@ -1943,8 +2043,6 @@ function registerRecoveredFunctions(exports, ctx) {
             } else if (action === "cancel_auto") {
                 update.autoAssignStarted = ctx.FieldValue.delete();
                 update.assignmentStatus = "cancelled";
-                update.senditDispatching = false;
-                update.senditStartedAt = ctx.FieldValue.delete();
                 update.assignmentCancelledAt = ctx.FieldValue.serverTimestamp();
                 update.assignmentCancelledBy = actor.email || actor.name;
             } else {
@@ -2379,5 +2477,6 @@ module.exports = {
         convertUnit,
         consumeFifo,
         restoreAllocations,
+        computeBranchOpenStatusPayload,
     },
 };

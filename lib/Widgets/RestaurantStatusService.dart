@@ -163,7 +163,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     // 1. Update _isScheduleOpen fallback locally if not provided directly
     if (_workingHours.isNotEmpty) {
       try {
-        final location = tz.getLocation(_timezone);
+        final location = _safeGetLocation(_timezone);
         final now = tz.TZDateTime.now(location);
         bool openNow = _checkDaySchedule(now, 0) || _checkDaySchedule(now, -1);
 
@@ -330,8 +330,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       }
 
       // Check schedule using branch timezone
-      tz_data.initializeTimeZones();
-      final location = tz.getLocation(timezone);
+      final location = _safeGetLocation(timezone);
       final now = tz.TZDateTime.now(location);
 
       bool isScheduleOpen = _checkDayScheduleStatic(now, 0, workingHours) ||
@@ -358,6 +357,21 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         'currentIsOpen': false,
         'error': e.toString(),
       };
+    }
+  }
+
+  /// Safe timezone resolver with UTC fallback
+  static tz.Location _safeGetLocation(String? tzName) {
+    try {
+      tz_data.initializeTimeZones();
+      if (tzName != null && tzName.trim().isNotEmpty) {
+        return tz.getLocation(tzName.trim());
+      }
+    } catch (_) {}
+    try {
+      return tz.getLocation('UTC');
+    } catch (_) {
+      return tz.local;
     }
   }
 
@@ -467,6 +481,8 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         case 'feature_config_unavailable':
         case 'feature_config_missing':
           return 'Feature configuration is temporarily unavailable. Please retry.';
+        case 'branch_not_found':
+          return 'Branch was not found. Please refresh and try again.';
       }
       if (error.code == 'unavailable') {
         return 'Server is temporarily unavailable. Please retry.';
@@ -474,7 +490,19 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       if (error.code == 'permission-denied') {
         return error.message ?? 'You do not have access to change this branch.';
       }
-      return error.message ?? 'Timing action could not be completed.';
+      if (error.code == 'unauthenticated') {
+        return 'You must be signed in as staff to change branch status.';
+      }
+      final msg = error.message;
+      if (msg != null &&
+          msg.isNotEmpty &&
+          !msg.contains('is not defined') &&
+          !msg.contains('ReferenceError') &&
+          !msg.contains('TypeError') &&
+          !msg.contains('SyntaxError')) {
+        return msg;
+      }
+      return 'Branch status could not be updated. Please retry.';
     }
     final text = error.toString();
     if (text.contains('network') || text.contains('unavailable')) {
@@ -494,7 +522,10 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       'operationId':
           'manual_${branchId}_${isOpen ? 'open' : 'close'}_${DateTime.now().millisecondsSinceEpoch}',
     });
-    return Map<String, dynamic>.from(result.data as Map);
+    if (result.data is Map) {
+      return Map<String, dynamic>.from(result.data as Map);
+    }
+    return <String, dynamic>{'isOpen': isOpen};
   }
 
   static Future<Map<String, dynamic>> updateTimingConfig({
@@ -508,6 +539,9 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       'updates': updates,
       'description': description,
     });
-    return Map<String, dynamic>.from(result.data as Map);
+    if (result.data is Map) {
+      return Map<String, dynamic>.from(result.data as Map);
+    }
+    return <String, dynamic>{'updated': true};
   }
 }

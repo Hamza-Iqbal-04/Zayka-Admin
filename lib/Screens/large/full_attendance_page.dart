@@ -729,7 +729,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                     pdfKpi('Late', '$_totalLate', PdfColor.fromInt(0xFFF59E0B)),
                     pdfKpi('Absent', '$_totalAbsent',
                         PdfColor.fromInt(0xFFEF4444)),
-                    pdfKpi('Rate', '${(_rate * 100).toStringAsFixed(1)}%',
+                    pdfKpi('Rate', '${(_rate * 100).toStringAsFixed(3)}%',
                         primary),
                   ])),
           pw.SizedBox(height: 20),
@@ -1031,7 +1031,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       LargeKpiMetric(
         label: 'Present',
         value: '$_totalPresent',
-        trend: '${(_rate * 100).toStringAsFixed(1)}% rate',
+        trend: '${(_rate * 100).toStringAsFixed(3)}% rate',
         icon: Icons.check_circle_rounded,
         color: const Color(0xFF22C55E),
         progress: _rate,

@@ -46,14 +46,22 @@ class AuthService {
       );
       final tempAuth = FirebaseAuth.instanceFor(app: tempApp);
       final cred = await tempAuth.createUserWithEmailAndPassword(
-          email: email, password: password);
+          email: email.trim().toLowerCase(), password: password);
+      debugPrint('✅ Staff Auth account created successfully for $email');
       return cred.user;
     } catch (e, stack) {
       AppLogger.error('Error creating staff auth', error: e, stackTrace: stack, context: {'email': email});
       rethrow;
     } finally {
       if (tempApp != null) {
-        await tempApp.delete();
+        // On Web, immediate app deletion destroys active auth requests in flight.
+        // Delay deletion so Firebase backend finishes user registration cleanly.
+        final appToDelete = tempApp;
+        Future.delayed(const Duration(seconds: 3), () async {
+          try {
+            await appToDelete.delete();
+          } catch (_) {}
+        });
       }
     }
   }
@@ -71,14 +79,19 @@ class AuthService {
       final tempAuth = FirebaseAuth.instanceFor(app: tempApp);
       // Must sign in to delete current user in client-side SDK
       await tempAuth.signInWithEmailAndPassword(
-          email: email, password: password);
+          email: email.trim().toLowerCase(), password: password);
       await tempAuth.currentUser?.delete();
       debugPrint('✅ Rollback: Deleted orphan auth account for $email');
     } catch (e, stack) {
       AppLogger.error('Error during auth rollback', error: e, stackTrace: stack, context: {'email': email});
     } finally {
       if (tempApp != null) {
-        await tempApp.delete();
+        final appToDelete = tempApp;
+        Future.delayed(const Duration(seconds: 3), () async {
+          try {
+            await appToDelete.delete();
+          } catch (_) {}
+        });
       }
     }
   }
