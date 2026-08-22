@@ -2691,13 +2691,23 @@ class PosService extends ChangeNotifier {
       if (guestCount != null && guestCount > 0) 'numberOfGuests': guestCount,
       if (orderType == PosOrderType.delivery) ...{
         'isDelivery': true,
-        if (deliveryAddress != null && deliveryAddress.trim().isNotEmpty)
-          'deliveryAddress': deliveryAddress.trim(),
-        if (deliveryBuildingSuite != null && deliveryBuildingSuite.trim().isNotEmpty)
-          'deliveryBuildingSuite': deliveryBuildingSuite.trim(),
+        // Write deliveryAddress as a Map matching the customer app/WhatsApp format.
+        // The Driver app and Cloud Functions (dispatch, map display, auto-assign)
+        // all expect { street, geolocation } nested inside deliveryAddress — not a
+        // flat string and not a root-level geolocation field.
+        'deliveryAddress': {
+          if (deliveryAddress != null && deliveryAddress.trim().isNotEmpty)
+            'street': deliveryAddress.trim(),
+          if (deliveryBuildingSuite != null && deliveryBuildingSuite.trim().isNotEmpty)
+            'buildingSuite': deliveryBuildingSuite.trim(),
+          if (deliveryLatitude != null && deliveryLongitude != null)
+            'geolocation': GeoPoint(deliveryLatitude, deliveryLongitude),
+        },
         'deliveryFee': fee,
-        if (deliveryLatitude != null && deliveryLongitude != null) 
-          'geolocation': GeoPoint(deliveryLatitude, deliveryLongitude),
+        // riderPaymentAmount = delivery fee paid to driver, used by Driver earnings screen.
+        // Customer app orders always carry this field; POS orders previously omitted it
+        // causing driver earnings to show QR 0 for all POS deliveries.
+        if (fee > 0) 'riderPaymentAmount': fee,
       },
       'subtotal': sub,
       'discount': disc,
@@ -2754,6 +2764,8 @@ class PosService extends ChangeNotifier {
       deliveryAddress: _deliveryAddress,
       deliveryBuildingSuite: _deliveryBuildingSuite,
       deliveryFee: _deliveryFee,
+      deliveryLatitude: _deliveryLatitude,
+      deliveryLongitude: _deliveryLongitude,
       guestCount: _guestCount,
       orderDiscount: _orderDiscount,
       orderNotes: _orderNotes,

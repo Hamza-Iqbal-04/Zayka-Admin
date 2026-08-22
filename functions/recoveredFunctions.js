@@ -1975,7 +1975,7 @@ function registerRecoveredFunctions(exports, ctx) {
                 by: actor.email || actor.name,
                 reason: cleanString(request.data?.reason, 500),
             });
-            tx.set(orderRef, update, { merge: true });
+            tx.update(orderRef, update);
             if (shouldReleaseRider && order.riderId) {
                 tx.set(ctx.db.collection("staff").doc(cleanString(order.riderId, 180)), {
                     assignedOrderId: "",
@@ -2048,7 +2048,7 @@ function registerRecoveredFunctions(exports, ctx) {
             } else {
                 throw makeHttpsError(ctx, "invalid-argument", "Unsupported rider action.", "unsupported_assignment_action");
             }
-            tx.set(orderRef, update, { merge: true });
+            tx.update(orderRef, update);
             tx.set(ctx.db.collection("rider_assignments").doc(orderId), {
                 orderId,
                 branchId,
