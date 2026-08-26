@@ -1193,12 +1193,18 @@ class PrintingService {
                     if (arabicFont != null)
                       text('شكراً لزيارتكم',
                           size: 9.5, bold: true, align: pw.TextAlign.center),
+                    pw.SizedBox(height: 5),
+                    text('Order from our website for special discounts',
+                        size: 8.2, bold: true, align: pw.TextAlign.center),
+                    if (arabicFont != null)
+                      text('اطلب من موقعنا للحصول على خصومات خاصة',
+                          size: 8.0, bold: true, align: pw.TextAlign.center),
                     if (receipt.qrPayload.isNotEmpty) ...[
-                      pw.SizedBox(height: 6),
+                      pw.SizedBox(height: 5),
                       pw.Center(
                         child: pw.Container(
-                          height: 38,
-                          width: 38,
+                          height: 42,
+                          width: 42,
                           child: pw.BarcodeWidget(
                             barcode: pw.Barcode.qrCode(),
                             data: receipt.qrPayload,
@@ -1206,6 +1212,9 @@ class PrintingService {
                           ),
                         ),
                       ),
+                      pw.SizedBox(height: 2),
+                      text('qoreqsr.odoo.com',
+                          size: 7.5, bold: true, align: pw.TextAlign.center),
                     ],
                   ],
                 );
@@ -1447,15 +1456,10 @@ class PrintingService {
       itemAssignments: _receiptItemAssignments(order),
       currency: branch.currency.trim().isEmpty ? 'QAR' : branch.currency.trim(),
       qrPayload: _firstNonEmpty([
-        order['receiptUrl'],
-        order['qrUrl'],
-        order['trackingUrl'],
-        order['digitalReceiptUrl'],
+        order['websiteUrl'],
         branchData?['website'],
-        branchData?['menuUrl'],
-        if (orderId.isNotEmpty && branchId.isNotEmpty)
-          'https://qr-mddprod-2954f.web.app/order/$orderId',
-      ]),
+        'https://qoreqsr.odoo.com/',
+      ], fallback: 'https://qoreqsr.odoo.com/'),
     );
   }
 
