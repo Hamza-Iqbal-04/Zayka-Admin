@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/print/printer_config_service.dart';
@@ -71,6 +72,54 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 child: ListView(
                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
                   children: [
+                    if (kIsWeb)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 20),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF3B82F6).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFF3B82F6).withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.info_outline_rounded,
+                              color: Color(0xFF3B82F6),
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Web Browser Mode',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF3B82F6),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Web security prevents direct enumeration of Windows printers. Print jobs route through your browser\'s Print Dialog where you can select your POS 80 Series printer. For direct silent printing without dialogs, use the Windows Desktop app.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: colors.textSecondary,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
                     // Receipt Printer Section
                     _buildSlotSection(
                       context: context,
@@ -409,6 +458,18 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   ),
                 ),
               ),
+              if (kIsWeb)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, left: 2),
+                  child: Text(
+                    'ℹ️ Web prints via browser dialog (select POS 80 Series in popup)',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontStyle: FontStyle.italic,
+                      color: colors.textSecondary.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
             ],
           ),
 
@@ -444,7 +505,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                             ),
                           ),
                           Text(
-                            'No pop-up print dialog',
+                            kIsWeb ? 'Requires Windows Desktop app' : 'No pop-up print dialog',
                             style: TextStyle(
                               fontSize: 11,
                               color: colors.textSecondary,
@@ -457,7 +518,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: configuredUrl == null || isTesting ? null : onTestPrint,
+                onPressed: isTesting ? null : onTestPrint,
                 icon: isTesting
                     ? const SizedBox(
                         width: 14,
@@ -472,7 +533,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: accentColor,
                   side: BorderSide(
-                    color: configuredUrl == null
+                    color: isTesting
                         ? Colors.grey.withValues(alpha: 0.3)
                         : accentColor.withValues(alpha: 0.5),
                   ),

@@ -150,6 +150,7 @@ class PrintingService {
     await Printing.layoutPdf(
       name: job.jobName,
       onLayout: job.onLayout,
+      format: config.pdfPageFormat,
     );
   }
 
@@ -183,7 +184,11 @@ class PrintingService {
               label: 'Print Dialog',
               textColor: Colors.amberAccent,
               onPressed: () {
-                Printing.layoutPdf(name: jobName, onLayout: onLayout);
+                Printing.layoutPdf(
+                  name: jobName,
+                  onLayout: onLayout,
+                  format: PrinterConfigService.instance.pdfPageFormat,
+                );
               },
             ),
           ),
@@ -203,11 +208,16 @@ class PrintingService {
       slot: slot,
       onLayout: (PdfPageFormat format) async {
         final pdf = pw.Document();
-        final pageFormat = PrinterConfigService.instance.pdfPageFormat;
+        final is58 = PrinterConfigService.instance.paperSize == ThermalPaperSize.roll58;
+        final rollWidth = (is58 ? 48.0 : 70.0) * PdfPageFormat.mm;
+        // Enforce a portrait height (at least 130mm) so the browser PDF engine guarantees Portrait orientation
+        final rollHeight = 130.0 * PdfPageFormat.mm;
+        final pageFormat = PdfPageFormat(rollWidth, rollHeight);
+
         pdf.addPage(
           pw.Page(
             pageFormat: pageFormat,
-            margin: const pw.EdgeInsets.all(12),
+            margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
             build: (pw.Context ctx) {
               return pw.Column(
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -230,7 +240,7 @@ class PrintingService {
                       style: const pw.TextStyle(fontSize: 8)),
                   pw.SizedBox(height: 4),
                   pw.Text(
-                      'Format: ${PrinterConfigService.instance.paperSize == ThermalPaperSize.roll58 ? "58mm Roll" : "80mm Roll"}',
+                      'Format: ${is58 ? "58mm Roll" : "80mm Roll"}',
                       style: const pw.TextStyle(fontSize: 8)),
                   pw.SizedBox(height: 12),
                   pw.Divider(thickness: 1),
@@ -519,9 +529,6 @@ class PrintingService {
         branchData,
         fallbackToAsset: false,
       );
-      final sourceLogoImage = receipt.sourceLogoUrl.isEmpty
-          ? null
-          : await _networkReceiptImage(receipt.sourceLogoUrl);
 
       await _dispatchPrintJob(
         context: context,
@@ -535,32 +542,62 @@ class PrintingService {
           pw.TextStyle style(
             String value, {
             double size = 9,
-            bool bold = false,
+            bool bold = true,
             PdfColor? color,
             pw.FontStyle? fontStyle,
           }) {
             final useArabic = arabicFont != null && _containsArabic(value);
             return pw.TextStyle(
               font: useArabic ? arabicFont : regularFont,
+              fontFallback: [
+                if (arabicFont != null) arabicFont,
+                if (regularFont != null) regularFont,
+              ],
               fontSize: size,
-              color: color,
+              color: PdfColors.black,
               fontStyle: fontStyle,
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+              fontWeight: pw.FontWeight.bold,
             );
           }
 
-          final fontSmall = style('', size: 7.5);
-          final fontReg = style('', size: 8.6);
-          final fontBold = style('', size: 8.8, bold: true);
+          final fontSmall = pw.TextStyle(
+            font: regularFont,
+            fontFallback: [if (arabicFont != null) arabicFont],
+            fontSize: 7.8,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.black,
+          );
+          final fontReg = pw.TextStyle(
+            font: regularFont,
+            fontFallback: [if (arabicFont != null) arabicFont],
+            fontSize: 8.5,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.black,
+          );
+          final fontBold = pw.TextStyle(
+            font: regularFont,
+            fontFallback: [if (arabicFont != null) arabicFont],
+            fontSize: 9.0,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.black,
+          );
           final fontArSmall = arabicFont == null
               ? fontSmall
-              : pw.TextStyle(font: arabicFont, fontSize: 7.2);
+              : pw.TextStyle(
+                  font: arabicFont,
+                  fontFallback: [if (regularFont != null) regularFont],
+                  fontSize: 7.8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.black,
+                );
           final fontArBold = arabicFont == null
               ? fontBold
               : pw.TextStyle(
                   font: arabicFont,
-                  fontSize: 8,
+                  fontFallback: [if (regularFont != null) regularFont],
+                  fontSize: 8.8,
                   fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.black,
                 );
 
           String money(double amount) =>
@@ -569,7 +606,7 @@ class PrintingService {
           pw.Widget text(
             String value, {
             double size = 9,
-            bool bold = false,
+            bool bold = true,
             PdfColor? color,
             pw.TextAlign? align,
             pw.FontStyle? fontStyle,
@@ -629,7 +666,7 @@ class PrintingService {
           }
 
           pw.Widget divider({double thickness = 0.8}) => pw.Padding(
-                padding: const pw.EdgeInsets.symmetric(vertical: 7),
+                padding: const pw.EdgeInsets.symmetric(vertical: 3),
                 child: pw.Container(
                   width: double.infinity,
                   height: thickness,
@@ -638,11 +675,11 @@ class PrintingService {
               );
 
           pw.Widget sectionTitle(String title, String arabic) => pw.Padding(
-                padding: const pw.EdgeInsets.only(top: 7, bottom: 4),
+                padding: const pw.EdgeInsets.only(top: 4, bottom: 2),
                 child: pw.Row(children: [
                   pw.Expanded(child: pw.Divider(color: PdfColors.black)),
                   pw.Padding(
-                    padding: const pw.EdgeInsets.symmetric(horizontal: 5),
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 4),
                     child: pw.Column(
                       children: [
                         pw.Text(title.toUpperCase(), style: fontBold),
@@ -664,7 +701,7 @@ class PrintingService {
               pw.Container(
                 width: double.infinity,
                 padding:
-                    const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                    const pw.EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                 decoration: pw.BoxDecoration(
                   border: pw.Border.all(color: borderColor, width: 0.5),
                   borderRadius: pw.BorderRadius.circular(4),
@@ -691,7 +728,7 @@ class PrintingService {
                 valueText.length > 22;
             if (shouldStack) {
               return pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 4),
+                padding: const pw.EdgeInsets.only(bottom: 2),
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
@@ -725,7 +762,7 @@ class PrintingService {
               );
             }
             return pw.Padding(
-              padding: const pw.EdgeInsets.only(bottom: 3),
+              padding: const pw.EdgeInsets.only(bottom: 1.5),
               child: pw.Row(
                 crossAxisAlignment: pw.CrossAxisAlignment.start,
                 children: [
@@ -760,112 +797,6 @@ class PrintingService {
             );
           }
 
-          pw.Widget topBadge({
-            required String title,
-            required String value,
-            required String subtitle,
-          }) {
-            final badgeValue = value.length > 8 ? value.substring(0, 8) : value;
-            return pw.Expanded(
-              child: pw.Column(
-                children: [
-                  pw.Container(
-                    width: 34,
-                    height: 34,
-                    decoration: pw.BoxDecoration(
-                      borderRadius: pw.BorderRadius.circular(17),
-                      border: pw.Border.all(color: PdfColors.black, width: 1),
-                    ),
-                    child: pw.Center(
-                      child: pw.Text(badgeValue,
-                          style: style(badgeValue, size: 9, bold: true),
-                          textAlign: pw.TextAlign.center,
-                          maxLines: 2),
-                    ),
-                  ),
-                  pw.SizedBox(height: 3),
-                  pw.Text(title.toUpperCase(),
-                      style: style(title, size: 6.7, bold: true),
-                      textAlign: pw.TextAlign.center,
-                      maxLines: 1),
-                  if (subtitle.isNotEmpty)
-                    pw.Text(subtitle.toUpperCase(),
-                        style: style(subtitle, size: 6.2),
-                        textAlign: pw.TextAlign.center,
-                        maxLines: 1),
-                ],
-              ),
-            );
-          }
-
-          pw.Widget sourceBadge() {
-            final badge = receipt.sourceBadge.isEmpty
-                ? receipt.orderSource.toUpperCase()
-                : receipt.sourceBadge;
-            if (sourceLogoImage != null) {
-              return pw.Column(
-                children: [
-                  pw.Container(
-                    height: 36,
-                    width: 64,
-                    padding: const pw.EdgeInsets.all(3),
-                    decoration: pw.BoxDecoration(
-                      border: pw.Border.all(color: PdfColors.black, width: 1),
-                      borderRadius: pw.BorderRadius.circular(4),
-                    ),
-                    child: pw.Image(sourceLogoImage, fit: pw.BoxFit.contain),
-                  ),
-                  pw.SizedBox(height: 2),
-                  text(receipt.sourceArabicLabel,
-                      size: 6.5, align: pw.TextAlign.center, maxLines: 1),
-                ],
-              );
-            }
-            return pw.Container(
-              width: double.infinity,
-              padding:
-                  const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 6),
-              decoration: pw.BoxDecoration(
-                color: receipt.sourceKind == 'pos'
-                    ? PdfColors.white
-                    : PdfColors.black,
-                border: pw.Border.all(color: PdfColors.black, width: 1),
-                borderRadius: pw.BorderRadius.circular(4),
-              ),
-              child: pw.Column(
-                children: [
-                  pw.Text(
-                    badge,
-                    style: style(
-                      badge,
-                      size: receipt.sourceKind == 'aggregator' ? 12 : 9,
-                      bold: true,
-                      color: receipt.sourceKind == 'pos'
-                          ? PdfColors.black
-                          : PdfColors.white,
-                    ),
-                    textAlign: pw.TextAlign.center,
-                    maxLines: 2,
-                  ),
-                  if (arabicFont != null &&
-                      receipt.sourceArabicLabel.isNotEmpty)
-                    pw.Text(
-                      receipt.sourceArabicLabel,
-                      style: pw.TextStyle(
-                        font: arabicFont,
-                        fontSize: 7,
-                        color: receipt.sourceKind == 'pos'
-                            ? PdfColors.black
-                            : PdfColors.white,
-                      ),
-                      textDirection: pw.TextDirection.rtl,
-                      textAlign: pw.TextAlign.center,
-                    ),
-                ],
-              ),
-            );
-          }
-
           pw.Widget notePanel() {
             final combined = _joinNonEmpty([
               receipt.specialInstructions,
@@ -895,9 +826,9 @@ class PrintingService {
             }
             return pw.Table(
               columnWidths: const {
-                0: pw.FlexColumnWidth(0.65),
-                1: pw.FlexColumnWidth(4.4),
-                2: pw.FlexColumnWidth(1.55),
+                0: pw.FlexColumnWidth(0.9),
+                1: pw.FlexColumnWidth(4.2),
+                2: pw.FlexColumnWidth(1.7),
               },
               border: const pw.TableBorder(
                 bottom: pw.BorderSide(width: 0.5, color: PdfColors.black),
@@ -906,15 +837,18 @@ class PrintingService {
                 pw.TableRow(
                   children: [
                     pw.Padding(
-                        padding: const pw.EdgeInsets.all(2),
-                        child: pw.Text('QTY', style: fontBold)),
+                        padding: const pw.EdgeInsets.symmetric(
+                            vertical: 2, horizontal: 1),
+                        child: text('QTY', bold: true, size: 8.5)),
                     pw.Padding(
-                        padding: const pw.EdgeInsets.all(2),
-                        child: pw.Text('ITEM / الصنف', style: fontBold)),
+                        padding: const pw.EdgeInsets.symmetric(
+                            vertical: 2, horizontal: 1),
+                        child: text('ITEM / الصنف', bold: true, size: 8.5)),
                     pw.Padding(
-                        padding: const pw.EdgeInsets.all(2),
-                        child: pw.Text('AMT',
-                            style: fontBold, textAlign: pw.TextAlign.right)),
+                        padding: const pw.EdgeInsets.symmetric(
+                            vertical: 2, horizontal: 1),
+                        child: text('AMT',
+                            bold: true, size: 8.5, align: pw.TextAlign.right)),
                   ],
                 ),
                 ...receipt.items.map((item) {
@@ -924,7 +858,7 @@ class PrintingService {
                     pw.Padding(
                       padding: const pw.EdgeInsets.symmetric(vertical: 4),
                       child: text(_formatQty(item.quantity),
-                          bold: true, align: pw.TextAlign.left),
+                          size: 9.0, bold: true, align: pw.TextAlign.left),
                     ),
                     pw.Padding(
                       padding: const pw.EdgeInsets.symmetric(vertical: 3),
@@ -943,11 +877,12 @@ class PrintingService {
                                   borderRadius: pw.BorderRadius.circular(2),
                                 ),
                                 child: pw.Text('VOID',
-                                    style: style('', size: 6, bold: true)
+                                    style: style('', size: 6.5, bold: true)
                                         .copyWith(color: PdfColors.red700)),
                               ),
                             pw.Expanded(
                               child: text(item.name,
+                                  size: 9.2,
                                   bold: true,
                                   color: item.isVoided
                                       ? PdfColors.red700
@@ -956,20 +891,28 @@ class PrintingService {
                             ),
                           ]),
                           if (item.nameAr.isNotEmpty)
-                            text(item.nameAr, size: 8, maxLines: 2),
+                            text(item.nameAr,
+                                size: 8.8, bold: true, maxLines: 2),
                           text('@ ${money(item.unitPrice)}',
-                              size: 7.5, color: PdfColors.grey700),
+                              size: 8.0,
+                              bold: true,
+                              color: PdfColors.black),
                           if (hasDiscount)
                             text('Original @ ${money(item.originalUnitPrice)}',
-                                size: 7,
-                                color: PdfColors.grey600,
+                                size: 7.8,
+                                bold: true,
+                                color: PdfColors.black,
                                 fontStyle: pw.FontStyle.italic),
                           for (final addon in item.addons)
-                            text(addon, size: 7.2, color: PdfColors.grey700),
+                            text('+ $addon',
+                                size: 8.0,
+                                bold: true,
+                                color: PdfColors.black),
                           if (item.notes.isNotEmpty)
                             text('Note: ${item.notes}',
-                                size: 7.2,
-                                color: PdfColors.grey700,
+                                size: 8.0,
+                                bold: true,
+                                color: PdfColors.black,
                                 fontStyle: pw.FontStyle.italic),
                         ],
                       ),
@@ -984,11 +927,12 @@ class PrintingService {
                               money(item.originalLineTotal),
                               style: fontSmall.copyWith(
                                 decoration: pw.TextDecoration.lineThrough,
-                                color: PdfColors.grey600,
+                                color: PdfColors.black,
                               ),
                               textAlign: pw.TextAlign.right,
                             ),
                           text(money(item.lineTotal),
+                              size: 9.2,
                               bold: true,
                               color: item.isVoided
                                   ? PdfColors.red700
@@ -1007,72 +951,66 @@ class PrintingService {
             final rows = <pw.Widget>[
               bilingualRow(
                   'Items', 'الأصناف', _formatQty(receipt.totalItemCount),
-                  hideEmpty: false),
+                  bold: true, hideEmpty: false),
               bilingualRow(
                   'Subtotal', 'المجموع الفرعي', money(receipt.subtotal),
-                  hideEmpty: false),
+                  bold: true, hideEmpty: false),
             ];
             if (receipt.itemSavings > 0.01) {
               rows.add(bilingualRow('Item Disc.', 'خصم الصنف',
-                  '- ${money(receipt.itemSavings)}'));
+                  '- ${money(receipt.itemSavings)}',
+                  bold: true));
             }
             if (receipt.discountAmount > 0.01) {
               rows.add(bilingualRow(
-                  'Discount', 'الخصم', '- ${money(receipt.discountAmount)}'));
+                  'Discount', 'الخصم', '- ${money(receipt.discountAmount)}',
+                  bold: true));
             }
             if (receipt.couponCode.isNotEmpty) {
               rows.add(bilingualRow(
-                  'Coupon', 'القسيمة', receipt.couponCode.toUpperCase()));
+                  'Coupon', 'القسيمة', receipt.couponCode.toUpperCase(),
+                  bold: true));
             }
             if (receipt.deliveryCharge > 0.01) {
               rows.add(bilingualRow('Delivery Fee', 'رسوم التوصيل',
-                  money(receipt.deliveryCharge)));
+                  money(receipt.deliveryCharge),
+                  bold: true));
             }
             if (receipt.serviceCharge > 0.01) {
               rows.add(bilingualRow(
-                  'Service Fee', 'رسوم الخدمة', money(receipt.serviceCharge)));
+                  'Service Fee', 'رسوم الخدمة', money(receipt.serviceCharge),
+                  bold: true));
             }
-            rows.add(pw.Divider(thickness: 1));
+            rows.add(pw.Divider(thickness: 1.2));
             rows.add(bilingualRow(
                 'TOTAL', 'الإجمالي', money(receipt.totalAmount),
                 bold: true, hideEmpty: false, valueColor: PdfColors.black));
-            rows.add(bilingualRow('Paid', 'المدفوع', money(receipt.amountPaid),
-                hideEmpty: false));
-            if (receipt.balanceDue > 0.01) {
+
+            final payMethod = receipt.paymentMethod.isNotEmpty
+                ? receipt.paymentMethod
+                : 'Cash';
+            final isPaid =
+                receipt.paymentStatus.toLowerCase().contains('paid') ||
+                    receipt.amountPaid >= receipt.totalAmount - 0.01;
+
+            if (isPaid) {
               rows.add(bilingualRow(
-                  'Balance', 'المتبقي', money(receipt.balanceDue),
-                  bold: true));
+                  'Paid ($payMethod)', 'المدفوع', money(receipt.amountPaid),
+                  bold: true, hideEmpty: false));
+            } else {
+              rows.add(bilingualRow(
+                  'Amount Due', 'المبلغ المستحق', money(receipt.balanceDue),
+                  bold: true, hideEmpty: false));
             }
             if (receipt.changeDue > 0.01) {
-              rows.add(
-                  bilingualRow('Change', 'الباقي', money(receipt.changeDue)));
+              rows.add(bilingualRow(
+                  'Change', 'الباقي', money(receipt.changeDue),
+                  bold: true));
             }
             return pw.Container(
               width: double.infinity,
               child: pw.Column(children: rows),
             );
-          }
-
-          pw.Widget paymentBox() {
-            if (receipt.payments.isEmpty) {
-              return detailsBox([
-                bilingualRow('Method', 'طريقة الدفع', receipt.paymentMethod,
-                    hideEmpty: false),
-                bilingualRow('Status', 'الحالة', receipt.paymentStatus,
-                    hideEmpty: false),
-              ]);
-            }
-            return detailsBox([
-              for (final payment in receipt.payments)
-                bilingualRow(
-                  payment.label.isNotEmpty ? payment.label : payment.method,
-                  'طريقة الدفع',
-                  money(payment.amount),
-                  hideEmpty: false,
-                ),
-              bilingualRow('Status', 'الحالة', receipt.paymentStatus,
-                  hideEmpty: false),
-            ]);
           }
 
           pw.Widget splitBox() {
@@ -1089,7 +1027,7 @@ class PrintingService {
                       pw.Padding(
                         padding: const pw.EdgeInsets.only(left: 8, bottom: 1),
                         child: row(line.label, money(line.amount),
-                            hideEmpty: false),
+                            bold: true, hideEmpty: false),
                       ),
                   ],
                 ]),
@@ -1099,227 +1037,176 @@ class PrintingService {
 
           pdf.addPage(
             pw.Page(
-              pageFormat: PdfPageFormat.roll80,
-              margin: const pw.EdgeInsets.fromLTRB(9, 8, 9, 10),
+              pageFormat: PrinterConfigService.instance.pdfPageFormat,
+              margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 8),
               build: (pw.Context pdfContext) {
                 return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
+                    // 1. Header: Logo & Restaurant Branding
+                    if (logoImage != null)
+                      pw.Container(
+                        height: 38,
+                        width: 38,
+                        margin: const pw.EdgeInsets.only(bottom: 3),
+                        child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+                      ),
+                    text(receipt.branch.name.toUpperCase(),
+                        size: 13.5, bold: true, align: pw.TextAlign.center),
+                    if (receipt.branch.nameAr.isNotEmpty)
+                      text(receipt.branch.nameAr,
+                          size: 11.5, bold: true, align: pw.TextAlign.center),
+                    if (receipt.branch.phone.isNotEmpty ||
+                        receipt.branch.address.isNotEmpty) ...[
+                      pw.SizedBox(height: 2),
+                      text(
+                        _joinNonEmpty([
+                          if (receipt.branch.phone.isNotEmpty)
+                            'TEL: ${receipt.branch.phone}',
+                          if (receipt.branch.address.isNotEmpty)
+                            receipt.branch.address,
+                        ]),
+                        size: 8.0,
+                        bold: true,
+                        color: PdfColors.black,
+                        align: pw.TextAlign.center,
+                      ),
+                    ],
+
+                    // Aggregator badge if order is from Talabat, Snoonu, etc.
+                    if (receipt.sourceKind == 'aggregator') ...[
+                      pw.SizedBox(height: 3),
+                      pw.Container(
+                        padding: const pw.EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: pw.BoxDecoration(
+                          border:
+                              pw.Border.all(color: PdfColors.black, width: 1.2),
+                          borderRadius: pw.BorderRadius.circular(3),
+                        ),
+                        child: pw.Text(
+                          '${receipt.sourceBadge.toUpperCase()} ORDER ${receipt.aggregatorExternalOrderId.isNotEmpty ? "#${receipt.aggregatorExternalOrderId}" : ""}',
+                          style: fontBold.copyWith(fontSize: 9.0),
+                        ),
+                      ),
+                    ],
+
+                    pw.SizedBox(height: 4),
+                    divider(thickness: 1.4),
+                    pw.SizedBox(height: 3),
+
+                    // 2. Order Info & Table Info
                     pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                       children: [
-                        topBadge(
-                          title: receipt.sourceKind == 'qr'
-                              ? 'Table'
-                              : receipt.sourceKind == 'aggregator'
-                                  ? 'Platform'
-                                  : receipt.orderType,
-                          value: receipt.sourceKind == 'aggregator'
-                              ? receipt.sourceBadge
+                        text('Order #${receipt.orderNumber}',
+                            size: 13.5, bold: true),
+                        text(
+                          receipt.tableName.isNotEmpty
+                              ? 'Table: ${receipt.tableName} (${receipt.orderType})'
                               : receipt.orderType.toUpperCase(),
-                          subtitle: receipt.sourceKind == 'aggregator'
-                              ? receipt.sourceArabicLabel
-                              : receipt.sourceBadge,
-                        ),
-                        topBadge(
-                          title:
-                              receipt.orderType.toLowerCase().contains('dine')
-                                  ? 'Table'
-                                  : receipt.orderType
-                                          .toLowerCase()
-                                          .contains('delivery')
-                                      ? 'Deliver At'
-                                      : 'Pickup At',
-                          value: receipt.timeText,
-                          subtitle: receipt.dateText,
-                        ),
-                        topBadge(
-                          title: receipt.paymentStatus,
-                          value: receipt.paymentStatus
-                                  .toLowerCase()
-                                  .contains('paid')
-                              ? 'PAID'
-                              : 'DUE',
-                          subtitle: receipt.paymentMethod,
+                          size: 10.0,
+                          bold: true,
                         ),
                       ],
                     ),
-                    pw.SizedBox(height: 7),
-                    divider(thickness: 1),
+                    pw.SizedBox(height: 2),
                     pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                       children: [
-                        if (logoImage != null)
-                          pw.Container(
-                            height: 42,
-                            width: 42,
-                            margin: const pw.EdgeInsets.only(right: 7),
-                            child: pw.Image(logoImage, fit: pw.BoxFit.contain),
-                          ),
-                        pw.Expanded(
-                          child: pw.Column(
-                            crossAxisAlignment: pw.CrossAxisAlignment.start,
-                            children: [
-                              text(receipt.branch.name,
-                                  size: 12, bold: true, maxLines: 2),
-                              if (receipt.branch.nameAr.isNotEmpty)
-                                text(receipt.branch.nameAr,
-                                    size: 10, bold: true, maxLines: 2),
-                              if (receipt.branch.phone.isNotEmpty)
-                                text('TEL: ${receipt.branch.phone}',
-                                    size: 7.5, maxLines: 1),
-                            ],
-                          ),
-                        ),
-                        pw.SizedBox(width: 5),
-                        pw.SizedBox(width: 66, child: sourceBadge()),
+                        text('${receipt.dateText}  ${receipt.timeText}',
+                            size: 8.5, bold: true, color: PdfColors.black),
+                        if (receipt.customerName.isNotEmpty &&
+                            receipt.customerName.toLowerCase() !=
+                                'walk-in customer')
+                          text(receipt.customerName,
+                              size: 8.5, bold: true, color: PdfColors.black)
+                        else if (receipt.createdBy.isNotEmpty)
+                          text('Cashier: ${receipt.createdBy}',
+                              size: 8.5, bold: true, color: PdfColors.black),
                       ],
                     ),
-                    pw.SizedBox(height: 7),
-                    pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Expanded(
-                          child: pw.Column(
-                            crossAxisAlignment: pw.CrossAxisAlignment.start,
-                            children: [
-                              text('#${receipt.orderNumber}',
-                                  size: 28, bold: true, maxLines: 1),
-                              if (receipt.aggregatorExternalOrderId.isNotEmpty)
-                                text(
-                                  'Ext: ${receipt.aggregatorExternalOrderId}',
-                                  size: 7.5,
-                                  color: PdfColors.grey700,
-                                  maxLines: 2,
-                                ),
-                            ],
-                          ),
-                        ),
-                        pw.SizedBox(width: 6),
-                        pw.Container(
-                          width: 86,
-                          child: pw.Column(
-                            crossAxisAlignment: pw.CrossAxisAlignment.end,
-                            children: [
-                              text(
-                                  receipt.customerName.isEmpty
-                                      ? 'Walk-in Customer'
-                                      : receipt.customerName,
+                    if (receipt.customerPhone.isNotEmpty ||
+                        (receipt.customerName.isNotEmpty &&
+                            receipt.customerName.toLowerCase() !=
+                                'walk-in customer' &&
+                            receipt.createdBy.isNotEmpty))
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(top: 2),
+                        child: pw.Row(
+                          mainAxisAlignment:
+                              pw.MainAxisAlignment.spaceBetween,
+                          children: [
+                            if (receipt.customerPhone.isNotEmpty)
+                              text('TEL: ${receipt.customerPhone}',
+                                  size: 8.5,
                                   bold: true,
-                                  align: pw.TextAlign.right,
-                                  maxLines: 3),
-                              if (receipt.customerPhone.isNotEmpty)
-                                text('TEL: ${receipt.customerPhone}',
-                                    size: 7.5,
-                                    align: pw.TextAlign.right,
-                                    maxLines: 2),
-                              if (receipt.tableName.isNotEmpty)
-                                text('Table: ${receipt.tableName}',
-                                    size: 7.5,
-                                    align: pw.TextAlign.right,
-                                    maxLines: 1),
-                            ],
-                          ),
+                                  color: PdfColors.black)
+                            else
+                              pw.SizedBox.shrink(),
+                            if (receipt.createdBy.isNotEmpty)
+                              text('Cashier: ${receipt.createdBy}',
+                                  size: 8.5,
+                                  bold: true,
+                                  color: PdfColors.black)
+                            else
+                              pw.SizedBox.shrink(),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
                     notePanel(),
-                    divider(thickness: 0.8),
+                    pw.SizedBox(height: 3),
+                    divider(thickness: 1.2),
+                    pw.SizedBox(height: 2),
+
+                    // 3. Item List
                     itemTable(),
                     splitBox(),
-                    sectionTitle('PAYMENT', 'الدفع'),
-                    paymentBox(),
+                    pw.SizedBox(height: 3),
+
+                    // 4. Totals & Payment Summary
                     sectionTitle('TOTALS', 'الإجماليات'),
                     totalsBox(),
-                    if (receipt.customerEmail.isNotEmpty ||
-                        receipt.deliveryAddress.isNotEmpty ||
-                        receipt.guestCount.isNotEmpty ||
-                        receipt.carPlateNumber.isNotEmpty ||
-                        receipt.createdBy.isNotEmpty ||
-                        receipt.registerSessionId.isNotEmpty ||
-                        receipt.aggregatorRiderMode.isNotEmpty) ...[
-                      sectionTitle('DETAILS', 'التفاصيل'),
+
+                    // 5. Delivery Details (only shown if delivery address exists)
+                    if (receipt.deliveryAddress.isNotEmpty ||
+                        receipt.carPlateNumber.isNotEmpty) ...[
+                      pw.SizedBox(height: 4),
                       detailsBox([
-                        bilingualRow('Source', 'المصدر', receipt.orderSource),
-                        bilingualRow('Type', 'نوع الطلب', receipt.orderType),
-                        bilingualRow(
-                            'Order Status', 'حالة الطلب', receipt.orderStatus),
-                        bilingualRow('Cashier', 'الموظف', receipt.createdBy),
-                        bilingualRow(
-                            'Register', 'الصندوق', receipt.registerSessionId),
-                        bilingualRow('Guests', 'الضيوف', receipt.guestCount),
-                        bilingualRow(
-                            'Car Plate', 'رقم السيارة', receipt.carPlateNumber),
-                        bilingualRow('Email', 'البريد الإلكتروني',
-                            receipt.customerEmail),
-                        bilingualRow(
-                            'Address', 'العنوان', receipt.deliveryAddress),
-                        bilingualRow(
-                            'Rider', 'التوصيل', receipt.aggregatorRiderMode),
+                        if (receipt.deliveryAddress.isNotEmpty)
+                          bilingualRow(
+                              'Address', 'العنوان', receipt.deliveryAddress,
+                              bold: true),
+                        if (receipt.carPlateNumber.isNotEmpty)
+                          bilingualRow(
+                              'Car Plate', 'رقم السيارة', receipt.carPlateNumber,
+                              bold: true),
                       ]),
                     ],
-                    pw.SizedBox(height: 9),
-                    divider(thickness: 0.8),
-                    pw.Row(
-                      crossAxisAlignment: pw.CrossAxisAlignment.center,
-                      children: [
-                        pw.Expanded(
-                          child: pw.Column(
-                            crossAxisAlignment: pw.CrossAxisAlignment.start,
-                            children: [
-                              text(receipt.branch.name,
-                                  size: 15, bold: true, maxLines: 3),
-                              if (receipt.branch.nameAr.isNotEmpty)
-                                text(receipt.branch.nameAr,
-                                    size: 11, bold: true, maxLines: 2),
-                              if (receipt.branch.address.isNotEmpty)
-                                text(receipt.branch.address,
-                                    size: 7,
-                                    color: PdfColors.grey700,
-                                    maxLines: 4),
-                            ],
+
+                    // 6. Thank You & QR Code
+                    pw.SizedBox(height: 6),
+                    divider(thickness: 1.0),
+                    pw.SizedBox(height: 3),
+                    text('Thank you for your order!',
+                        size: 10.5, bold: true, align: pw.TextAlign.center),
+                    if (arabicFont != null)
+                      text('شكراً لزيارتكم',
+                          size: 9.5, bold: true, align: pw.TextAlign.center),
+                    if (receipt.qrPayload.isNotEmpty) ...[
+                      pw.SizedBox(height: 6),
+                      pw.Center(
+                        child: pw.Container(
+                          height: 38,
+                          width: 38,
+                          child: pw.BarcodeWidget(
+                            barcode: pw.Barcode.qrCode(),
+                            data: receipt.qrPayload,
+                            drawText: false,
                           ),
                         ),
-                        pw.SizedBox(width: 8),
-                        pw.Expanded(
-                          child: pw.Column(
-                            crossAxisAlignment: pw.CrossAxisAlignment.end,
-                            children: [
-                              text('Thanks for your order',
-                                  size: 14,
-                                  bold: true,
-                                  align: pw.TextAlign.right,
-                                  maxLines: 3),
-                              if (arabicFont != null)
-                                text('شكرا لطلبكم',
-                                    size: 11,
-                                    bold: true,
-                                    align: pw.TextAlign.right,
-                                    maxLines: 2),
-                              pw.SizedBox(height: 4),
-                              text('${receipt.dateText} ${receipt.timeText}',
-                                  size: 7.5,
-                                  align: pw.TextAlign.right,
-                                  maxLines: 1),
-                              text('ORDER NR: ${receipt.shortOrderId}',
-                                  size: 7.5,
-                                  align: pw.TextAlign.right,
-                                  maxLines: 2),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    pw.SizedBox(height: 7),
-                    pw.Container(
-                      height: 40,
-                      width: 40,
-                      child: pw.BarcodeWidget(
-                        barcode: pw.Barcode.qrCode(),
-                        data: receipt.qrPayload,
-                        drawText: false,
                       ),
-                    ),
+                    ],
                   ],
                 );
               },
@@ -1559,12 +1446,16 @@ class PrintingService {
       payments: payments,
       itemAssignments: _receiptItemAssignments(order),
       currency: branch.currency.trim().isEmpty ? 'QAR' : branch.currency.trim(),
-      qrPayload: [
-        'Order: $receiptOrderNumber',
-        'OrderId: $orderId',
-        if (branchId.isNotEmpty) 'Branch: $branchId',
-        'Amount: ${totalAmount.toStringAsFixed(2)}',
-      ].join('\n'),
+      qrPayload: _firstNonEmpty([
+        order['receiptUrl'],
+        order['qrUrl'],
+        order['trackingUrl'],
+        order['digitalReceiptUrl'],
+        branchData?['website'],
+        branchData?['menuUrl'],
+        if (orderId.isNotEmpty && branchId.isNotEmpty)
+          'https://qr-mddprod-2954f.web.app/order/$orderId',
+      ]),
     );
   }
 
@@ -1985,6 +1876,20 @@ class PrintingService {
           OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
               .replaceAll('#', '');
 
+      final branchData = await _branchDataForOrder(order);
+      final restaurantName = _firstNonEmpty([
+        branchData?['brand'],
+        branchData?['businessName'],
+        branchData?['restaurantName'],
+        branchData?['restaurant'],
+        order['restaurantName'],
+      ], fallback: '');
+      final branchName = _firstNonEmpty([
+        branchData?['name'],
+        branchData?['branchName'],
+        order['branchName'],
+      ], fallback: '');
+
       await _dispatchPrintJob(
           context: context,
           jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT.pdf',
@@ -2059,49 +1964,72 @@ class PrintingService {
             : fontMedBold;
 
         pdf.addPage(pw.Page(
-            pageFormat: PdfPageFormat.roll80,
-            margin: const pw.EdgeInsets.all(10),
+            pageFormat: PrinterConfigService.instance.pdfPageFormat,
+            margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
             build: (pw.Context context) {
               return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    // Header
+                    // Header: Restaurant & Branch Branding
+                    if (restaurantName.isNotEmpty) ...[
+                      pw.Center(
+                          child: pw.Text(restaurantName.toUpperCase(),
+                              style: fontLarge.copyWith(
+                                  fontSize: 13,
+                                  fontWeight: pw.FontWeight.bold))),
+                      pw.SizedBox(height: 2),
+                    ],
+                    if (branchName.isNotEmpty &&
+                        branchName.toLowerCase() !=
+                            restaurantName.toLowerCase()) ...[
+                      pw.Center(
+                          child: pw.Text('Branch: $branchName',
+                              style: fontMed.copyWith(
+                                  fontSize: 10,
+                                  color: PdfColors.grey800))),
+                      pw.SizedBox(height: 2),
+                    ],
                     pw.Center(
                         child: pw.Text('KITCHEN ORDER TICKET',
-                            style: fontLarge.copyWith(fontSize: 16))),
-                    pw.Center(child: pw.Text('--- KOT ---', style: fontMed)),
-                    pw.SizedBox(height: 8),
-                    pw.Divider(thickness: 2),
-                    pw.SizedBox(height: 8),
+                            style: fontLarge.copyWith(
+                                fontSize: 12,
+                                fontWeight: pw.FontWeight.bold))),
+                    pw.Center(
+                        child: pw.Text('--- KOT ---',
+                            style: fontMed.copyWith(fontSize: 9))),
+                    pw.SizedBox(height: 5),
+                    pw.Divider(thickness: 1.5),
+                    pw.SizedBox(height: 5),
 
                     // Order info
                     pw.Row(
                         mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                         children: [
-                          pw.Text('Order #$dailyOrderNumber', style: fontLarge),
-                          pw.Text(formattedTime, style: fontMed),
+                          pw.Text('Order #$dailyOrderNumber', style: fontLarge.copyWith(fontSize: 12)),
+                          pw.Text(formattedTime, style: fontMed.copyWith(fontSize: 10)),
                         ]),
-                    pw.SizedBox(height: 4),
-                    pw.Text('Type: $orderType', style: fontMedBold),
+                    pw.SizedBox(height: 3),
+                    pw.Text('Type: $orderType', style: fontMedBold.copyWith(fontSize: 11)),
                     if (tableName.isNotEmpty)
                       pw.Row(children: [
-                        pw.Text('Table: $tableName', style: fontMedBold),
+                        pw.Text('Table: $tableName', style: fontMedBold.copyWith(fontSize: 11)),
                         if (previousTableName.isNotEmpty) ...[
-                          pw.SizedBox(width: 6),
+                          pw.SizedBox(width: 4),
                           pw.Text('<- from $previousTableName',
                               style: fontMed.copyWith(
+                                  fontSize: 10,
                                   color: PdfColors.grey700,
                                   fontStyle: pw.FontStyle.italic)),
                         ]
                       ]),
-                    pw.SizedBox(height: 8),
+                    pw.SizedBox(height: 6),
                     pw.Divider(thickness: 1),
-                    pw.SizedBox(height: 8),
+                    pw.SizedBox(height: 6),
 
                     // Items - large font, no prices
                     ...items.map((item) {
                       return pw.Padding(
-                          padding: const pw.EdgeInsets.symmetric(vertical: 4),
+                          padding: const pw.EdgeInsets.symmetric(vertical: 3),
                           child: pw.Row(
                               mainAxisAlignment:
                                   pw.MainAxisAlignment.spaceBetween,
@@ -2113,6 +2041,7 @@ class PrintingService {
                                     children: [
                                       pw.Text(item['name'].toString(),
                                           style: fontLarge.copyWith(
+                                            fontSize: 12,
                                             decoration: item['isCancelled'] ==
                                                     true
                                                 ? pw.TextDecoration.lineThrough
@@ -2128,11 +2057,10 @@ class PrintingService {
                                         pw.Text(
                                             item['name_ar'].toString(),
                                             style: fontArLarge.copyWith(
-                                                fontSize: 12,
+                                                fontSize: 11,
                                                 decoration:
                                                     item['isCancelled'] == true
-                                                        ? pw.TextDecoration
-                                                            .lineThrough
+                                                        ? pw.TextDecoration.lineThrough
                                                         : null,
                                                 color:
                                                     item['isCancelled'] == true
@@ -2154,6 +2082,7 @@ class PrintingService {
                                             children: [
                                               pw.Text("  + $aName",
                                                   style: fontMedBold.copyWith(
+                                                      fontSize: 10,
                                                       color:
                                                           PdfColors.grey800)),
                                               if (aNameAr.isNotEmpty &&
@@ -2165,7 +2094,7 @@ class PrintingService {
                                                   child: pw.Text(aNameAr,
                                                       style: fontArMedBold
                                                           .copyWith(
-                                                              fontSize: 10,
+                                                              fontSize: 9,
                                                               color: PdfColors
                                                                   .grey800),
                                                       textDirection:
@@ -2177,8 +2106,11 @@ class PrintingService {
                                     ],
                                   ),
                                 ),
-                                pw.Text('x${item['qty']}',
-                                    style: fontLarge.copyWith(fontSize: 16)),
+                                pw.Padding(
+                                  padding: const pw.EdgeInsets.only(left: 6),
+                                  child: pw.Text('x${item['qty']}',
+                                      style: fontLarge.copyWith(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+                                ),
                               ]));
                     }),
 
@@ -2302,8 +2234,8 @@ class PrintingService {
             }
 
             pdf.addPage(pw.Page(
-                pageFormat: PdfPageFormat.roll80,
-                margin: const pw.EdgeInsets.all(10),
+                pageFormat: PrinterConfigService.instance.pdfPageFormat,
+                margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
                 build: (pw.Context context) {
                   return pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -2515,8 +2447,8 @@ class PrintingService {
                 DateFormat('dd/MM/yyyy hh:mm a').format(order.eventDate);
 
             pdf.addPage(pw.Page(
-                pageFormat: PdfPageFormat.roll80,
-                margin: const pw.EdgeInsets.all(10),
+                pageFormat: PrinterConfigService.instance.pdfPageFormat,
+                margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
                 build: (pw.Context context) {
                   return pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -2618,11 +2550,12 @@ class PrintingService {
 
       await Printing.layoutPdf(
           name: "QR_${tableName.replaceAll(' ', '_')}",
+          format: PrinterConfigService.instance.pdfPageFormat,
           onLayout: (PdfPageFormat format) async {
             final pdf = pw.Document();
             pdf.addPage(pw.Page(
-                pageFormat: PdfPageFormat.roll80,
-                margin: const pw.EdgeInsets.all(10),
+                pageFormat: PrinterConfigService.instance.pdfPageFormat,
+                margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 6),
                 build: (pw.Context context) {
                   return pw.Column(
                       crossAxisAlignment: pw.CrossAxisAlignment.center,

@@ -73,9 +73,23 @@ class PrinterConfigService extends ChangeNotifier {
   PdfPageFormat get pdfPageFormat {
     switch (_paperSize) {
       case ThermalPaperSize.roll58:
-        return PdfPageFormat.roll57;
+        return const PdfPageFormat(
+          48 * PdfPageFormat.mm,
+          double.infinity,
+          marginLeft: 2 * PdfPageFormat.mm,
+          marginRight: 2 * PdfPageFormat.mm,
+          marginTop: 4 * PdfPageFormat.mm,
+          marginBottom: 4 * PdfPageFormat.mm,
+        );
       case ThermalPaperSize.roll80:
-        return PdfPageFormat.roll80;
+        return const PdfPageFormat(
+          70 * PdfPageFormat.mm,
+          double.infinity,
+          marginLeft: 3 * PdfPageFormat.mm,
+          marginRight: 3 * PdfPageFormat.mm,
+          marginTop: 4 * PdfPageFormat.mm,
+          marginBottom: 4 * PdfPageFormat.mm,
+        );
     }
   }
 
