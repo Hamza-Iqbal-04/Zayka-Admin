@@ -86,10 +86,12 @@ void _handleRequest(HttpRequest request) async {
     }
 
     if (request.method == 'GET' && path == '/printers') {
-      final printers = await _getWindowsPrinters();
+      final details = await _getWindowsPrinterDetails();
+      final names = details.map((e) => e['name'] as String).toList();
       _sendJson(response, {
         'status': 'ok',
-        'printers': printers,
+        'printers': names,
+        'details': details,
       });
       return;
     }
@@ -206,9 +208,9 @@ void _ensureWindowsStartup() {
   }
 }
 
-/// Get all installed Windows printer names
-Future<List<String>> _getWindowsPrinters() async {
-  final printers = <String>[];
+/// Get all installed Windows printers with real-time online/offline connection status
+Future<List<Map<String, dynamic>>> _getWindowsPrinterDetails() async {
+  final list = <Map<String, dynamic>>[];
 
   if (Platform.isWindows) {
     try {
@@ -216,24 +218,39 @@ Future<List<String>> _getWindowsPrinters() async {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        'Get-Printer | Select-Object -ExpandProperty Name',
+        'Get-CimInstance Win32_Printer | Select-Object Name, WorkOffline, PrinterStatus, PortName | ConvertTo-Json -Compress',
       ]);
 
-      if (result.exitCode == 0) {
-        final lines = (result.stdout as String).split(RegExp(r'[\r\n]+'));
-        for (final line in lines) {
-          final trimmed = line.trim();
-          if (trimmed.isNotEmpty) {
-            printers.add(trimmed);
+      if (result.exitCode == 0 && (result.stdout as String).trim().isNotEmpty) {
+        final raw = jsonDecode((result.stdout as String).trim());
+        final items = raw is List ? raw : [raw];
+        for (final item in items) {
+          if (item is Map) {
+            final name = (item['Name'] ?? '').toString().trim();
+            if (name.isEmpty) continue;
+            final workOffline = item['WorkOffline'] == true;
+            final printerStatus = (item['PrinterStatus'] as num?)?.toInt() ?? 3;
+            final port = (item['PortName'] ?? '').toString().trim();
+
+            // Printer is online if not marked as working offline, not disconnected, and not in error status (7 = offline, 2 = error)
+            final isOnline = !workOffline && printerStatus != 7 && printerStatus != 2;
+
+            list.add({
+              'name': name,
+              'isOnline': isOnline,
+              'workOffline': workOffline,
+              'printerStatus': printerStatus,
+              'port': port,
+            });
           }
         }
       }
     } catch (e) {
-      print('Error querying Windows printers: $e');
+      _log('Error querying Windows printer details: $e');
     }
   }
 
-  return printers;
+  return list;
 }
 
 /// Print PDF silently to target printer

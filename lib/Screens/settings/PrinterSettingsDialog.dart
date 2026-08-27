@@ -510,11 +510,12 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     final availablePrinters = printerService.printers;
     final agentPrinters = printerService.agentPrinters;
 
-    // Check if configured printer is present
-    final isDetected = isAgent
-        ? (configuredName == null || agentPrinters.contains(configuredName))
-        : (configuredUrl == null ||
-            availablePrinters.any((p) => p.url == configuredUrl));
+    // Check if configured printer is present and physically online/ready
+    final isConfigured = (configuredName != null && configuredName.trim().isNotEmpty) ||
+        (configuredUrl != null && configuredUrl.trim().isNotEmpty);
+    final isOnline = isAgent
+        ? printerService.isPrinterOnline(configuredName)
+        : (configuredUrl != null && availablePrinters.any((p) => p.url == configuredUrl));
 
     return Container(
       decoration: BoxDecoration(
@@ -562,12 +563,12 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   ],
                 ),
               ),
-              if (configuredName != null || configuredUrl != null)
+              if (isConfigured)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: isDetected
+                    color: isOnline
                         ? Colors.green.withValues(alpha: 0.12)
                         : Colors.amber.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(6),
@@ -580,17 +581,17 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                         height: 6,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: isDetected ? Colors.green : Colors.amber,
+                          color: isOnline ? Colors.green : Colors.amber.shade800,
                         ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        isDetected ? 'Ready' : 'Offline',
+                        isOnline ? 'Ready' : 'Offline / Unplugged',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
                           color:
-                              isDetected ? Colors.green : Colors.amber[800],
+                              isOnline ? Colors.green : Colors.amber[800],
                         ),
                       ),
                     ],
@@ -659,27 +660,34 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                                   name.toLowerCase().contains('thermal') ||
                                   name.toLowerCase().contains('80') ||
                                   name.toLowerCase().contains('58');
+                              final isThisOnline = printerService.isPrinterOnline(name);
                               return DropdownMenuItem<String?>(
                                 value: name,
                                 child: Row(
                                   children: [
                                     Icon(
-                                      isPos
-                                          ? Icons.receipt_rounded
-                                          : Icons.print_outlined,
+                                      isThisOnline
+                                          ? (isPos
+                                              ? Icons.receipt_rounded
+                                              : Icons.print_outlined)
+                                          : Icons.power_off_outlined,
                                       size: 16,
-                                      color: isPos
-                                          ? const Color(0xFF10B981)
-                                          : Colors.blueAccent,
+                                      color: isThisOnline
+                                          ? (isPos
+                                              ? const Color(0xFF10B981)
+                                              : Colors.blueAccent)
+                                          : Colors.amber.shade800,
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        name,
+                                        isThisOnline ? name : '$name (Offline)',
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w500,
-                                          color: colors.textPrimary,
+                                          color: isThisOnline
+                                              ? colors.textPrimary
+                                              : colors.textMuted,
                                         ),
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -691,16 +699,20 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 6, vertical: 1),
                                         decoration: BoxDecoration(
-                                          color: const Color(0xFF10B981)
+                                          color: (isThisOnline
+                                                  ? const Color(0xFF10B981)
+                                                  : Colors.amber)
                                               .withValues(alpha: 0.12),
                                           borderRadius:
                                               BorderRadius.circular(4),
                                         ),
-                                        child: const Text(
-                                          'Thermal POS',
+                                        child: Text(
+                                          isThisOnline ? 'Thermal POS' : 'Offline',
                                           style: TextStyle(
                                               fontSize: 10,
-                                              color: Color(0xFF10B981)),
+                                              color: isThisOnline
+                                                  ? const Color(0xFF10B981)
+                                                  : Colors.amber.shade800),
                                         ),
                                       ),
                                   ],

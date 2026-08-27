@@ -57,6 +57,7 @@ class PrinterConfigService extends ChangeNotifier {
   static const String kDefaultAgentUrl = 'http://127.0.0.1:18888';
   bool _isAgentConnected = false;
   List<String> _agentPrinters = [];
+  final Map<String, bool> _agentPrinterOnlineStatus = {};
   Timer? _agentHealthTimer;
 
   PrinterConfigService() {
@@ -233,6 +234,25 @@ class PrinterConfigService extends ChangeNotifier {
                 .toList() ??
             [];
         _agentPrinters = list;
+        _agentPrinterOnlineStatus.clear();
+
+        final details = data['details'] as List<dynamic>?;
+        if (details != null) {
+          for (final item in details) {
+            if (item is Map) {
+              final name = (item['name'] ?? '').toString().trim();
+              final isOnline = item['isOnline'] == true;
+              if (name.isNotEmpty) {
+                _agentPrinterOnlineStatus[name] = isOnline;
+              }
+            }
+          }
+        } else {
+          for (final name in list) {
+            _agentPrinterOnlineStatus[name] = true;
+          }
+        }
+
         _isAgentConnected = true;
         notifyListeners();
         return list;
@@ -241,6 +261,16 @@ class PrinterConfigService extends ChangeNotifier {
       debugPrint('⚠️ [PrinterConfigService] Agent printers error: $e');
     }
     return _agentPrinters;
+  }
+
+  /// Checks if a printer name is currently connected and ready (not offline/unplugged)
+  bool isPrinterOnline(String? printerName) {
+    if (printerName == null || printerName.trim().isEmpty) return false;
+    final clean = printerName.trim();
+    if (_isAgentConnected) {
+      return _agentPrinterOnlineStatus[clean] ?? false;
+    }
+    return _printers.any((p) => p.name.trim().toLowerCase() == clean.toLowerCase());
   }
 
   /// Sends PDF bytes to the agent for silent background printing
