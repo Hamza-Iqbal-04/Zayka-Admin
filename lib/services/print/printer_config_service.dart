@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:pdf/pdf.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -51,6 +53,12 @@ class PrinterConfigService extends ChangeNotifier {
   List<Printer> _printers = [];
   bool _isLoadingPrinters = false;
 
+  // QorePrint Agent Integration
+  static const String kDefaultAgentUrl = 'http://127.0.0.1:18888';
+  bool _isAgentConnected = false;
+  List<String> _agentPrinters = [];
+  Timer? _agentHealthTimer;
+
   PrinterConfigService() {
     _instance = this;
   }
@@ -58,6 +66,9 @@ class PrinterConfigService extends ChangeNotifier {
   bool get isLoaded => _isLoaded;
   bool get isLoading => _isLoadingPrinters;
   List<Printer> get printers => List.unmodifiable(_printers);
+  bool get isAgentConnected => _isAgentConnected;
+  List<String> get agentPrinters => List.unmodifiable(_agentPrinters);
+  String get agentUrl => kDefaultAgentUrl;
   String? get receiptPrinterName => _receiptPrinterName;
   String? get receiptPrinterUrl => _receiptPrinterUrl;
   String? get kitchenPrinterName => _kitchenPrinterName;
@@ -163,10 +174,147 @@ class PrinterConfigService extends ChangeNotifier {
       _isLoaded = true;
       notifyListeners();
       unawaited(refreshPrinters());
+      unawaited(checkAgentHealth());
+
+      _agentHealthTimer?.cancel();
+      _agentHealthTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+        checkAgentHealth();
+      });
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Init error: $e');
       _isLoaded = true;
     }
+  }
+
+  @override
+  void dispose() {
+    _agentHealthTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Checks if QorePrint local agent is active on 127.0.0.1:18888
+  Future<bool> checkAgentHealth() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$kDefaultAgentUrl/health'))
+          .timeout(const Duration(seconds: 2));
+
+      if (response.statusCode == 200) {
+        if (!_isAgentConnected) {
+          _isAgentConnected = true;
+          notifyListeners();
+          unawaited(refreshAgentPrinters());
+        }
+        return true;
+      }
+    } catch (_) {
+      // Agent is offline or unreachable
+    }
+
+    if (_isAgentConnected) {
+      _isAgentConnected = false;
+      notifyListeners();
+    }
+    return false;
+  }
+
+  /// Fetches real Windows printer names from the local agent
+  Future<List<String>> refreshAgentPrinters() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$kDefaultAgentUrl/printers'))
+          .timeout(const Duration(seconds: 3));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final list = (data['printers'] as List<dynamic>?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            [];
+        _agentPrinters = list;
+        _isAgentConnected = true;
+        notifyListeners();
+        return list;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Agent printers error: $e');
+    }
+    return _agentPrinters;
+  }
+
+  /// Sends PDF bytes to the agent for silent background printing
+  Future<bool> printViaAgent({
+    required String printerName,
+    required Uint8List pdfBytes,
+    required String jobName,
+  }) async {
+    try {
+      final payload = jsonEncode({
+        'printer': printerName,
+        'pdfBase64': base64Encode(pdfBytes),
+        'jobName': jobName,
+      });
+
+      final response = await http
+          .post(
+            Uri.parse('$kDefaultAgentUrl/print'),
+            headers: {'Content-Type': 'application/json'},
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 10));
+
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Print via agent failed: $e');
+      return false;
+    }
+  }
+
+  /// Kicks open the cash drawer attached to the thermal printer
+  Future<bool> kickCashDrawer(String printerName) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$kDefaultAgentUrl/open-cash-drawer'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'printer': printerName}),
+          )
+          .timeout(const Duration(seconds: 4));
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Cash drawer error: $e');
+      return false;
+    }
+  }
+
+  Future<void> setCustomPrinterName(PrinterSlot slot, String? name) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    switch (slot) {
+      case PrinterSlot.receipt:
+        _receiptPrinterName = name;
+        _receiptPrinterUrl = null;
+        if (name != null && name.trim().isNotEmpty) {
+          await _prefs?.setString(_keyReceiptName, name.trim());
+          await _prefs?.remove(_keyReceiptUrl);
+        } else {
+          await _prefs?.remove(_keyReceiptName);
+          await _prefs?.remove(_keyReceiptUrl);
+        }
+        break;
+      case PrinterSlot.kitchen:
+        _kitchenPrinterName = name;
+        _kitchenPrinterUrl = null;
+        if (name != null && name.trim().isNotEmpty) {
+          await _prefs?.setString(_keyKitchenName, name.trim());
+          await _prefs?.remove(_keyKitchenUrl);
+        } else {
+          await _prefs?.remove(_keyKitchenName);
+          await _prefs?.remove(_keyKitchenUrl);
+        }
+        break;
+    }
+    notifyListeners();
   }
 
   Future<void> refreshPrinters() async {

@@ -119,28 +119,60 @@ class PrintingService {
 
   static Future<void> _executeSinglePrintJob(_PrintJob job) async {
     final config = PrinterConfigService.instance;
+    final targetPrinterName = config.getPrinterName(job.slot);
+
+    // 1. QorePrint Agent: Zero-dialog silent printing across multiple printers
+    if (config.isAgentConnected &&
+        targetPrinterName != null &&
+        targetPrinterName.trim().isNotEmpty) {
+      debugPrint(
+          '🖨️ [PrintingService] Silent QorePrint Agent printing to $targetPrinterName (${job.slot.name})');
+      try {
+        final pdfBytes = await job.onLayout(config.pdfPageFormat);
+        final success = await config.printViaAgent(
+          printerName: targetPrinterName.trim(),
+          pdfBytes: pdfBytes,
+          jobName: job.jobName,
+        );
+        if (success) {
+          debugPrint(
+              '✅ [PrintingService] QorePrint success for ${job.jobName} -> $targetPrinterName');
+          return;
+        }
+      } catch (e) {
+        debugPrint(
+            '⚠️ [PrintingService] QorePrint failed: $e. Falling back to browser dialog...');
+      }
+    }
+
     final isSilent = config.isSilentEnabled(job.slot);
     final isConfigured = config.isConfigured(job.slot);
 
     if (isSilent && isConfigured) {
       final targetPrinter = await config.resolvePrinter(job.slot);
       if (targetPrinter != null) {
-        debugPrint('🖨️ [PrintingService] Silent printing to ${targetPrinter.name} (${job.slot.name})');
+        debugPrint(
+            '🖨️ [PrintingService] Silent printing to ${targetPrinter.name} (${job.slot.name})');
         final success = await Printing.directPrintPdf(
           printer: targetPrinter,
           onLayout: job.onLayout,
           name: job.jobName,
         );
         if (!success) {
-          debugPrint('⚠️ [PrintingService] directPrintPdf returned false for ${targetPrinter.name}');
+          debugPrint(
+              '⚠️ [PrintingService] directPrintPdf returned false for ${targetPrinter.name}');
         }
         return;
       } else {
         // Configured printer is missing / offline - DO NOT fall back to printers.first
-        final configuredName = config.getPrinterName(job.slot) ?? 'Configured Printer';
-        final slotLabel = job.slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
-        debugPrint('⚠️ [PrintingService] $slotLabel Printer "$configuredName" is offline or not found.');
-        _notifyPrinterOffline(job.context, slotLabel, configuredName, job.jobName, job.onLayout);
+        final configuredName =
+            config.getPrinterName(job.slot) ?? 'Configured Printer';
+        final slotLabel =
+            job.slot == PrinterSlot.receipt ? 'Receipt' : 'Kitchen';
+        debugPrint(
+            '⚠️ [PrintingService] $slotLabel Printer "$configuredName" is offline or not found.');
+        _notifyPrinterOffline(
+            job.context, slotLabel, configuredName, job.jobName, job.onLayout);
         return;
       }
     }

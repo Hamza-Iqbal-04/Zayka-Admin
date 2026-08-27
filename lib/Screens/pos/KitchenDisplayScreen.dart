@@ -32,6 +32,7 @@ import '../../../../services/orders/order_mutation_service.dart';
 import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../Widgets/PrintingService.dart';
+import '../../services/print/printer_config_service.dart';
 import '../../utils/responsive_helper.dart';
 import '../../utils/industry_context_extension.dart';
 import '../core/ConnectionUtils.dart';
@@ -67,6 +68,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
   final Set<String> _processedOrderIds = {};
   final Set<String> _alertedOrderIds = {};
   final Set<String> _autoAcceptingOrderIds = {};
+  final Set<String> _printedKotOrderIds = {};
   /// Guards against double-tapping Force Cancel on a stale order before the
   /// first write has a chance to complete and remove the card.
   final Set<String> _staleCancellingOrderIds = {};
@@ -500,6 +502,11 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             userScope: userScope,
             isAutoAccepted: true,
           );
+
+          // ── Auto-print KOT on 20s auto-accept (guarded against duplicate) ──
+          if (PrinterConfigService.instance.autoPrintKotOnAccept && mounted) {
+            unawaited(_autoPrintKotForKdsOrder(doc.id, doc.data(), docSnapshot: doc));
+          }
         } catch (e) {
           debugPrint('KDS: auto-accept failed for ${doc.id}: $e');
         } finally {
@@ -508,6 +515,33 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         }
       }
     });
+  }
+
+  Future<void> _autoPrintKotForKdsOrder(
+    String orderId,
+    Map<String, dynamic>? orderData, {
+    DocumentSnapshot<Map<String, dynamic>>? docSnapshot,
+  }) async {
+    if (_printedKotOrderIds.contains(orderId)) return;
+    _printedKotOrderIds.add(orderId);
+
+    try {
+      DocumentSnapshot? doc = docSnapshot;
+      if (doc == null || !doc.exists) {
+        doc = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .get();
+      }
+
+      if (doc.exists && mounted) {
+        debugPrint('🖨️ [KDS] Auto-printing KOT for accepted order $orderId');
+        await PrintingService.printKOT(context, doc);
+      }
+    } catch (e) {
+      _printedKotOrderIds.remove(orderId);
+      debugPrint('⚠️ [KDS] Error auto-printing KOT for $orderId: $e');
+    }
   }
 
   @override
@@ -1819,6 +1853,22 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
       );
 
       debugPrint('KDS: Updated $orderId -> $newStatus');
+
+      // ── Auto-print KOT on manual Chef Accept ──
+      final normalizedEffective = effectiveStatus.trim().toLowerCase();
+      final normalizedNew = newStatus.trim().toLowerCase();
+      final isAcceptAction = normalizedEffective == AppConstants.statusPreparing ||
+          normalizedNew == AppConstants.statusPreparing ||
+          normalizedEffective == 'preparing' ||
+          normalizedEffective == 'accept' ||
+          normalizedEffective == 'accepted';
+
+      if (isAcceptAction &&
+          PrinterConfigService.instance.autoPrintKotOnAccept &&
+          mounted) {
+        debugPrint('🖨️ [KDS] Manual Accept triggered for order $orderId -> Printing KOT...');
+        unawaited(_autoPrintKotForKdsOrder(orderId, orderData));
+      }
 
       if (effectiveStatus == AppConstants.statusNeedsAssignment ||
           newStatus == AppConstants.statusNeedsAssignment) {

@@ -359,16 +359,35 @@ class PosOrderLifecycle {
 
   static DateTime? kitchenResponseDeadlineFromData(Map<String, dynamic> data) {
     final raw = data['autoAcceptDeadline'] ?? data['kitchenResponseDeadline'];
-    if (raw == null) return null;
-    if (raw is Timestamp) return raw.toDate();
-    if (raw is DateTime) return raw;
-    if (raw is String) return DateTime.tryParse(raw);
+    if (raw != null) {
+      if (raw is Timestamp) return raw.toDate();
+      if (raw is DateTime) return raw;
+      if (raw is String) return DateTime.tryParse(raw);
 
-    try {
-      final converted = (raw as dynamic).toDate();
-      if (converted is DateTime) return converted;
-    } catch (_) {
-      // Ignore incompatible legacy values.
+      try {
+        final converted = (raw as dynamic).toDate();
+        if (converted is DateTime) return converted;
+      } catch (_) {
+        // Ignore incompatible legacy values.
+      }
+    }
+
+    // Fallback: If order is pending, compute 20-second deadline from creation timestamp
+    final stage = stageFromData(data);
+    if (stage == AppConstants.statusPending) {
+      final rawTime = data['timestamp'] ?? data['createdAt'];
+      DateTime? createdTime;
+      if (rawTime is Timestamp) {
+        createdTime = rawTime.toDate();
+      } else if (rawTime is DateTime) {
+        createdTime = rawTime;
+      } else if (rawTime is String) {
+        createdTime = DateTime.tryParse(rawTime);
+      }
+
+      if (createdTime != null) {
+        return createdTime.add(const Duration(seconds: 20));
+      }
     }
     return null;
   }

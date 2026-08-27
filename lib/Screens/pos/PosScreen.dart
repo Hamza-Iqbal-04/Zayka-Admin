@@ -2867,6 +2867,7 @@ class _PosScreenState extends State<PosScreen> {
     final pos = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
     final wasOffline = context.read<ConnectivityService>().isOffline;
+    final printerConfig = context.read<PrinterConfigService>();
 
     if (pos.orderType == PosOrderType.dineIn && pos.selectedTableId == null) {
       if (mounted) {
@@ -2879,7 +2880,7 @@ class _PosScreenState extends State<PosScreen> {
     }
 
     try {
-      await pos.submitOrder(
+      final orderId = await pos.submitOrder(
         userScope: userScope,
         branchIds: [activeBranchId],
         initialStatus: AppConstants.statusPending,
@@ -2896,6 +2897,10 @@ class _PosScreenState extends State<PosScreen> {
               backgroundColor: Colors.amber.shade800,
             ),
           );
+        }
+
+        if (printerConfig.autoPrintKotOnPosSubmit && orderId.isNotEmpty) {
+          unawaited(_printKotForOrder(orderId));
         }
       }
     } catch (e) {
@@ -3025,7 +3030,9 @@ class _PosScreenState extends State<PosScreen> {
       } catch (e) {
         debugPrint('⚠️ POS payment flow closed with an error: $e');
       } finally {
-        criticalLease.release();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          criticalLease.release();
+        });
       }
     } finally {
       if (mounted) {
@@ -3038,10 +3045,12 @@ class _PosScreenState extends State<PosScreen> {
     if (!mounted) return;
     try {
       final config = PrinterConfigService.instance;
-      // If silent printing is enabled and auto-print on payment is enabled, print directly without modal dialog
-      if (config.autoPrintReceiptOnPayment &&
-          config.isSilentEnabled(PrinterSlot.receipt) &&
-          config.isConfigured(PrinterSlot.receipt)) {
+      final isSilentReceipt = config.isAgentConnected ||
+          (config.isSilentEnabled(PrinterSlot.receipt) &&
+              config.isConfigured(PrinterSlot.receipt));
+
+      // If auto-print on payment is enabled and silent printing is active, print customer receipt directly without modal dialog
+      if (config.autoPrintReceiptOnPayment && isSilentReceipt) {
         unawaited(_printReceipt(orderId));
         return;
       }
@@ -3090,6 +3099,30 @@ class _PosScreenState extends State<PosScreen> {
       _showPosMessage(
         'Payment completed. Receipt prompt could not open; POS has been refreshed.',
       );
+    }
+  }
+
+  Future<void> _printKotForOrder(String orderId) async {
+    try {
+      DocumentSnapshot? orderDoc;
+      for (int i = 0; i < 15; i++) {
+        final doc = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionOrders)
+            .doc(orderId)
+            .get();
+        if (doc.exists) {
+          orderDoc = doc;
+          break;
+        }
+        await Future.delayed(const Duration(milliseconds: 200));
+      }
+
+      if (orderDoc != null && orderDoc.exists && mounted) {
+        debugPrint('🖨️ [PosScreen] Auto-printing KOT for order $orderId');
+        await PrintingService.printKOT(context, orderDoc);
+      }
+    } catch (e) {
+      debugPrint('⚠️ Error auto-printing KOT on POS submit: $e');
     }
   }
 

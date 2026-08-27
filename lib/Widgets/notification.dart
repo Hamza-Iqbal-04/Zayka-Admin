@@ -622,6 +622,7 @@ class OrderNotificationService with ChangeNotifier {
             isAutoAccepted: true,
           );
           debugPrint("✅ Auto-accepted POS order $orderId after 15s");
+          unawaited(_printAcceptedOrderSafely(orderId));
         } else {
           debugPrint("ℹ️ POS order $orderId was already handled (status: $status, decision: $decision)");
         }
@@ -643,12 +644,20 @@ class OrderNotificationService with ChangeNotifier {
           .timeout(const Duration(seconds: 8));
       if (!orderDoc.exists) return;
 
-      final printContext = _navigatorKey?.currentContext;
-      if (printContext == null || !printContext.mounted) return;
+      var printContext = _navigatorKey?.currentContext;
+      if (printContext == null || !printContext.mounted) {
+        await Future.delayed(const Duration(milliseconds: 500));
+        printContext = _navigatorKey?.currentContext;
+      }
+      if (printContext == null || !printContext.mounted) {
+        debugPrint("⚠️ [OrderNotificationService] Cannot auto-print KOT: navigator context not mounted");
+        return;
+      }
 
       final config = PrinterConfigService.instance;
       // 1. Auto-print KOT to Kitchen Printer (defaults to true)
       if (config.autoPrintKotOnAccept) {
+        debugPrint("🖨️ [OrderNotificationService] Auto-printing KOT for accepted order $orderId");
         await PrintingService.printKOT(printContext, orderDoc)
             .timeout(const Duration(seconds: 25));
         debugPrint("✅ Auto-printed KOT for accepted order $orderId");
@@ -656,6 +665,7 @@ class OrderNotificationService with ChangeNotifier {
 
       // 2. Auto-print Receipt to Receipt Printer (defaults to false on accept, only if explicitly enabled)
       if (config.autoPrintReceiptOnAccept) {
+        debugPrint("🖨️ [OrderNotificationService] Auto-printing Receipt for accepted order $orderId");
         await PrintingService.printReceipt(printContext, orderDoc)
             .timeout(const Duration(seconds: 25));
         debugPrint("✅ Auto-printed Receipt for accepted order $orderId");
@@ -807,6 +817,7 @@ class OrderNotificationService with ChangeNotifier {
                   isAutoAccepted: true,
                 );
                 debugPrint("✅ Auto-accepted order $orderId");
+                unawaited(_printAcceptedOrderSafely(orderId));
               } catch (e) {
                 debugPrint("❌ Auto-accept failed: $e");
               }
