@@ -26,14 +26,14 @@ Future<void> main(List<String> args) async {
       _ensureWindowsStartup();
     }
 
-    // 2. Start HTTP server on 127.0.0.1:18888
+    // 2. Start HTTP server on port 18888 (accessible locally and on LAN for iPads/tablets)
     final server = await HttpServer.bind(
-      InternetAddress.loopbackIPv4,
+      InternetAddress.anyIPv4,
       kAgentPort,
       shared: true,
     );
 
-    _log('QorePrint Agent v$kAgentVersion is active on http://127.0.0.1:$kAgentPort');
+    _log('QorePrint Agent v$kAgentVersion is active on port $kAgentPort (0.0.0.0 & 127.0.0.1)');
 
     server.listen(
       (HttpRequest request) {

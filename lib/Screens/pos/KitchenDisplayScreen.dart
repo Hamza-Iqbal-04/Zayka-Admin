@@ -114,7 +114,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     }, onError: (error) {
       debugPrint('⚠️ KitchenDisplayScreen aggregator config error: $error');
     });
-    _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+    _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _kdsNow = TimeUtils.nowQatar());
     });
     _autoAcceptTimer = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -2247,7 +2247,7 @@ class _OdooKdsCardState extends State<OdooKdsCard> {
     final cardStatus = _cardStatus(stage, _data);
     final awaitingChefDecision = PosService.requiresKitchenDecision(_data);
     final decisionSecondsRemaining =
-        PosService.getKitchenDecisionSecondsRemaining(_data);
+        PosService.getKitchenDecisionSecondsRemaining(_data, now: widget.now);
 
     final isNew = cardStatus == _KdsCardStatus.toCook &&
         (stage == AppConstants.statusPending ||

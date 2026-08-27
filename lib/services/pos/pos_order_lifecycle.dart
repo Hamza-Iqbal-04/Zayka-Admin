@@ -398,7 +398,8 @@ class PosOrderLifecycle {
   }) {
     final deadline = kitchenResponseDeadlineFromData(data);
     if (deadline == null) return null;
-    final remaining = deadline.difference(now ?? DateTime.now());
+    final current = now ?? DateTime.now();
+    final remaining = deadline.toUtc().difference(current.toUtc());
     return remaining.isNegative ? Duration.zero : remaining;
   }
 
