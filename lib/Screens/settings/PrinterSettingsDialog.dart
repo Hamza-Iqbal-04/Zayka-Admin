@@ -236,6 +236,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
     AppThemeColors colors,
     PrinterConfigService printerService,
   ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final isConnected = printerService.isAgentConnected;
 
     if (isConnected) {
@@ -445,19 +446,40 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           ),
           const SizedBox(height: 10),
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.circular(8),
+              color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.04),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isDark ? Colors.white12 : Colors.black.withValues(alpha: 0.08),
+              ),
             ),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.info_outline, size: 14, color: colors.textSecondary),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    'Setup: 1. Click Download  •  2. Double-click Install-QorePrint.bat  •  3. Done! Starts silently on PC boot.',
-                    style: TextStyle(fontSize: 11, color: colors.textSecondary),
+                const Row(
+                  children: [
+                    Icon(Icons.help_outline_rounded,
+                        size: 15, color: Color(0xFFF59E0B)),
+                    SizedBox(width: 6),
+                    Text(
+                      'Quick 2-Step Setup:',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '1. Click "Download QorePrint Setup (.zip)" above.\n'
+                  '2. Extract the folder and double-click "Install-QorePrint.bat" once.\n'
+                  '• That\'s it! Runs 100% invisibly in the background and auto-starts every morning on Windows boot.',
+                  style: TextStyle(
+                    fontSize: 11,
+                    height: 1.4,
+                    color: colors.textSecondary,
                   ),
                 ),
               ],
@@ -796,7 +818,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   children: [
                     Switch(
                       value: isAgent || isSilent,
-                      activeColor: accentColor,
+                      activeThumbColor: accentColor,
                       onChanged: isAgent
                           ? null
                           : (configuredUrl == null
@@ -1057,7 +1079,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnPosSubmit,
-            activeColor: colors.primary,
+            activeThumbColor: colors.primary,
             title: Text(
               'Auto-print KOT on POS Submit ("Send to Kitchen")',
               style: TextStyle(
@@ -1080,7 +1102,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnAccept,
-            activeColor: colors.primary,
+            activeThumbColor: colors.primary,
             title: Text(
               'Auto-print KOT on Online Order Accept',
               style: TextStyle(
@@ -1102,7 +1124,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnPayment,
-            activeColor: colors.primary,
+            activeThumbColor: colors.primary,
             title: Text(
               'Auto-print Receipt on POS Payment',
               style: TextStyle(
@@ -1124,7 +1146,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnAccept,
-            activeColor: colors.primary,
+            activeThumbColor: colors.primary,
             title: Text(
               'Auto-print Customer Receipt on Order Accept',
               style: TextStyle(

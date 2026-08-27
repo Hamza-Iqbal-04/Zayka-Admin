@@ -144,20 +144,11 @@ class _OrderCancellationRequestListenerState
 
     if (isSuperAdmin && branchIds.isEmpty) return [base.limit(150)];
     if (branchIds.isEmpty) return const [];
-    if (branchIds.length == 1) {
-      return [
-        base.where('branchIds', arrayContains: branchIds.first).limit(150),
-      ];
-    }
 
     final queries = <Query<Map<String, dynamic>>>[];
-    for (var i = 0; i < branchIds.length; i += 10) {
-      final end = i + 10 > branchIds.length ? branchIds.length : i + 10;
-      final chunk = branchIds.sublist(i, end);
+    for (final branchId in branchIds) {
       queries.add(
-        chunk.length == 1
-            ? base.where('branchIds', arrayContains: chunk.first).limit(150)
-            : base.where('branchIds', arrayContainsAny: chunk).limit(150),
+        base.where('branchIds', arrayContains: branchId).limit(150),
       );
     }
     return queries;

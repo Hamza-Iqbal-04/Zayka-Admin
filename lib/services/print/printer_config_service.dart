@@ -322,10 +322,18 @@ class PrinterConfigService extends ChangeNotifier {
     _isLoadingPrinters = true;
     notifyListeners();
     try {
-      final list = await Printing.listPrinters();
-      _printers = list;
+      if (!kIsWeb) {
+        final list = await Printing.listPrinters();
+        _printers = list;
+      } else {
+        // On Flutter Web, browsers cannot enumerate local OS printers natively.
+        // We fetch system printers via the local QorePrint Agent daemon!
+        await refreshAgentPrinters();
+      }
     } catch (e) {
-      debugPrint('⚠️ [PrinterConfigService] Scan error: $e');
+      if (e is! UnimplementedError) {
+        debugPrint('⚠️ [PrinterConfigService] Scan error: $e');
+      }
     } finally {
       _isLoadingPrinters = false;
       notifyListeners();
@@ -336,6 +344,11 @@ class PrinterConfigService extends ChangeNotifier {
   /// CRITICAL: If the printer is not found or not configured, this returns `null`.
   /// It NEVER falls back to `printers.first`.
   Future<Printer?> resolvePrinter(PrinterSlot slot) async {
+    if (kIsWeb) {
+      // On web, direct resolution via Printing.listPrinters() is not supported by browsers.
+      return null;
+    }
+
     final targetName = getPrinterName(slot);
     final targetUrl = slot == PrinterSlot.receipt
         ? _receiptPrinterUrl
@@ -377,7 +390,9 @@ class PrinterConfigService extends ChangeNotifier {
 
       return null;
     } catch (e) {
-      debugPrint('⚠️ [PrinterConfigService] Error listing printers: $e');
+      if (e is! UnimplementedError) {
+        debugPrint('⚠️ [PrinterConfigService] Error listing printers: $e');
+      }
       return null;
     }
   }
