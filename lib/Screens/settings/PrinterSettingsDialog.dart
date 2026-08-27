@@ -324,7 +324,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   ),
                   onPressed: () async {
-                    final url = Uri.parse('/downloads/Install-QorePrint.bat');
+                    final url = Uri.parse('/downloads/QorePrint-Setup.zip');
                     await launchUrl(url, mode: LaunchMode.platformDefault);
                   },
                 ),
@@ -394,33 +394,19 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.download_rounded, size: 16),
-                label: const Text('Download 1-Click Installer (.bat)'),
+                label: const Text('Download QorePrint Setup (.zip)'),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFFF59E0B),
                   foregroundColor: Colors.black,
                   textStyle: const TextStyle(
                       fontSize: 12, fontWeight: FontWeight.bold),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
-                  final url = Uri.parse('/downloads/Install-QorePrint.bat');
-                  await launchUrl(url, mode: LaunchMode.platformDefault);
-                },
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.description_outlined, size: 16),
-                label: const Text('Download .exe only'),
-                style: OutlinedButton.styleFrom(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                ),
-                onPressed: () async {
-                  final url = Uri.parse('/downloads/QorePrint.exe');
+                  final url = Uri.parse('/downloads/QorePrint-Setup.zip');
                   await launchUrl(url, mode: LaunchMode.platformDefault);
                 },
               ),
