@@ -248,64 +248,87 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             color: const Color(0xFF10B981).withValues(alpha: 0.3),
           ),
         ),
-        child: Row(
+        child: Column(
           children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF10B981).withValues(alpha: 0.2),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.bolt_rounded,
-                color: Color(0xFF10B981),
-                size: 20,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Row(
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.bolt_rounded,
+                    color: Color(0xFF10B981),
+                    size: 20,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      const Row(
+                        children: [
+                          Text(
+                            'QorePrint Agent Connected',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF10B981),
+                            ),
+                          ),
+                          SizedBox(width: 6),
+                          Icon(Icons.check_circle_rounded,
+                              size: 14, color: Color(0xFF10B981)),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
                       Text(
-                        'QorePrint Agent Connected',
+                        'Silent thermal printing is ACTIVE on this device. KOTs and Receipts print directly with zero browser popups.',
                         style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF10B981),
+                          fontSize: 12,
+                          color: colors.textSecondary,
                         ),
                       ),
-                      SizedBox(width: 6),
-                      Icon(Icons.check_circle_rounded,
-                          size: 14, color: Color(0xFF10B981)),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Silent multi-printer auto-printing is ACTIVE. Orders and KOTs print directly with zero browser dialogs.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: _checkingAgent
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.refresh_rounded, size: 18),
+                  tooltip: 'Refresh Printers',
+                  onPressed: () async {
+                    setState(() => _checkingAgent = true);
+                    await printerService.refreshAgentPrinters();
+                    if (mounted) setState(() => _checkingAgent = false);
+                  },
+                ),
+              ],
             ),
-            IconButton(
-              icon: _checkingAgent
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.refresh_rounded, size: 18),
-              tooltip: 'Refresh Printers',
-              onPressed: () async {
-                setState(() => _checkingAgent = true);
-                await printerService.refreshAgentPrinters();
-                if (mounted) setState(() => _checkingAgent = false);
-              },
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  icon: const Icon(Icons.download_rounded, size: 14),
+                  label: const Text('Download Agent for Another PC', style: TextStyle(fontSize: 11)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF10B981),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  ),
+                  onPressed: () async {
+                    final url = Uri.parse('/downloads/Install-QorePrint.bat');
+                    await launchUrl(url, mode: LaunchMode.platformDefault);
+                  },
+                ),
+              ],
             ),
           ],
         ),
@@ -353,7 +376,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'To route KOTs to Kitchen & Receipts to Counter silently without Chrome popups, launch the background print agent on this PC.',
+                      'To route KOTs to Kitchen & Receipts to Counter silently without Chrome print popups, run the background print agent on this PC.',
                       style: TextStyle(
                         fontSize: 12,
                         color: colors.textSecondary,
@@ -365,11 +388,13 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.download_rounded, size: 16),
-                label: const Text('Download Print Agent (1-Click)'),
+                label: const Text('Download 1-Click Installer (.bat)'),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFFF59E0B),
                   foregroundColor: Colors.black,
@@ -381,11 +406,24 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
+                  final url = Uri.parse('/downloads/Install-QorePrint.bat');
+                  await launchUrl(url, mode: LaunchMode.platformDefault);
+                },
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.description_outlined, size: 16),
+                label: const Text('Download .exe only'),
+                style: OutlinedButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: () async {
                   final url = Uri.parse('/downloads/QorePrint.exe');
                   await launchUrl(url, mode: LaunchMode.platformDefault);
                 },
               ),
-              const SizedBox(width: 8),
               OutlinedButton.icon(
                 icon: _checkingAgent
                     ? const SizedBox(
@@ -411,13 +449,33 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     SnackBar(
                       content: Text(ok
                           ? '✅ QorePrint Agent connected!'
-                          : '⚠️ Agent not detected. Make sure QorePrint.exe is running.'),
+                          : '⚠️ Agent not detected. Make sure QorePrint is running.'),
                       duration: const Duration(seconds: 2),
                     ),
                   );
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.04),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.info_outline, size: 14, color: colors.textSecondary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Setup: 1. Click Download  •  2. Double-click Install-QorePrint.bat  •  3. Done! Starts silently on PC boot.',
+                    style: TextStyle(fontSize: 11, color: colors.textSecondary),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),
