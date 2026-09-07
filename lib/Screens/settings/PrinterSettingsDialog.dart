@@ -830,7 +830,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   children: [
                     Switch(
                       value: isAgent || isSilent,
-                      activeThumbColor: accentColor,
+                      activeColor: accentColor,
                       onChanged: isAgent
                           ? null
                           : (configuredUrl == null
@@ -1091,7 +1091,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnPosSubmit,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-print KOT on POS Submit ("Send to Kitchen")',
               style: TextStyle(
@@ -1114,7 +1114,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintKotOnAccept,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-print KOT on Online Order Accept',
               style: TextStyle(
@@ -1136,7 +1136,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnPayment,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-print Receipt on POS Payment',
               style: TextStyle(
@@ -1158,7 +1158,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             value: printerService.autoPrintReceiptOnAccept,
-            activeThumbColor: colors.primary,
+            activeColor: colors.primary,
             title: Text(
               'Auto-print Customer Receipt on Order Accept',
               style: TextStyle(

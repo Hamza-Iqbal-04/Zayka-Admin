@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/expense_model.dart';
+import '../../utils/currency_formatter.dart';
 import '../SafeDropdown.dart';
 
 class PurchasedIngredientPicker extends StatefulWidget {
@@ -361,7 +362,7 @@ class _PurchasedIngredientPickerState
                     children: [
                       Text(
                         item.unitCost != null && item.unitCost! > 0
-                            ? 'Unit cost: QAR ${item.unitCost!.toStringAsFixed(2)}'
+                            ? 'Unit cost: ${CurrencyFormatter.format(item.unitCost!)}'
                             : 'Unit: ${item.unit}',
                         style: const TextStyle(fontSize: 11),
                       ),

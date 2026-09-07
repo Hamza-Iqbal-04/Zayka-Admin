@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../utils/app_logger.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import '../main.dart';
 import 'TimeUtils.dart';
 import '../Widgets/RiderAssignment.dart';
@@ -90,10 +88,6 @@ class OrderService {
       AppConstants.collectionOrders,
     );
 
-    if (orderType != null && orderType != 'all') {
-      arrayQuery = arrayQuery.where('Order_type', isEqualTo: orderType);
-    }
-
     // Performance Optimization for KDS/POS: Only fetch actively moving tickets
     if (activeOnly) {
       arrayQuery = arrayQuery
@@ -122,7 +116,19 @@ class OrderService {
           final bTs = _timestampMillis(b.data()['timestamp']);
           return aTs.compareTo(bTs);
         },
-      );
+      ).map((docs) {
+        if (orderType != null && orderType != 'all') {
+          final normalizedTarget = AppConstants.normalizeOrderType(orderType);
+          return docs.where((doc) {
+            final raw = (doc.data()['Order_type'] ??
+                    doc.data()['orderType'] ??
+                    doc.data()['type'])
+                ?.toString();
+            return AppConstants.normalizeOrderType(raw) == normalizedTarget;
+          }).toList();
+        }
+        return docs;
+      });
     } else {
       // Order screens should only show current day orders by default
       // Handled efficiently by querying the time slice and filtering status locally
@@ -147,9 +153,20 @@ class OrderService {
           return bTs.compareTo(aTs);
         },
       ).map((docs) {
+        var filtered = docs;
+        if (orderType != null && orderType != 'all') {
+          final normalizedTarget = AppConstants.normalizeOrderType(orderType);
+          filtered = filtered.where((doc) {
+            final raw = (doc.data()['Order_type'] ??
+                    doc.data()['orderType'] ??
+                    doc.data()['type'])
+                ?.toString();
+            return AppConstants.normalizeOrderType(raw) == normalizedTarget;
+          }).toList();
+        }
         if (status != 'all') {
           final normalizedStatus = AppConstants.normalizeStatus(status);
-          return docs.where((doc) {
+          filtered = filtered.where((doc) {
             final docData = doc.data();
             final docStatus = AppConstants.normalizeStatus(
               (docData['status'] ?? '').toString(),
@@ -157,7 +174,7 @@ class OrderService {
             return docStatus == normalizedStatus;
           }).toList();
         }
-        return docs;
+        return filtered;
       });
     }
   }
@@ -566,19 +583,22 @@ class OrderService {
             }
             updates['cancelledBy'] = sanitizedEmail;
 
+            final String? riderId = data['riderId']?.toString();
+            DocumentSnapshot? driverDoc;
+            DocumentReference? driverRef;
+            if (riderId != null && riderId.isNotEmpty) {
+              driverRef =
+                  _db.collection(AppConstants.collectionStaff).doc(riderId);
+              driverDoc = await transaction.get(driverRef);
+            }
+
             transaction.update(orderRef, updates);
 
-            final String? riderId = data['riderId'];
-            if (riderId != null && riderId.isNotEmpty) {
-              final driverRef =
-                  _db.collection(AppConstants.collectionStaff).doc(riderId);
-              final driverDoc = await transaction.get(driverRef);
-              if (driverDoc.exists) {
-                transaction.update(driverRef, {
-                  'assignedOrderId': '',
-                  'isAvailable': true,
-                });
-              }
+            if (driverDoc != null && driverDoc.exists && driverRef != null) {
+              transaction.update(driverRef, {
+                'assignedOrderId': '',
+                'isAvailable': true,
+              });
             }
           }).timeout(AppConstants.firestoreWriteTimeout);
 
@@ -593,6 +613,29 @@ class OrderService {
               final tableId = finalData['tableId']?.toString() ?? '';
               final qrSessionId =
                   finalData['qrSessionId']?.toString().trim() ?? '';
+
+              if (finalData['inventoryDeducted'] == true &&
+                  finalData['inventoryRestored'] != true) {
+                final branchIds = finalData['branchIds'] is List
+                    ? List<String>.from(finalData['branchIds'])
+                    : finalData['branchId'] != null
+                        ? [finalData['branchId'].toString()]
+                        : <String>[];
+                unawaited(
+                  InventoryService().restoreForOrder(
+                    orderId: sanitizedOrderId,
+                    branchIds: branchIds,
+                    recordedBy: sanitizedEmail,
+                  ).catchError((e, stack) {
+                    AppLogger.error(
+                      '⛔ OrderService: Background inventory restoration failed',
+                      error: e,
+                      stackTrace: stack,
+                      context: {'orderId': sanitizedOrderId},
+                    );
+                  }),
+                );
+              }
 
               if (qrSessionId.isNotEmpty) {
                 unawaited(
@@ -714,25 +757,21 @@ class OrderService {
               },
             ]);
 
+            // PRE-FETCH: Read driver document before any write operation
+            final String? riderId = data['riderId']?.toString();
+            DocumentSnapshot? driverDoc;
+            DocumentReference? driverRef;
+            if (riderId != null && riderId.isNotEmpty) {
+              driverRef =
+                  _db.collection(AppConstants.collectionStaff).doc(riderId);
+              driverDoc = await transaction.get(driverRef);
+            }
+
             // INDUSTRY GRADE FIX: Auto-Assignment Loop Bug
             // If KDS recalls an order, instantly strip the old rider to prevent ghost dispatching.
             if (isRecallToKitchen) {
               updateData['riderId'] = FieldValue.delete();
               updateData['autoAssignStarted'] = FieldValue.delete();
-
-              final String? oldRiderId = data['riderId'];
-              if (oldRiderId != null && oldRiderId.isNotEmpty) {
-                final driverRef = _db
-                    .collection(AppConstants.collectionStaff)
-                    .doc(oldRiderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': '',
-                    'isAvailable': true,
-                  });
-                }
-              }
             }
 
             if (newStatus == AppConstants.statusPreparing &&
@@ -766,25 +805,16 @@ class OrderService {
             if (newStatus == AppConstants.statusDelivered) {
               updateData['timestamps.delivered'] = FieldValue.serverTimestamp();
               updateData['deliveredAt'] = FieldValue.serverTimestamp();
+              // When delivered directly without a rider, remove active assignment flags
+              if (riderId == null || riderId.isEmpty) {
+                updateData['autoAssignStarted'] = FieldValue.delete();
+              }
             } else if (AppConstants.statusEquals(
               newStatus,
               AppConstants.statusPickedUp,
             )) {
               updateData['timestamps.pickedUp'] = FieldValue.serverTimestamp();
               updateData['pickedUpAt'] = FieldValue.serverTimestamp();
-              final String? riderId = data['riderId'] as String?;
-              if (riderId != null && riderId.isNotEmpty) {
-                final driverRef =
-                    _db.collection(AppConstants.collectionStaff).doc(riderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': sanitizedOrderId,
-                    'isAvailable': false,
-                    'status': 'on_delivery',
-                  });
-                }
-              }
             } else if (newStatus == AppConstants.statusRiderAssigned) {
               updateData['timestamps.riderAssigned'] =
                   FieldValue.serverTimestamp();
@@ -803,11 +833,43 @@ class OrderService {
               updateData['paidAt'] = FieldValue.serverTimestamp();
             } else if (newStatus == AppConstants.statusRefunded) {
               updateData['timestamps.refunded'] = FieldValue.serverTimestamp();
-              if (sanitizedReason != null)
+              if (sanitizedReason != null) {
                 updateData['refundReason'] = sanitizedReason;
+              }
             }
 
+            // --- ALL WRITES PERFORMED TOGETHER ---
             transaction.update(orderRef, updateData);
+
+            if (driverDoc != null && driverDoc.exists && driverRef != null) {
+              if (isRecallToKitchen) {
+                transaction.update(driverRef, {
+                  'assignedOrderId': '',
+                  'isAvailable': true,
+                });
+              } else if (AppConstants.statusEquals(
+                newStatus,
+                AppConstants.statusPickedUp,
+              )) {
+                transaction.update(driverRef, {
+                  'assignedOrderId': sanitizedOrderId,
+                  'isAvailable': false,
+                  'status': 'on_delivery',
+                });
+              } else if (newStatus == AppConstants.statusDelivered) {
+                final String orderType =
+                    (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '')
+                        .toString()
+                        .toLowerCase();
+                if (orderType == 'delivery' || AppConstants.isDeliveryOrder(orderType)) {
+                  transaction.update(driverRef, {
+                    'assignedOrderId': '',
+                    'isAvailable': true,
+                    'status': 'online',
+                  });
+                }
+              }
+            }
 
             const terminalForDeduction = {
               AppConstants.statusDelivered,
@@ -821,30 +883,11 @@ class OrderService {
                   ? List<String>.from(data['branchIds'])
                   : <String>[];
             }
-
-            if (newStatus == AppConstants.statusDelivered) {
-              final String orderType =
-                  (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '')
-                      .toString()
-                      .toLowerCase();
-              final String? riderId = data['riderId'] as String?;
-
-              if (orderType == 'delivery' &&
-                  riderId != null &&
-                  riderId.isNotEmpty) {
-                final driverRef =
-                    _db.collection(AppConstants.collectionStaff).doc(riderId);
-                final driverDoc = await transaction.get(driverRef);
-                if (driverDoc.exists) {
-                  transaction.update(driverRef, {
-                    'assignedOrderId': '',
-                    'isAvailable': true,
-                    'status': 'online',
-                  });
-                }
-              }
-            }
           }).timeout(AppConstants.firestoreWriteTimeout);
+
+          if (newStatus == AppConstants.statusDelivered) {
+            unawaited(RiderAssignmentService.cancelAutoAssignment(sanitizedOrderId).catchError((_) {}));
+          }
 
           if (needsInventoryDeduction) {
             // Deduct inventory OUTSIDE the transaction to prevent 10-second timeout

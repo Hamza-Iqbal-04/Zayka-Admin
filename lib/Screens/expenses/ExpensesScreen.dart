@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
@@ -11,8 +12,6 @@ import '../../Widgets/expenses/ExpenseFormSheet.dart';
 import '../../Widgets/expenses/ExpensePaymentDialog.dart';
 import '../../Widgets/expenses/ExpenseDetailSheet.dart';
 import '../../utils/responsive_helper.dart';
-import '../../services/expenses/expense_export_service.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 import '../../services/core/screen_action_service.dart';
@@ -51,6 +50,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   ExpenseSortOption _sortOption = ExpenseSortOption.dateAddedDesc;
 
   final _searchController = TextEditingController();
+  Timer? _searchDebounceTimer;
 
   Future<List<ExpenseModel>>? _expensesFuture;
   List<String> _currentBranchIds = [];
@@ -131,13 +131,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     }
   }
 
-  void _showDetailSheet(ExpenseModel expense) {
-    showModalBottomSheet(
+  Future<void> _showDetailSheet(ExpenseModel expense) async {
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => ExpenseDetailSheet(expense: expense),
     );
+    if (mounted) {
+      setState(() {
+        _expensesFuture = null;
+      });
+    }
   }
 
   bool get _canEditExpenseByRole {
@@ -154,6 +159,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
 
   @override
   void dispose() {
+    _searchDebounceTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -349,12 +355,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               final pct = ((totalInRange - prevTotal) / prevTotal) * 100;
               trendIsUp = pct > 0;
               trendText =
-                  '${trendIsUp ? '▲' : '▼'} ${pct.abs().toStringAsFixed(3)}% vs prev';
+                  '${trendIsUp ? '▲' : '▼'} ${pct.abs().toStringAsFixed(1)}% vs prev';
             }
             final normalizedTrendText =
                 trendText?.replaceFirst('▲', '+').replaceFirst('▼', '-');
 
             // Apply UI Filters to list
+            final effectiveSearch = _searchQuery.isNotEmpty
+                ? _searchQuery
+                : currentSearchQuery.trim().toLowerCase();
+
             final filteredList = allExpenses.where((e) {
               if (_selectedCategory != null &&
                   e.category != _selectedCategory) {
@@ -392,12 +402,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 }
               }
 
-              if (currentSearchQuery.isNotEmpty) {
-                if (!e.title.toLowerCase().contains(currentSearchQuery) &&
-                    !(e.vendorName
-                            ?.toLowerCase()
-                            .contains(currentSearchQuery) ??
-                        false)) {
+              if (effectiveSearch.isNotEmpty) {
+                final titleMatches = e.title.toLowerCase().contains(effectiveSearch);
+                final vendorMatches =
+                    e.vendorName?.toLowerCase().contains(effectiveSearch) ?? false;
+                final descMatches =
+                    e.description?.toLowerCase().contains(effectiveSearch) ?? false;
+                if (!titleMatches && !vendorMatches && !descMatches) {
                   return false;
                 }
               }
@@ -450,11 +461,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       ),
                     ),
 
-                  // 2. Summary Cards
+                  // Summary Cards
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
-                          isDesktop ? 24 : 16, 8, isDesktop ? 24 : 16, 24),
+                          isDesktop ? 24 : 16,
+                          isDesktop ? 24 : 8,
+                          isDesktop ? 24 : 16,
+                          24),
                       child: LayoutBuilder(builder: (context, _) {
                         final totalProgress = totalInRange <= 0 ? 0.08 : 1.0;
                         final recurringProgress = totalInRange <= 0
@@ -621,7 +635,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                               runSpacing: 12,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                // Search
+                                // Search (Debounced)
                                 SizedBox(
                                   width: narrow
                                       ? constraints.maxWidth
@@ -643,8 +657,18 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                         borderSide: BorderSide.none,
                                       ),
                                     ),
-                                    onChanged: (v) => setState(
-                                        () => _searchQuery = v.toLowerCase()),
+                                    onChanged: (v) {
+                                      _searchDebounceTimer?.cancel();
+                                      _searchDebounceTimer = Timer(
+                                        const Duration(milliseconds: 300),
+                                        () {
+                                          if (mounted) {
+                                            setState(() => _searchQuery =
+                                                v.trim().toLowerCase());
+                                          }
+                                        },
+                                      );
+                                    },
                                   ),
                                 ),
 
@@ -683,6 +707,31 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                     ],
                                     onChanged: (v) =>
                                         setState(() => _selectedCategory = v),
+                                    isDark: isDark,
+                                    theme: theme,
+                                  ),
+                                ),
+
+                                // Frequency
+                                SizedBox(
+                                  width: narrow
+                                      ? constraints.maxWidth
+                                      : controlWidth,
+                                  child: _buildModernDropdown<ExpenseFrequency?>(
+                                    value: _selectedFrequency,
+                                    hint: 'Frequency',
+                                    items: [
+                                      const DropdownMenuItem(
+                                          value: null,
+                                          child: Text('All Frequencies')),
+                                      ...ExpenseFrequency.values.map((e) =>
+                                          DropdownMenuItem(
+                                              value: e,
+                                              child:
+                                                  Text(_capitalize(e.name)))),
+                                    ],
+                                    onChanged: (v) =>
+                                        setState(() => _selectedFrequency = v),
                                     isDark: isDark,
                                     theme: theme,
                                   ),
@@ -760,27 +809,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
     );
   }
 
-  IconData _getCatIcon(ExpenseCategory cat) {
-    switch (cat) {
-      case ExpenseCategory.rent:
-        return Icons.home_work_outlined;
-      case ExpenseCategory.utilities:
-        return Icons.bolt_outlined;
-      case ExpenseCategory.salaries:
-        return Icons.people_outline;
-      case ExpenseCategory.maintenance:
-        return Icons.build_outlined;
-      case ExpenseCategory.marketing:
-        return Icons.campaign_outlined;
-      case ExpenseCategory.supplies:
-        return Icons.inventory_2_outlined;
-      case ExpenseCategory.delivery:
-        return Icons.local_shipping_outlined;
-      default:
-        return Icons.receipt_long_outlined;
-    }
-  }
-
   double _responsiveTileWidth(
     double availableWidth, {
     required double minTileWidth,
@@ -835,20 +863,17 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
-                    children: ExpenseCategory.values
-                        .where((c) => c != ExpenseCategory.other)
-                        .map((cat) {
+                    children: ExpenseCategory.values.map((cat) {
                       final val = budgets[cat.name] ?? 0.0;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 12.0),
                         child: Row(
                           children: [
-                            Icon(_getCatIcon(cat),
+                            Icon(_getCategoryIcon(cat),
                                 size: 20, color: colors.primary),
                             const SizedBox(width: 12),
                             Expanded(
-                                child: Text(
-                                    '${cat.name[0].toUpperCase()}${cat.name.substring(1)}')),
+                                child: Text(_capitalize(cat.name))),
                             SizedBox(
                               width: 120,
                               child: TextFormField(
@@ -861,9 +886,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                                       horizontal: 8, vertical: 8),
                                   isDense: true,
                                 ),
-                                keyboardType: TextInputType.number,
+                                keyboardType: const TextInputType.numberWithOptions(
+                                    decimal: true),
                                 onChanged: (v) {
-                                  budgets[cat.name] = double.tryParse(v) ?? 0.0;
+                                  final parsed = double.tryParse(
+                                      v.replaceAll(',', '').trim());
+                                  if (parsed != null && parsed > 0) {
+                                    budgets[cat.name] = parsed;
+                                  } else {
+                                    budgets.remove(cat.name);
+                                  }
                                 },
                               ),
                             )
@@ -943,74 +975,74 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(_getCatIcon(category),
-                    size: 16, color: colors.primary),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  '${category.name[0].toUpperCase()}${category.name.substring(1)}',
-                  style: TextStyle(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 14),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (budget > 0)
-                Text('${(safePct * 100).toStringAsFixed(0)}%',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: isOver ? colors.danger : colors.textSecondary)),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (budget > 0) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: safePct.clamp(0.0, 1.0),
-                backgroundColor: colors.surfaceSubtle,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                    isOver ? colors.danger : colors.primary),
-                minHeight: 6,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
               children: [
-                Text(CurrencyFormatter.format(spent),
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(_getCategoryIcon(category),
+                      size: 16, color: colors.primary),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    _capitalize(category.name),
                     style: TextStyle(
                         color: colors.textPrimary,
                         fontWeight: FontWeight.bold,
-                        fontSize: 14)),
-                Text('/ QAR ${budget.toStringAsFixed(0)}',
-                    style: TextStyle(color: colors.textMuted, fontSize: 12)),
+                        fontSize: 14),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (budget > 0)
+                  Text('${(safePct * 100).toStringAsFixed(1)}%',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: isOver ? colors.danger : colors.textSecondary)),
               ],
             ),
-          ] else ...[
-            Text(CurrencyFormatter.format(spent),
-                style: TextStyle(
-                    color: colors.textPrimary,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 18)),
-            Text('No budget set',
-                style: TextStyle(color: colors.textMuted, fontSize: 11)),
-          ]
+            const SizedBox(height: 16),
+            if (budget > 0) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: safePct.clamp(0.0, 1.0),
+                  backgroundColor: colors.surfaceSubtle,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                      isOver ? colors.danger : colors.primary),
+                  minHeight: 6,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(CurrencyFormatter.format(spent),
+                      style: TextStyle(
+                          color: colors.textPrimary,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14)),
+                  Text('/ ${CurrencyFormatter.format(budget)}',
+                      style: TextStyle(color: colors.textMuted, fontSize: 12)),
+                ],
+              ),
+            ] else ...[
+              Text(CurrencyFormatter.format(spent),
+                  style: TextStyle(
+                      color: colors.textPrimary,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 18)),
+              Text('No budget set',
+                  style: TextStyle(color: colors.textMuted, fontSize: 11)),
+            ]
         ],
       ),
     );
@@ -1291,8 +1323,25 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
         return Icons.campaign_outlined;
       case ExpenseCategory.supplies:
         return Icons.inventory_2_outlined;
+      case ExpenseCategory.insurance:
+        return Icons.security_outlined;
+      case ExpenseCategory.licenses:
+        return Icons.verified_user_outlined;
       case ExpenseCategory.delivery:
         return Icons.local_shipping_outlined;
+      case ExpenseCategory.equipment:
+        return Icons.precision_manufacturing_outlined;
+      case ExpenseCategory.cleaning:
+        return Icons.cleaning_services_outlined;
+      case ExpenseCategory.security:
+        return Icons.shield_outlined;
+      case ExpenseCategory.internet:
+        return Icons.wifi;
+      case ExpenseCategory.phone:
+        return Icons.phone_android_outlined;
+      case ExpenseCategory.packaging:
+        return Icons.all_inbox_outlined;
+      case ExpenseCategory.other:
       default:
         return Icons.receipt_long_outlined;
     }
@@ -1369,7 +1418,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     style: TextStyle(
                         fontSize: 11, color: context.appColors.textMuted)),
                 Text(
-                  'QAR ${(total / 1000).toStringAsFixed(3)}k',
+                  total >= 10000
+                      ? '${AppConstants.currencySymbol.trim()} ${(total / 1000).toStringAsFixed(1)}k'
+                      : CurrencyFormatter.format(total),
                   style: TextStyle(
                       color: context.appColors.textPrimary,
                       fontSize: 18,
@@ -1388,7 +1439,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       children: sortedEntries.take(5).toList().asMap().entries.map((entry) {
         final idx = entry.key;
         final data = entry.value;
-        final pct = (data.value / total) * 100;
+        final pct = total > 0 ? (data.value / total) * 100 : 0.0;
         return Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: Row(
@@ -1411,7 +1462,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                 ),
               ),
               Text(
-                '${pct.toStringAsFixed(3)}%',
+                '${pct.toStringAsFixed(1)}%',
                 style: TextStyle(
                     fontSize: 13,
                     color: context.appColors.textMuted,
@@ -1521,7 +1572,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   ],
                 ),
               ),
-              Text('${(safePct * 100).toStringAsFixed(3)}%',
+              Text('${(safePct * 100).toStringAsFixed(1)}%',
                   style: TextStyle(
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
@@ -1549,7 +1600,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               Text(CurrencyFormatter.format(totalSpentForBudgets),
                   style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 16)),
-              Text('/ QAR ${totalBudget.toStringAsFixed(0)}',
+              Text('/ ${CurrencyFormatter.format(totalBudget)}',
                   style: TextStyle(color: theme.hintColor, fontSize: 14)),
             ],
           ),
@@ -1752,6 +1803,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
               _searchQuery = '';
               _searchController.clear();
               _selectedCategory = null;
+              _selectedFrequency = null;
               _selectedStatus = null;
             }),
             child: const Text('Reset All Filters'),
@@ -1766,14 +1818,6 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       padding: EdgeInsets.all(isDesktop ? 24.0 : 16.0),
       child: Column(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              _skeletonBox(150, 30, isDark),
-              _skeletonBox(100, 30, isDark),
-            ],
-          ),
-          const SizedBox(height: 24),
           Row(
             children: List.generate(
                 4,
@@ -1821,112 +1865,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           Text('$error', style: TextStyle(color: colors.textMuted)),
           const SizedBox(height: 24),
           ElevatedButton(
-              onPressed: () => setState(() {}), child: const Text('Try Again')),
+              onPressed: () => setState(() {
+                    _expensesFuture = null;
+                  }),
+              child: const Text('Try Again')),
         ],
       ),
-    );
-  }
-
-  Future<void> _exportToPdf(List<ExpenseModel> expenses, DateTimeRange range,
-      BranchFilterService filter, List<String> branchIds) async {
-    final dateRangeStr =
-        '${DateFormat('MMM dd').format(range.start)} - ${DateFormat('MMM dd').format(range.end)}';
-    final branchName = filter.selectedBranchId == null
-        ? 'All Branches'
-        : filter.getBranchName(filter.selectedBranchId!);
-
-    await ExpenseExportService.generatePdfReport(
-      expenses: expenses,
-      dateRangeStr: dateRangeStr,
-      rangeStart: range.start,
-      rangeEnd: range.end,
-      branchName: branchName,
-      branchIds: branchIds,
-    );
-  }
-
-  Widget _buildHeaderTitle(bool isDark) {
-    final colors = context.appColors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Expenses',
-          style: GoogleFonts.outfit(
-            fontSize: 30,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 0,
-            color: colors.primary,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Track and analyze your business expenditures.',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-            color: colors.textMuted,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildHeaderActions(
-      List<ExpenseModel> filteredList,
-      DateTimeRange dateRange,
-      BranchFilterService branchFilter,
-      List<String> branchIds,
-      bool isDark,
-      bool isDesktop) {
-    final colors = context.appColors;
-    return Wrap(
-      spacing: 12,
-      runSpacing: 10,
-      alignment: WrapAlignment.end,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (isDesktop)
-          OutlinedButton.icon(
-            onPressed: () =>
-                _exportToPdf(filteredList, dateRange, branchFilter, branchIds),
-            icon: const Icon(Icons.download, size: 18),
-            label: const Text('Export Report',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: colors.primary,
-              side: BorderSide(color: colors.primary.withValues(alpha: 0.45)),
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
-        TextButton.icon(
-          onPressed: _showBudgetConfigDialog,
-          icon: const Icon(Icons.settings_outlined, size: 18),
-          label: const Text('Budgets',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          style: TextButton.styleFrom(
-            foregroundColor: colors.textSecondary,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          ),
-        ),
-        ElevatedButton.icon(
-          onPressed: _showAddExpenseForm,
-          icon: const Icon(Icons.add, size: 18),
-          label: const Text('New Expense'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: colors.primary,
-            foregroundColor: colors.onPrimary,
-            elevation: 0,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            textStyle:
-                const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-          ),
-        ),
-      ],
     );
   }
 }

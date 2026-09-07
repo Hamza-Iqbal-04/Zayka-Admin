@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -101,12 +102,11 @@ class WasteService {
   }
 
   static final Map<String, double> _ingredientCostCache = <String, double>{};
-  static bool _cacheInitialized = false;
+  static StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _costCacheSub;
 
   void _initCostCacheIfNeeded() {
-    if (_cacheInitialized) return;
-    _cacheInitialized = true;
-    _ingredientsCol.snapshots().listen((snap) {
+    if (_costCacheSub != null) return;
+    _costCacheSub = _ingredientsCol.snapshots().listen((snap) {
       for (final doc in snap.docs) {
         final data = doc.data();
         final cost = ((data['costPerUnit'] ??
@@ -120,7 +120,15 @@ class WasteService {
           _ingredientCostCache[doc.id] = cost;
         }
       }
-    }, onError: (_) {});
+    }, onError: (_) {
+      _costCacheSub = null;
+    });
+  }
+
+  static void disposeCostCache() {
+    _costCacheSub?.cancel();
+    _costCacheSub = null;
+    _ingredientCostCache.clear();
   }
 
   Map<String, dynamic> _enrichWasteRow(String docId, Map<String, dynamic> raw) {
@@ -474,6 +482,13 @@ class WasteService {
         }
       }
 
+      // If stock was clamped, recalculate estimated loss proportionally to actual deducted
+      double finalEstimatedLoss = estimatedLoss;
+      if (itemType == 'ingredient' && quantity > 0 && actualDeducted < quantity) {
+        final double unitLoss = estimatedLoss / quantity;
+        finalEstimatedLoss = actualDeducted * unitLoss;
+      }
+
       // Create Waste Entry atomically
       tx.set(doc, {
         'branchIds': scopedBranchIds,
@@ -486,7 +501,7 @@ class WasteService {
         if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         'reason': reason,
         'reasonNote': reasonNote,
-        'estimatedLoss': estimatedLoss,
+        'estimatedLoss': finalEstimatedLoss,
         'wasteDate': Timestamp.fromDate(wasteDate),
         'recordedBy': recordedBy,
         'notes': notes,

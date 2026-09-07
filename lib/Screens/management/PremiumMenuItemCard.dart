@@ -8,6 +8,7 @@ import '../../services/core/app_feature_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../utils/currency_formatter.dart';
+import '../../Widgets/item_86_sheet.dart';
 
 class PremiumMenuItemCard extends StatelessWidget {
   final QueryDocumentSnapshot item;
@@ -290,6 +291,23 @@ class PremiumMenuItemCard extends StatelessWidget {
                       // Actions
                       Row(
                         children: [
+                          _ActionButton(
+                            icon: Icons.layers_clear_outlined,
+                            color: Colors.orange,
+                            onTap: () {
+                              final effectiveBranch = selectedBranchId ??
+                                  (userScope.branchIds.isNotEmpty
+                                      ? userScope.branchIds.first
+                                      : '');
+                              showItem86Sheet(
+                                context: context,
+                                itemId: item.id,
+                                itemData: data,
+                                branchId: effectiveBranch,
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 8),
                           _ActionButton(
                             icon: Icons.edit_outlined,
                             color: const Color(0xFF8AB4F8),

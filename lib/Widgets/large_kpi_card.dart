@@ -84,13 +84,16 @@ class LargeKpiGrid extends StatelessWidget {
   int _columnCount(double width, int count) {
     if (count <= 1) return 1;
     if (count <= 4) {
-      if (width >= 760) return count;
+      if (width >= 1200) return count;
+      if (width >= 800) return (count >= 3 ? 3 : 2);
       if (width >= 500) return 2;
       return 1;
     }
-    if (width >= 780) return 5;
-    if (width >= 560) return 3;
-    return 2;
+    if (width >= 1700) return 5;
+    if (width >= 1300) return 4;
+    if (width >= 960) return 3;
+    if (width >= 600) return 2;
+    return 1;
   }
 }
 

@@ -29,7 +29,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   bool _dbIsOpen = false;
   bool _manuallyOpened = false;
   bool _manuallyClosed = false;
-  bool _isManualOpen = false;
   bool _isScheduleOpen = false;
   bool _isLoading = false;
   Duration? _timeUntilClose;
@@ -111,7 +110,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     _timezone = 'UTC';
     _nextStatusTransitionAt = null;
     _statusReason = null;
-    _isManualOpen = false;
     _isScheduleOpen = false;
     _isLoading = false;
     _timeUntilClose = null;
@@ -137,7 +135,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         _dbIsOpen = data['isOpen'] == true;
         _manuallyOpened = data['manuallyOpened'] == true;
         _manuallyClosed = data['manuallyClosed'] == true;
-        _isManualOpen = _manuallyOpened || _manuallyClosed;
         _isScheduleOpen = data['isScheduledOpen'] ?? _isScheduleOpen;
         _restaurantName = data['name'] ?? _restaurantName;
         _timezone = data['timezone'] ?? 'UTC';
@@ -150,7 +147,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         _dbIsOpen = false;
         _manuallyOpened = false;
         _manuallyClosed = false;
-        _isManualOpen = false;
       }
 
       _recalculateScheduleStatus();
@@ -278,7 +274,6 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
         branchId: _restaurantId!,
         isOpen: newStatus,
       );
-      _isManualOpen = result['isOpen'] == true;
       _statusReason = result['statusReason']?.toString();
       _nextStatusTransitionAt =
           _readDateTime(result['nextStatusTransitionAt']);
@@ -505,6 +500,12 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       return 'Branch status could not be updated. Please retry.';
     }
     final text = error.toString();
+    if (text.contains('is not defined') ||
+        text.contains('ReferenceError') ||
+        text.contains('TypeError') ||
+        text.contains('SyntaxError')) {
+      return 'Branch timing details are temporarily unavailable. Please select a valid branch and retry.';
+    }
     if (text.contains('network') || text.contains('unavailable')) {
       return 'Network is unavailable. Reconnect and try again.';
     }

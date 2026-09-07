@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -34,11 +34,13 @@ class _ReceivePurchaseOrderScreenState
   final Map<int, Set<String>> _discrepancyFlags = {};
   bool _isSaving = false;
   bool _fullReceipt = true;
+  bool _userExplicitlySetFullReceipt = false;
   int _etaRating = 0;
   int _qualityRating = 0;
   DateTime _receivedDate = DateTime.now();
 
-  File? _deliveryNotePhoto;
+  Uint8List? _deliveryNoteBytes;
+  String? _deliveryNoteFileName;
   final ImagePicker _picker = ImagePicker();
 
   List<Map<String, dynamic>> get _lineItems => List<Map<String, dynamic>>.from(
@@ -56,9 +58,19 @@ class _ReceivePurchaseOrderScreenState
   @override
   void initState() {
     super.initState();
+    bool allFulfilled = true;
     for (int i = 0; i < _lineItems.length; i++) {
-      final ordered = (_lineItems[i]['orderedQty'] as num?)?.toDouble() ?? 0.0;
-      _receivedQtyCtrls[i] = TextEditingController(text: ordered.toString());
+      final ordered = _safeDouble(_lineItems[i]['orderedQty']);
+      final alreadyReceived = _safeDouble(_lineItems[i]['receivedQty']);
+      final remaining = (ordered - alreadyReceived).clamp(0.0, double.infinity);
+      final defaultReceiveNow = remaining > 0 ? remaining : 0.0;
+      final defaultText = defaultReceiveNow > 0
+          ? (defaultReceiveNow == defaultReceiveNow.roundToDouble()
+              ? defaultReceiveNow.toInt().toString()
+              : defaultReceiveNow.toString())
+          : '0';
+
+      _receivedQtyCtrls[i] = TextEditingController(text: defaultText);
       _receivedQtyFocusNodes[i] = FocusNode();
       _discrepancyNoteCtrls[i] = TextEditingController(
         text: (_lineItems[i]['discrepancyNote'] ?? '').toString(),
@@ -66,6 +78,27 @@ class _ReceivePurchaseOrderScreenState
       _discrepancyFlags[i] = Set<String>.from(
         _lineItems[i]['discrepancyFlags'] as List? ?? const [],
       );
+      if (alreadyReceived + defaultReceiveNow < ordered - 0.0001) {
+        allFulfilled = false;
+      }
+    }
+    _fullReceipt = allFulfilled;
+  }
+
+  void _recalculateFullReceipt() {
+    if (_userExplicitlySetFullReceipt) return;
+    bool allFulfilled = true;
+    for (int i = 0; i < _lineItems.length; i++) {
+      final ordered = _safeDouble(_lineItems[i]['orderedQty']);
+      final alreadyReceived = _safeDouble(_lineItems[i]['receivedQty']);
+      final receiveNow = _safeDouble(_qtyControllerFor(i, 0).text);
+      if ((alreadyReceived + receiveNow) < ordered - 0.0001) {
+        allFulfilled = false;
+        break;
+      }
+    }
+    if (_fullReceipt != allFulfilled) {
+      setState(() => _fullReceipt = allFulfilled);
     }
   }
 
@@ -172,7 +205,9 @@ class _ReceivePurchaseOrderScreenState
       
       final currentQty = _safeDouble(ctrl.text);
       final newQty = currentQty + 1;
-      ctrl.text = newQty.toStringAsFixed(0); // Assuming whole numbers for barcode items
+      ctrl.text = newQty == newQty.truncateToDouble()
+          ? newQty.toStringAsFixed(0)
+          : newQty.toStringAsFixed(2);
 
       if (newQty > orderedQty) {
         _flagsFor(index).add('over_delivery');
@@ -438,17 +473,22 @@ class _ReceivePurchaseOrderScreenState
         ..._lineItems.asMap().entries.map((entry) {
           final index = entry.key;
           final row = entry.value;
-          final orderedQty = (row['orderedQty'] as num?)?.toDouble() ?? 0.0;
-          final qtyController = _qtyControllerFor(index, orderedQty);
-          final receivedText = qtyController.text.trim();
-          final receivedQty = _safeDouble(receivedText);
+          final orderedQty = _safeDouble(row['orderedQty']);
           final alreadyReceivedQty = _safeDouble(row['receivedQty']);
-          final hasDiscrepancy = receivedText.isNotEmpty && (orderedQty - receivedQty).abs() > 0.0001;
+          final remainingQty =
+              (orderedQty - alreadyReceivedQty).clamp(0.0, double.infinity);
+          final qtyController = _qtyControllerFor(index, remainingQty);
+          final receivingNowText = qtyController.text.trim();
+          final receivingNowQty = _safeDouble(receivingNowText);
+          final newTotalReceived = alreadyReceivedQty + receivingNowQty;
+          final hasDiscrepancy = receivingNowText.isNotEmpty &&
+              (newTotalReceived > orderedQty + 0.0001 ||
+                  (_fullReceipt && newTotalReceived < orderedQty - 0.0001));
 
           // Auto-select/deselect over_delivery flag
-          if (receivedText.isEmpty || receivedQty <= orderedQty + 0.0001) {
+          if (newTotalReceived <= orderedQty + 0.0001) {
             _flagsFor(index).remove('over_delivery');
-          } else if (receivedQty > orderedQty + 0.0001) {
+          } else if (newTotalReceived > orderedQty + 0.0001) {
             _flagsFor(index).add('over_delivery');
           }
 
@@ -489,7 +529,7 @@ class _ReceivePurchaseOrderScreenState
                                       color: colors.textPrimary)),
                               const SizedBox(height: 4),
                               Row(
-                                  children: [
+                                children: [
                                   Text('Ordered: ',
                                       style: GoogleFonts.inter(
                                           fontSize: 12,
@@ -516,6 +556,19 @@ class _ReceivePurchaseOrderScreenState
                                             fontSize: 12,
                                             fontWeight: FontWeight.bold,
                                             color: colors.info)),
+                                    const SizedBox(width: 8),
+                                    Text('Remaining: ',
+                                        style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            color: colors.textMuted)),
+                                    Text(
+                                        '${remainingQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                                        style: GoogleFonts.inter(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.bold,
+                                            color: remainingQty > 0
+                                                ? colors.warning
+                                                : colors.success)),
                                   ],
                                 ),
                               ],
@@ -523,24 +576,109 @@ class _ReceivePurchaseOrderScreenState
                           ),
                         ),
                         const SizedBox(width: 12),
-                        SizedBox(
-                          width: 110,
-                          child: _buildTextInput(
-                            controller: qtyController,
-                            focusNode: _focusNodeFor(index),
-                            label: alreadyReceivedQty > 0 ? 'New Total' : 'Received',
-                            keyboardType: const TextInputType.numberWithOptions(
-                                decimal: true),
-                            onChanged: (_) => setState(() {}),
-                            textInputAction: index < _lineItems.length - 1
-                                ? TextInputAction.next
-                                : TextInputAction.done,
-                            onFieldSubmitted: (_) {
-                              if (index < _lineItems.length - 1) {
-                                _focusNodeFor(index + 1).requestFocus();
-                              }
-                            },
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            SizedBox(
+                              width: 120,
+                              child: _buildTextInput(
+                                controller: qtyController,
+                                focusNode: _focusNodeFor(index),
+                                label: 'Receive Now',
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                onChanged: (_) {
+                                  _recalculateFullReceipt();
+                                  setState(() {});
+                                },
+                                textInputAction: index < _lineItems.length - 1
+                                    ? TextInputAction.next
+                                    : TextInputAction.done,
+                                onFieldSubmitted: (_) {
+                                  if (index < _lineItems.length - 1) {
+                                    _focusNodeFor(index + 1).requestFocus();
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                if (remainingQty > 0)
+                                  InkWell(
+                                    onTap: () {
+                                      final valStr = remainingQty ==
+                                              remainingQty.roundToDouble()
+                                          ? remainingQty.toInt().toString()
+                                          : remainingQty.toString();
+                                      qtyController.text = valStr;
+                                      _recalculateFullReceipt();
+                                      setState(() {});
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: colors.primary
+                                            .withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        'All (${remainingQty == remainingQty.roundToDouble() ? remainingQty.toInt() : remainingQty.toStringAsFixed(1)})',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: colors.primary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                InkWell(
+                                  onTap: () {
+                                    qtyController.text = '0';
+                                    _recalculateFullReceipt();
+                                    setState(() {});
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: colors.surfaceSubtle,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(
+                                          color: colors.border
+                                              .withValues(alpha: 0.6)),
+                                    ),
+                                    child: Text(
+                                      '0 / Skip',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: colors.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Total: ${newTotalReceived.toStringAsFixed(2)} / ${orderedQty.toStringAsFixed(2)} ${row['unit'] ?? ''}',
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: newTotalReceived > orderedQty + 0.0001
+                                    ? Colors.deepOrange
+                                    : (newTotalReceived >= orderedQty - 0.0001
+                                        ? colors.success
+                                        : (alreadyReceivedQty > 0
+                                            ? colors.warning
+                                            : colors.textMuted)),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -615,11 +753,17 @@ class _ReceivePurchaseOrderScreenState
                     fontWeight: FontWeight.w600,
                     fontSize: 14,
                     color: colors.textPrimary)),
-            subtitle: Text('Turn off for partial receiving',
+            subtitle: Text(
+                _fullReceipt
+                    ? 'All items received in full. PO will be marked as Received.'
+                    : 'Partial delivery. PO will remain open for subsequent deliveries.',
                 style:
                     GoogleFonts.inter(fontSize: 12, color: colors.textMuted)),
             value: _fullReceipt,
-            onChanged: (v) => setState(() => _fullReceipt = v),
+            onChanged: (v) {
+              _userExplicitlySetFullReceipt = true;
+              setState(() => _fullReceipt = v);
+            },
             secondary: Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
@@ -828,13 +972,13 @@ class _ReceivePurchaseOrderScreenState
             ],
           ),
           const SizedBox(height: 16),
-          if (_deliveryNotePhoto != null)
+          if (_deliveryNoteBytes != null)
             Stack(
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: Image.file(
-                    _deliveryNotePhoto!,
+                  child: Image.memory(
+                    _deliveryNoteBytes!,
                     width: 140,
                     height: 140,
                     fit: BoxFit.cover,
@@ -844,7 +988,10 @@ class _ReceivePurchaseOrderScreenState
                   top: -8,
                   right: -8,
                   child: IconButton(
-                    onPressed: () => setState(() => _deliveryNotePhoto = null),
+                    onPressed: () => setState(() {
+                      _deliveryNoteBytes = null;
+                      _deliveryNoteFileName = null;
+                    }),
                     icon: const Icon(Icons.cancel, color: Colors.red, size: 28),
                     splashRadius: 20,
                   ),
@@ -863,21 +1010,28 @@ class _ReceivePurchaseOrderScreenState
                         ListTile(
                           leading: const Icon(Icons.camera_alt_outlined),
                           title: const Text('Camera'),
-                          onTap: () => Navigator.pop(context, ImageSource.camera),
+                          onTap: () =>
+                              Navigator.pop(context, ImageSource.camera),
                         ),
                         ListTile(
                           leading: const Icon(Icons.photo_library_outlined),
                           title: const Text('Gallery'),
-                          onTap: () => Navigator.pop(context, ImageSource.gallery),
+                          onTap: () =>
+                              Navigator.pop(context, ImageSource.gallery),
                         ),
                       ],
                     ),
                   ),
                 );
                 if (source == null) return;
-                final picked = await _picker.pickImage(source: source, imageQuality: 70);
+                final picked =
+                    await _picker.pickImage(source: source, imageQuality: 70);
                 if (picked != null && mounted) {
-                  setState(() => _deliveryNotePhoto = File(picked.path));
+                  final bytes = await picked.readAsBytes();
+                  setState(() {
+                    _deliveryNoteBytes = bytes;
+                    _deliveryNoteFileName = picked.name;
+                  });
                 }
               },
               borderRadius: BorderRadius.circular(12),
@@ -1055,11 +1209,14 @@ class _ReceivePurchaseOrderScreenState
       showAppErrorDialog(context, e);
       return;
     }
+    final user = context.read<UserScopeService>();
+    final userId = user.userIdentifier;
+    final userName = user.userEmail;
     setState(() => _isSaving = true);
     try {
       final rows = <Map<String, dynamic>>[];
       final overReceivedRows = <Map<String, dynamic>>[];
-      var hasNewReceivedQty = false;
+      var totalReceivingNow = 0.0;
       for (final entry in _lineItems.asMap().entries) {
         final i = entry.key;
         final r = entry.value;
@@ -1071,41 +1228,42 @@ class _ReceivePurchaseOrderScreenState
         }
         final orderedQty = _safeDouble(r['orderedQty']);
         final alreadyReceivedQty = _safeDouble(r['receivedQty']);
-        final receivedQty = _safeDouble(_qtyControllerFor(i, orderedQty).text);
-        if (!receivedQty.isFinite || receivedQty < 0) {
+        final receivingNowQty = _safeDouble(_qtyControllerFor(i, 0).text);
+        if (!receivingNowQty.isFinite || receivingNowQty < 0) {
           throw Exception(
             'Line ${i + 1} received quantity must be zero or greater.',
           );
         }
-        final hasDiscrepancy = (orderedQty - receivedQty).abs() > 0.0001;
-        if (receivedQty > orderedQty + 0.0001) {
+        final newTotalReceived = alreadyReceivedQty + receivingNowQty;
+        totalReceivingNow += receivingNowQty;
+
+        final hasDiscrepancy = (orderedQty - newTotalReceived).abs() > 0.0001;
+        if (newTotalReceived > orderedQty + 0.0001) {
           _flagsFor(i).add('over_delivery');
         } else {
           _flagsFor(i).remove('over_delivery');
         }
         final receivedRow = {
           ...r,
-          'receivedQty': receivedQty,
+          'receivedQty': newTotalReceived,
+          'thisDeliveryQty': receivingNowQty,
           'discrepancyFlags':
               hasDiscrepancy ? _flagsFor(i).toList() : <String>[],
           'discrepancyNote':
               hasDiscrepancy ? _discrepancyControllerFor(i).text.trim() : '',
         };
-        if (receivedQty > orderedQty + 0.0001) {
+        if (newTotalReceived > orderedQty + 0.0001) {
           receivedRow['overReceived'] = true;
           receivedRow['varianceType'] = 'over_received';
-          receivedRow['varianceQty'] = receivedQty - orderedQty;
+          receivedRow['varianceQty'] = newTotalReceived - orderedQty;
           overReceivedRows.add(receivedRow);
-        }
-        if (receivedQty > alreadyReceivedQty + 0.0001) {
-          hasNewReceivedQty = true;
         }
         rows.add(receivedRow);
       }
 
-      if (!hasNewReceivedQty) {
+      if (totalReceivingNow <= 0.0001) {
         throw Exception(
-          'Enter a new received quantity before confirming this receipt.',
+          'Please enter a received quantity greater than 0 for at least one item being received today.',
         );
       }
 
@@ -1116,23 +1274,52 @@ class _ReceivePurchaseOrderScreenState
       if (!mounted) return;
 
       String? photoUrl;
-      if (_deliveryNotePhoto != null) {
+      if (_deliveryNoteBytes != null) {
         try {
-          final ref = FirebaseStorage.instance
-              .ref()
-              .child('purchase_orders/${widget.purchaseOrder['id']}/receipt_${DateTime.now().millisecondsSinceEpoch}.jpg');
-          await ref.putFile(_deliveryNotePhoto!);
+          final ext =
+              _deliveryNoteFileName?.split('.').last.toLowerCase() ?? 'jpg';
+          final contentType = ext == 'png' ? 'image/png' : 'image/jpeg';
+          final ref = FirebaseStorage.instance.ref().child(
+              'purchase_orders/${widget.purchaseOrder['id']}/receipt_${DateTime.now().millisecondsSinceEpoch}.$ext');
+          await ref.putData(
+            _deliveryNoteBytes!,
+            SettableMetadata(contentType: contentType),
+          );
           photoUrl = await ref.getDownloadURL();
         } catch (e) {
           debugPrint('Failed to upload delivery note: $e');
+          if (mounted) {
+            final proceed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Photo Upload Failed'),
+                content: Text(
+                  'Could not upload delivery note photo: $e\n\nDo you want to confirm receipt without attaching the photo?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel & Retry'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Proceed Without Photo'),
+                  ),
+                ],
+              ),
+            );
+            if (proceed != true) {
+              if (mounted) setState(() => _isSaving = false);
+              return;
+            }
+          }
         }
       }
 
-      final user = context.read<UserScopeService>();
       await _service.receivePurchaseOrder(
         poId: widget.purchaseOrder['id'].toString(),
-        userId: user.userIdentifier,
-        userName: user.userEmail,
+        userId: userId,
+        userName: userName,
         receivedDate: _receivedDate,
         receivedItems: rows,
         fullReceipt: _fullReceipt,
@@ -1220,10 +1407,16 @@ class _ReceivePurchaseOrderScreenState
     );
   }
 
-  TextEditingController _qtyControllerFor(int index, double orderedQty) {
+  TextEditingController _qtyControllerFor(int index, double defaultQty) {
     return _receivedQtyCtrls.putIfAbsent(
       index,
-      () => TextEditingController(text: orderedQty.toString()),
+      () => TextEditingController(
+        text: defaultQty > 0
+            ? (defaultQty == defaultQty.roundToDouble()
+                ? defaultQty.toInt().toString()
+                : defaultQty.toString())
+            : '0',
+      ),
     );
   }
 

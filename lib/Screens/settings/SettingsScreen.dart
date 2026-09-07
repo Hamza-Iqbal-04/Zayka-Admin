@@ -31,7 +31,8 @@ import 'TermsAndConditionsScreen.dart';
 import 'PrinterSettingsDialog.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
-import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
+import '../kiosk/kiosk_launch_dialog.dart'; // ✅ Customer Kiosk
+import 'BackupRestoreScreen.dart'; // ✅ Backup & Restore
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -106,7 +107,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // âœ… RESPONSIVE CHECK
+    // ✅ RESPONSIVE CHECK
     if (ResponsiveHelper.isLargeWorkspace(context)) {
       return const SettingsScreenLarge();
     }
@@ -329,7 +330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 24),
                 ],
 
-                // âœ… Customer Kiosk Section (superadmin / devadmin only)
+                // ✅ Customer Kiosk Section (superadmin / devadmin only)
                 if (isAdmin) ...[
                   _buildSectionTitle('Customer Kiosk', Icons.tablet_android_rounded),
                   const SizedBox(height: 12),
@@ -421,7 +422,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ]),
                 const SizedBox(height: 16),
 
-                // âœ… Support & Feedback Section
+                // ✅ Backup & Restore Section
+                if (isAdmin) ...[
+                  _buildSectionTitle('Data', Icons.storage_outlined),
+                  const SizedBox(height: 12),
+                  _buildGroupedSettingsCard([
+                    _SettingsItem(
+                      icon: Icons.backup_outlined,
+                      title: 'Backup & Restore',
+                      subtitle: 'Create encrypted local backups',
+                      iconColor: const Color(0xFF7C3AED),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (context) => const BackupRestoreScreen(),
+                        ),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 24),
+                ],
+
+                // ✅ Support & Feedback Section
                 _buildSectionTitle('Support & Feedback', Icons.support_agent),
                 const SizedBox(height: 12),
                 _buildGroupedSettingsCard([

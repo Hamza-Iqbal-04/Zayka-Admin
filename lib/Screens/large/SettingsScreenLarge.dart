@@ -28,6 +28,7 @@ import '../settings/PrinterSettingsDialog.dart';
 import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
+import '../settings/BackupRestoreScreen.dart'; // ✅ Backup & Restore
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -201,7 +202,10 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
     if ((isAdmin || userScope.role == 'branch_admin') && allowed('tables')) {
       sections.add('tables');
     }
-    
+    if (isAdmin) {
+      sections.add('backup_restore');
+    }
+
     sections.add('terms_conditions');
 
     return sections;
@@ -246,6 +250,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Table Management';
       case 'app_theme':
         return 'Theme Settings';
+      case 'backup_restore':
+        return 'Backup & Restore';
       case 'terms_conditions':
         return 'Terms & Conditions';
       default:
@@ -269,6 +275,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Adjust floor layout and dine-in table configuration.';
       case 'app_theme':
         return 'Customize visual identity and colors for all users.';
+      case 'backup_restore':
+        return 'Create encrypted local backups and restore your data.';
       case 'terms_conditions':
         return 'Review Zayka platform agreement and legal policies.';
       default:
@@ -292,6 +300,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return '';
       case 'app_theme':
         return '';
+      case 'backup_restore':
+        return 'DATA';
       case 'terms_conditions':
         return 'LEGAL';
       default:
@@ -608,6 +618,8 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return TableManagementScreen(key: _tableManagementKey);
       case 'app_theme':
         return const ThemeSettingsScreen();
+      case 'backup_restore':
+        return const BackupRestoreScreen();
       case 'terms_conditions':
         return const _TermsConditionsDisplayWidget();
       default:
@@ -758,6 +770,21 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                         barrierDismissible: false,
                         builder: (_) => const KioskLaunchDialog(),
                       ),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                  // ✅ Data section (superadmin only)
+                  if (allowedSections.contains('backup_restore')) ...[
+                    _buildSidebarSectionHeader('Data', isDark),
+                    _buildSettingsNavItem(
+                      icon: Icons.backup_outlined,
+                      label: 'Backup & Restore',
+                      id: 'backup_restore',
+                      isSelected: _selectedSection == 'backup_restore',
+                      isDark: isDark,
+                      iconColor: const Color(0xFF7C3AED),
+                      onTap: () =>
+                          setState(() => _selectedSection = 'backup_restore'),
                     ),
                     const SizedBox(height: 24),
                   ],

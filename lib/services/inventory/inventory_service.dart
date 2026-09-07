@@ -1213,29 +1213,57 @@ class InventoryService {
           (item['menuItemId'] ?? item['itemId'] ?? item['productId'] ?? '')
               .toString()
               .trim();
-      if (menuItemId.isEmpty) continue;
-      futures.add(() async {
-        try {
-          // Only query if the item does not already carry a recipeId
-          final embeddedRecipeId = (item['recipeId'] ?? '').toString().trim();
-          if (embeddedRecipeId.isNotEmpty) {
-            // Embedded value – still verify doc exists later in transaction
-            return;
+      if (menuItemId.isNotEmpty) {
+        futures.add(() async {
+          try {
+            // Only query if the item does not already carry a recipeId
+            final embeddedRecipeId = (item['recipeId'] ?? '').toString().trim();
+            if (embeddedRecipeId.isNotEmpty) {
+              return;
+            }
+            final q = await _db
+                .collection(AppConstants.collectionRecipes)
+                .where('linkedMenuItemId', isEqualTo: menuItemId)
+                .where('isActive', isEqualTo: true)
+                .limit(1)
+                .get();
+            if (q.docs.isNotEmpty) {
+              result[menuItemId] = q.docs.first.id;
+            }
+          } catch (e) {
+            debugPrint(
+                '⚠️ InventoryService._resolveFallbackRecipeIds: $menuItemId → $e');
           }
-          final q = await _db
-              .collection(AppConstants.collectionRecipes)
-              .where('linkedMenuItemId', isEqualTo: menuItemId)
-              .where('isActive', isEqualTo: true)
-              .limit(1)
-              .get();
-          if (q.docs.isNotEmpty) {
-            result[menuItemId] = q.docs.first.id;
+        }());
+      }
+
+      // Also scan addons on this item for linked recipes
+      final rawAddons = item['addons'] ?? item['addOns'] ?? item['modifiers'] ?? item['extras'];
+      if (rawAddons is Iterable) {
+        for (final rawAddon in rawAddons) {
+          if (rawAddon is! Map) continue;
+          final addonId = rawAddon['id']?.toString().trim() ?? '';
+          final addonRecipeId = (rawAddon['recipeId'] ?? '').toString().trim();
+          if (addonRecipeId.isEmpty && addonId.isNotEmpty) {
+            futures.add(() async {
+              try {
+                final q = await _db
+                    .collection(AppConstants.collectionRecipes)
+                    .where('linkedMenuItemId', isEqualTo: addonId)
+                    .where('isActive', isEqualTo: true)
+                    .limit(1)
+                    .get();
+                if (q.docs.isNotEmpty) {
+                  result['addon_$addonId'] = q.docs.first.id;
+                }
+              } catch (e) {
+                debugPrint(
+                    '⚠️ InventoryService._resolveFallbackRecipeIds addon: $addonId → $e');
+              }
+            }());
           }
-        } catch (e) {
-          debugPrint(
-              '⚠️ InventoryService._resolveFallbackRecipeIds: $menuItemId → $e');
         }
-      }());
+      }
     }
     await Future.wait(futures);
     return result;
@@ -1436,161 +1464,295 @@ class InventoryService {
         }
       }
 
-      if (recipeSnap == null || !recipeSnap.exists) {
-        final itemName = (item['name'] ?? item['itemName'] ?? menuItemId).toString();
-        debugPrint(
-            'ℹ️ [INVENTORY DEDUCTION] No active recipe found for item "$itemName" (ID: $menuItemId) – skipping deduction for this item.');
-        continue;
+      Future<void> deductIngredientLines({
+        required List<Map<String, dynamic>> ingredientsToDeduct,
+        required double multiplier,
+        required String sourceName,
+        required String deductionReason,
+        String? linkedRecipeId,
+        String? addonId,
+      }) async {
+        for (final ri in ingredientsToDeduct) {
+          final ingredientId = (ri['ingredientId'] ?? '').toString().trim();
+          if (ingredientId.isEmpty) continue;
+
+          final double recipeQty = _safeDouble(
+              ri['quantity'] ?? ri['ingredientQuantity'] ?? ri['qty']);
+          final String recipeUnit = (ri['unit'] ?? ri['ingredientUnit'] ?? '')
+              .toString()
+              .trim();
+
+          final ingRef = _ingredientsCol.doc(ingredientId);
+          final ingSnap = await transaction.get(ingRef);
+          if (!ingSnap.exists) continue;
+
+          final ingData = ingSnap.data()!;
+          final String ingUnit = (ingData['unit'] ?? '').toString();
+          final branchStocks = ingData['branchStocks'] as Map? ?? {};
+
+          final double before = runningBalances[ingredientId] ??
+              _safeDouble(branchStocks[targetBranch]);
+
+          double adjustedQty = recipeQty * multiplier;
+          if (recipeUnit.isNotEmpty && recipeUnit != ingUnit) {
+            final converted =
+                IngredientService.convertUnit(adjustedQty, recipeUnit, ingUnit);
+            if (converted == null) continue;
+            adjustedQty = converted;
+          }
+          if (adjustedQty <= 0) continue;
+
+          var effectiveQty = adjustedQty;
+          var batchAllocations = <Map<String, dynamic>>[];
+          List<Map<String, dynamic>>? updatedBatches;
+          var batchWarning = '';
+          final isPerishable = ingData['isPerishable'] == true;
+          if (isPerishable) {
+            final existingBatches = runningBatches[ingredientId] ??
+                PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
+            final mutation = direction < 0
+                ? PerishableBatchUtils.consumeFifo(
+                    existingBatches,
+                    quantity: adjustedQty,
+                    includeExpired: false,
+                    includeUnknown: false,
+                  )
+                : PerishableBatchUtils.restoreAllocations(
+                    existingBatches,
+                    allocations:
+                        restoreAllocationsByIngredient[ingredientId] ?? const [],
+                    fallbackQuantity: adjustedQty,
+                    branchId: targetBranch,
+                    unit: ingUnit,
+                    costPerUnit: _safeDouble(ingData['costPerUnit']),
+                    receivedAt: TimeUtils.nowQatar(),
+                    sourceType: 'order_restoration',
+                    sourceId: orderId,
+                  );
+            effectiveQty = mutation.appliedQuantity;
+            batchAllocations = mutation.allocations;
+            updatedBatches = mutation.batches;
+            runningBatches[ingredientId] = mutation.batches;
+            if (mutation.clamped || effectiveQty + 0.0001 < adjustedQty) {
+              batchWarning =
+                  'Perishable deduction limited to usable unexpired batches.';
+            }
+            if (batchAllocations.isNotEmpty) {
+              operationBatchAllocations
+                  .putIfAbsent(ingredientId, () => <Map<String, dynamic>>[])
+                  .addAll(batchAllocations);
+            }
+          }
+
+          final signedQty = effectiveQty * direction;
+          final rawAfter = before + signedQty;
+          final double after = direction < 0
+              ? rawAfter.clamp(0.0, double.infinity).toDouble()
+              : rawAfter;
+          final bool clamped =
+              direction < 0 && (rawAfter < 0 || batchWarning.isNotEmpty);
+
+          runningBalances[ingredientId] = after;
+
+          pendingWrites.add(() {
+            final updateData = <String, dynamic>{
+              'branchStocks.$targetBranch': after,
+              'updatedAt': FieldValue.serverTimestamp(),
+            };
+            if (updatedBatches != null) {
+              updateData['branchExpiryBatches.$targetBranch'] = updatedBatches;
+            }
+            transaction.update(ingRef, updateData);
+
+            final movRef = _movementsCol.doc();
+            transaction.set(movRef, {
+              'branchIds': branchIds,
+              'ingredientId': ingredientId,
+              'ingredientName': (ingData['name'] ?? '').toString(),
+              'movementType': movementType,
+              'operationId':
+                  '${normalizedBatchKey}_${itemIndex}_${addonId ?? "base"}_$ingredientId',
+              'sourceType': 'order_inventory',
+              'sourceScreen': 'pos_order',
+              'quantity': signedQty,
+              'unit': (ingData['unit'] ?? '').toString(),
+              'balanceBefore': before,
+              'balanceAfter': after,
+              'referenceId': orderId,
+              'batchKey': normalizedBatchKey,
+              'itemIndex': itemIndex,
+              'menuItemId': menuItemId,
+              if (addonId != null) 'addonId': addonId,
+              'recipeId': linkedRecipeId,
+              'reason': deductionReason,
+              if (adjustedQty != effectiveQty) 'requestedQuantity': adjustedQty,
+              if (batchAllocations.isNotEmpty)
+                'batchAllocations': batchAllocations,
+              if (clamped)
+                'warning': batchWarning.isNotEmpty
+                    ? batchWarning
+                    : 'Stock clamped to 0 (insufficient stock)',
+              'recordedBy': recordedBy,
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+
+            // Write ingredient usage history for traceability per menu item
+            _usageHistoryService.writeInTransaction(
+              transaction: transaction,
+              ingredientId: ingredientId,
+              ingredientName: (ingData['name'] ?? '').toString(),
+              menuItemId: menuItemId,
+              menuItemName: sourceName,
+              quantity: effectiveQty,
+              unit: ingUnit,
+              orderId: orderId,
+              branchIds: branchIds,
+              movementType: movementType,
+              recordedBy: recordedBy,
+              recipeId: linkedRecipeId,
+            );
+          });
+        }
       }
 
-      final recipeData = recipeSnap.data()!;
-      final recipeIngredientsRaw = recipeData['ingredients'] ?? [];
-      final recipeIngredients = _mapList(List<dynamic>.from(
-          recipeIngredientsRaw is Iterable ? recipeIngredientsRaw : []));
-      if (recipeIngredients.isEmpty) continue;
-
-      for (final ri in recipeIngredients) {
-        final ingredientId = (ri['ingredientId'] ?? '').toString();
-        if (ingredientId.isEmpty) continue;
-
-        final double recipeQty = _safeDouble(ri['quantity']);
-        final String recipeUnit = (ri['unit'] ?? '').toString();
-
-        final ingRef = _ingredientsCol.doc(ingredientId);
-        final ingSnap = await transaction.get(ingRef);
-        if (!ingSnap.exists) continue;
-
-        final ingData = ingSnap.data()!;
-        final String ingUnit = (ingData['unit'] ?? '').toString();
-
-        final branchStocks = ingData['branchStocks'] as Map? ?? {};
-
-        final double before = runningBalances[ingredientId] ??
-            _safeDouble(branchStocks[targetBranch]);
-
-        double adjustedQty = recipeQty * remainingItemQuantity;
-        if (recipeUnit != ingUnit) {
-          final converted =
-              IngredientService.convertUnit(adjustedQty, recipeUnit, ingUnit);
-          if (converted == null) continue;
-          adjustedQty = converted;
-        }
-        if (adjustedQty <= 0) continue;
-
-        var effectiveQty = adjustedQty;
-        var batchAllocations = <Map<String, dynamic>>[];
-        List<Map<String, dynamic>>? updatedBatches;
-        var batchWarning = '';
-        final isPerishable = ingData['isPerishable'] == true;
-        if (isPerishable) {
-          final existingBatches = runningBatches[ingredientId] ??
-              PerishableBatchUtils.batchesForBranch(ingData, targetBranch);
-          final mutation = direction < 0
-              ? PerishableBatchUtils.consumeFifo(
-                  existingBatches,
-                  quantity: adjustedQty,
-                  includeExpired: false,
-                  includeUnknown: false,
-                )
-              : PerishableBatchUtils.restoreAllocations(
-                  existingBatches,
-                  allocations:
-                      restoreAllocationsByIngredient[ingredientId] ?? const [],
-                  fallbackQuantity: adjustedQty,
-                  branchId: targetBranch,
-                  unit: ingUnit,
-                  costPerUnit: _safeDouble(ingData['costPerUnit']),
-                  receivedAt: TimeUtils.nowQatar(),
-                  sourceType: 'order_restoration',
-                  sourceId: orderId,
-                );
-          effectiveQty = mutation.appliedQuantity;
-          batchAllocations = mutation.allocations;
-          updatedBatches = mutation.batches;
-          runningBatches[ingredientId] = mutation.batches;
-          if (mutation.clamped || effectiveQty + 0.0001 < adjustedQty) {
-            batchWarning =
-                'Perishable deduction limited to usable unexpired batches.';
-          }
-          if (batchAllocations.isNotEmpty) {
-            operationBatchAllocations
-                .putIfAbsent(ingredientId, () => <Map<String, dynamic>>[])
-                .addAll(batchAllocations);
-          }
-        }
-
-        final signedQty = effectiveQty * direction;
-        final rawAfter = before + signedQty;
-        final double after = direction < 0
-            ? rawAfter.clamp(0.0, double.infinity).toDouble()
-            : rawAfter;
-        final bool clamped =
-            direction < 0 && (rawAfter < 0 || batchWarning.isNotEmpty);
-
-        runningBalances[ingredientId] = after;
-
-        pendingWrites.add(() {
-          final updateData = <String, dynamic>{
-            'branchStocks.$targetBranch': after,
-            'updatedAt': FieldValue.serverTimestamp(),
-          };
-          if (updatedBatches != null) {
-            updateData['branchExpiryBatches.$targetBranch'] = updatedBatches;
-          }
-          transaction.update(ingRef, updateData);
-
-          final movRef = _movementsCol.doc();
-          transaction.set(movRef, {
-            'branchIds': branchIds,
-            'ingredientId': ingredientId,
-            'ingredientName': (ingData['name'] ?? '').toString(),
-            'movementType': movementType,
-            'operationId': '${normalizedBatchKey}_${itemIndex}_$ingredientId',
-            'sourceType': 'order_inventory',
-            'sourceScreen': 'pos_order',
-            'quantity': signedQty,
-            'unit': (ingData['unit'] ?? '').toString(),
-            'balanceBefore': before,
-            'balanceAfter': after,
-            'referenceId': orderId,
-            'batchKey': normalizedBatchKey,
-            'itemIndex': itemIndex,
-            'menuItemId': menuItemId,
-            'recipeId': recipeSnap?.id,
-            'reason': reason,
-            if (adjustedQty != effectiveQty) 'requestedQuantity': adjustedQty,
-            if (batchAllocations.isNotEmpty)
-              'batchAllocations': batchAllocations,
-            if (clamped)
-              'warning': batchWarning.isNotEmpty
-                  ? batchWarning
-                  : 'Stock clamped to 0 (insufficient stock)',
-            'recordedBy': recordedBy,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-
-          // Write ingredient usage history for traceability per menu item
-          final menuItemName = (menuData?['name'] ??
-                  menuData?['itemName'] ??
-                  item['name'] ??
-                  item['itemName'] ??
-                  '')
+      final itemName =
+          (menuData?['name'] ?? menuData?['itemName'] ?? item['name'] ?? item['itemName'] ?? menuItemId)
               .toString();
-          _usageHistoryService.writeInTransaction(
-            transaction: transaction,
-            ingredientId: ingredientId,
-            ingredientName: (ingData['name'] ?? '').toString(),
-            menuItemId: menuItemId,
-            menuItemName: menuItemName,
-            quantity: effectiveQty,
-            unit: ingUnit,
-            orderId: orderId,
-            branchIds: branchIds,
-            movementType: movementType,
-            recordedBy: recordedBy,
-            recipeId: recipeSnap?.id,
+
+      // ── 1. Deduct Base Dish Recipe Ingredients ──
+      if (recipeSnap != null && recipeSnap.exists) {
+        final recipeData = recipeSnap.data()!;
+        final recipeIngredientsRaw = recipeData['ingredients'] ?? [];
+        final recipeIngredients = _mapList(List<dynamic>.from(
+            recipeIngredientsRaw is Iterable ? recipeIngredientsRaw : []));
+        if (recipeIngredients.isNotEmpty) {
+          await deductIngredientLines(
+            ingredientsToDeduct: recipeIngredients,
+            multiplier: remainingItemQuantity,
+            sourceName: itemName,
+            deductionReason: reason,
+            linkedRecipeId: recipeSnap.id,
           );
-        });
+        }
+      } else {
+        debugPrint(
+            'ℹ️ [INVENTORY DEDUCTION] No active recipe found for base item "$itemName" (ID: $menuItemId).');
+      }
+
+      // ── 2. Deduct Add-on & Variant Ingredients ──
+      final rawAddons = item['addons'] ?? item['addOns'] ?? item['modifiers'] ?? item['extras'];
+      if (rawAddons is Iterable) {
+        for (final rawAddon in rawAddons) {
+          if (rawAddon is! Map) continue;
+          final addonMap = Map<String, dynamic>.from(rawAddon);
+          final addonName =
+              (addonMap['name'] ?? addonMap['title'] ?? 'Addon').toString();
+          final addonId = addonMap['id']?.toString().trim() ?? '';
+          final rawCount = addonMap['count'] ??
+              addonMap['addonCount'] ??
+              addonMap['quantity'] ??
+              addonMap['qty'] ??
+              addonMap['multiplier'];
+          final addonQty = (rawCount is num)
+              ? rawCount.toDouble()
+              : (double.tryParse(rawCount?.toString() ?? '') ?? 1.0);
+          final addonMultiplier =
+              remainingItemQuantity * (addonQty > 0 ? addonQty : 1.0);
+
+          List<Map<String, dynamic>> addonIngredientLines = [];
+          String? addonRecipeId = (addonMap['recipeId'] ?? '').toString().trim();
+
+          // 2a. Direct ingredients list or raw ingredient on the addon map
+          final rawAddonIngs = addonMap['ingredients'];
+          if (rawAddonIngs is Iterable) {
+            addonIngredientLines = _mapList(rawAddonIngs);
+          } else if (addonMap['ingredientId'] != null &&
+              addonMap['ingredientId'].toString().trim().isNotEmpty) {
+            final rawIngQty = addonMap['ingredientQuantity'] ??
+                addonMap['quantityPerUnit'] ??
+                addonMap['qtyPerUnit'] ??
+                addonMap['quantity'] ??
+                addonMap['qty'];
+            addonIngredientLines = [
+              {
+                'ingredientId': addonMap['ingredientId'].toString().trim(),
+                'quantity': _safeDouble(rawIngQty, fallback: 1.0),
+                'unit': addonMap['ingredientUnit'] ?? addonMap['unit'] ?? '',
+              }
+            ];
+          }
+
+          // 2b. Check if parent menu item document has variant/addon definition
+          if (addonIngredientLines.isEmpty && menuData != null) {
+            final variants = menuData['variants'] ?? menuData['addons'];
+            Map? vData;
+            if (variants is Map && addonId.isNotEmpty && variants.containsKey(addonId)) {
+              vData = variants[addonId] is Map ? variants[addonId] : null;
+            } else if (variants is Iterable) {
+              for (final v in variants) {
+                if (v is Map &&
+                    ((addonId.isNotEmpty && v['id'] == addonId) ||
+                        (v['name'] == addonName || v['title'] == addonName))) {
+                  vData = v;
+                  break;
+                }
+              }
+            }
+            if (vData != null) {
+              if (vData['ingredients'] is Iterable) {
+                addonIngredientLines = _mapList(vData['ingredients']);
+              } else if (vData['ingredientId'] != null &&
+                  vData['ingredientId'].toString().trim().isNotEmpty) {
+                final rawIngQty = vData['ingredientQuantity'] ??
+                    vData['quantityPerUnit'] ??
+                    vData['qtyPerUnit'] ??
+                    vData['quantity'] ??
+                    vData['qty'];
+                addonIngredientLines = [
+                  {
+                    'ingredientId': vData['ingredientId'].toString().trim(),
+                    'quantity': _safeDouble(rawIngQty, fallback: 1.0),
+                    'unit': vData['ingredientUnit'] ?? vData['unit'] ?? '',
+                  }
+                ];
+              }
+              if (addonRecipeId.isEmpty) {
+                addonRecipeId = (vData['recipeId'] ?? '').toString().trim();
+              }
+            }
+          }
+
+          // 2c. Check for linked addon recipe
+          if (addonRecipeId.isEmpty && addonId.isNotEmpty) {
+            addonRecipeId = fallbackRecipeIds['addon_$addonId'] ?? '';
+          }
+
+          if (addonRecipeId.isNotEmpty && addonIngredientLines.isEmpty) {
+            final addonRecipeRef =
+                _db.collection(AppConstants.collectionRecipes).doc(addonRecipeId);
+            final addonRecipeSnap = await transaction.get(addonRecipeRef);
+            if (addonRecipeSnap.exists) {
+              final addonRecipeData = addonRecipeSnap.data()!;
+              final rawIngs = addonRecipeData['ingredients'] ?? [];
+              addonIngredientLines = _mapList(
+                  List<dynamic>.from(rawIngs is Iterable ? rawIngs : []));
+            }
+          }
+
+          if (addonIngredientLines.isNotEmpty) {
+            final addonReason = direction < 0
+                ? 'POS addon deduction: $addonName (x${addonQty.toStringAsFixed(addonQty.truncateToDouble() == addonQty ? 0 : 2)})'
+                : 'POS addon restoration: $addonName (x${addonQty.toStringAsFixed(addonQty.truncateToDouble() == addonQty ? 0 : 2)})';
+            await deductIngredientLines(
+              ingredientsToDeduct: addonIngredientLines,
+              multiplier: addonMultiplier,
+              sourceName: '$itemName + $addonName',
+              deductionReason: addonReason,
+              linkedRecipeId: addonRecipeId.isNotEmpty ? addonRecipeId : null,
+              addonId: addonId.isNotEmpty ? addonId : null,
+            );
+          }
+        }
       }
     }
 
@@ -1619,16 +1781,17 @@ List<Map<String, dynamic>> _mapList(Iterable<dynamic> values) {
       .toList();
 }
 
-double _safeDouble(dynamic value, {bool allowNegative = false}) {
+double _safeDouble(dynamic value,
+    {bool allowNegative = false, double fallback = 0.0}) {
   double parsed;
   if (value is num) {
     parsed = value.toDouble();
   } else if (value is String) {
-    parsed = double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
+    parsed = double.tryParse(value.replaceAll(',', '').trim()) ?? fallback;
   } else {
-    parsed = 0.0;
+    parsed = fallback;
   }
-  if (!parsed.isFinite) return 0.0;
+  if (!parsed.isFinite) return fallback;
   if (!allowNegative && parsed < 0) return 0.0;
   return parsed;
 }

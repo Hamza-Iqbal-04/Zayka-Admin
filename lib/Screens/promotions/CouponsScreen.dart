@@ -10,6 +10,7 @@ import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../large/promotions_screen_large.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/aggregators/aggregator_controls_service.dart';
 
 class CouponManagementScreen extends StatelessWidget {
   const CouponManagementScreen({super.key});
@@ -621,6 +622,8 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
 
   List<String> _selectedBranchIds = [];
   Map<String, String> _allBranches = {};
+  List<String> _channelScope = ['direct_web', 'pos'];
+  bool _isPushingToTalabat = false;
 
   @override
   void initState() {
@@ -652,6 +655,9 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
 
     _selectedBranchIds =
         data['branchIds'] != null ? List<String>.from(data['branchIds']) : [];
+    _channelScope = data['channelScope'] != null
+        ? List<String>.from(data['channelScope'])
+        : ['direct_web', 'pos'];
     _fetchBranches();
   }
 
@@ -861,6 +867,9 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
         const SizedBox(height: 24),
         _sectionHeader('Branch Access', Icons.business_outlined),
         _buildBranchSelector(),
+        const SizedBox(height: 24),
+        _sectionHeader('Channel Scope', Icons.alt_route_rounded),
+        _buildChannelScopeSelector(),
         const SizedBox(height: 24),
         _sectionHeader('Discount Value', Icons.sell_outlined),
         DropdownButtonFormField<String>(
@@ -1168,6 +1177,106 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
     }
   }
 
+  Widget _buildChannelScopeSelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildChannelChip('direct_web', 'Direct Web & App', Icons.language_rounded),
+            _buildChannelChip('pos', 'POS In-Store', Icons.point_of_sale_rounded),
+            _buildChannelChip('talabat', 'Talabat Aggregator', Icons.delivery_dining_rounded),
+            _buildChannelChip('keeta', 'Keeta Aggregator', Icons.shopping_bag_outlined),
+            _buildChannelChip('snoonu', 'Snoonu Aggregator', Icons.storefront_rounded),
+          ],
+        ),
+        if (_channelScope.contains('talabat') && widget.docId != null) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.orange,
+              side: const BorderSide(color: Colors.orange),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            ),
+            icon: _isPushingToTalabat
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.orange),
+                  )
+                : const Icon(Icons.cloud_upload_outlined, size: 18),
+            label: const Text('Push Promotion to Talabat API'),
+            onPressed: _isPushingToTalabat ? null : _pushPromotionToTalabat,
+          ),
+        ],
+        if ((_channelScope.contains('keeta') || _channelScope.contains('snoonu')) && widget.docId != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Note: Keeta and Snoonu promo discounts apply to matching orders ingested via partner channels.',
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade600, fontStyle: FontStyle.italic),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildChannelChip(String channelKey, String label, IconData icon) {
+    final isSelected = _channelScope.contains(channelKey);
+    return FilterChip(
+      selected: isSelected,
+      avatar: Icon(icon, size: 16, color: isSelected ? Colors.white : Colors.grey),
+      label: Text(label),
+      selectedColor: const Color(0xFF8AB4F8),
+      onSelected: (selected) {
+        setState(() {
+          if (selected) {
+            if (!_channelScope.contains(channelKey)) _channelScope.add(channelKey);
+          } else {
+            _channelScope.remove(channelKey);
+          }
+        });
+      },
+    );
+  }
+
+  Future<void> _pushPromotionToTalabat() async {
+    if (_selectedBranchIds.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select at least one branch first')),
+      );
+      return;
+    }
+    setState(() => _isPushingToTalabat = true);
+    try {
+      final service = AggregatorControlsService();
+      final result = await service.pushCoupon(
+        couponId: widget.docId!,
+        branchId: _selectedBranchIds.first,
+        aggregatorId: 'talabat',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result['success'] == true
+                ? 'Promotion pushed to Talabat successfully!'
+                : 'Push warning: ${result['error'] ?? 'Check diagnostics'}',
+          ),
+          backgroundColor: result['success'] == true ? Colors.green : Colors.orange,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to push coupon to Talabat: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isPushingToTalabat = false);
+    }
+  }
+
   Map<String, dynamic> _formData({bool newCoupon = false}) {
     final data = {
       'title': _titleEnCtrl.text,
@@ -1184,6 +1293,7 @@ class _CouponAddEditScreenState extends State<CouponAddEditScreen> {
       'valid_until': _validUntil,
       'active': _isActive,
       'branchIds': _selectedBranchIds,
+      'channelScope': _channelScope,
     };
     if (newCoupon) data['created_at'] = FieldValue.serverTimestamp();
     return data;

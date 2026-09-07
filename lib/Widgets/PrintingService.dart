@@ -545,6 +545,8 @@ class PrintingService {
       final order = rawData is Map
           ? rawData.map((key, value) => MapEntry(key.toString(), value))
           : <String, dynamic>{};
+      final isDuplicate = (order['receiptPrinted'] == true) ||
+          (order['printCount'] is num && (order['printCount'] as num) > 0);
       final branchData = await _branchDataForOrder(order);
       final sourceConfig = await _sourceConfigForOrder(order);
       final receipt = _buildReceiptData(
@@ -659,41 +661,6 @@ class PrintingService {
               textDirection: _containsArabic(value)
                   ? pw.TextDirection.rtl
                   : pw.TextDirection.ltr,
-            );
-          }
-
-          pw.Widget row(String label, String value,
-              {bool bold = false, bool hideEmpty = true}) {
-            if (hideEmpty && value.trim().isEmpty) return pw.SizedBox.shrink();
-            final valueText = value.isEmpty ? '-' : value;
-            final shouldStack = label.length > 16 || valueText.length > 28;
-            if (shouldStack) {
-              return pw.Padding(
-                padding: const pw.EdgeInsets.only(bottom: 3),
-                child: pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(label, style: bold ? fontBold : fontReg),
-                    text(valueText, bold: bold, maxLines: 5),
-                  ],
-                ),
-              );
-            }
-            return pw.Padding(
-              padding: const pw.EdgeInsets.only(bottom: 2),
-              child: pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
-                children: [
-                  pw.SizedBox(
-                    width: 62,
-                    child: pw.Text(label, style: bold ? fontBold : fontReg),
-                  ),
-                  pw.Expanded(
-                    child:
-                        text(valueText, bold: bold, align: pw.TextAlign.right),
-                  ),
-                ],
-              ),
             );
           }
 
@@ -936,7 +903,7 @@ class PrintingService {
                                 color: PdfColors.black,
                                 fontStyle: pw.FontStyle.italic),
                           for (final addon in item.addons)
-                            text('+ $addon',
+                            text(addon.startsWith('+') ? addon : '+ $addon',
                                 size: 8.0,
                                 bold: true,
                                 color: PdfColors.black),
@@ -1003,6 +970,14 @@ class PrintingService {
                   'Coupon', 'القسيمة', receipt.couponCode.toUpperCase(),
                   bold: true));
             }
+            if (receipt.taxAmount > 0.01) {
+              final taxLabel = receipt.taxPercent != null && receipt.taxPercent! > 0
+                  ? 'Tax (${_formatQty(receipt.taxPercent!)}%)'
+                  : 'Tax / VAT';
+              rows.add(bilingualRow(
+                  taxLabel, 'الضريبة', money(receipt.taxAmount),
+                  bold: true));
+            }
             if (receipt.deliveryCharge > 0.01) {
               rows.add(bilingualRow('Delivery Fee', 'رسوم التوصيل',
                   money(receipt.deliveryCharge),
@@ -1018,26 +993,92 @@ class PrintingService {
                 'TOTAL', 'الإجمالي', money(receipt.totalAmount),
                 bold: true, hideEmpty: false, valueColor: PdfColors.black));
 
-            final payMethod = receipt.paymentMethod.isNotEmpty
-                ? receipt.paymentMethod
-                : 'Cash';
             final isPaid =
                 receipt.paymentStatus.toLowerCase().contains('paid') ||
                     receipt.amountPaid >= receipt.totalAmount - 0.01;
 
             if (isPaid) {
-              rows.add(bilingualRow(
-                  'Paid ($payMethod)', 'المدفوع', money(receipt.amountPaid),
-                  bold: true, hideEmpty: false));
+              if (receipt.payments.length > 1 || receipt.isSplitBill) {
+                rows.add(bilingualRow(
+                    'Paid (${receipt.paymentMethod})',
+                    'المدفوع',
+                    money(receipt.amountPaid),
+                    bold: true,
+                    hideEmpty: false));
+                for (final p in receipt.payments) {
+                  final personLabel =
+                      p.label.isNotEmpty ? p.label : p.method;
+                  final methodDetail = p.isWallet && p.walletPoints != null
+                      ? '${p.method} (${p.walletPoints} pts)'
+                      : (p.label.isNotEmpty ? p.method : '');
+                  final displayLabel = methodDetail.isNotEmpty
+                      ? '  • $personLabel ($methodDetail)'
+                      : '  • $personLabel';
+                  final displayAmount = money(p.appliedAmount > 0
+                      ? p.appliedAmount
+                      : p.amount);
+                  rows.add(
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.only(bottom: 1.5),
+                      child: pw.Row(
+                        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                        children: [
+                          pw.Expanded(
+                            child: pw.Text(displayLabel,
+                                style: fontSmall.copyWith(fontSize: 7.5)),
+                          ),
+                          pw.Text(displayAmount,
+                              style: fontSmall.copyWith(
+                                  fontSize: 7.5,
+                                  fontWeight: pw.FontWeight.bold)),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+              } else if (receipt.hasWalletPayment) {
+                final walletPts = receipt.totalWalletPoints > 0
+                    ? ' (${receipt.totalWalletPoints} pts)'
+                    : '';
+                rows.add(bilingualRow(
+                    'Paid (Wallet$walletPts)',
+                    'المدفوع بالمحفظة',
+                    money(receipt.amountPaid),
+                    bold: true,
+                    hideEmpty: false));
+              } else {
+                final payMethod = receipt.paymentMethod.isNotEmpty
+                    ? receipt.paymentMethod
+                    : 'Cash';
+                rows.add(bilingualRow(
+                    'Paid ($payMethod)',
+                    'المدفوع',
+                    money(receipt.amountPaid),
+                    bold: true,
+                    hideEmpty: false));
+              }
             } else {
               rows.add(bilingualRow(
                   'Amount Due', 'المبلغ المستحق', money(receipt.balanceDue),
                   bold: true, hideEmpty: false));
+              if (receipt.amountPaid > 0.01) {
+                rows.add(bilingualRow(
+                    'Paid so far', 'المدفوع حتى الآن', money(receipt.amountPaid),
+                    bold: false));
+              }
             }
             if (receipt.changeDue > 0.01) {
               rows.add(bilingualRow(
                   'Change', 'الباقي', money(receipt.changeDue),
                   bold: true));
+            }
+            if (receipt.paymentRef.isNotEmpty) {
+              rows.add(pw.Padding(
+                padding: const pw.EdgeInsets.only(top: 2),
+                child: bilingualRow(
+                    'Ref / Txn', 'المرجع', receipt.paymentRef,
+                    bold: false),
+              ));
             }
             return pw.Container(
               width: double.infinity,
@@ -1046,21 +1087,143 @@ class PrintingService {
           }
 
           pw.Widget splitBox() {
-            if (receipt.itemAssignments.isEmpty) return pw.SizedBox.shrink();
+            final hasAssignments = receipt.itemAssignments.isNotEmpty;
+            final isSplitPayments =
+                receipt.isSplitBill && receipt.payments.length > 1;
+
+            if (!hasAssignments && !isSplitPayments) {
+              return pw.SizedBox.shrink();
+            }
+
+            final title =
+                hasAssignments ? 'PAY BY DISH' : 'SPLIT BILL';
+            final arabicTitle =
+                hasAssignments ? 'الدفع حسب الصنف' : 'تقسيم الفاتورة';
+
             return pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
               children: [
-                sectionTitle('SPLIT BILL', 'تقسيم الفاتورة'),
+                sectionTitle(title, arabicTitle),
                 detailsBox([
-                  for (final entry in receipt.itemAssignments.entries) ...[
-                    row(entry.key, money(entry.value.total),
-                        bold: true, hideEmpty: false),
-                    for (final line in entry.value.lines)
+                  if (hasAssignments) ...[
+                    for (final entry in receipt.itemAssignments.entries) ...[
                       pw.Padding(
-                        padding: const pw.EdgeInsets.only(left: 8, bottom: 1),
-                        child: row(line.label, money(line.amount),
-                            bold: true, hideEmpty: false),
+                        padding: const pw.EdgeInsets.only(top: 2, bottom: 1),
+                        child: pw.Row(
+                          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                          children: [
+                            pw.Expanded(
+                              child: pw.Row(
+                                children: [
+                                  pw.Text(entry.key, style: fontBold),
+                                  if (entry.value.paymentMethod.isNotEmpty) ...[
+                                    pw.SizedBox(width: 4),
+                                    pw.Container(
+                                      padding: const pw.EdgeInsets.symmetric(
+                                          horizontal: 3, vertical: 0.5),
+                                      decoration: pw.BoxDecoration(
+                                        border: pw.Border.all(
+                                            color: PdfColors.black, width: 0.5),
+                                        borderRadius:
+                                            pw.BorderRadius.circular(2),
+                                      ),
+                                      child: pw.Text(
+                                        entry.value.isWallet &&
+                                                entry.value.walletPoints != null
+                                            ? 'Wallet (${entry.value.walletPoints} pts)'
+                                            : entry.value.paymentMethod,
+                                        style: fontSmall.copyWith(fontSize: 6.8),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            pw.Text(
+                              money(entry.value.paidAmount > 0
+                                  ? entry.value.paidAmount
+                                  : entry.value.total),
+                              style: fontBold,
+                            ),
+                          ],
+                        ),
                       ),
+                      for (final line in entry.value.lines)
+                        pw.Padding(
+                          padding: const pw.EdgeInsets.only(left: 6, bottom: 1),
+                          child: pw.Row(
+                            mainAxisAlignment:
+                                pw.MainAxisAlignment.spaceBetween,
+                            children: [
+                              pw.Expanded(
+                                child: pw.Text(
+                                  line.label,
+                                  style: fontSmall.copyWith(fontSize: 7.5),
+                                  maxLines: 2,
+                                ),
+                              ),
+                              pw.Text(
+                                money(line.amount),
+                                style: fontSmall.copyWith(fontSize: 7.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (entry.value.change > 0.01)
+                        pw.Padding(
+                          padding:
+                              const pw.EdgeInsets.only(left: 6, bottom: 1.5),
+                          child: pw.Text(
+                            'Change: ${money(entry.value.change)}',
+                            style: fontSmall.copyWith(fontSize: 7.0),
+                          ),
+                        ),
+                    ],
+                  ] else ...[
+                    for (final p in receipt.payments) ...[
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.symmetric(vertical: 1.5),
+                        child: pw.Row(
+                          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                          children: [
+                            pw.Expanded(
+                              child: pw.Column(
+                                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                                children: [
+                                  pw.Text(
+                                    p.label.isNotEmpty ? p.label : p.method,
+                                    style: fontBold,
+                                  ),
+                                  if (p.label.isNotEmpty)
+                                    pw.Text(
+                                      p.isWallet && p.walletPoints != null
+                                          ? '${p.method} (${p.walletPoints} pts)'
+                                          : p.method,
+                                      style: fontSmall.copyWith(fontSize: 7.0),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            pw.Column(
+                              crossAxisAlignment: pw.CrossAxisAlignment.end,
+                              children: [
+                                pw.Text(
+                                  money(p.appliedAmount > 0
+                                      ? p.appliedAmount
+                                      : p.amount),
+                                  style: fontBold,
+                                ),
+                                if (p.change > 0.01)
+                                  pw.Text(
+                                    'Change: ${money(p.change)}',
+                                    style: fontSmall.copyWith(fontSize: 7.0),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ]),
               ],
@@ -1072,9 +1235,42 @@ class PrintingService {
               pageFormat: PrinterConfigService.instance.pdfPageFormat,
               margin: const pw.EdgeInsets.fromLTRB(4, 6, 4, 8),
               build: (pw.Context pdfContext) {
+                final orderTitle = receipt.tokenNumber.isNotEmpty &&
+                        receipt.tokenNumber != receipt.orderNumber
+                    ? 'Order #${receipt.orderNumber} (Token #${receipt.tokenNumber})'
+                    : 'Order #${receipt.orderNumber}';
+                final tableGuestInfo = [
+                  if (receipt.tableName.isNotEmpty) 'Table: ${receipt.tableName}',
+                  if (receipt.orderType.isNotEmpty) '(${receipt.orderType})',
+                  if (receipt.guestCount.isNotEmpty && receipt.guestCount != '0')
+                    '• ${receipt.guestCount} Guests',
+                ].join(' ');
+                final cashierInfo = [
+                  if (receipt.createdBy.isNotEmpty) 'Cashier: ${receipt.createdBy}',
+                  if (receipt.registerSessionId.isNotEmpty)
+                    '• Reg: ${receipt.registerSessionId}',
+                ].join(' ');
+
                 return pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.center,
                   children: [
+                    // Anti-Theft Guard: Duplicate receipt watermark banner
+                    if (isDuplicate) ...[
+                      pw.Container(
+                        width: double.infinity,
+                        padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                        margin: const pw.EdgeInsets.only(bottom: 4),
+                        decoration: pw.BoxDecoration(
+                          border: pw.Border.all(color: PdfColors.black, width: 1.2),
+                        ),
+                        child: pw.Center(
+                          child: pw.Text(
+                            '*** DUPLICATE RECEIPT / نسخة مكررة ***',
+                            style: fontBold.copyWith(fontSize: 8.5),
+                          ),
+                        ),
+                      ),
+                    ],
                     // 1. Header: Logo & Restaurant Branding
                     if (logoImage != null)
                       pw.Container(
@@ -1131,13 +1327,12 @@ class PrintingService {
                     pw.Row(
                       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                       children: [
-                        text('Order #${receipt.orderNumber}',
-                            size: 13.5, bold: true),
+                        text(orderTitle, size: 13.5, bold: true),
                         text(
-                          receipt.tableName.isNotEmpty
-                              ? 'Table: ${receipt.tableName} (${receipt.orderType})'
+                          tableGuestInfo.isNotEmpty
+                              ? tableGuestInfo
                               : receipt.orderType.toUpperCase(),
-                          size: 10.0,
+                          size: 9.5,
                           bold: true,
                         ),
                       ],
@@ -1153,31 +1348,45 @@ class PrintingService {
                                 'walk-in customer')
                           text(receipt.customerName,
                               size: 8.5, bold: true, color: PdfColors.black)
-                        else if (receipt.createdBy.isNotEmpty)
-                          text('Cashier: ${receipt.createdBy}',
+                        else if (cashierInfo.isNotEmpty)
+                          text(cashierInfo,
                               size: 8.5, bold: true, color: PdfColors.black),
                       ],
                     ),
                     if (receipt.customerPhone.isNotEmpty ||
+                        receipt.customerEmail.isNotEmpty ||
                         (receipt.customerName.isNotEmpty &&
                             receipt.customerName.toLowerCase() !=
                                 'walk-in customer' &&
-                            receipt.createdBy.isNotEmpty))
+                            cashierInfo.isNotEmpty))
                       pw.Padding(
                         padding: const pw.EdgeInsets.only(top: 2),
                         child: pw.Row(
                           mainAxisAlignment:
                               pw.MainAxisAlignment.spaceBetween,
                           children: [
-                            if (receipt.customerPhone.isNotEmpty)
-                              text('TEL: ${receipt.customerPhone}',
-                                  size: 8.5,
-                                  bold: true,
-                                  color: PdfColors.black)
+                            if (receipt.customerPhone.isNotEmpty ||
+                                receipt.customerEmail.isNotEmpty)
+                              text(
+                                [
+                                  if (receipt.customerPhone.isNotEmpty)
+                                    'TEL: ${receipt.customerPhone}',
+                                  if (receipt.customerEmail.isNotEmpty &&
+                                      receipt.customerEmail !=
+                                          receipt.customerPhone)
+                                    receipt.customerEmail,
+                                ].join(' • '),
+                                size: 8.5,
+                                bold: true,
+                                color: PdfColors.black,
+                              )
                             else
                               pw.SizedBox.shrink(),
-                            if (receipt.createdBy.isNotEmpty)
-                              text('Cashier: ${receipt.createdBy}',
+                            if (receipt.customerName.isNotEmpty &&
+                                receipt.customerName.toLowerCase() !=
+                                    'walk-in customer' &&
+                                cashierInfo.isNotEmpty)
+                              text(cashierInfo,
                                   size: 8.5,
                                   bold: true,
                                   color: PdfColors.black)
@@ -1235,8 +1444,8 @@ class PrintingService {
                       pw.SizedBox(height: 5),
                       pw.Center(
                         child: pw.Container(
-                          height: 42,
-                          width: 42,
+                          height: 48,
+                          width: 48,
                           child: pw.BarcodeWidget(
                             barcode: pw.Barcode.qrCode(),
                             data: receipt.qrPayload,
@@ -1245,8 +1454,14 @@ class PrintingService {
                         ),
                       ),
                       pw.SizedBox(height: 2),
-                      text('qoreqsr.odoo.com',
-                          size: 7.5, bold: true, align: pw.TextAlign.center),
+                      text(
+                        receipt.qrPayload
+                            .replaceFirst(RegExp(r'^https?:\/\/'), '')
+                            .replaceAll(RegExp(r'\/$'), ''),
+                        size: 7.5,
+                        bold: true,
+                        align: pw.TextAlign.center,
+                      ),
                     ],
                   ],
                 );
@@ -1257,6 +1472,17 @@ class PrintingService {
           return pdf.save();
         },
       );
+
+      // Anti-Theft: Increment print count so subsequent prints show duplicate watermark
+      try {
+        await resolvedOrderDoc.reference.update({
+          'receiptPrinted': true,
+          'printCount': FieldValue.increment(1),
+          'lastPrintedAt': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('⚠️ PrintingService: Could not update printCount: $e');
+      }
     } catch (e, st) {
       debugPrint('Error printing receipt: $e $st');
       if (context.mounted) {
@@ -1326,12 +1552,25 @@ class PrintingService {
       order['serviceCharge'],
       order['serviceFee'],
     ]);
+    final taxAmount = _firstPositiveDouble([
+      order['taxAmount'],
+      order['tax'],
+      order['vatAmount'],
+      order['vat'],
+      _safeMap(order['tax'])['amount'],
+    ]);
+    final rawTaxPercent = _firstPositiveDouble([
+      order['taxPercent'],
+      order['taxRate'],
+      order['vatPercent'],
+    ]);
+    final taxPercent = rawTaxPercent > 0 ? rawTaxPercent : null;
     final totalAmount = _firstPositiveDouble([
       order['totalAmount'],
       order['grandTotal'],
       order['netAmount'],
       order['total'],
-      subtotal - discount + deliveryCharge + serviceCharge,
+      subtotal - discount + taxAmount + deliveryCharge + serviceCharge,
     ]);
     final amountPaid = _firstPositiveDouble([
       order['amountPaid'],
@@ -1374,6 +1613,35 @@ class PrintingService {
               .clamp(0, double.infinity)
               .toDouble(),
     );
+    final tokenNumber = _firstNonEmpty([
+      order['dailyOrderNumber'],
+      order['tokenNumber'],
+      order['token'],
+      order['orderToken'],
+      order['pickupToken'],
+    ]);
+    final paymentRef = _firstNonEmpty([
+      order['paymentRef'],
+      order['transactionId'],
+      order['txnId'],
+      order['authCode'],
+      _safeMap(order['payment'])['reference'],
+      _safeMap(order['payment'])['transactionId'],
+    ]);
+    final itemAssignments = _receiptItemAssignments(order, payments);
+    final isSplitBill = orderType.toLowerCase().contains('split') ||
+        paymentMethod.toLowerCase().contains('split') ||
+        order['paymentMode'] == 'split_bill' ||
+        payments.length > 1 ||
+        itemAssignments.isNotEmpty;
+    final hasWalletPayment = payments.any((p) => p.isWallet) ||
+        paymentMethod.toLowerCase().contains('wallet') ||
+        order['walletPoints'] != null;
+    final paymentsWalletPoints = payments.fold<int>(
+        0, (acc, p) => acc + (p.walletPoints ?? 0));
+    final totalWalletPoints = paymentsWalletPoints > 0
+        ? paymentsWalletPoints
+        : (_safeInt(order['walletPoints']) ?? 0);
 
     return _ReceiptData(
       orderId: orderId,
@@ -1485,13 +1753,22 @@ class PrintingService {
       totalItemCount: totalItemCount,
       items: items,
       payments: payments,
-      itemAssignments: _receiptItemAssignments(order),
+      itemAssignments: itemAssignments,
       currency: branch.currency.trim().isEmpty ? 'QAR' : branch.currency.trim(),
       qrPayload: _firstNonEmpty([
-        order['websiteUrl'],
         branchData?['website'],
-        'https://qoreqsr.odoo.com/',
-      ], fallback: 'https://qoreqsr.odoo.com/'),
+        branchData?['websiteUrl'],
+        branchData?['url'],
+        order['websiteUrl'],
+        order['website'],
+      ], fallback: ''),
+      taxAmount: taxAmount,
+      taxPercent: taxPercent,
+      tokenNumber: tokenNumber,
+      paymentRef: paymentRef,
+      isSplitBill: isSplitBill,
+      hasWalletPayment: hasWalletPayment,
+      totalWalletPoints: totalWalletPoints,
     );
   }
 
@@ -1613,12 +1890,23 @@ class PrintingService {
         final name =
             _firstNonEmpty([map['name'], map['title'], map['itemName']]);
         if (name.isEmpty) continue;
-        final qty = _firstPositiveDouble([map['quantity'], map['qty'], 1]);
-        final price = _firstPositiveDouble(
-            [map['price'], map['amount'], map['unitPrice']]);
+        final qty = _firstPositiveDouble(
+            [map['count'], map['addonCount'], map['quantity'], map['qty'], 1]);
+        final price = _firstPositiveDouble([
+          map['totalPrice'],
+          map['price'],
+          map['amount'],
+          map['unitPrice'],
+          map['variantprice']
+        ]);
+        final unitPrice = _firstPositiveDouble(
+            [map['price'], map['unitPrice'], map['variantprice']]);
+        final effectivePrice = price > 0
+            ? (qty > 1 && price == unitPrice ? price * qty : price)
+            : 0.0;
         final qtyText = qty > 1 ? ' x${_formatQty(qty)}' : '';
-        final priceText = price > 0
-            ? ' (${AppConstants.currencySymbol.trim()} ${price.toStringAsFixed(2)})'
+        final priceText = effectivePrice > 0
+            ? ' (${AppConstants.currencySymbol.trim()} ${effectivePrice.toStringAsFixed(2)})'
             : '';
         lines.add('+ $name$qtyText$priceText');
       }
@@ -1628,26 +1916,67 @@ class PrintingService {
 
   static List<_ReceiptPayment> _receiptPayments(Map<String, dynamic> order) {
     final payments = <_ReceiptPayment>[];
-    for (final raw in _safeList(order['payments'])) {
+    final rawPayments = [
+      ..._safeList(order['payments']),
+      if (_safeList(order['payments']).isEmpty) ..._safeList(order['splits']),
+      if (_safeList(order['payments']).isEmpty)
+        ..._safeList(_safeMap(order['payment'])['splits']),
+      if (_safeList(order['payments']).isEmpty)
+        ..._safeList(_safeMap(order['splitPayment'])['splits']),
+    ];
+
+    for (final raw in rawPayments) {
       final map = _safeMap(raw);
       if (map.isEmpty) continue;
       final amount = _firstPositiveDouble([
-        map['appliedAmount'],
         map['amount'],
+        map['appliedAmount'],
         map['paidAmount'],
         map['paymentAmount'],
       ]);
+      final appliedAmount = _firstPositiveDouble([
+        map['appliedAmount'],
+        map['amount'],
+        map['paidAmount'],
+      ]);
+      final change = _firstPositiveDouble([
+        map['change'],
+        map['paymentChange'],
+      ]);
+      final rawMethod = _firstNonEmpty([
+        map['method'],
+        map['paymentMethod'],
+        map['mode'],
+      ], fallback: 'payment');
+      final isWallet = rawMethod.toLowerCase().contains('wallet') ||
+          map['walletHoldId'] != null ||
+          map['walletPoints'] != null ||
+          map['walletAccountId'] != null;
+      final walletPoints = _safeInt(map['walletPoints'] ?? map['points']);
+      final walletAccountId =
+          _firstNonEmpty([map['walletAccountId'], map['walletId']]);
+      final label = _firstNonEmpty([
+        map['label'],
+        map['payerName'],
+        map['guestName'],
+        map['name'],
+        map['personName'],
+      ]);
+
       payments.add(_ReceiptPayment(
-        method: _prettyText(_firstNonEmpty([
-          map['method'],
-          map['paymentMethod'],
-          map['mode'],
-        ], fallback: 'payment')),
-        label:
-            _firstNonEmpty([map['label'], map['payerName'], map['guestName']]),
+        method: isWallet && !rawMethod.toLowerCase().contains('wallet')
+            ? 'Wallet'
+            : _prettyText(rawMethod),
+        label: label,
         amount: amount,
+        appliedAmount: appliedAmount > 0 ? appliedAmount : amount,
+        change: change,
+        walletPoints: walletPoints,
+        walletAccountId: walletAccountId.isNotEmpty ? walletAccountId : null,
+        isWallet: isWallet,
       ));
     }
+
     if (payments.isEmpty) {
       final amount = _firstPositiveDouble([
         order['paymentAppliedAmount'],
@@ -1658,11 +1987,30 @@ class PrintingService {
         order['paymentMethod'],
         _safeMap(order['payment'])['method'],
       ]);
+      final isWallet = method.toLowerCase().contains('wallet') ||
+          order['walletHoldId'] != null ||
+          order['walletPoints'] != null;
+      final walletPoints = _safeInt(
+          order['walletPoints'] ?? _safeMap(order['payment'])['walletPoints']);
+      final walletAccountId = _firstNonEmpty([
+        order['walletAccountId'],
+        _safeMap(order['payment'])['walletAccountId']
+      ]);
+      final change =
+          _firstPositiveDouble([order['paymentChange'], order['changeDue']]);
+
       if (amount > 0 || method.isNotEmpty) {
         payments.add(_ReceiptPayment(
-          method: _prettyText(method.isEmpty ? 'payment' : method),
+          method: isWallet && !method.toLowerCase().contains('wallet')
+              ? 'Wallet'
+              : _prettyText(method.isEmpty ? 'payment' : method),
           label: '',
           amount: amount,
+          appliedAmount: amount,
+          change: change,
+          walletPoints: walletPoints,
+          walletAccountId: walletAccountId.isNotEmpty ? walletAccountId : null,
+          isWallet: isWallet,
         ));
       }
     }
@@ -1670,10 +2018,32 @@ class PrintingService {
   }
 
   static Map<String, _ReceiptSplitAssignment> _receiptItemAssignments(
-      Map<String, dynamic> order) {
-    final raw = _safeMap(order['itemAssignments']);
+    Map<String, dynamic> order, [
+    List<_ReceiptPayment> payments = const [],
+  ]) {
+    Map<String, dynamic> raw = _safeMap(order['itemAssignments']);
+    if (raw.isEmpty) {
+      raw = _safeMap(order['item_assignments']);
+    }
+    if (raw.isEmpty) {
+      final paymentMap = _safeMap(order['payment']);
+      raw = _safeMap(paymentMap['itemAssignments']);
+    }
+    if (raw.isEmpty) {
+      for (final p in _safeList(order['payments'])) {
+        final map = _safeMap(p);
+        final nested = _safeMap(map['itemAssignments']);
+        if (nested.isNotEmpty) {
+          raw = nested;
+          break;
+        }
+      }
+    }
+
     final result = <String, _ReceiptSplitAssignment>{};
     raw.forEach((key, value) {
+      final personName = key.toString().trim();
+      if (personName.isEmpty) return;
       final lines = <_ReceiptSplitLine>[];
       double total = 0;
       for (final rawLine in _safeList(value)) {
@@ -1693,11 +2063,43 @@ class PrintingService {
         ));
       }
       if (lines.isNotEmpty) {
-        result[key.toString()] =
-            _ReceiptSplitAssignment(lines: lines, total: total);
+        _ReceiptPayment? matchedPayment;
+        for (final p in payments) {
+          final cleanLabel = p.label.trim().toLowerCase();
+          final cleanPerson = personName.toLowerCase();
+          if (cleanLabel.isNotEmpty &&
+              (cleanLabel == cleanPerson ||
+                  cleanLabel.startsWith(cleanPerson) ||
+                  cleanPerson.startsWith(cleanLabel))) {
+            matchedPayment = p;
+            break;
+          }
+        }
+
+        result[personName] = _ReceiptSplitAssignment(
+          lines: lines,
+          total: total,
+          personName: personName,
+          paymentMethod: matchedPayment?.method ?? '',
+          paidAmount: matchedPayment != null
+              ? (matchedPayment.appliedAmount > 0
+                  ? matchedPayment.appliedAmount
+                  : matchedPayment.amount)
+              : total,
+          change: matchedPayment?.change ?? 0.0,
+          walletPoints: matchedPayment?.walletPoints,
+          isWallet: matchedPayment?.isWallet ?? false,
+        );
       }
     });
     return result;
+  }
+
+  static int? _safeInt(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString().trim());
   }
 
   static String _firstNonEmpty(Iterable<dynamic> values,
@@ -1948,6 +2350,10 @@ class PrintingService {
           final String baseName = (m['name'] ?? 'Item').toString();
           final String baseNameAr =
               (m['name_ar'] ?? m['nameAr'] ?? '').toString();
+          final dynamic rawQty = m['quantity'] ?? m['qty'] ?? m['count'] ?? 1;
+          final int qty = (rawQty is num)
+              ? rawQty.toInt()
+              : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
 
           return {
             'name': (isCancelled ? '$baseName (CANCELLED)' : baseName),
@@ -1955,10 +2361,10 @@ class PrintingService {
                 ? '$baseNameAr (ملغاة)'
                 : baseNameAr),
             'isCancelled': isCancelled,
-            'qty':
-                int.tryParse((m['quantity'] ?? m['qty'] ?? '1').toString()) ??
-                    1,
-            'addons': (m['addons'] as List<dynamic>? ?? []),
+            'qty': qty,
+            'addons': (m['addons'] ?? m['addOns'] ?? m['modifiers'] ?? m['extras']) is Iterable
+                ? ((m['addons'] ?? m['addOns'] ?? m['modifiers'] ?? m['extras']) as Iterable).toList()
+                : const <dynamic>[],
           };
         }).toList();
 
@@ -2086,9 +2492,9 @@ class PrintingService {
                                                 ? PdfColors.red
                                                 : PdfColors.black,
                                           )),
-                                      if (item['name_ar']
-                                              .toString()
-                                              .isNotEmpty &&
+                                      if (item['name_ar'] != null &&
+                                          item['name_ar'].toString().trim().isNotEmpty &&
+                                          item['name_ar'].toString() != 'null' &&
                                           arabicFont != null)
                                         pw.Text(
                                             item['name_ar'].toString(),
@@ -2104,47 +2510,60 @@ class PrintingService {
                                                         : PdfColors.black),
                                             textDirection:
                                                 pw.TextDirection.rtl),
-                                      if ((item['addons'] as List).isNotEmpty)
-                                        ...(item['addons'] as List)
-                                            .map((addon) {
-                                          final a = Map<String, dynamic>.from(
-                                              addon as Map);
-                                          final String aName = a['name'] ?? '';
-                                          final String aNameAr =
-                                              a['name_ar'] ?? '';
-                                          return pw.Column(
-                                            crossAxisAlignment:
-                                                pw.CrossAxisAlignment.start,
-                                            children: [
-                                              pw.Text("  + $aName",
-                                                  style: fontMedBold.copyWith(
-                                                      fontSize: 10,
-                                                      color:
-                                                          PdfColors.grey800)),
-                                              if (aNameAr.isNotEmpty &&
-                                                  arabicFont != null)
-                                                pw.Padding(
-                                                  padding:
-                                                      const pw.EdgeInsets.only(
-                                                          left: 10),
-                                                  child: pw.Text(aNameAr,
-                                                      style: fontArMedBold
-                                                          .copyWith(
-                                                              fontSize: 9,
-                                                              color: PdfColors
-                                                                  .grey800),
-                                                      textDirection:
-                                                          pw.TextDirection.rtl),
-                                                ),
-                                            ],
-                                          );
+                                      if (item['addons'] is Iterable &&
+                                          (item['addons'] as Iterable).isNotEmpty)
+                                        ...(item['addons'] as Iterable).map((addon) {
+                                          if (addon is Map) {
+                                            final a = Map<String, dynamic>.from(addon);
+                                            final String aName = a['name'] ?? a['title'] ?? '';
+                                            final String aNameAr =
+                                                a['name_ar'] ?? a['nameAr'] ?? '';
+                                            final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+                                            final int count = (rawCount is num)
+                                                ? rawCount.toInt()
+                                                : (int.tryParse(rawCount.toString()) ?? 1);
+                                            final countPrefix = count > 1 ? '${count}x ' : '';
+                                            return pw.Column(
+                                              crossAxisAlignment:
+                                                  pw.CrossAxisAlignment.start,
+                                              children: [
+                                                pw.Text("  + $countPrefix$aName",
+                                                    style: fontMedBold.copyWith(
+                                                        fontSize: 10,
+                                                        color:
+                                                            PdfColors.grey800)),
+                                                if (aNameAr.isNotEmpty &&
+                                                    arabicFont != null)
+                                                  pw.Padding(
+                                                    padding:
+                                                        const pw.EdgeInsets.only(
+                                                            left: 10),
+                                                    child: pw.Text(aNameAr,
+                                                        style: fontArMedBold
+                                                            .copyWith(
+                                                                fontSize: 9,
+                                                                color: PdfColors
+                                                                    .grey800),
+                                                        textDirection:
+                                                            pw.TextDirection.rtl),
+                                                  ),
+                                              ],
+                                            );
+                                          } else {
+                                            final str = addon?.toString().trim() ?? '';
+                                            if (str.isEmpty) return pw.SizedBox.shrink();
+                                            return pw.Text(str.startsWith('+') ? "  $str" : "  + $str",
+                                                style: fontMedBold.copyWith(
+                                                    fontSize: 10,
+                                                    color: PdfColors.grey800));
+                                          }
                                         }),
                                     ],
                                   ),
                                 ),
                                 pw.Padding(
                                   padding: const pw.EdgeInsets.only(left: 6),
-                                  child: pw.Text('x${item['qty']}',
+                                  child: pw.Text('x${item['qty'] ?? 1}',
                                       style: fontLarge.copyWith(fontSize: 13, fontWeight: pw.FontWeight.bold)),
                                 ),
                               ]));
@@ -2175,7 +2594,7 @@ class PrintingService {
                     pw.SizedBox(height: 12),
                     pw.Center(
                         child: pw.Text(
-                            'Total Items: ${items.fold<int>(0, (total, i) => total + (i['qty'] as int))}',
+                            'Total Items: ${items.fold<int>(0, (total, i) => total + ((i['qty'] as int?) ?? 1))}',
                             style: fontSmall)),
                   ]);
             }));
@@ -2628,12 +3047,15 @@ class PrintingService {
                         pw.Text("Scan to view menu & order",
                             style:
                                 pw.TextStyle(font: regularFont, fontSize: 9)),
-                        pw.SizedBox(height: 2),
-                        pw.Text("www.mitran-restaurant.com",
-                            style: pw.TextStyle(
-                                font: regularFont,
-                                fontSize: 7,
-                                color: PdfColors.grey700)),
+                        pw.Text(
+                          qrUrl
+                              .replaceFirst(RegExp(r'^https?:\/\/'), '')
+                              .replaceAll(RegExp(r'\/$'), ''),
+                          style: pw.TextStyle(
+                              font: regularFont,
+                              fontSize: 7,
+                              color: PdfColors.grey700),
+                        ),
                       ]);
                 }));
             return pdf.save();
@@ -2644,6 +3066,58 @@ class PrintingService {
         showAppErrorDialog(context, Exception("Print Error: $e"));
       }
     }
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> buildReceiptSummaryForTesting({
+    required Map<String, dynamic> order,
+    String orderId = 'test_order_123',
+    Map<String, dynamic>? branchData,
+  }) {
+    final data = _buildReceiptData(
+      order: order,
+      orderId: orderId,
+      branchData: branchData,
+      sourceConfig: null,
+    );
+    return {
+      'orderNumber': data.orderNumber,
+      'isSplitBill': data.isSplitBill,
+      'hasWalletPayment': data.hasWalletPayment,
+      'totalWalletPoints': data.totalWalletPoints,
+      'taxAmount': data.taxAmount,
+      'taxPercent': data.taxPercent,
+      'tokenNumber': data.tokenNumber,
+      'paymentRef': data.paymentRef,
+      'guestCount': data.guestCount,
+      'registerSessionId': data.registerSessionId,
+      'amountPaid': data.amountPaid,
+      'totalAmount': data.totalAmount,
+      'payments': data.payments
+          .map((p) => {
+                'method': p.method,
+                'label': p.label,
+                'amount': p.amount,
+                'appliedAmount': p.appliedAmount,
+                'change': p.change,
+                'walletPoints': p.walletPoints,
+                'isWallet': p.isWallet,
+              })
+          .toList(),
+      'itemAssignments': data.itemAssignments.map(
+        (key, value) => MapEntry(key, {
+          'personName': value.personName,
+          'paymentMethod': value.paymentMethod,
+          'paidAmount': value.paidAmount,
+          'total': value.total,
+          'walletPoints': value.walletPoints,
+          'isWallet': value.isWallet,
+          'lines': value.lines
+              .map((l) => {'label': l.label, 'amount': l.amount})
+              .toList(),
+        }),
+      ),
+    };
   }
 }
 
@@ -2731,11 +3205,21 @@ class _ReceiptPayment {
   final String method;
   final String label;
   final double amount;
+  final double appliedAmount;
+  final double change;
+  final int? walletPoints;
+  final String? walletAccountId;
+  final bool isWallet;
 
   const _ReceiptPayment({
     required this.method,
     required this.label,
     required this.amount,
+    this.appliedAmount = 0.0,
+    this.change = 0.0,
+    this.walletPoints,
+    this.walletAccountId,
+    this.isWallet = false,
   });
 }
 
@@ -2752,10 +3236,22 @@ class _ReceiptSplitLine {
 class _ReceiptSplitAssignment {
   final List<_ReceiptSplitLine> lines;
   final double total;
+  final String personName;
+  final String paymentMethod;
+  final double paidAmount;
+  final double change;
+  final int? walletPoints;
+  final bool isWallet;
 
   const _ReceiptSplitAssignment({
     required this.lines,
     required this.total,
+    this.personName = '',
+    this.paymentMethod = '',
+    this.paidAmount = 0.0,
+    this.change = 0.0,
+    this.walletPoints,
+    this.isWallet = false,
   });
 }
 
@@ -2806,6 +3302,13 @@ class _ReceiptData {
   final Map<String, _ReceiptSplitAssignment> itemAssignments;
   final String currency;
   final String qrPayload;
+  final double taxAmount;
+  final double? taxPercent;
+  final String tokenNumber;
+  final String paymentRef;
+  final bool isSplitBill;
+  final bool hasWalletPayment;
+  final int totalWalletPoints;
 
   const _ReceiptData({
     required this.orderId,
@@ -2854,5 +3357,12 @@ class _ReceiptData {
     required this.itemAssignments,
     required this.currency,
     required this.qrPayload,
+    this.taxAmount = 0.0,
+    this.taxPercent,
+    this.tokenNumber = '',
+    this.paymentRef = '',
+    this.isSplitBill = false,
+    this.hasWalletPayment = false,
+    this.totalWalletPoints = 0,
   });
 }

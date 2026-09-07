@@ -1,22 +1,108 @@
-// lib/services/pos/pos_models.dart
-// Data models for the POS system
+import '../../constants.dart';
 
-/// Represents a single item in the POS cart
+/// POS Order Type
+enum PosOrderType {
+  dineIn,
+  takeaway,
+  delivery,
+  walkIn,
+  appointment,
+  jobCard,
+  homeVisit,
+  prescription,
+}
+
+extension PosOrderTypeExtension on PosOrderType {
+  String get firestoreValue {
+    switch (this) {
+      case PosOrderType.dineIn:
+        return 'Dine-In';
+      case PosOrderType.takeaway:
+        return 'Takeaway';
+      case PosOrderType.delivery:
+        return 'Delivery';
+      case PosOrderType.walkIn:
+        return 'Walk-In';
+      case PosOrderType.appointment:
+        return 'Appointment';
+      case PosOrderType.jobCard:
+        return 'Job Card';
+      case PosOrderType.homeVisit:
+        return 'Home Visit';
+      case PosOrderType.prescription:
+        return 'Prescription';
+    }
+  }
+
+  String get canonicalValue {
+    switch (this) {
+      case PosOrderType.dineIn:
+        return AppConstants.orderTypeDineIn;
+      case PosOrderType.takeaway:
+        return AppConstants.orderTypeTakeaway;
+      case PosOrderType.delivery:
+        return AppConstants.orderTypeDelivery;
+      case PosOrderType.walkIn:
+        return AppConstants.orderTypeWalkIn;
+      case PosOrderType.appointment:
+        return AppConstants.orderTypeAppointment;
+      case PosOrderType.jobCard:
+        return AppConstants.orderTypeJobCard;
+      case PosOrderType.homeVisit:
+        return AppConstants.orderTypeHomeVisit;
+      case PosOrderType.prescription:
+        return AppConstants.orderTypePrescription;
+    }
+  }
+
+  String get displayName => firestoreValue;
+
+  static PosOrderType fromString(
+    String? val, {
+    PosOrderType fallback = PosOrderType.dineIn,
+  }) {
+    if (val == null) return fallback;
+    final lower = val.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    switch (lower) {
+      case 'takeaway':
+      case 'pickup':
+        return PosOrderType.takeaway;
+      case 'delivery':
+        return PosOrderType.delivery;
+      case 'walkin':
+        return PosOrderType.walkIn;
+      case 'appointment':
+        return PosOrderType.appointment;
+      case 'jobcard':
+        return PosOrderType.jobCard;
+      case 'homevisit':
+        return PosOrderType.homeVisit;
+      case 'prescription':
+        return PosOrderType.prescription;
+      case 'dinein':
+        return PosOrderType.dineIn;
+      default:
+        return fallback;
+    }
+  }
+}
+
+/// Cart item representation for POS
 class PosCartItem {
   final String productId;
   final String name;
-  final String? nameAr; // Arabic name for bilingual receipt
+  final String? nameAr;
   final double price;
   final String? imageUrl;
   final String? categoryId;
   final String? categoryName;
   int quantity;
-  String notes; // Kitchen notes
-  double discountPercent; // Per-item discount (0-100)
+  String notes;
+  double discountPercent;
   List<PosAddon> addons;
-  bool isAddOn; // Flag for items added to an existing order
-  final String lineId; // Stable KDS line identifier for item-level bumping
-  final double? dishCost; // Immutable historical COGS
+  bool isAddOn;
+  final String lineId;
+  final double? dishCost;
 
   PosCartItem({
     required this.productId,
@@ -28,14 +114,15 @@ class PosCartItem {
     this.categoryName,
     this.quantity = 1,
     this.notes = '',
-    this.discountPercent = 0,
-    this.addons = const [],
+    this.discountPercent = 0.0,
+    List<PosAddon>? addons,
     this.isAddOn = false,
-    this.dishCost,
     String? lineId,
-  }) : lineId = lineId ?? _newLineId(productId);
+    this.dishCost,
+  })  : addons = addons ?? [],
+        lineId = lineId ?? _generateLineId(productId);
 
-  static String _newLineId(String productId) {
+  static String _generateLineId(String productId) {
     final safeProduct = productId
         .trim()
         .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
@@ -44,12 +131,16 @@ class PosCartItem {
     return 'pos_${prefix}_${DateTime.now().microsecondsSinceEpoch}';
   }
 
+  double get unitAddonsPrice =>
+      addons.fold(0.0, (acc, a) => acc + (a.price * a.count));
+
+  double get unitGrossPrice => price + unitAddonsPrice;
+
   double get subtotal {
-    double addonTotal = addons.fold(0.0, (acc, a) => acc + a.price * quantity);
-    double itemTotal = price * quantity;
-    double discount = itemTotal * (discountPercent / 100);
+    final double grossTotal = unitGrossPrice * quantity;
+    final double discount = grossTotal * (discountPercent / 100);
     // Round to 2 decimal places to prevent floating point inaccuracies in currency
-    return double.parse((itemTotal - discount + addonTotal).toStringAsFixed(2));
+    return double.parse((grossTotal - discount).toStringAsFixed(2));
   }
 
   /// Convert to Firestore-compatible map (matches existing order item schema)
@@ -101,19 +192,117 @@ class PosCartItem {
   }
 }
 
-/// Addon item for a cart product
+/// Addon item for a cart product with optional inventory ingredient linkages and stackable quantities
 class PosAddon {
   final String name;
   final double price;
+  final int count;
+  final int maxQuantity;
+  final String? id;
+  final String? recipeId;
+  final String? ingredientId;
+  final double? ingredientQuantity;
+  final String? ingredientUnit;
+  final List<Map<String, dynamic>>? ingredients;
 
-  PosAddon({required this.name, required this.price});
+  PosAddon({
+    required this.name,
+    required this.price,
+    this.count = 1,
+    this.maxQuantity = 10,
+    this.id,
+    this.recipeId,
+    this.ingredientId,
+    this.ingredientQuantity,
+    this.ingredientUnit,
+    this.ingredients,
+  });
 
-  Map<String, dynamic> toMap() => {'name': name, 'price': price};
+  double get totalPrice => price * (count > 0 ? count : 1);
+  double get effectiveIngredientQuantity =>
+      (ingredientQuantity ?? 1.0) * (count > 0 ? count : 1);
+
+  PosAddon copyWith({
+    String? name,
+    double? price,
+    int? count,
+    int? maxQuantity,
+    String? id,
+    String? recipeId,
+    String? ingredientId,
+    double? ingredientQuantity,
+    String? ingredientUnit,
+    List<Map<String, dynamic>>? ingredients,
+  }) {
+    return PosAddon(
+      name: name ?? this.name,
+      price: price ?? this.price,
+      count: count ?? this.count,
+      maxQuantity: maxQuantity ?? this.maxQuantity,
+      id: id ?? this.id,
+      recipeId: recipeId ?? this.recipeId,
+      ingredientId: ingredientId ?? this.ingredientId,
+      ingredientQuantity: ingredientQuantity ?? this.ingredientQuantity,
+      ingredientUnit: ingredientUnit ?? this.ingredientUnit,
+      ingredients: ingredients ?? this.ingredients,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'name': name,
+        'price': price,
+        'count': count > 0 ? count : 1,
+        'quantity': count > 0 ? count : 1,
+        if (maxQuantity > 0) 'maxQuantity': maxQuantity,
+        if (id != null && id!.isNotEmpty) 'id': id,
+        if (recipeId != null && recipeId!.isNotEmpty) 'recipeId': recipeId,
+        if (ingredientId != null && ingredientId!.isNotEmpty)
+          'ingredientId': ingredientId,
+        if (ingredientQuantity != null && ingredientQuantity! > 0)
+          'ingredientQuantity': ingredientQuantity,
+        if (ingredientUnit != null && ingredientUnit!.isNotEmpty)
+          'ingredientUnit': ingredientUnit,
+        if (ingredients != null && ingredients!.isNotEmpty)
+          'ingredients': ingredients,
+      };
+
+  factory PosAddon.fromMap(Map<String, dynamic> map) {
+    List<Map<String, dynamic>>? ingList;
+    final rawIngs = map['ingredients'];
+    if (rawIngs is Iterable) {
+      ingList = rawIngs
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+    }
+    final rawCount = map['count'] ?? map['addonCount'] ?? map['quantity'] ?? map['qty'];
+    final parsedCount = (rawCount is num) ? rawCount.toInt() : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+    final rawMax = map['maxQuantity'] ?? map['maxQty'] ?? map['max'];
+    final parsedMax = (rawMax is num) ? rawMax.toInt() : (int.tryParse(rawMax?.toString() ?? '') ?? 10);
+
+    return PosAddon(
+      name: (map['name'] ?? map['title'] ?? '').toString(),
+      price: ((map['price'] ?? map['variantprice'] ?? map['amount']) as num?)
+              ?.toDouble() ??
+          0.0,
+      count: parsedCount > 0 ? parsedCount : 1,
+      maxQuantity: parsedMax > 0 ? parsedMax : 10,
+      id: map['id']?.toString(),
+      recipeId: map['recipeId']?.toString(),
+      ingredientId: map['ingredientId']?.toString(),
+      ingredientQuantity:
+          ((map['ingredientQuantity'] ?? map['quantityPerUnit'] ?? map['qtyPerUnit'])
+                  as num?)
+              ?.toDouble(),
+      ingredientUnit: (map['ingredientUnit'] ?? map['unit'])?.toString(),
+      ingredients: ingList,
+    );
+  }
 }
 
 /// Payment record
 class PosPayment {
-  final String method; // 'cash', 'card', 'online'
+  final String method; // 'cash', 'card', 'online', 'wallet_points'
   final String? label;
   final double amount; // Tendered amount
   final double change;
@@ -125,7 +314,7 @@ class PosPayment {
   final int? walletValueMinor;
   final int? walletRateVersion;
 
-  /// ISSUE #5: Per-person item breakdown for split bills.
+  /// Per-person item breakdown for split bills.
   /// Keys are person names, values are lists of {name, qty, amount} maps.
   final Map<String, List<Map<String, dynamic>>>? itemAssignments;
   final DateTime timestamp;
@@ -134,9 +323,9 @@ class PosPayment {
     required this.method,
     this.label,
     required this.amount,
-    this.change = 0,
+    this.change = 0.0,
     double? appliedAmount,
-    List<PosPayment> splits = const [],
+    this.splits = const [],
     this.walletHoldId,
     this.walletAccountId,
     this.walletPoints,
@@ -144,192 +333,73 @@ class PosPayment {
     this.walletRateVersion,
     this.itemAssignments,
     DateTime? timestamp,
-  })  : appliedAmount = _roundMoney(
-          appliedAmount ?? ((amount - change) < 0 ? 0 : (amount - change)),
-        ),
-        splits = List<PosPayment>.unmodifiable(splits),
+  })  : appliedAmount = appliedAmount ?? (amount - change).clamp(0.0, amount),
         timestamp = timestamp ?? DateTime.now();
 
-  bool get isSplit => splits.isNotEmpty;
-
-  double get remainingFromTendered => _roundMoney(amount - change);
-
-  bool get hasWalletPayment => walletHoldIds.isNotEmpty;
-
-  List<String> get walletHoldIds {
-    final ids = <String>{};
-    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
-    for (final payment in source) {
-      final id = payment.walletHoldId?.trim() ?? '';
-      if (id.isNotEmpty) ids.add(id);
-      if (payment.splits.isNotEmpty) {
-        ids.addAll(payment.walletHoldIds);
-      }
-    }
-    return ids.toList(growable: false)..sort();
+  Map<String, dynamic> toMap() {
+    return {
+      'method': method,
+      if (label != null) 'label': label,
+      'amount': amount,
+      'change': change,
+      'appliedAmount': appliedAmount,
+      'splits': splits.map((s) => s.toMap()).toList(),
+      if (walletHoldId != null) 'walletHoldId': walletHoldId,
+      if (walletAccountId != null) 'walletAccountId': walletAccountId,
+      if (walletPoints != null) 'walletPoints': walletPoints,
+      if (walletValueMinor != null) 'walletValueMinor': walletValueMinor,
+      if (walletRateVersion != null) 'walletRateVersion': walletRateVersion,
+      if (itemAssignments != null) 'itemAssignments': itemAssignments,
+      'timestamp': timestamp.toIso8601String(),
+    };
   }
 
-  String get paymentMode {
-    if (itemAssignments != null && itemAssignments!.isNotEmpty) {
-      return 'itemized_split';
+  factory PosPayment.fromMap(Map<String, dynamic> map) {
+    return PosPayment(
+      method: map['method'] ?? 'cash',
+      label: map['label'],
+      amount: (map['amount'] as num?)?.toDouble() ?? 0.0,
+      change: (map['change'] as num?)?.toDouble() ?? 0.0,
+      appliedAmount: (map['appliedAmount'] as num?)?.toDouble(),
+      splits: (map['splits'] as List<dynamic>?)
+              ?.map((s) => PosPayment.fromMap(s as Map<String, dynamic>))
+              .toList() ??
+          [],
+      walletHoldId: map['walletHoldId'] as String?,
+      walletAccountId: map['walletAccountId'] as String?,
+      walletPoints: map['walletPoints'] as int?,
+      walletValueMinor: map['walletValueMinor'] as int?,
+      walletRateVersion: map['walletRateVersion'] as int?,
+      itemAssignments: (map['itemAssignments'] as Map<String, dynamic>?)?.map(
+        (key, value) => MapEntry(
+          key,
+          (value as List<dynamic>)
+              .map((item) => item as Map<String, dynamic>)
+              .toList(),
+        ),
+      ),
+      timestamp: map['timestamp'] != null
+          ? DateTime.tryParse(map['timestamp']) ?? DateTime.now()
+          : DateTime.now(),
+    );
+  }
+
+  String get paymentMode => isSplit ? 'split_bill' : 'full_bill';
+  bool get isSplit => splits.isNotEmpty;
+
+  List<String> get walletHoldIds {
+    final list = <String>[];
+    if (walletHoldId != null && walletHoldId!.isNotEmpty) list.add(walletHoldId!);
+    for (final s in splits) {
+      list.addAll(s.walletHoldIds);
     }
-    if (isSplit || method.trim().toLowerCase() == 'split') {
-      return 'split_bill';
-    }
-    return 'full_bill';
+    return list;
   }
 
   List<Map<String, dynamic>> toPaymentPartMaps() {
-    final source = splits.isNotEmpty ? splits : <PosPayment>[this];
-    return source.map((payment) => payment._toPaymentPartMap()).toList();
-  }
-
-  Map<String, dynamic> _toPaymentPartMap() => {
-        'method': method.trim().toLowerCase().isEmpty
-            ? 'cash'
-            : method.trim().toLowerCase(),
-        if (label != null && label!.trim().isNotEmpty) 'label': label!.trim(),
-        'amount': _roundMoney(amount),
-        'change': _roundMoney(change),
-        'appliedAmount': _roundMoney(appliedAmount),
-        if (walletHoldId != null && walletHoldId!.trim().isNotEmpty)
-          'walletHoldId': walletHoldId!.trim(),
-        if (walletAccountId != null && walletAccountId!.trim().isNotEmpty)
-          'walletAccountId': walletAccountId!.trim(),
-        if (walletPoints != null && walletPoints! > 0)
-          'walletPoints': walletPoints,
-        if (walletValueMinor != null && walletValueMinor! > 0)
-          'walletValueMinor': walletValueMinor,
-        if (walletRateVersion != null && walletRateVersion! > 0)
-          'walletRateVersion': walletRateVersion,
-        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
-        'timestampMs': timestamp.millisecondsSinceEpoch,
-      };
-
-  Map<String, dynamic> toMap() => {
-        'method': method,
-        if (label != null && label!.isNotEmpty) 'label': label,
-        'paymentMode': paymentMode,
-        'amount': _roundMoney(amount),
-        'change': _roundMoney(change),
-        'appliedAmount': _roundMoney(appliedAmount),
-        if (walletHoldId != null && walletHoldId!.trim().isNotEmpty)
-          'walletHoldId': walletHoldId!.trim(),
-        if (walletAccountId != null && walletAccountId!.trim().isNotEmpty)
-          'walletAccountId': walletAccountId!.trim(),
-        if (walletPoints != null && walletPoints! > 0)
-          'walletPoints': walletPoints,
-        if (walletValueMinor != null && walletValueMinor! > 0)
-          'walletValueMinor': walletValueMinor,
-        if (walletRateVersion != null && walletRateVersion! > 0)
-          'walletRateVersion': walletRateVersion,
-        // Use ms epoch integer — Timestamp is not JSON-serializable for callable.call()
-        'timestampMs': timestamp.millisecondsSinceEpoch,
-        'paymentParts': toPaymentPartMaps(),
-        if (splits.isNotEmpty)
-          'payments': splits.map((payment) => payment.toMap()).toList(),
-        if (itemAssignments != null && itemAssignments!.isNotEmpty)
-          'itemAssignments': itemAssignments,
-      };
-
-  static double _roundMoney(double value) =>
-      double.parse(value.toStringAsFixed(2));
-}
-
-/// Order types for POS
-enum PosOrderType {
-  dineIn,
-  takeaway,
-  delivery,
-  walkIn,
-  appointment,
-  jobCard,
-  homeVisit,
-  prescription,
-}
-
-extension PosOrderTypeExtension on PosOrderType {
-  String get firestoreValue {
-    switch (this) {
-      case PosOrderType.dineIn:
-        return 'dine_in';
-      case PosOrderType.takeaway:
-        return 'takeaway';
-      case PosOrderType.delivery:
-        return 'delivery';
-      case PosOrderType.walkIn:
-        return 'walk_in';
-      case PosOrderType.appointment:
-        return 'appointment';
-      case PosOrderType.jobCard:
-        return 'job_card';
-      case PosOrderType.homeVisit:
-        return 'home_visit';
-      case PosOrderType.prescription:
-        return 'prescription';
+    if (splits.isNotEmpty) {
+      return splits.expand((s) => s.toPaymentPartMaps()).toList();
     }
+    return [toMap()];
   }
-
-  String get displayName {
-    switch (this) {
-      case PosOrderType.dineIn:
-        return 'Dine-in';
-      case PosOrderType.takeaway:
-        return 'Takeaway';
-      case PosOrderType.delivery:
-        return 'Delivery';
-      case PosOrderType.walkIn:
-        return 'Walk-in Sale';
-      case PosOrderType.appointment:
-        return 'Appointment';
-      case PosOrderType.jobCard:
-        return 'Job Card';
-      case PosOrderType.homeVisit:
-        return 'Home Service';
-      case PosOrderType.prescription:
-        return 'Prescription';
-    }
-  }
-
-  IconDataLike get icon {
-    switch (this) {
-      case PosOrderType.dineIn:
-        return IconDataLike(0xe56c); // Icons.restaurant
-      case PosOrderType.takeaway:
-        return IconDataLike(0xef49); // Icons.takeout_dining
-      case PosOrderType.delivery:
-        return IconDataLike(0xe1d7); // Icons.delivery_dining
-      case PosOrderType.walkIn:
-        return IconDataLike(0xe59c); // Icons.shopping_bag
-      case PosOrderType.appointment:
-        return IconDataLike(0xe8df); // Icons.calendar_today
-      case PosOrderType.jobCard:
-        return IconDataLike(0xe8b8); // Icons.build
-      case PosOrderType.homeVisit:
-        return IconDataLike(0xe88a); // Icons.home
-      case PosOrderType.prescription:
-        return IconDataLike(0xe0ee); // Icons.medical_services
-    }
-  }
-
-  /// Safely parse a string into a PosOrderType. Falls back to [takeaway].
-  static PosOrderType fromString(String? value) {
-    if (value == null || value.isEmpty) return PosOrderType.takeaway;
-    final cleaned =
-        value.toLowerCase().replaceAll('-', '_').replaceAll(' ', '_');
-    if (cleaned == 'dine_in' || cleaned == 'dinein') return PosOrderType.dineIn;
-    if (cleaned == 'delivery') return PosOrderType.delivery;
-    if (cleaned == 'walk_in' || cleaned == 'walkin') return PosOrderType.walkIn;
-    if (cleaned == 'appointment') return PosOrderType.appointment;
-    if (cleaned == 'job_card' || cleaned == 'jobcard') return PosOrderType.jobCard;
-    if (cleaned == 'home_visit' || cleaned == 'homeservice') return PosOrderType.homeVisit;
-    if (cleaned == 'prescription') return PosOrderType.prescription;
-    return PosOrderType.takeaway;
-  }
-}
-
-/// Placeholder so we don't need to import material in this model file
-class IconDataLike {
-  final int codePoint;
-  IconDataLike(this.codePoint);
 }

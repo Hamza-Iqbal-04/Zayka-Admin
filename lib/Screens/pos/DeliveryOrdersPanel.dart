@@ -154,11 +154,17 @@ bool _isStaleOrderData(
   if (_isTerminalOrderData(data)) return false;
   if (!_isBoardOrderTypeOrSource(data, configs: configs)) return false;
   if (data['staleOrder'] == true) return true;
-  return _orderAgeMinutes(data) >= _staleWarningMinutes;
+  return PosOrderLifecycle.isStaleOrder(
+    data,
+    threshold: const Duration(minutes: _staleWarningMinutes),
+  );
 }
 
 String _staleAgeLabel(Map<String, dynamic> data) {
-  final minutes = _orderAgeMinutes(data);
+  final minutes = PosOrderLifecycle.staleElapsedMinutes(data);
+  if (minutes >= PosOrderLifecycle.staleMissingTimestampMinutes) {
+    return 'Stale';
+  }
   if (minutes >= _staleCriticalMinutes) {
     final days = (minutes / (24 * 60)).floor();
     return '${days}d stale';
@@ -2201,12 +2207,30 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           statusColor = Colors.green.shade700;
           statusIcon = Icons.done_all;
         } else if (!usesAggregatorRider) {
-          nextStatus = AppConstants.statusPickedUp;
-          statusLabel = 'HAND TO RIDER';
-          statusColor = Colors.orange;
-          statusIcon = Icons.local_shipping;
+          final hasRider = (data['riderId'] ?? '').toString().isNotEmpty;
+          if (hasRider) {
+            nextStatus = AppConstants.statusPickedUp;
+            statusLabel = 'HAND TO RIDER';
+            statusColor = Colors.orange;
+            statusIcon = Icons.local_shipping;
+          } else {
+            nextStatus = AppConstants.statusDelivered;
+            statusLabel = 'MARK DELIVERED';
+            statusColor = Colors.green.shade700;
+            statusIcon = Icons.done_all;
+          }
         }
       }
+    } else if (data['status'] == AppConstants.statusRiderAssigned) {
+      nextStatus = AppConstants.statusPickedUp;
+      statusLabel = 'HAND TO RIDER';
+      statusColor = Colors.orange;
+      statusIcon = Icons.local_shipping;
+    } else if (data['status'] == AppConstants.statusPickedUp) {
+      nextStatus = AppConstants.statusDelivered;
+      statusLabel = 'MARK DELIVERED';
+      statusColor = Colors.green.shade700;
+      statusIcon = Icons.done_all;
     }
 
     return Container(
@@ -2508,11 +2532,15 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           throw Exception('Order is already closed and cannot be updated.');
         }
 
-        final currentOrderStatus = PosOrderLifecycle.normalizeOrderStage(data['orderStatus']?.toString());
-        if (newStatus == AppConstants.statusDelivered || newStatus == 'completed') {
-           if (currentOrderStatus == AppConstants.statusPending || currentOrderStatus == AppConstants.statusPreparing) {
-              throw Exception('Cannot mark as delivered while the kitchen is still actively preparing this order.');
-           }
+        final riderId = (data['riderId'] ?? '').toString();
+        DocumentReference? driverRef;
+        DocumentSnapshot? driverDoc;
+        if ((newStatus == AppConstants.statusDelivered || newStatus == 'completed') &&
+            riderId.isNotEmpty) {
+          driverRef = FirebaseFirestore.instance
+              .collection(AppConstants.collectionStaff)
+              .doc(riderId);
+          driverDoc = await transaction.get(driverRef);
         }
 
         final updates = <String, dynamic>{
@@ -2534,6 +2562,10 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
           updates['preparedAt'] = FieldValue.serverTimestamp();
         } else if (newStatus == AppConstants.statusDelivered) {
           updates['deliveredAt'] = FieldValue.serverTimestamp();
+          if (riderId.isEmpty && data['autoAssignStarted'] == true) {
+            updates['autoAssignStarted'] = FieldValue.delete();
+            updates['assignmentNotes'] = 'Delivered directly without rider';
+          }
         } else if (newStatus == AppConstants.statusCollected) {
           updates['collectedAt'] = FieldValue.serverTimestamp();
         } else if (newStatus == AppConstants.statusServed) {
@@ -2551,6 +2583,21 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
             updates['aggregatorDeliveredAt'] = FieldValue.serverTimestamp();
           }
         }
+
+        // Release assigned driver if order is being delivered
+        if (driverRef != null && driverDoc != null && driverDoc.exists) {
+          final driverData = driverDoc.data() as Map<String, dynamic>? ?? {};
+          final currentOrderId = driverData['currentOrderId']?.toString();
+          if (currentOrderId == null || currentOrderId == doc.id) {
+            transaction.update(driverRef, {
+              'status': 'available',
+              'driverStatus': 'available',
+              'currentOrderId': FieldValue.delete(),
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }
+        }
+
         transaction.update(freshDoc.reference, updates);
       });
     } catch (e) {

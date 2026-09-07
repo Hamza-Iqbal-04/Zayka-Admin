@@ -36,20 +36,20 @@ class RecipeService {
     if (lines.isEmpty) return 0.0;
 
     final ids = lines
-        .map((l) => l.ingredientId)
+        .map((l) => l.ingredientId.trim())
         .where((id) => id.isNotEmpty)
         .toSet()
         .toList();
     if (ids.isEmpty) return 0.0;
 
     final Map<String, Map<String, dynamic>> ingredientData = {};
-    for (final id in ids) {
-      final snap = await _db
-          .collection(AppConstants.collectionIngredients)
-          .doc(id)
-          .get();
-      if (snap.exists) {
-        ingredientData[id] = snap.data()!;
+    final snaps = await Future.wait(
+      ids.map((id) =>
+          _db.collection(AppConstants.collectionIngredients).doc(id).get()),
+    );
+    for (final snap in snaps) {
+      if (snap.exists && snap.data() != null) {
+        ingredientData[snap.id] = snap.data()!;
       }
     }
 
@@ -98,18 +98,23 @@ class RecipeService {
     List<RecipeIngredientLine> lines,
   ) async {
     final allergenTags = <String>{};
-    final ingredientIds = lines.map((l) => l.ingredientId).toSet();
+    final ingredientIds = lines
+        .map((l) => l.ingredientId.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
 
-    for (final ingredientId in ingredientIds) {
-      if (ingredientId.isEmpty) continue;
-      final ingredientDoc = await _db
-          .collection(AppConstants.collectionIngredients)
-          .doc(ingredientId)
-          .get();
+    if (ingredientIds.isEmpty) return [];
 
-      if (ingredientDoc.exists) {
+    final snaps = await Future.wait(
+      ingredientIds.map((id) =>
+          _db.collection(AppConstants.collectionIngredients).doc(id).get()),
+    );
+
+    for (final snap in snaps) {
+      if (snap.exists && snap.data() != null) {
         final tags = List<String>.from(
-          ingredientDoc.data()?['allergenTags'] ?? const [],
+          snap.data()?['allergenTags'] ?? const [],
         );
         allergenTags.addAll(tags);
       }

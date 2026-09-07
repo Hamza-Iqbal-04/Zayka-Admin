@@ -49,9 +49,6 @@ class KDSGridTile extends StatelessWidget {
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? 'delivery').toString();
     final aggregatorCharge = AggregatorService.calculateOrderCharge(data);
-    final orderTypeLabel = aggregatorCharge.isAggregator
-        ? '${orderType.toUpperCase()} · ${aggregatorCharge.displayName.toUpperCase()}'
-        : orderType.toUpperCase();
     final addOnRound = KdsData.intValue(data['addOnRound']);
     final hasActiveAddOns = data['hasActiveAddOns'] == true;
     final orderNotes = data['notes']?.toString() ?? data['specialInstructions']?.toString() ?? '';
@@ -71,10 +68,10 @@ class KDSGridTile extends StatelessWidget {
           color: isDark ? const Color(0xFF1E1E2E) : Colors.white,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: elapsed >= KDSConfig.gridWarningMinutes
+            color: elapsed >= KDSConfig.lateMinutes
                 ? Colors.red.withValues(alpha: 0.7)
                 : (isDark ? const Color(0xFF333355) : Colors.grey.shade300),
-            width: elapsed >= KDSConfig.gridWarningMinutes ? 2 : 1,
+            width: elapsed >= KDSConfig.lateMinutes ? 2 : 1,
           ),
           boxShadow: [
             BoxShadow(
@@ -274,23 +271,14 @@ class KDSGridTile extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.timer_outlined,
+                              const Icon(Icons.timer_outlined,
                                   size: 11,
-                                  color: Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? const Color(0xFF303134)
-                                      : Colors.white),
+                                  color: Colors.white),
                               const SizedBox(width: 2),
                               Text(
                                 '${elapsed}m',
-                                style: TextStyle(
-                                  color: Theme.of(context).brightness ==
-                                          Brightness.dark
-                                      ? Colors.white
-                                      : Theme.of(context).brightness ==
-                                              Brightness.dark
-                                          ? const Color(0xFF303134)
-                                          : Colors.white,
+                                style: const TextStyle(
+                                  color: Colors.white,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 11,
                                 ),
@@ -385,22 +373,14 @@ class KDSGridTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(6),
           onTap: isProcessing ? null : () => onStatusUpdate(nextStatus!),
           child: isProcessing
-              ? Padding(
-                  padding: const EdgeInsets.all(6),
+              ? const Padding(
+                  padding: EdgeInsets.all(6),
                   child: CircularProgressIndicator(
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white
-                          : Theme.of(context).brightness == Brightness.dark
-                              ? const Color(0xFF303134)
-                              : Colors.white,
+                      color: Colors.white,
                       strokeWidth: 2),
                 )
               : Icon(icon,
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.white
-                      : Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFF303134)
-                          : Colors.white,
+                  color: Colors.white,
                   size: 18),
         ),
       ),

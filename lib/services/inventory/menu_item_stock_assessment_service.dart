@@ -278,7 +278,7 @@ class MenuItemStockAssessmentService {
     final cleanBranchIds = normalizeBranchList(branchIds);
 
     if (isOutOfStock) {
-      // Turning OOS ON: need valid branch IDs to mark as out of stock.
+      // Turning Manual OOS ON: mark branch as manually out of stock and ensure it's in outOfStockBranches.
       if (cleanBranchIds.isEmpty) return {};
       return {
         'manualOutOfStockBranches': FieldValue.arrayUnion(cleanBranchIds),
@@ -289,18 +289,125 @@ class MenuItemStockAssessmentService {
           'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
       };
     } else {
+      // Turning Manual OOS OFF: remove branch from manualOutOfStockBranches.
+      // [FIX] NEVER remove from computedIngredientOutOfStockBranches or dynamicOutOfStockBranches.
+      // The auto-out-of-stock engine controls ingredient-derived stock states independently.
       if (cleanBranchIds.isEmpty) return {};
       return {
         'manualOutOfStockBranches': FieldValue.arrayRemove(cleanBranchIds),
-        'outOfStockBranches': FieldValue.arrayRemove(cleanBranchIds),
-        'computedIngredientOutOfStockBranches': FieldValue.arrayRemove(cleanBranchIds),
-        'dynamicOutOfStockBranches': FieldValue.arrayRemove(cleanBranchIds),
         'outOfStockOverrideSource': 'manual',
         'outOfStockOverrideUpdatedAt': FieldValue.serverTimestamp(),
         if (updatedBy?.trim().isNotEmpty == true)
           'outOfStockOverrideUpdatedBy': updatedBy!.trim(),
       };
     }
+  }
+
+  /// Builds a complete, atomic dictionary of availability and out-of-stock fields
+  /// for a menu item across [targetBranchIds].
+  ///
+  /// This bridges real-time client assessment with Firestore document persistence,
+  /// ensuring that when a menu item is saved, its out-of-stock and low-stock states
+  /// are immediately and synchronously recorded without waiting for asynchronous background triggers.
+  static Map<String, dynamic> buildComputedAvailabilityFields({
+    required List<String> targetBranchIds,
+    required Map<String, MenuItemStockAssessment> assessmentsByBranch,
+    required bool isManualOutOfStock,
+    Map<String, dynamic>? existingData,
+    String? updatedBy,
+  }) {
+    final cleanTargetBranches = normalizeBranchList(targetBranchIds);
+    final existingDataMap = existingData ?? const <String, dynamic>{};
+
+    // Existing manual branches: if isManualOutOfStock is true, add cleanTargetBranches.
+    // If false, remove cleanTargetBranches from existing manual branches.
+    final existingManual = Set<String>.from(manualOutOfStockBranches(existingDataMap));
+    if (isManualOutOfStock) {
+      existingManual.addAll(cleanTargetBranches);
+    } else {
+      existingManual.removeAll(cleanTargetBranches);
+    }
+    final manualBranchesList = existingManual.toList()..sort();
+
+    final computedIngredientOut = <String>[];
+    final computedLowStock = <String>[];
+    final computedUnavailableReasons = <String, String>{};
+    final computedAvailableBranchIds = <String>[];
+    final computedUnavailableBranchIds = <String>[];
+    final computedAvailabilityMap = <String, dynamic>{};
+
+    for (final branchId in cleanTargetBranches) {
+      final assessment = assessmentsByBranch[branchId];
+      final hasBlocking = assessment?.hasBlockingIssues ?? false;
+      final hasLowStock = assessment?.hasLowStockIssues ?? false;
+
+      // Extract first blocking issue reason or custom warning
+      String? reason;
+      if (hasBlocking && assessment != null) {
+        final blockingIssue = assessment.ingredientIssues
+            .where((issue) => issue.isBlocking)
+            .firstOrNull;
+        if (blockingIssue != null) {
+          reason = blockingIssue.note?.isNotEmpty == true
+              ? '${blockingIssue.ingredientName}: ${blockingIssue.note}'
+              : '${blockingIssue.ingredientName} is out of stock (${blockingIssue.availableStock} ${blockingIssue.unit} available, ${blockingIssue.requiredStock} ${blockingIssue.unit} required).';
+        } else if (assessment.warnings.isNotEmpty) {
+          reason = assessment.warnings.first;
+        }
+      }
+
+      final isManual = existingManual.contains(branchId);
+      final isOut = hasBlocking;
+      final isSellable = !hasBlocking && !isManual;
+
+      if (hasBlocking) {
+        computedIngredientOut.add(branchId);
+        if (reason != null && reason.isNotEmpty) {
+          computedUnavailableReasons[branchId] = reason;
+        }
+      }
+
+      if (hasLowStock) {
+        computedLowStock.add(branchId);
+      }
+
+      if (isSellable) {
+        computedAvailableBranchIds.add(branchId);
+      } else {
+        computedUnavailableBranchIds.add(branchId);
+      }
+
+      computedAvailabilityMap[branchId] = {
+        'isAvailable': isSellable,
+        'isIngredientOutOfStock': isOut,
+        'isManualOutOfStock': isManual,
+        'reason': reason ?? (isManual ? 'Manually marked out of stock' : (isSellable ? 'Available' : 'Unavailable')),
+        'severity': isOut ? 'out' : (hasLowStock ? 'low' : (isSellable ? 'ok' : 'unavailable')),
+      };
+    }
+
+    final effectiveOutOfStock = <String>{
+      ...existingManual,
+      ...computedIngredientOut,
+    }.toList()
+      ..sort();
+
+    return {
+      'computedIngredientOutOfStockBranches': computedIngredientOut..sort(),
+      'dynamicOutOfStockBranches': computedIngredientOut..sort(),
+      'computedLowStockBranches': computedLowStock..sort(),
+      'computedUnavailableReasons': computedUnavailableReasons,
+      'computedAvailableBranchIds': computedAvailableBranchIds..sort(),
+      'computedUnavailableBranchIds': computedUnavailableBranchIds..sort(),
+      'manualOutOfStockBranches': manualBranchesList,
+      'outOfStockBranches': effectiveOutOfStock,
+      'computedAvailability': computedAvailabilityMap,
+      'hasComputedAvailability': true,
+      'computedAvailabilitySource': 'admin_client',
+      'computedAvailabilityUpdatedAt': FieldValue.serverTimestamp(),
+      if (updatedBy != null && updatedBy.trim().isNotEmpty)
+        'outOfStockOverrideUpdatedBy': updatedBy.trim(),
+    };
   }
 
   static Map<String, dynamic> manualOutOfStockCreateFields({

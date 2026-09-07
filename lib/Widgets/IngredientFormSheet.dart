@@ -82,6 +82,8 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
   final _minThresholdCtr = TextEditingController();
   final _parLevelCtr = TextEditingController();
   final _shelfLifeCtr = TextEditingController();
+  final _initialBatchIdCtr = TextEditingController();
+  DateTime? _initialExpiryDate;
   final _skuCtr = TextEditingController();
   final _barcodeCtr = TextEditingController();
   final _yieldPercentageCtr = TextEditingController();
@@ -124,6 +126,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         ? e.getParLevel(targetBranch).toString()
         : '';
     _shelfLifeCtr.text = e?.shelfLifeDays?.toString() ?? '';
+    _initialExpiryDate = e?.expiryDate;
     _skuCtr.text = e?.sku ?? '';
     _barcodeCtr.text = e?.barcode ?? widget.prefilledBarcode ?? '';
     _yieldPercentageCtr.text = (e?.yieldPercent ?? 100.0).toStringAsFixed(2);
@@ -208,6 +211,7 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
     _minThresholdCtr.dispose();
     _parLevelCtr.dispose();
     _shelfLifeCtr.dispose();
+    _initialBatchIdCtr.dispose();
     _skuCtr.dispose();
     _barcodeCtr.dispose();
     super.dispose();
@@ -410,6 +414,10 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                 ? 'ingredient_initial_stock'
                 : 'ingredient_edit_stock_in',
             sourceId: docId,
+            batchId: _initialBatchIdCtr.text.trim().isNotEmpty
+                ? _initialBatchIdCtr.text.trim()
+                : null,
+            expiryDate: _initialExpiryDate,
             shelfLifeDaysSnapshot: parsedShelfLife,
           );
           branchExpiryBatches[targetBranch] = mutation.batches;
@@ -450,7 +458,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
         branchExpiryBatches: branchExpiryBatches,
         isPerishable: _isPerishable,
         shelfLifeDays: parsedShelfLife,
-        expiryDate: baseIngredient?.expiryDate ?? widget.existing?.expiryDate,
+        expiryDate: _initialExpiryDate ??
+            baseIngredient?.expiryDate ??
+            widget.existing?.expiryDate,
         allergenTags: _allergenTags,
         supplierIds: _supplierIds,
         branchIds: allBranchIds.toList(),
@@ -1259,6 +1269,62 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
                         ),
                       ],
                     ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextFormField(
+                          controller: _initialBatchIdCtr,
+                          style: TextStyle(color: context.appColors.textPrimary),
+                          decoration: InputDecoration(
+                            labelText: 'Initial Lot / Batch # (Optional)',
+                            prefixIcon: const Icon(Icons.qr_code_2_outlined),
+                            hintText: 'e.g. LOT-01',
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () async {
+                            final now = TimeUtils.nowQatar();
+                            final shelfDays =
+                                int.tryParse(_shelfLifeCtr.text.trim()) ?? 7;
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: _initialExpiryDate ??
+                                  now.add(Duration(days: shelfDays)),
+                              firstDate: DateTime(2020),
+                              lastDate: DateTime(2035),
+                            );
+                            if (picked != null) {
+                              setState(() => _initialExpiryDate = picked);
+                            }
+                          },
+                          child: InputDecorator(
+                            decoration: InputDecoration(
+                              labelText: 'Initial Lot Expiry Date',
+                              prefixIcon: const Icon(Icons.event_outlined),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                            ),
+                            child: Text(
+                              _initialExpiryDate != null
+                                  ? '${_initialExpiryDate!.day}/${_initialExpiryDate!.month}/${_initialExpiryDate!.year}'
+                                  : 'Auto from shelf life',
+                              style: TextStyle(
+                                color: _initialExpiryDate != null
+                                    ? context.appColors.textPrimary
+                                    : context.appColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
                 const SizedBox(height: 24),

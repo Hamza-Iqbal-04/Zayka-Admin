@@ -8,6 +8,7 @@ import '../../../services/staff/hr_safety.dart';
 import '../../../Widgets/BranchFilterService.dart';
 import '../../../Widgets/SafeDropdown.dart';
 import '../../../theme/app_theme_tokens.dart';
+import '../widgets/payroll_chips.dart';
 
 class PayrollSettingsTab extends StatefulWidget {
   const PayrollSettingsTab({super.key});
@@ -45,14 +46,45 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   late int _sickLeaveQuota;
   late List<int> _weekendDays;
 
+  // Form Controllers to avoid stale initialValues on branch switch
+  late final TextEditingController _currencyController;
+  late final TextEditingController _otMultiplierController;
+  late final TextEditingController _housingAllowanceController;
+  late final TextEditingController _transportAllowanceController;
+  late final TextEditingController _latePerMinuteController;
+  late final TextEditingController _minWageController;
+
   bool _isInit = false;
   bool _isSaving = false;
   bool _isDeleting = false;
+  bool _isDirty = false;
 
   String? _lastLoadedBranchId;
 
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _currencyController = TextEditingController();
+    _otMultiplierController = TextEditingController();
+    _housingAllowanceController = TextEditingController();
+    _transportAllowanceController = TextEditingController();
+    _latePerMinuteController = TextEditingController();
+    _minWageController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _currencyController.dispose();
+    _otMultiplierController.dispose();
+    _housingAllowanceController.dispose();
+    _transportAllowanceController.dispose();
+    _latePerMinuteController.dispose();
+    _minWageController.dispose();
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -96,11 +128,29 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
     _sickLeaveQuota = data.sickLeaveQuota;
     _weekendDays = List<int>.from(data.weekendDays);
 
+    _currencyController.text = _currency;
+    _otMultiplierController.text = _otMultiplier.toString();
+    _housingAllowanceController.text = _housingAllowance.toString();
+    _transportAllowanceController.text = _transportAllowance.toString();
+    _latePerMinuteController.text = _latePerMinute.toString();
+    _minWageController.text = _minWage.toString();
+
     _lastLoadedBranchId = branchId;
     _isInit = true;
+    _isDirty = false;
+  }
+
+  void _discardChanges() {
+    final branchFilter = context.read<BranchFilterService>();
+    final configService = context.read<PayrollConfigService>();
+    setState(() {
+      _initFromConfig(configService, branchFilter.selectedBranchId);
+      _isDirty = false;
+    });
   }
 
   Future<void> _save() async {
+    if (!_isInit) return;
     if (!_formKey.currentState!.validate()) return;
     _formKey.currentState!.save();
     final branchId = context.read<BranchFilterService>().selectedBranchId;
@@ -136,6 +186,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
         weekendDays: _weekendDays,
       );
       if (mounted) {
+        setState(() => _isDirty = false);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('✅ Payroll settings saved',
                 style: TextStyle(fontWeight: FontWeight.bold)),
@@ -217,7 +268,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
 
     if (!_isInit) return const Center(child: CircularProgressIndicator());
 
-    final branchFilter = context.read<BranchFilterService>();
+    final branchFilter = context.watch<BranchFilterService>();
     final isGlobal = branchFilter.selectedBranchId == null;
     final branchLabel = isGlobal
         ? 'All Branches (Global Default)'
@@ -361,8 +412,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             hasOverride: hasOverride,
             isSaving: _isSaving,
             isDeleting: _isDeleting,
+            isDirty: _isDirty,
             primaryColor: primaryColor,
             onSave: _save,
+            onDiscard: _discardChanges,
             onRemoveOverride: _removeOverride,
           ),
         ],
@@ -442,19 +495,19 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             spacing: 8,
             runSpacing: 8,
             children: [
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: Icons.payments_rounded,
                 label: 'Currency',
                 value: currentData.currency,
                 color: primaryColor,
               ),
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: Icons.calendar_month_rounded,
                 label: 'Working days',
                 value: '${currentData.workingDaysPerMonth}',
                 color: colors.info,
               ),
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: Icons.more_time_rounded,
                 label: 'Overtime',
                 value: currentData.enableOvertime
@@ -464,7 +517,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                     ? colors.success
                     : colors.textMuted,
               ),
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: Icons.timer_off_rounded,
                 label: 'Late deductions',
                 value: currentData.lateDeductionEnabled ? 'On' : 'Off',
@@ -472,14 +525,14 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                     ? colors.warning
                     : colors.textMuted,
               ),
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: Icons.beach_access_rounded,
                 label: 'Leave quota',
                 value:
                     '${currentData.annualLeaveQuota}/${currentData.sickLeaveQuota}',
                 color: colors.info,
               ),
-              _RulesHealthPill(
+              PayrollRulesHealthPill(
                 icon: isGlobal
                     ? Icons.public_rounded
                     : Icons.store_mall_directory_rounded,
@@ -500,6 +553,8 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
     required ThemeData theme,
     required Color primaryColor,
   }) {
+    final branchFilter = context.watch<BranchFilterService>();
+    final configService = context.watch<PayrollConfigService>();
     final cards = <Widget>[
       _buildGeneralSettingsCard(primaryColor),
       _buildComputationRulesCard(primaryColor),
@@ -507,6 +562,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       _buildDeductionsCard(primaryColor),
       _buildPayProtectionCard(primaryColor),
       _buildLeaveRulesCard(theme, primaryColor),
+      _buildConfigHistoryCard(branchFilter.selectedBranchId, configService),
     ];
 
     return LayoutBuilder(
@@ -515,9 +571,16 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             constraints.maxWidth.isFinite && constraints.maxWidth > 0
                 ? constraints.maxWidth
                 : MediaQuery.sizeOf(context).width;
-        final twoColumns = maxWidth >= 980;
-        final spacing = twoColumns ? 18.0 : 16.0;
-        final cardWidth = twoColumns ? (maxWidth - spacing) / 2 : maxWidth;
+        final int columns;
+        if (maxWidth >= 1400) {
+          columns = 3;
+        } else if (maxWidth >= 980) {
+          columns = 2;
+        } else {
+          columns = 1;
+        }
+        final spacing = columns > 1 ? 18.0 : 16.0;
+        final cardWidth = (maxWidth - (spacing * (columns - 1))) / columns;
 
         return Wrap(
           spacing: spacing,
@@ -541,13 +604,18 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       primaryColor: primaryColor,
       children: [
         TextFormField(
-          initialValue: _currency,
+          controller: _currencyController,
           decoration: const InputDecoration(
             labelText: 'Currency Symbol (e.g., QAR, USD)',
             border: OutlineInputBorder(),
           ),
-          validator: (v) => v!.isEmpty ? 'Required' : null,
-          onChanged: (v) => _currency = v,
+          validator: (v) =>
+              (v == null || v.trim().isEmpty) ? 'Required' : null,
+          onChanged: (v) {
+            _currency = v.trim();
+            if (!_isDirty) setState(() => _isDirty = true);
+          },
+          onSaved: (v) => _currency = (v ?? '').trim(),
         ),
         const SizedBox(height: 16),
         DropdownButtonFormField<String>(
@@ -584,7 +652,12 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
               ),
             ],
           ),
-          onChanged: (v) => setState(() => _approvalMode = v!),
+          onChanged: (v) {
+            setState(() {
+              _approvalMode = v!;
+              _isDirty = true;
+            });
+          },
         ),
       ],
     );
@@ -605,7 +678,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.calendar_month,
           color: const Color(0xFF3B82F6),
           hint: 'Standard working days per month to calculate daily rate.',
-          onChanged: (v) => setState(() => _workingDays = v),
+          onChanged: (v) => setState(() {
+            _workingDays = v;
+            _isDirty = true;
+          }),
         ),
         const SizedBox(height: 24),
         _ToggleRow(
@@ -615,13 +691,16 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.more_time,
           color: const Color(0xFF8B5CF6),
           value: _enableOvertime,
-          onChanged: (v) => setState(() => _enableOvertime = v),
+          onChanged: (v) => setState(() {
+            _enableOvertime = v;
+            _isDirty = true;
+          }),
         ),
         if (_enableOvertime)
           Padding(
             padding: const EdgeInsets.only(top: 16),
             child: TextFormField(
-              initialValue: _otMultiplier.toString(),
+              controller: _otMultiplierController,
               decoration: const InputDecoration(
                 labelText: 'Overtime Multiplier (e.g., 1.5)',
                 border: OutlineInputBorder(),
@@ -635,7 +714,11 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                 }
                 return null;
               },
-              onChanged: (v) => _otMultiplier = double.tryParse(v) ?? 1.5,
+              onChanged: (v) {
+                _otMultiplier = double.tryParse(v) ?? 1.5;
+                if (!_isDirty) setState(() => _isDirty = true);
+              },
+              onSaved: (v) => _otMultiplier = double.tryParse(v ?? '') ?? 1.5,
             ),
           ),
         const SizedBox(height: 24),
@@ -649,7 +732,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           color: const Color(0xFFEF4444),
           hint:
               'Flags shift as suspicious if exceeded. Prevents extreme overtime generation.',
-          onChanged: (v) => setState(() => _maxHours = v),
+          onChanged: (v) => setState(() {
+            _maxHours = v;
+            _isDirty = true;
+          }),
         ),
       ],
     );
@@ -662,23 +748,31 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
       primaryColor: primaryColor,
       children: [
         TextFormField(
-          initialValue: _housingAllowance.toString(),
+          controller: _housingAllowanceController,
           decoration: InputDecoration(
             labelText: 'Fixed Housing Allowance ($_currency)',
             border: const OutlineInputBorder(),
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          onChanged: (v) => _housingAllowance = double.tryParse(v) ?? 0,
+          onChanged: (v) {
+            _housingAllowance = double.tryParse(v) ?? 0;
+            if (!_isDirty) setState(() => _isDirty = true);
+          },
+          onSaved: (v) => _housingAllowance = double.tryParse(v ?? '') ?? 0,
         ),
         const SizedBox(height: 16),
         TextFormField(
-          initialValue: _transportAllowance.toString(),
+          controller: _transportAllowanceController,
           decoration: InputDecoration(
             labelText: 'Fixed Transport Allowance ($_currency)',
             border: const OutlineInputBorder(),
           ),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          onChanged: (v) => _transportAllowance = double.tryParse(v) ?? 0,
+          onChanged: (v) {
+            _transportAllowance = double.tryParse(v) ?? 0;
+            if (!_isDirty) setState(() => _isDirty = true);
+          },
+          onSaved: (v) => _transportAllowance = double.tryParse(v ?? '') ?? 0,
         ),
       ],
     );
@@ -696,7 +790,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.person_off_rounded,
           color: const Color(0xFFEF4444),
           value: _absentDeduction,
-          onChanged: (v) => setState(() => _absentDeduction = v),
+          onChanged: (v) => setState(() {
+            _absentDeduction = v;
+            _isDirty = true;
+          }),
         ),
         const SizedBox(height: 24),
         _ToggleRow(
@@ -705,7 +802,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.timer_off,
           color: const Color(0xFFF97316),
           value: _lateDeduction,
-          onChanged: (v) => setState(() => _lateDeduction = v),
+          onChanged: (v) => setState(() {
+            _lateDeduction = v;
+            _isDirty = true;
+          }),
         ),
         if (_lateDeduction) ...[
           const SizedBox(height: 16),
@@ -718,7 +818,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             icon: Icons.shield,
             color: const Color(0xFF22C55E),
             hint: 'Late minutes below this threshold are completely forgiven.',
-            onChanged: (v) => setState(() => _gracePeriod = v),
+            onChanged: (v) => setState(() {
+              _gracePeriod = v;
+              _isDirty = true;
+            }),
           ),
           const SizedBox(height: 24),
           _ToggleRow(
@@ -728,20 +831,46 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
             icon: Icons.pie_chart,
             color: const Color(0xFF3B82F6),
             value: _lateFractionBased,
-            onChanged: (v) => setState(() => _lateFractionBased = v),
+            onChanged: (v) => setState(() {
+              _lateFractionBased = v;
+              _isDirty = true;
+            }),
           ),
           if (!_lateFractionBased)
             Padding(
               padding: const EdgeInsets.only(top: 16),
               child: TextFormField(
-                initialValue: _latePerMinute.toString(),
+                controller: _latePerMinuteController,
                 decoration: InputDecoration(
                   labelText: 'Deduction per minute ($_currency)',
                   border: const OutlineInputBorder(),
                 ),
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                onChanged: (v) => _latePerMinute = double.tryParse(v) ?? 0,
+                onChanged: (v) {
+                  _latePerMinute = double.tryParse(v) ?? 0;
+                  if (!_isDirty) setState(() => _isDirty = true);
+                },
+                onSaved: (v) => _latePerMinute = double.tryParse(v ?? '') ?? 0,
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: _SliderRow(
+                label: 'Max Daily Late Deduction Cap',
+                value: (_lateMaxFraction * 100).round().clamp(10, 100),
+                min: 10,
+                max: 100,
+                unit: '%',
+                icon: Icons.percent_rounded,
+                color: const Color(0xFF3B82F6),
+                hint:
+                    'Max percentage of daily salary that can be deducted for lateness on a single day.',
+                onChanged: (v) => setState(() {
+                  _lateMaxFraction = v / 100.0;
+                  _isDirty = true;
+                }),
               ),
             ),
         ],
@@ -752,7 +881,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.logout_rounded,
           color: const Color(0xFFF59E0B),
           value: _earlyLeaveDeduction,
-          onChanged: (v) => setState(() => _earlyLeaveDeduction = v),
+          onChanged: (v) => setState(() {
+            _earlyLeaveDeduction = v;
+            _isDirty = true;
+          }),
         ),
         Padding(
           padding: const EdgeInsets.only(top: 16),
@@ -790,7 +922,12 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                 ),
               ],
             ),
-            onChanged: (v) => setState(() => _partialShiftType = v!),
+            onChanged: (v) {
+              setState(() {
+                _partialShiftType = v!;
+                _isDirty = true;
+              });
+            },
           ),
         ),
       ],
@@ -810,13 +947,16 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.health_and_safety,
           color: const Color(0xFF10B981),
           value: _enableMinWage,
-          onChanged: (v) => setState(() => _enableMinWage = v),
+          onChanged: (v) => setState(() {
+            _enableMinWage = v;
+            _isDirty = true;
+          }),
         ),
         if (_enableMinWage)
           Padding(
             padding: const EdgeInsets.only(top: 16),
             child: TextFormField(
-              initialValue: _minWage.toString(),
+              controller: _minWageController,
               decoration: InputDecoration(
                 labelText: 'Minimum Net Pay ($_currency)',
                 border: const OutlineInputBorder(),
@@ -825,7 +965,11 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
                   const TextInputType.numberWithOptions(decimal: true),
               validator: (v) =>
                   double.tryParse(v ?? '') == null ? 'Invalid amount' : null,
-              onChanged: (v) => _minWage = double.tryParse(v) ?? 0,
+              onChanged: (v) {
+                _minWage = double.tryParse(v) ?? 0;
+                if (!_isDirty) setState(() => _isDirty = true);
+              },
+              onSaved: (v) => _minWage = double.tryParse(v ?? '') ?? 0,
             ),
           ),
       ],
@@ -847,7 +991,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.flight_takeoff,
           color: const Color(0xFF3B82F6),
           hint: 'Maximum paid annual leave days allowed per year.',
-          onChanged: (v) => setState(() => _annualLeaveQuota = v),
+          onChanged: (v) => setState(() {
+            _annualLeaveQuota = v;
+            _isDirty = true;
+          }),
         ),
         const SizedBox(height: 24),
         _SliderRow(
@@ -859,7 +1006,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           icon: Icons.medical_services,
           color: const Color(0xFFEF4444),
           hint: 'Maximum paid sick leave days allowed per year.',
-          onChanged: (v) => setState(() => _sickLeaveQuota = v),
+          onChanged: (v) => setState(() {
+            _sickLeaveQuota = v;
+            _isDirty = true;
+          }),
         ),
         const SizedBox(height: 24),
         Column(
@@ -884,6 +1034,10 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
               spacing: 8,
               runSpacing: 8,
               children: [
+                _buildWeekendChip('Monday', DateTime.monday, theme),
+                _buildWeekendChip('Tuesday', DateTime.tuesday, theme),
+                _buildWeekendChip('Wednesday', DateTime.wednesday, theme),
+                _buildWeekendChip('Thursday', DateTime.thursday, theme),
                 _buildWeekendChip('Friday', DateTime.friday, theme),
                 _buildWeekendChip('Saturday', DateTime.saturday, theme),
                 _buildWeekendChip('Sunday', DateTime.sunday, theme),
@@ -904,6 +1058,129 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
     );
   }
 
+  Widget _buildConfigHistoryCard(
+      String? branchId, PayrollConfigService configService) {
+    final colors = context.appColors;
+    return StreamBuilder<QuerySnapshot>(
+      stream:
+          configService.getConfigHistoryStream(branchId: branchId, limit: 5),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+          return _SettingsCard(
+            title: 'Audit History',
+            icon: Icons.history_rounded,
+            primaryColor: colors.primary,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8.0),
+                child: Text(
+                  'No recent configuration changes recorded.',
+                  style: TextStyle(color: colors.textMuted, fontSize: 13),
+                ),
+              ),
+            ],
+          );
+        }
+
+        final docs = snapshot.data!.docs;
+        return _SettingsCard(
+          title: 'Recent Audit History',
+          icon: Icons.history_rounded,
+          primaryColor: colors.primary,
+          children: [
+            for (final doc in docs) ...[
+              () {
+                final data = doc.data() as Map<String, dynamic>;
+                final changedBy = data['changed_by']?.toString() ?? 'Admin';
+                final changedFields = (data['changed_fields'] as List<dynamic>?)
+                        ?.map((f) => f.toString())
+                        .toList() ??
+                    [];
+                final timestamp = data['created_at'] as Timestamp?;
+                final dateStr = timestamp != null
+                    ? DateFormat('MMM dd, HH:mm').format(timestamp.toDate())
+                    : 'Just now';
+                final scope = data['scope']?.toString() == 'branch'
+                    ? 'Branch'
+                    : 'Global';
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: colors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.person_rounded,
+                                  size: 14, color: colors.primary),
+                              const SizedBox(width: 4),
+                              Text(
+                                changedBy,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              scope,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: colors.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Updated: ${changedFields.isEmpty ? "Settings updated" : changedFields.join(", ")}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.textMuted,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        dateStr,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: colors.textMuted.withValues(alpha: 0.8),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }(),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildWeekendChip(String label, int dayId, ThemeData theme) {
     final colors = context.appColors;
     final isSelected = _weekendDays.contains(dayId);
@@ -921,6 +1198,7 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
           } else {
             _weekendDays.remove(dayId);
           }
+          _isDirty = true;
         });
       },
       selectedColor: colors.primary,
@@ -931,64 +1209,16 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
   }
 }
 
-class _RulesHealthPill extends StatelessWidget {
-  const _RulesHealthPill({
-    required this.icon,
-    required this.label,
-    required this.value,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.18)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Text(
-            '$label: ',
-            style: TextStyle(
-              color: colors.textMuted,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          Text(
-            value,
-            style: TextStyle(
-              color: colors.textPrimary,
-              fontSize: 11,
-              fontWeight: FontWeight.w900,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _PayrollSettingsActionBar extends StatelessWidget {
   const _PayrollSettingsActionBar({
     required this.isGlobal,
     required this.hasOverride,
     required this.isSaving,
     required this.isDeleting,
+    required this.isDirty,
     required this.primaryColor,
     required this.onSave,
+    required this.onDiscard,
     required this.onRemoveOverride,
   });
 
@@ -996,8 +1226,10 @@ class _PayrollSettingsActionBar extends StatelessWidget {
   final bool hasOverride;
   final bool isSaving;
   final bool isDeleting;
+  final bool isDirty;
   final Color primaryColor;
   final VoidCallback onSave;
+  final VoidCallback onDiscard;
   final VoidCallback onRemoveOverride;
 
   @override
@@ -1017,12 +1249,45 @@ class _PayrollSettingsActionBar extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                isGlobal ? 'Global payroll rules' : 'Branch payroll override',
-                style: TextStyle(
-                  color: colors.textPrimary,
-                  fontWeight: FontWeight.w900,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    isGlobal
+                        ? 'Global payroll rules'
+                        : 'Branch payroll override',
+                    style: TextStyle(
+                      color: colors.textPrimary,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  if (isDirty) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: colors.warning.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.circle, size: 8, color: colors.warning),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Unsaved Changes',
+                            style: TextStyle(
+                              color: colors.warning,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 3),
               Text(
@@ -1067,6 +1332,19 @@ class _PayrollSettingsActionBar extends StatelessWidget {
               ),
             ),
           );
+          final discardButton = OutlinedButton.icon(
+            onPressed: isSaving || isDeleting ? null : onDiscard,
+            icon: Icon(Icons.undo_rounded, color: colors.textMuted, size: 18),
+            label: Text('Discard',
+                style: TextStyle(color: colors.textMuted)),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
+              side: BorderSide(color: colors.border),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          );
           final revertButton = OutlinedButton.icon(
             onPressed: isSaving || isDeleting ? null : onRemoveOverride,
             icon: isDeleting
@@ -1095,6 +1373,10 @@ class _PayrollSettingsActionBar extends StatelessWidget {
               children: [
                 copy,
                 const SizedBox(height: 12),
+                if (isDirty) ...[
+                  discardButton,
+                  const SizedBox(height: 8),
+                ],
                 saveButton,
                 if (!isGlobal && hasOverride) ...[
                   const SizedBox(height: 10),
@@ -1107,6 +1389,10 @@ class _PayrollSettingsActionBar extends StatelessWidget {
           return Row(
             children: [
               Expanded(child: copy),
+              if (isDirty) ...[
+                discardButton,
+                const SizedBox(width: 12),
+              ],
               if (!isGlobal && hasOverride) ...[
                 revertButton,
                 const SizedBox(width: 12),

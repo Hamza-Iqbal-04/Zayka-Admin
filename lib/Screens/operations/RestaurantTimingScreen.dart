@@ -1046,9 +1046,17 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   Widget build(BuildContext context) {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
-    String? desktopBranchId = branchFilter.selectedBranchId;
-    if (desktopBranchId == null || !userScope.branchIds.contains(desktopBranchId)) {
-      desktopBranchId = userScope.branchIds.isNotEmpty ? userScope.branchIds.first : null;
+    String? desktopBranchId = _selectedBranchId;
+    if (desktopBranchId == null ||
+        desktopBranchId.isEmpty ||
+        (!userScope.isSuperAdmin && !userScope.branchIds.contains(desktopBranchId))) {
+      if (branchFilter.selectedBranchId != null &&
+          branchFilter.selectedBranchId!.isNotEmpty &&
+          (userScope.isSuperAdmin || userScope.branchIds.contains(branchFilter.selectedBranchId))) {
+        desktopBranchId = branchFilter.selectedBranchId;
+      } else if (userScope.branchIds.isNotEmpty) {
+        desktopBranchId = userScope.branchIds.first;
+      }
     }
 
     final Widget bodyContent;

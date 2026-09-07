@@ -11,9 +11,12 @@ import '../../../../constants.dart';
 import '../../../../services/pos/pos_service.dart';
 import '../../../../services/pos/pos_models.dart';
 import '../../../../services/pos/pos_order_query_service.dart';
+import '../../../../services/pos/pos_order_lifecycle.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../../../Widgets/CancellationDialog.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../services/pos/reservation_service.dart';
+import '../../services/pos/pos_firestore_mutation_service.dart';
 import 'force_clear_pin_dialog.dart';
 import 'pos_payment_dialog.dart';
 
@@ -282,11 +285,11 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
           Tooltip(
             message: 'Transfer Table',
             child: OutlinedButton.icon(
-              onPressed: _isBusy ? null : () => _handleTransfer(context),
-              icon: _busyAction == 'transfer'
+              onPressed: _isBusy ? null : () => _handleShiftTable(context),
+              icon: _busyAction == 'shift_table'
                   ? const _MiniSpinner()
                   : const Icon(Icons.swap_horiz, size: 18, color: Colors.blueGrey),
-              label: const Text('Transfer',
+              label: const Text('Transfer / Shift',
                   style: TextStyle(
                       color: Colors.blueGrey,
                       fontSize: 14,
@@ -691,168 +694,6 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     });
   }
 
-  // ── Transfer ───────────────────────────────────────────────────
-
-  Future<void> _handleTransfer(BuildContext context) async {
-    // Load available tables first (not guarded — just a read)
-    try {
-      final result = await FirebaseFirestore.instance
-          .collection('Branch')
-          .doc(widget.branchIds.first)
-          .get();
-      if (!mounted) return;
-
-      final tablesMap =
-          result.data()?['Tables'] as Map<String, dynamic>? ?? {};
-      final availableTables = tablesMap.entries.where((e) {
-        final status = e.value['status'] ?? 'available';
-        return status == 'available' && e.key != widget.tableId;
-      }).toList();
-
-      if (availableTables.isEmpty) {
-        _showError('No available tables to transfer to.');
-        return;
-      }
-
-      if (!context.mounted) return;
-
-      await showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20)),
-          title: const Row(
-            children: [
-              Icon(Icons.swap_horiz, color: Colors.blueGrey, size: 22),
-              SizedBox(width: 10),
-              Text('Transfer to Table'),
-            ],
-          ),
-          content: SizedBox(
-            width: 320,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    'Move all orders from "${widget.tableName}" to:',
-                    style: TextStyle(fontSize: 13, color: Colors.grey[600]),
-                  ),
-                ),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 300),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: availableTables.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (ctx, i) {
-                      final t = availableTables[i];
-                      final name = t.value['name']?.toString() ?? t.key;
-                      final capacity = t.value['capacity']?.toString() ?? '';
-                      return ListTile(
-                        leading: Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: Colors.green.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(Icons.table_bar,
-                              color: Colors.green, size: 18),
-                        ),
-                        title: Text(name,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w600, fontSize: 14)),
-                        subtitle: capacity.isNotEmpty
-                            ? Text('Capacity: $capacity',
-                                style: TextStyle(
-                                    fontSize: 11, color: Colors.grey[500]))
-                            : null,
-                        trailing: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Colors.green.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: const Text('FREE',
-                              style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.green)),
-                        ),
-                        onTap: () => _executeTransfer(ctx, context, t),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-          ],
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        _showError(
-            'Could not load tables: ${PosService.displayError(e)}');
-      }
-    }
-  }
-
-  /// Transfer all active orders from [widget.tableId] to [targetTable].
-  ///
-  /// Re-fetches the branch document inside the guard so we never write to a
-  /// stale snapshot, and verifies the target is still available to prevent
-  /// race conditions when two waiters open the picker simultaneously.
-  Future<void> _executeTransfer(
-    BuildContext dialogCtx,
-    BuildContext parentCtx,
-    MapEntry<String, dynamic> targetTable,
-  ) async {
-    // Dismiss picker immediately — responsive UX
-    Navigator.pop(dialogCtx);
-
-    // Capture posService synchronously before async gap to prevent context deactivation crashes
-    final posService = parentCtx.read<PosService>();
-
-    await _runGuarded('transfer', () async {
-      // SERVER-SIDE TRANSFER: All validation, order migration, QR session/service request transfer,
-      // and table status updates happen atomically on the Firestore backend.
-      await PosService.transferTable(
-        branchId: widget.branchIds.first,
-        sourceTableId: widget.tableId,
-        sourceTableName: widget.tableName,
-        targetTableId: targetTable.key,
-        targetTableName: targetTable.value['name']?.toString() ?? targetTable.key,
-      );
-
-      // If the POS currently has the source table loaded, sync its context to the new table
-      if (posService.selectedTableId == widget.tableId) {
-        await posService.loadTableContext(
-          targetTable.key,
-          targetTable.value['name']?.toString() ?? targetTable.key,
-          branchIds: widget.branchIds,
-        );
-      }
-
-      if (mounted) {
-        _showSuccess(
-            'All orders transferred to "${targetTable.value['name']}".');
-        if (parentCtx.mounted) {
-          Navigator.pop(parentCtx);
-        }
-      }
-    });
-  }
-
   // ── Cancel Order ───────────────────────────────────────────────
 
   Future<void> _handleCancelOrder(
@@ -888,6 +729,16 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
     if (reason == null || reason.trim().isEmpty || !mounted) return;
 
+    // Anti-Theft Guard: Manager PIN authorization if not superadmin
+    if (!userScope.isSuperAdmin) {
+      final pin = await showForceClearPinDialog(
+        context,
+        tableName: widget.tableName,
+        message: 'Manager authorization is required to cancel this active table order.',
+      );
+      if (pin == null || !mounted) return;
+    }
+
     await _runGuarded('cancel_$orderId', () async {
       await posService.cancelOrder(
         orderId: orderId,
@@ -896,6 +747,22 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         branchIds: widget.branchIds,
         reason: reason.trim(),
       );
+
+      // Audit Trail Logging
+      try {
+        await FirebaseFirestore.instance.collection('order_audit_logs').add({
+          'orderId': orderId,
+          'action': 'order_cancelled',
+          'tableId': widget.tableId,
+          'tableName': widget.tableName,
+          'branchId': widget.branchIds.isNotEmpty ? widget.branchIds.first : '',
+          'reason': reason.trim(),
+          'authorizedBy': userScope.userEmail,
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('⚠️ Failed to write audit log: $e');
+      }
 
       if (mounted) _showSuccess('Order cancelled.');
     });
@@ -953,29 +820,38 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final posService = context.read<PosService>();
     final userScope = context.read<UserScopeService>();
 
-    final confirmed = await showDialog<bool>(
+    // 1. Anti-Theft Guard: Mandatory Void Reason
+    final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Remove Item?'),
-        content: const Text(
-            'Are you sure you want to remove this item from the order?'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep Item')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            child: const Text('Remove'),
-          ),
+      builder: (ctx) => const CancellationReasonDialog(
+        title: 'Void Item Reason',
+        confirmText: 'Confirm Void',
+        cancelText: 'Keep Item',
+        reasons: [
+          'Customer Changed Mind',
+          'Kitchen Spillage / Quality Issue',
+          'Incorrect Item Punched',
+          'Item Unavailable',
+          'Order Delayed',
+          'Other',
         ],
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (reason == null || reason.trim().isEmpty || !mounted) return;
+
+    // 2. Anti-Theft Guard: Manager PIN authorization if not superadmin
+    if (!userScope.isSuperAdmin) {
+      final pin = await showForceClearPinDialog(
+        context,
+        tableName: widget.tableName,
+        message: 'Manager PIN is required to void items from an ongoing table order.',
+      );
+      if (pin == null || !mounted) return;
+    }
 
     await _runGuarded('remove_${orderId}_$itemIndex', () async {
+      final itemToVoid = items[itemIndex];
       await posService.removeItemFromOrder(
         orderId: orderId,
         itemIndex: itemIndex,
@@ -983,7 +859,229 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         branchIds: widget.branchIds,
       );
 
-      if (mounted) _showSuccess('Item removed.');
+      // Audit Trail Logging
+      try {
+        await FirebaseFirestore.instance.collection('order_audit_logs').add({
+          'orderId': orderId,
+          'action': 'item_voided',
+          'tableId': widget.tableId,
+          'tableName': widget.tableName,
+          'branchId': widget.branchIds.isNotEmpty ? widget.branchIds.first : '',
+          'item': itemToVoid,
+          'reason': reason.trim(),
+          'authorizedBy': userScope.userEmail,
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('⚠️ Failed to write audit log: $e');
+      }
+
+      if (mounted) _showSuccess('Item voided.');
+    });
+  }
+
+  // ── Shift Table ────────────────────────────────────────────────
+
+  Future<void> _handleShiftTable(BuildContext context) async {
+    if (widget.branchIds.isEmpty) {
+      _showError('Branch ID is missing. Cannot shift table.');
+      return;
+    }
+
+    final branchId = widget.branchIds.first;
+    final userScope = context.read<UserScopeService>();
+
+    Map<String, dynamic> tables;
+    try {
+      tables = await ReservationService().getAvailableTables(branchId);
+    } catch (e) {
+      _showError('Failed to fetch floor tables: $e');
+      return;
+    }
+
+    if (!mounted) return;
+
+    final candidateTables = <Map<String, dynamic>>[];
+    for (final entry in tables.entries) {
+      if (entry.key == widget.tableId) continue;
+      final tData = entry.value is Map
+          ? Map<String, dynamic>.from(entry.value as Map)
+          : <String, dynamic>{};
+      final tName =
+          tData['name']?.toString() ?? tData['tableName']?.toString() ?? entry.key;
+      final tStatus = (tData['status'] ?? 'available').toString().toLowerCase();
+      candidateTables.add({
+        'id': entry.key,
+        'name': tName,
+        'status': tStatus,
+        'capacity': tData['capacity'] ?? tData['seats'] ?? 4,
+      });
+    }
+
+    if (candidateTables.isEmpty) {
+      _showError('No other tables available in this branch to shift to.');
+      return;
+    }
+
+    candidateTables
+        .sort((a, b) => a['name'].toString().compareTo(b['name'].toString()));
+
+    final selectedTarget = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) {
+        final colors = ctx.appColors;
+        return AlertDialog(
+          backgroundColor: colors.surface,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.swap_horiz,
+                    color: Colors.orange.shade700, size: 22),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'Shift Table ${widget.tableName}',
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 360,
+            height: 380,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Select the destination table to move all active orders to:',
+                  style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: ListView.separated(
+                    itemCount: candidateTables.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (c, idx) {
+                      final target = candidateTables[idx];
+                      final isAvailable = target['status'] == 'available';
+                      return ListTile(
+                        leading: CircleAvatar(
+                          backgroundColor: isAvailable
+                              ? Colors.green.withValues(alpha: 0.15)
+                              : Colors.amber.withValues(alpha: 0.15),
+                          child: Icon(
+                            Icons.table_restaurant,
+                            color: isAvailable
+                                ? Colors.green
+                                : Colors.amber.shade800,
+                            size: 18,
+                          ),
+                        ),
+                        title: Text(
+                          target['name'] as String,
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: Text(
+                          'Capacity: ${target['capacity']} • Status: ${target['status'].toString().toUpperCase()}',
+                          style: TextStyle(fontSize: 11, color: colors.textMuted),
+                        ),
+                        trailing:
+                            Icon(Icons.chevron_right, color: colors.textMuted),
+                        onTap: () => Navigator.pop(c, target),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (selectedTarget == null || !mounted) return;
+
+    final targetId = selectedTarget['id'] as String;
+    final targetName = selectedTarget['name'] as String;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Confirm Table Shift'),
+        content: Text(
+          'Are you sure you want to move all active orders from ${widget.tableName} to $targetName?',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orange.shade700,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Yes, Shift Table'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true || !mounted) return;
+
+    await _runGuarded('shift_table', () async {
+      final shifted = await PosFirestoreMutationService.instance.shiftTable(
+        branchId: branchId,
+        fromTableId: widget.tableId,
+        toTableId: targetId,
+        toTableName: targetName,
+        actor: PosMutationActor(
+          id: userScope.userEmail,
+          role: userScope.isSuperAdmin ? 'super_admin' : 'cashier',
+        ),
+      );
+
+      try {
+        await FirebaseFirestore.instance.collection('order_audit_logs').add({
+          'action': 'table_shifted',
+          'fromTableId': widget.tableId,
+          'fromTableName': widget.tableName,
+          'toTableId': targetId,
+          'toTableName': targetName,
+          'branchId': branchId,
+          'shiftedOrderCount': shifted.length,
+          'shiftedOrderIds': shifted,
+          'authorizedBy': userScope.userEmail,
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+      } catch (e) {
+        debugPrint('⚠️ Failed to log table shift audit: $e');
+      }
+
+      if (mounted) {
+        _showSuccess('Successfully moved ${shifted.length} order(s) to $targetName.');
+        final pos = context.read<PosService>();
+        pos.selectTable(targetId, targetName);
+        Navigator.pop(context);
+      }
     });
   }
 
@@ -1261,6 +1359,7 @@ class _OrderCard extends StatelessWidget {
       );
     }
 
+    final isCompleted = PosOrderLifecycle.isCompleted(data);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Column(
@@ -1274,69 +1373,109 @@ class _OrderCard extends StatelessWidget {
           final int qty = rawQty is num ? rawQty.toInt() : (int.tryParse(rawQty?.toString() ?? '') ?? 1);
           final rawPrice = itemMap['price'];
           final double price = rawPrice is num ? rawPrice.toDouble() : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
-          final isCompleted =
-              itemMap['kdsCompleted'] == true || itemMap['completed'] == true;
+          final rawTotal = itemMap['total'];
+          final rawAddons = itemMap['addons'] ?? itemMap['addOns'] ?? itemMap['modifiers'] ?? itemMap['extras'];
+          double addonTotal = 0;
+          final List<String> addonLabels = [];
+          if (rawAddons is Iterable) {
+            for (final a in rawAddons) {
+              if (a is Map) {
+                final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+                final count = (rawCount is num)
+                    ? rawCount.toInt()
+                    : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+                final uPrice = ((a['price'] ?? a['amount'] ?? a['variantprice']) as num?)?.toDouble() ?? 0.0;
+                final tPrice = ((a['totalPrice']) as num?)?.toDouble() ?? (uPrice * count);
+                final aName = (a['name'] ?? a['title'] ?? '').toString();
+                addonTotal += tPrice;
+                final prefix = count > 1 ? '${count}x ' : '';
+                if (aName.isNotEmpty) addonLabels.add('$prefix$aName');
+              }
+            }
+          }
+          final double lineTotal = rawTotal is num
+              ? rawTotal.toDouble()
+              : (price + addonTotal) * qty;
 
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  width: 22,
-                  height: 22,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).scaffoldBackgroundColor,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Center(
-                    child: Text(
-                      '${qty}x',
-                      style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.grey[700],
+                Row(
+                  children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).scaffoldBackgroundColor,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Center(
+                        child: Text(
+                          '${qty}x',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.grey[700],
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    name,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      decoration: isCompleted
-                          ? TextDecoration.lineThrough
-                          : TextDecoration.none,
-                      color: isCompleted ? Colors.grey : null,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        name,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          decoration: isCompleted
+                              ? TextDecoration.lineThrough
+                              : TextDecoration.none,
+                          color: isCompleted ? Colors.grey : null,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    Text(
+                      '${AppConstants.currencySymbol}${lineTotal.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.grey[600],
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      onPressed: (isBusy || isCompleted)
+                          ? null
+                          : () => onRemoveItem(index),
+                      icon: Icon(Icons.delete_outline,
+                          size: 16,
+                          color: (isBusy || isCompleted)
+                              ? Colors.grey[300]
+                              : Colors.redAccent),
+                      tooltip: isCompleted ? 'Cannot remove completed item' : 'Remove Item',
+                      constraints: const BoxConstraints(),
+                      padding: const EdgeInsets.all(4),
+                    ),
+                  ],
+                ),
+                if (addonLabels.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 30, top: 1, bottom: 2),
+                    child: Text(
+                      '+ ${addonLabels.join(', ')}',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFF8AB4F8),
+                        fontWeight: FontWeight.w500,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-                Text(
-                  '${AppConstants.currencySymbol}${(price * qty).toStringAsFixed(2)}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.grey[600],
-                  ),
-                ),
-                const SizedBox(width: 4),
-                IconButton(
-                  onPressed: (isBusy || isCompleted)
-                      ? null
-                      : () => onRemoveItem(index),
-                  icon: Icon(Icons.delete_outline,
-                      size: 16,
-                      color: (isBusy || isCompleted)
-                          ? Colors.grey[300]
-                          : Colors.redAccent),
-                  tooltip: isCompleted ? 'Cannot remove completed item' : 'Remove Item',
-                  constraints: const BoxConstraints(),
-                  padding: const EdgeInsets.all(4),
-                ),
               ],
             ),
           );

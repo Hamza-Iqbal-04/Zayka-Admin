@@ -217,6 +217,11 @@ class PosOrderLifecycle {
         return stage == AppConstants.statusServed;
       case AppConstants.orderTypeTakeaway:
       case AppConstants.orderTypePickup:
+      case AppConstants.orderTypeWalkIn:
+      case AppConstants.orderTypeAppointment:
+      case AppConstants.orderTypeJobCard:
+      case AppConstants.orderTypeHomeVisit:
+      case AppConstants.orderTypePrescription:
         return stage == AppConstants.statusPrepared;
       case AppConstants.orderTypeDelivery:
         return stage == AppConstants.statusDelivered;
@@ -334,6 +339,11 @@ class PosOrderLifecycle {
         return AppConstants.statusDelivered;
       case AppConstants.orderTypeDineIn:
       case AppConstants.orderTypeTakeaway:
+      case AppConstants.orderTypeWalkIn:
+      case AppConstants.orderTypeAppointment:
+      case AppConstants.orderTypeJobCard:
+      case AppConstants.orderTypeHomeVisit:
+      case AppConstants.orderTypePrescription:
       default:
         return AppConstants.statusPaid;
     }
@@ -639,6 +649,11 @@ class PosOrderLifecycle {
           'state': 'success',
         };
       case AppConstants.orderTypeTakeaway:
+      case AppConstants.orderTypeWalkIn:
+      case AppConstants.orderTypeAppointment:
+      case AppConstants.orderTypeJobCard:
+      case AppConstants.orderTypeHomeVisit:
+      case AppConstants.orderTypePrescription:
         if (isPaid) {
           return {
             'label': 'HAND OFF ORDER',
@@ -646,7 +661,7 @@ class PosOrderLifecycle {
             'state': 'success',
           };
         }
-        if (staleElapsedMinutes(data) > 15) {
+        if (lastActivityAt(data) != null && staleElapsedMinutes(data) > 15) {
           return {
             'label': 'PAYMENT OVERDUE',
             'nextStatus': '',
@@ -668,7 +683,7 @@ class PosOrderLifecycle {
             'state': 'success',
           };
         }
-        if (staleElapsedMinutes(data) > 15) {
+        if (lastActivityAt(data) != null && staleElapsedMinutes(data) > 15) {
           return {
             'label': 'PAYMENT OVERDUE',
             'nextStatus': '',

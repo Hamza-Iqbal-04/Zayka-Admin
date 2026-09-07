@@ -215,6 +215,52 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
         );
 
         if (_purchasedIngredients.isNotEmpty) {
+          final shouldProceed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.inventory_2_outlined, color: Color(0xFF8AB4F8)),
+                  SizedBox(width: 8),
+                  Text('Update Inventory Stock?'),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Saving this expense will directly add the following purchased ingredients to inventory stock:',
+                  ),
+                  const SizedBox(height: 12),
+                  ..._purchasedIngredients.map(
+                    (item) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        '• ${item.ingredientName}: +${item.quantity.toStringAsFixed(item.quantity.truncateToDouble() == item.quantity ? 0 : 2)} ${item.unit}',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Confirm & Save'),
+                ),
+              ],
+            ),
+          );
+          if (shouldProceed != true) {
+            setState(() => _isLoading = false);
+            return;
+          }
+
           final ingService = context.read<IngredientService>();
           await service.addExpenseWithStockUpdate(
             newExpense,

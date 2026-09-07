@@ -1098,11 +1098,26 @@ class PosFirestoreMutationService {
         if (!snap.exists) throw StateError('Order not found.');
         final data = snap.data() ?? <String, dynamic>{};
 
+        if (action == '__kds_cancel_order__' || action == '__kds_reject_pending__') {
+          if (PosOrderLifecycle.isPaymentCaptured(data)) {
+            if (!actor.isManager && !actor.isSuperAdmin) {
+              throw StateError('Cannot cancel order $cleanOrderId because payment has already been captured. Manager authorization is required.');
+            }
+          }
+        }
+
+        final currentStage = PosOrderLifecycle.stageFromData(data);
+        if (currentStage == PosOrderLifecycle.stageCancelled &&
+            action != 'dismiss_cancelled' &&
+            action != 'acknowledge_cancelled') {
+          throw StateError('Order $cleanOrderId is already cancelled.');
+        }
+
         if (data['pricingIntegrityFailed'] == true ||
             data['fraudFlag'] == true ||
             data['requiresReview'] == true) {
           final next = action.toLowerCase();
-          if (next != 'cancelled' && next != 'rejected' && next != '__kds_reject_pending__') {
+          if (next != 'cancelled' && next != 'rejected' && next != '__kds_reject_pending__' && next != '__kds_cancel_order__') {
             throw StateError('Pricing Integrity Check Failed: Review required before processing this order.');
           }
         }
@@ -1116,6 +1131,7 @@ class PosFirestoreMutationService {
         );
         update['lastKdsOperationId'] = cleanOperationId;
         update['lastOrderOperationId'] = cleanOperationId;
+        update['orderOperationId'] = cleanOperationId;
         update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
         tx.update(ref, update);
         _writeOperation(
@@ -1185,7 +1201,7 @@ class PosFirestoreMutationService {
         final orderType = data['Order_type']?.toString() ??
             data['orderType']?.toString() ??
             '';
-        final isDineIn = orderType == PosOrderType.dineIn.firestoreValue;
+        final isDineIn = AppConstants.isDineInOrder(orderType);
         final branchIds = _orderBranchIds(data);
         final branchId = branchIds.isNotEmpty ? branchIds.first : '';
         final tableId = data['tableId']?.toString().trim() ?? '';
@@ -1430,6 +1446,7 @@ class PosFirestoreMutationService {
     );
     update['lastKdsOperationId'] = cleanOperationId;
     update['lastOrderOperationId'] = cleanOperationId;
+    update['orderOperationId'] = cleanOperationId;
     update['posOperationIds'] = FieldValue.arrayUnion([cleanOperationId]);
 
     // Pre-write the operation document to satisfy firestore.rules existsAfter checks
@@ -1667,6 +1684,149 @@ class PosFirestoreMutationService {
         reason: 'Table reconciled: orders completed and cleared',
       ),
     );
+  }
+
+  Future<List<String>> shiftTable({
+    required String branchId,
+    required String fromTableId,
+    required String toTableId,
+    required String toTableName,
+    required PosMutationActor actor,
+  }) async {
+    final cleanBranchId = _cleanId(branchId);
+    final cleanFromTableId = _cleanId(fromTableId);
+    final cleanToTableId = _cleanId(toTableId);
+
+    if (cleanFromTableId == cleanToTableId) {
+      throw ArgumentError('Source and destination tables must be different.');
+    }
+
+    final activeOrders = await _fetchActiveTableOrders(
+      branchId: cleanBranchId,
+      tableId: cleanFromTableId,
+    );
+
+    if (activeOrders.isEmpty) {
+      throw StateError('No active orders found on source table to shift.');
+    }
+
+    final orderIds = <String>[];
+    final batch = _db.batch();
+
+    for (final doc in activeOrders) {
+      orderIds.add(doc.id);
+      batch.update(doc.reference, {
+        'tableId': cleanToTableId,
+        'tableName': toTableName,
+        'tableNumber': toTableName,
+        'previousTableName': doc.data()['tableName'] ?? doc.data()['tableNumber'] ?? '',
+        'lastUpdated': FieldValue.serverTimestamp(),
+        'tableShiftHistory': FieldValue.arrayUnion([
+          {
+            'fromTableId': cleanFromTableId,
+            'toTableId': cleanToTableId,
+            'toTableName': toTableName,
+            'shiftedAt': Timestamp.now(),
+            'shiftedBy': actor.id,
+          }
+        ]),
+      });
+    }
+
+    await batch.commit();
+
+    await Future.wait([
+      reconcileTable(
+        branchId: cleanBranchId,
+        tableId: cleanFromTableId,
+        actor: actor,
+        reason: 'table_shifted_out',
+      ),
+      reconcileTable(
+        branchId: cleanBranchId,
+        tableId: cleanToTableId,
+        tableName: toTableName,
+        actor: actor,
+        reason: 'table_shifted_in',
+      ),
+    ]);
+
+    return orderIds;
+  }
+
+  Future<List<String>> mergeTables({
+    required String branchId,
+    required String primaryTableId,
+    required String primaryTableName,
+    required List<String> secondaryTableIds,
+    required PosMutationActor actor,
+  }) async {
+    final cleanBranchId = _cleanId(branchId);
+    final cleanPrimaryTableId = _cleanId(primaryTableId);
+    final cleanSecondaryIds = secondaryTableIds
+        .map(_cleanId)
+        .where((id) => id != cleanPrimaryTableId && id.isNotEmpty)
+        .toList();
+
+    if (cleanSecondaryIds.isEmpty) {
+      throw ArgumentError('At least one secondary table is required to merge.');
+    }
+
+    final batch = _db.batch();
+    final allMergedOrderIds = <String>[];
+
+    for (final secId in cleanSecondaryIds) {
+      final activeOrders = await _fetchActiveTableOrders(
+        branchId: cleanBranchId,
+        tableId: secId,
+      );
+      for (final doc in activeOrders) {
+        allMergedOrderIds.add(doc.id);
+        batch.update(doc.reference, {
+          'tableId': cleanPrimaryTableId,
+          'tableName': primaryTableName,
+          'tableNumber': primaryTableName,
+          'mergedFromTableId': secId,
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'tableMergeHistory': FieldValue.arrayUnion([
+            {
+              'originalTableId': secId,
+              'mergedIntoTableId': cleanPrimaryTableId,
+              'mergedAt': Timestamp.now(),
+              'mergedBy': actor.id,
+            }
+          ]),
+        });
+      }
+    }
+
+    if (allMergedOrderIds.isNotEmpty) {
+      await batch.commit();
+    }
+
+    final reconcileFutures = <Future<void>>[
+      reconcileTable(
+        branchId: cleanBranchId,
+        tableId: cleanPrimaryTableId,
+        tableName: primaryTableName,
+        actor: actor,
+        reason: 'tables_merged_primary',
+      ),
+    ];
+
+    for (final secId in cleanSecondaryIds) {
+      reconcileFutures.add(
+        reconcileTable(
+          branchId: cleanBranchId,
+          tableId: secId,
+          actor: actor,
+          reason: 'tables_merged_secondary_freed',
+        ),
+      );
+    }
+
+    await Future.wait(reconcileFutures);
+    return allMergedOrderIds;
   }
 
   Future<Map<String, dynamic>> seatTable({
@@ -3069,6 +3229,9 @@ class PosFirestoreMutationService {
       'offlineUpdated': offline,
       'offlineSyncStatus': offline ? 'pending_upload' : 'synced',
       'inventoryDeductionStatus': data['inventoryDeductionStatus'] ?? 'pending',
+      if (payment.itemAssignments != null &&
+          payment.itemAssignments!.isNotEmpty)
+        'itemAssignments': payment.itemAssignments,
       if (offline) 'requiresOfflinePaymentReconciliation': true,
     };
     if (walletHoldIds.isNotEmpty) {
@@ -3183,9 +3346,11 @@ class PosFirestoreMutationService {
       case '__kds_reject_pending__':
       case '__kds_cancel_order__':
       case '__kds_approve_cancellation__':
+        final wasPaid = PosOrderLifecycle.isPaymentCaptured(data);
         return {
           'status': AppConstants.statusCancelled,
           'orderStatus': PosOrderLifecycle.stageCancelled,
+          if (wasPaid) 'paymentStatus': 'refunded',
           'cancellationReason': cleanReason ?? 'Cancelled from POS',
           'cancelledAt': now,
           'cancelledBy': actor.id,
@@ -3400,6 +3565,7 @@ class PosFirestoreMutationService {
       '$tableRoot.$tableId.currentOrderId': orderId,
       '$tableRoot.$tableId.activeOrderIds': FieldValue.arrayUnion([orderId]),
       '$tableRoot.$tableId.tableName': tableName,
+      '$tableRoot.$tableId.occupiedAt': FieldValue.serverTimestamp(),
       '$tableRoot.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
       '$tableRoot.$tableId.lastTableReconcileReason': reason,
       '$tableRoot.$tableId.lastTableReconciledBy': actor.id,
@@ -3438,6 +3604,7 @@ class PosFirestoreMutationService {
       'Tables.$tableId.currentOrderId': orderId,
       'Tables.$tableId.activeOrderIds': FieldValue.arrayUnion([orderId]),
       'Tables.$tableId.tableName': tableName,
+      'Tables.$tableId.occupiedAt': Timestamp.now(),
       'Tables.$tableId.lastTableReconcileReason': reason,
       'Tables.$tableId.lastTableReconciledBy': actor.id,
       'Tables.$tableId.offlineUpdated': true,
@@ -3483,7 +3650,6 @@ class PosFirestoreMutationService {
   }) async {
     final snap = await _orders
         .where('branchIds', arrayContains: branchId)
-        .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
         .where('tableId', isEqualTo: tableId)
         .limit(100)
         .get();
@@ -3734,6 +3900,8 @@ class PosFirestoreMutationService {
       '$tableRoot.$tableId.reservationTime': FieldValue.delete(),
       '$tableRoot.$tableId.currentOrderId': FieldValue.delete(),
       '$tableRoot.$tableId.activeOrderIds': <String>[],
+      '$tableRoot.$tableId.qrSessionActive': FieldValue.delete(),
+      '$tableRoot.$tableId.qrSessionId': FieldValue.delete(),
       '$tableRoot.$tableId.dirtyAt': FieldValue.serverTimestamp(),
       '$tableRoot.$tableId.lastTableReconciledAt': FieldValue.serverTimestamp(),
       '$tableRoot.$tableId.lastTableReconcileReason': reason,
@@ -3771,8 +3939,24 @@ class PosFirestoreMutationService {
     double discountPercent = 0,
   }) {
     final subtotal = _roundMoney(items.fold<double>(0, (runningTotal, item) {
-      return runningTotal +
-          _money(item['price']) * _intValue(item['quantity'], fallback: 1);
+      final total = _money(item['total']);
+      if (total > 0) return runningTotal + total;
+
+      final price = _money(item['price']);
+      final qty = _intValue(item['quantity'], fallback: 1);
+      final rawAddons = item['addons'] ?? item['addOns'] ?? item['modifiers'] ?? item['extras'];
+      double addonUnitTotal = 0;
+      if (rawAddons is Iterable) {
+        for (final a in rawAddons) {
+          if (a is Map) {
+            addonUnitTotal += _money(a['price'] ?? a['amount'] ?? a['variantprice']);
+          }
+        }
+      }
+      final itemDiscPercent = _money(item['discountPercent']);
+      final gross = (price + addonUnitTotal) * qty;
+      final disc = gross * (itemDiscPercent / 100);
+      return runningTotal + _roundMoney(gross - disc);
     }));
     final discount = _roundMoney(subtotal * (discountPercent / 100));
     return {

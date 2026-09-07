@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_order_lifecycle.dart';
@@ -85,11 +86,19 @@ class StaleOrderResolutionService {
 
       if (orderId.isEmpty) continue;
 
-      // Exclude terminal orders
+      // Exclude terminal orders (for Dine-In, only exclude if table is no longer actively occupied)
       final stage = PosOrderLifecycle.stageFromData(order);
-      if (stage == PosOrderLifecycle.stageCancelled ||
-          stage == PosOrderLifecycle.stageCompleted) {
-        continue;
+      if (stage == PosOrderLifecycle.stageCancelled) continue;
+
+      final orderType = PosOrderLifecycle.orderTypeFromData(order);
+      if (orderType == AppConstants.orderTypeDineIn) {
+        if (!PosOrderLifecycle.isActiveDineInTableOccupant(order)) {
+          continue;
+        }
+      } else {
+        if (stage == PosOrderLifecycle.stageCompleted) {
+          continue;
+        }
       }
 
       final minutes = PosOrderLifecycle.staleElapsedMinutes(order, now: referenceTime);
@@ -171,30 +180,49 @@ class StaleOrderResolutionService {
     String? reason,
     bool forceMode = false,
   }) async {
-    final stage = PosOrderLifecycle.stageFromData(data);
-    if (stage == PosOrderLifecycle.stageCancelled ||
-        stage == PosOrderLifecycle.stageCompleted) {
-      return; // Already terminal
+    await ConnectionUtils.requireOnline(action: 'resolve stale order');
+
+    if (!actor.isManager && !actor.isSuperAdmin) {
+      throw StateError('Manager or Admin access required to resolve stale orders.');
     }
 
-    final orderType = PosOrderLifecycle.orderTypeFromData(data);
-    final status = data['status']?.toString();
+    // Fetch fresh document to avoid acting on stale client-side snapshots
+    Map<String, dynamic> currentData = data;
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId)
+          .get();
+      if (snap.exists && snap.data() != null) {
+        currentData = snap.data()!;
+      }
+    } catch (e) {
+      debugPrint('StaleOrderResolution: fresh order fetch fallback to local data for order=$orderId: $e');
+    }
+
+    final stage = PosOrderLifecycle.stageFromData(currentData);
+    if (stage == PosOrderLifecycle.stageCancelled) {
+      return; // Already cancelled
+    }
+
+    final orderType = PosOrderLifecycle.orderTypeFromData(currentData);
+    final status = currentData['status']?.toString();
     final terminalStatus = PosOrderLifecycle.terminalStatusForOrderType(orderType);
 
     if (!forceMode) {
       if (orderType == AppConstants.orderTypeDineIn) {
-        if (!PosOrderLifecycle.isActiveDineInTableOccupant(data)) {
+        if (!PosOrderLifecycle.isActiveDineInTableOccupant(currentData)) {
           return; // Already served and table clean
         }
       } else {
         final isTerminal = status == terminalStatus || status == 'completed';
-        if (isTerminal) {
+        if (isTerminal || stage == PosOrderLifecycle.stageCompleted) {
           return; // Already completed
         }
       }
     }
 
-    final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
+    final isPaid = PosOrderLifecycle.isPaymentCaptured(currentData);
 
     if (resolution == 'cancel') {
       if (isPaid) {
@@ -209,7 +237,10 @@ class StaleOrderResolutionService {
         reason: reason ?? 'Stale order cancelled via resolution panel',
       );
     } else if (resolution == 'complete') {
-      final type = PosOrderLifecycle.orderTypeFromData(data);
+      if (!isPaid && !forceMode) {
+        throw StateError('Cannot mark an unpaid order complete. Please collect payment or cancel it.');
+      }
+      final type = PosOrderLifecycle.orderTypeFromData(currentData);
       final terminalStatus = PosOrderLifecycle.terminalStatusForOrderType(type);
       final operationId = 'stale_res_complete_${orderId}_${DateTime.now().microsecondsSinceEpoch}';
       await PosFirestoreMutationService.instance.transitionOrder(
@@ -220,7 +251,7 @@ class StaleOrderResolutionService {
         reason: reason ?? 'Stale order marked complete via resolution panel',
       );
     } else if (resolution == 'advance') {
-      final actionInfo = PosOrderLifecycle.kdsPrimaryAction(data);
+      final actionInfo = PosOrderLifecycle.kdsPrimaryAction(currentData);
       final nextStatus = actionInfo?['nextStatus'];
       if (nextStatus == null || nextStatus.isEmpty) {
         throw StateError('This order cannot be advanced further.');
@@ -238,9 +269,9 @@ class StaleOrderResolutionService {
     }
 
     // ── Table Reconciliation ──
-    final branchIds = PosOrderLifecycle.branchIdsFromData(data);
+    final branchIds = PosOrderLifecycle.branchIdsFromData(currentData);
     final primaryBranchId = branchIds.isNotEmpty ? branchIds.first : '';
-    final tableId = data['tableId']?.toString().trim();
+    final tableId = currentData['tableId']?.toString().trim();
 
     if (orderType == AppConstants.orderTypeDineIn &&
         primaryBranchId.isNotEmpty &&
@@ -256,16 +287,13 @@ class StaleOrderResolutionService {
           actor: actor,
         );
       } catch (e, st) {
-        // Bug 3 fix: table reconciliation is best-effort — the order mutation
-        // has already succeeded. Log so developers can diagnose stuck tables,
-        // and attempt a lightweight cleanup as a fallback.
+        // Table reconciliation is best-effort — the order mutation has already succeeded.
         debugPrint(
           'StaleOrderResolution: reconcileTable failed for order=$orderId '
           'table=$tableId branch=$primaryBranchId resolution=$resolution: $e',
         );
         if (kDebugMode) debugPrintStack(label: 'reconcileTable', stackTrace: st);
-        // Best-effort fallback: re-reconcile without operationId so it gets a
-        // fresh idempotency key and avoids the "already exists" fast-exit.
+        // Best-effort fallback: re-reconcile without operationId
         try {
           await PosFirestoreMutationService.instance.reconcileTable(
             branchId: primaryBranchId,
@@ -291,6 +319,12 @@ class StaleOrderResolutionService {
     required PosMutationActor actor,
     double minStaleHours = 24.0,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'bulk resolve stale orders');
+
+    if (!actor.isManager && !actor.isSuperAdmin) {
+      throw StateError('Manager or Admin access required to resolve stale orders.');
+    }
+
     int cancelled = 0;
     int completed = 0;
     final errors = <String>[];
@@ -302,11 +336,17 @@ class StaleOrderResolutionService {
 
       final toResolve = activeDocs.where((doc) {
         final data = doc.data();
+        if (data == null) return false;
         final stage = PosOrderLifecycle.stageFromData(data);
-        if (stage == PosOrderLifecycle.stageCancelled ||
-            stage == PosOrderLifecycle.stageCompleted) {
-          return false;
+        if (stage == PosOrderLifecycle.stageCancelled) return false;
+
+        final orderType = PosOrderLifecycle.orderTypeFromData(data);
+        if (orderType == AppConstants.orderTypeDineIn) {
+          if (!PosOrderLifecycle.isActiveDineInTableOccupant(data)) return false;
+        } else {
+          if (stage == PosOrderLifecycle.stageCompleted) return false;
         }
+
         return PosOrderLifecycle.isStaleOrder(
           data,
           now: now,
@@ -316,13 +356,18 @@ class StaleOrderResolutionService {
 
       for (final doc in toResolve) {
         final data = doc.data();
+        if (data == null) continue;
         final orderId = doc.id;
 
         // Skip if status was updated concurrently
         final currentStage = PosOrderLifecycle.stageFromData(data);
-        if (currentStage == PosOrderLifecycle.stageCancelled ||
-            currentStage == PosOrderLifecycle.stageCompleted) {
-          continue;
+        if (currentStage == PosOrderLifecycle.stageCancelled) continue;
+
+        final orderType = PosOrderLifecycle.orderTypeFromData(data);
+        if (orderType == AppConstants.orderTypeDineIn) {
+          if (!PosOrderLifecycle.isActiveDineInTableOccupant(data)) continue;
+        } else {
+          if (currentStage == PosOrderLifecycle.stageCompleted) continue;
         }
 
         final isPaid = PosOrderLifecycle.isPaymentCaptured(data);
@@ -368,8 +413,9 @@ class StaleOrderResolutionService {
     );
   }
 
-  /// Fetch active orders using the exact chunked strategy of PosOrderQueryService
-  static Future<List<QueryDocumentSnapshot<Map<String, dynamic>>>> _fetchActiveOrders(
+  /// Fetch active orders using the exact chunked strategy of PosOrderQueryService,
+  /// plus occupied table orders discovered directly from branch table state.
+  static Future<List<DocumentSnapshot<Map<String, dynamic>>>> _fetchActiveOrders(
     List<String> branchIds,
   ) async {
     final cleanBranchIds = PosOrderQueryService.normalizeBranchIds(branchIds);
@@ -398,12 +444,57 @@ class StaleOrderResolutionService {
     }
 
     final snapshots = await Future.wait(futures);
-    final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+    final byId = <String, DocumentSnapshot<Map<String, dynamic>>>{};
     for (final snap in snapshots) {
       for (final doc in snap.docs) {
         byId[doc.id] = doc;
       }
     }
+
+    // Also discover any active table orders on occupied tables
+    for (final branchId in cleanBranchIds) {
+      try {
+        final branchDoc = await FirebaseFirestore.instance
+            .collection(AppConstants.collectionBranch)
+            .doc(branchId)
+            .get();
+        if (branchDoc.exists) {
+          final data = branchDoc.data() ?? {};
+          final rawTables = data['Tables'] ?? data['tables'];
+          if (rawTables is Map) {
+            final tableOrderIds = <String>{};
+            for (final tableEntry in rawTables.values) {
+              if (tableEntry is Map && tableEntry['status'] == 'occupied') {
+                final currentId = tableEntry['currentOrderId']?.toString().trim();
+                if (currentId != null && currentId.isNotEmpty) {
+                  tableOrderIds.add(currentId);
+                }
+                final activeIds = tableEntry['activeOrderIds'];
+                if (activeIds is Iterable) {
+                  for (final id in activeIds) {
+                    final cleanId = id?.toString().trim();
+                    if (cleanId != null && cleanId.isNotEmpty) {
+                      tableOrderIds.add(cleanId);
+                    }
+                  }
+                }
+              }
+            }
+            for (final orderId in tableOrderIds) {
+              if (!byId.containsKey(orderId)) {
+                final orderDoc = await ordersRef.doc(orderId).get();
+                if (orderDoc.exists && orderDoc.data() != null) {
+                  byId[orderId] = orderDoc;
+                }
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('StaleOrderResolution: failed to fetch occupied tables for branch=$branchId: $e');
+      }
+    }
+
     return byId.values.toList();
   }
 }

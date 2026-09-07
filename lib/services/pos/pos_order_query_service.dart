@@ -198,26 +198,33 @@ class PosOrderQueryService {
     final startOfShift = TimeUtils.getBusinessStartTimestamp();
     final endOfShift = TimeUtils.getBusinessEndTimestamp();
     for (final branchChunk in chunks(cleanBranchIds, 10)) {
-      queries.add(
-        applyBranchFilter(ordersRef, branchChunk)
-            .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
-            .where('status', whereIn: const [
-          AppConstants.statusPending,
-          AppConstants.statusPreparing,
-          AppConstants.statusPrepared,
-          AppConstants.statusServed,
-        ]),
-      );
-      queries.add(
-        applyBranchFilter(ordersRef, branchChunk)
-            .where('Order_type', isEqualTo: AppConstants.orderTypeDineIn)
-            .where('status', whereIn: const [
-              AppConstants.statusPaid,
-              'completed',
-            ])
-            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
-            .where('timestamp', isLessThan: endOfShift),
-      );
+      // Support both canonical 'dine_in' and legacy/display 'Dine-In' variants
+      for (final typeVariant in const [AppConstants.orderTypeDineIn, 'Dine-In']) {
+        queries.add(
+          applyBranchFilter(ordersRef, branchChunk)
+              .where('Order_type', isEqualTo: typeVariant)
+              .where('status', whereIn: const [
+            AppConstants.statusPending,
+            AppConstants.statusPreparing,
+            AppConstants.statusPrepared,
+            AppConstants.statusServed,
+            'placed',
+            'accepted',
+            'open',
+            'waiting_payment',
+          ]),
+        );
+        queries.add(
+          applyBranchFilter(ordersRef, branchChunk)
+              .where('Order_type', isEqualTo: typeVariant)
+              .where('status', whereIn: const [
+                AppConstants.statusPaid,
+                'completed',
+              ])
+              .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+              .where('timestamp', isLessThan: endOfShift),
+        );
+      }
     }
     return mergeQueryStreams(
       queries,

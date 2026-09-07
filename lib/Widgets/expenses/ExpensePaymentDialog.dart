@@ -7,6 +7,8 @@ import '../../services/expenses/expense_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
 import '../../services/upload/document_upload_service.dart';
+import '../../constants.dart';
+import '../../utils/currency_formatter.dart';
 
 class ExpensePaymentDialog extends StatefulWidget {
   final ExpenseModel expense;
@@ -278,18 +280,20 @@ class _ExpensePaymentDialogState extends State<ExpensePaymentDialog> {
                   controller: _amountController,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
-                  decoration:
-                      const InputDecoration(labelText: 'Amount Paid (QAR)'),
+                  decoration: InputDecoration(
+                    labelText: 'Amount Paid (${AppConstants.currencySymbol.trim()})',
+                    prefixText: AppConstants.currencySymbol,
+                  ),
                   validator: (v) {
                     if (v == null || v.trim().isEmpty) return 'Required';
-                    final val = double.tryParse(v.trim());
+                    final val = double.tryParse(v.replaceAll(',', '').trim());
                     if (val == null) return 'Invalid number';
                     if (val <= 0) return 'Must be > 0';
                     final policy = ExpenseMutationPolicy.fromExpense(widget.expense);
                     final isBalanceTracked = policy.isSourceLinked || widget.expense.frequency == ExpenseFrequency.oneTime;
                     if (isBalanceTracked) {
                       if (val > policy.balanceDue + 0.01) {
-                        return 'Exceeds remaining balance of QAR ${policy.balanceDue.toStringAsFixed(2)}';
+                        return 'Exceeds remaining balance of ${CurrencyFormatter.format(policy.balanceDue)}';
                       }
                     }
                     return null;

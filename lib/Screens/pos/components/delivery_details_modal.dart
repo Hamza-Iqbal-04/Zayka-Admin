@@ -14,6 +14,39 @@ void showDeliveryDetailsModal(BuildContext context, PosService pos) {
   );
 }
 
+class _CountryCodeItem {
+  final String name;
+  final String dialCode;
+  final String flag;
+  const _CountryCodeItem({
+    required this.name,
+    required this.dialCode,
+    required this.flag,
+  });
+}
+
+const List<_CountryCodeItem> _kCountryCodes = [
+  _CountryCodeItem(name: 'Qatar', dialCode: '+974', flag: '🇶🇦'),
+  _CountryCodeItem(name: 'Saudi Arabia', dialCode: '+966', flag: '🇸🇦'),
+  _CountryCodeItem(name: 'United Arab Emirates', dialCode: '+971', flag: '🇦🇪'),
+  _CountryCodeItem(name: 'Kuwait', dialCode: '+965', flag: '🇰🇼'),
+  _CountryCodeItem(name: 'Bahrain', dialCode: '+973', flag: '🇧🇭'),
+  _CountryCodeItem(name: 'Oman', dialCode: '+968', flag: '🇴🇲'),
+  _CountryCodeItem(name: 'India', dialCode: '+91', flag: '🇮🇳'),
+  _CountryCodeItem(name: 'Pakistan', dialCode: '+92', flag: '🇵🇰'),
+  _CountryCodeItem(name: 'United Kingdom', dialCode: '+44', flag: '🇬🇧'),
+  _CountryCodeItem(name: 'United States', dialCode: '+1', flag: '🇺🇸'),
+  _CountryCodeItem(name: 'Canada', dialCode: '+1', flag: '🇨🇦'),
+  _CountryCodeItem(name: 'Philippines', dialCode: '+63', flag: '🇵🇭'),
+  _CountryCodeItem(name: 'Egypt', dialCode: '+20', flag: '🇪🇬'),
+  _CountryCodeItem(name: 'Jordan', dialCode: '+962', flag: '🇯🇴'),
+  _CountryCodeItem(name: 'Lebanon', dialCode: '+961', flag: '🇱🇧'),
+  _CountryCodeItem(name: 'Bangladesh', dialCode: '+880', flag: '🇧🇩'),
+  _CountryCodeItem(name: 'Sri Lanka', dialCode: '+94', flag: '🇱🇰'),
+  _CountryCodeItem(name: 'Nepal', dialCode: '+977', flag: '🇳🇵'),
+  _CountryCodeItem(name: 'Turkey', dialCode: '+90', flag: '🇹🇷'),
+];
+
 class _DeliveryDetailsDialogContent extends StatefulWidget {
   final PosService pos;
   const _DeliveryDetailsDialogContent({required this.pos});
@@ -38,11 +71,21 @@ class __DeliveryDetailsDialogContentState
   bool _showNewAddressForm = false;
   bool _lookupCancelled = false;
   
+  String _selectedCountryCode = '+974';
+  String _selectedCountryFlag = '🇶🇦';
+  
   CustomerProfileResult? _foundProfile;
   CustomerSavedAddress? _selectedSavedAddress;
   
   String? _phoneError;
   String? _addressError;
+
+  String get _fullPhoneNumber {
+    final text = _phoneController.text.trim();
+    if (text.isEmpty) return '';
+    if (text.startsWith('+')) return text;
+    return '$_selectedCountryCode $text';
+  }
 
   @override
   void initState() {
@@ -52,7 +95,19 @@ class __DeliveryDetailsDialogContentState
         ? ''
         : widget.pos.customerName;
 
-    _phoneController = TextEditingController(text: initialPhone);
+    String parsedLocal = initialPhone.trim();
+    if (parsedLocal.isNotEmpty) {
+      for (final item in _kCountryCodes) {
+        if (parsedLocal.startsWith(item.dialCode)) {
+          _selectedCountryCode = item.dialCode;
+          _selectedCountryFlag = item.flag;
+          parsedLocal = parsedLocal.substring(item.dialCode.length).trim();
+          break;
+        }
+      }
+    }
+
+    _phoneController = TextEditingController(text: parsedLocal);
     _nameController = TextEditingController(text: initialName);
     _emailController = TextEditingController(text: widget.pos.customerEmail ?? '');
     _addressController =
@@ -65,8 +120,8 @@ class __DeliveryDetailsDialogContentState
           : '',
     );
 
-    if (initialPhone.trim().length >= 4) {
-      _performPhoneLookup(initialPhone.trim());
+    if (parsedLocal.length >= 3) {
+      _performPhoneLookup(_fullPhoneNumber);
     } else {
       _showNewAddressForm = true;
     }
@@ -90,8 +145,8 @@ class __DeliveryDetailsDialogContentState
     
     if (_phoneError != null) setState(() => _phoneError = null);
     
-    final phone = val.trim();
-    if (phone.length < 4) {
+    final local = val.trim();
+    if (local.length < 3) {
       if (_foundProfile != null || !_showNewAddressForm) {
         setState(() {
           _foundProfile = null;
@@ -102,8 +157,9 @@ class __DeliveryDetailsDialogContentState
       return;
     }
 
+    final full = _fullPhoneNumber;
     _debounceTimer = Timer(const Duration(milliseconds: 400), () {
-      _performPhoneLookup(phone);
+      _performPhoneLookup(full);
     });
   }
 
@@ -176,12 +232,196 @@ class __DeliveryDetailsDialogContentState
     });
   }
 
+  void _showCountryCodePicker(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (dialogCtx) {
+        String searchQuery = '';
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final colors = context.appColors;
+            final query = searchQuery.trim().toLowerCase();
+
+            final filtered = _kCountryCodes.where((c) {
+              if (query.isEmpty) return true;
+              return c.name.toLowerCase().contains(query) ||
+                  c.dialCode.contains(query);
+            }).toList();
+
+            return Dialog(
+              backgroundColor: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: colors.border),
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420, maxHeight: 520),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Select Country Code',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                              color: colors.textPrimary,
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.pop(dialogCtx),
+                            icon: Icon(Icons.close, size: 20, color: colors.textMuted),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      TextField(
+                        autofocus: true,
+                        style: TextStyle(fontSize: 14, color: colors.textPrimary),
+                        decoration: InputDecoration(
+                          hintText: 'Search country or code (e.g. Qatar, 974)...',
+                          hintStyle: TextStyle(fontSize: 13, color: colors.textMuted),
+                          prefixIcon: Icon(Icons.search, size: 18, color: colors.textMuted),
+                          isDense: true,
+                          filled: true,
+                          fillColor: colors.surfaceSubtle,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: colors.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: colors.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(color: colors.primary, width: 1.5),
+                          ),
+                        ),
+                        onChanged: (val) {
+                          setModalState(() => searchQuery = val);
+                        },
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(
+                        child: filtered.isEmpty
+                            ? Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.flag_outlined,
+                                        size: 36, color: colors.textMuted),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'No country found',
+                                      style: TextStyle(color: colors.textMuted, fontSize: 13),
+                                    ),
+                                    if (query.startsWith('+') || int.tryParse(query) != null) ...[
+                                      const SizedBox(height: 12),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: colors.primary,
+                                          foregroundColor: Colors.white,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(10),
+                                          ),
+                                        ),
+                                        onPressed: () {
+                                          final code = query.startsWith('+') ? query : '+$query';
+                                          setState(() {
+                                            _selectedCountryCode = code;
+                                            _selectedCountryFlag = '🌐';
+                                          });
+                                          Navigator.pop(dialogCtx);
+                                          if (_phoneController.text.trim().length >= 3) {
+                                            _onPhoneChanged(_phoneController.text);
+                                          }
+                                        },
+                                        child: Text('Use "$query" as code'),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: filtered.length,
+                                separatorBuilder: (_, __) =>
+                                    Divider(height: 1, color: colors.border.withOpacity(0.5)),
+                                itemBuilder: (context, idx) {
+                                  final item = filtered[idx];
+                                  final isSelected = item.dialCode == _selectedCountryCode;
+                                  return ListTile(
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 10, vertical: 2),
+                                    dense: true,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    tileColor: isSelected
+                                        ? colors.primary.withOpacity(0.08)
+                                        : null,
+                                    leading: Text(
+                                      item.flag,
+                                      style: const TextStyle(fontSize: 22),
+                                    ),
+                                    title: Text(
+                                      item.name,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: isSelected
+                                            ? FontWeight.bold
+                                            : FontWeight.w500,
+                                        color: colors.textPrimary,
+                                      ),
+                                    ),
+                                    trailing: Text(
+                                      item.dialCode,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: isSelected
+                                            ? colors.primary
+                                            : colors.textSecondary,
+                                      ),
+                                    ),
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedCountryCode = item.dialCode;
+                                        _selectedCountryFlag = item.flag;
+                                      });
+                                      Navigator.pop(dialogCtx);
+                                      if (_phoneController.text.trim().length >= 3) {
+                                        _onPhoneChanged(_phoneController.text);
+                                      }
+                                    },
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   bool _validate() {
     bool isValid = true;
-    final phone = _phoneController.text.trim();
+    final local = _phoneController.text.trim();
     final address = _addressController.text.trim();
 
-    if (phone.isEmpty || phone.length < 4) {
+    if (local.isEmpty || local.length < 3) {
       setState(() => _phoneError = 'Valid phone number is required');
       isValid = false;
     } else {
@@ -205,7 +445,7 @@ class __DeliveryDetailsDialogContentState
     if (!_validate()) return;
 
     // Capture values synchronously before closing dialog
-    final phone = _phoneController.text.trim();
+    final phone = _fullPhoneNumber;
     final address = _addressController.text.trim();
     final name = _nameController.text.trim().isEmpty
         ? 'Walk-in Customer'
@@ -366,9 +606,53 @@ class __DeliveryDetailsDialogContentState
                           ),
                           onChanged: _onPhoneChanged,
                           decoration: InputDecoration(
-                            hintText: '+974 5555 1234',
-                            prefixIcon: Icon(Icons.phone_outlined,
-                                color: colors.primary, size: 20),
+                            hintText: '5555 1234',
+                            prefixIcon: IntrinsicWidth(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox(width: 8),
+                                  InkWell(
+                                    borderRadius: BorderRadius.circular(10),
+                                    onTap: () => _showCountryCodePicker(context),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 6, vertical: 8),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            _selectedCountryFlag,
+                                            style: const TextStyle(fontSize: 18),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            _selectedCountryCode,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w700,
+                                              color: colors.textPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 2),
+                                          Icon(
+                                            Icons.arrow_drop_down_rounded,
+                                            size: 20,
+                                            color: colors.textMuted,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  Container(
+                                    height: 22,
+                                    width: 1,
+                                    color: colors.border,
+                                    margin: const EdgeInsets.symmetric(horizontal: 6),
+                                  ),
+                                ],
+                              ),
+                            ),
                             suffixIcon: _isSearching
                                 ? Padding(
                                     padding: const EdgeInsets.all(12),

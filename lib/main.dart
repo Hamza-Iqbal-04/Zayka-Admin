@@ -10,7 +10,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:firebase_app_check/firebase_app_check.dart'; // ✅ App Check for security
-import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:http/http.dart' as http;
 // ✅ Replaces deprecated universal_html for sessionStorage access — Safari-safe
@@ -55,6 +54,7 @@ import 'services/staff/attendance_config_service.dart'; // ✅ Attendance Config
 import 'services/staff/attendance_auto_absent_service.dart'; // ✅ Auto-Absent Timer
 import 'services/staff/payroll_config_service.dart'; // ✅ Payroll Config
 import 'services/staff/payroll_service.dart'; // ✅ Payroll Computation
+import 'services/staff/leave_management_service.dart'; // ✅ Leave Management
 import 'services/core/global_search_service.dart';
 import 'services/core/screen_action_service.dart';
 import 'services/core/app_notification_service.dart';
@@ -397,6 +397,9 @@ void main() async {
             message:
                 'This area could not update safely. The app will retry automatically; use refresh only if it keeps happening.',
             icon: Icons.error_outline_rounded,
+            onRetry: () {
+              debugPrint('🔄 [ErrorWidget] Manual retry triggered from ErrorWidget.builder');
+            },
           ),
         );
       };
@@ -577,6 +580,7 @@ class MyApp extends StatelessWidget {
         ),
         ChangeNotifierProvider<PosService>(create: (_) => PosService()),
         Provider<StaffService>(create: (_) => StaffService()),
+        Provider<LeaveManagementService>(create: (_) => LeaveManagementService()),
         Provider<PayrollService>(create: (_) => PayrollService()),
         ChangeNotifierProvider<AIInsightsService>(
           create: (_) => AIInsightsService(

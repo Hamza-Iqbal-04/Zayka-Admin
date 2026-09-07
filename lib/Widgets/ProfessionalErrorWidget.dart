@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import '../utils/web_reload.dart';
 
 /// A professional error widget shown by [ErrorWidget.builder] when an uncaught
 /// widget build exception occurs.
@@ -58,10 +61,22 @@ class _ProfessionalErrorWidgetState extends State<ProfessionalErrorWidget> {
     });
   }
 
+  void _forceRebuildAncestors() {
+    try {
+      int count = 0;
+      context.visitAncestorElements((element) {
+        element.markNeedsBuild();
+        count++;
+        return count < 25;
+      });
+    } catch (_) {}
+  }
+
   void _manualRetry() {
     _retryCount = 0;
     _scheduleAutoRetry();
     widget.onRetry?.call();
+    _forceRebuildAncestors();
     if (mounted) setState(() {});
   }
 
@@ -142,14 +157,40 @@ class _ProfessionalErrorWidgetState extends State<ProfessionalErrorWidget> {
                       textAlign: TextAlign.center,
                     ),
                     SizedBox(height: compact ? 12 : 18),
-                    FilledButton.icon(
-                      onPressed: _manualRetry,
-                      icon: const Icon(Icons.refresh, size: 17),
-                      label: const Text('Refresh'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: colors.error,
-                        foregroundColor: colors.onError,
-                      ),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _manualRetry,
+                          icon: const Icon(Icons.refresh, size: 17),
+                          label: const Text('Refresh'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: colors.error,
+                            foregroundColor: colors.onError,
+                          ),
+                        ),
+                        if (Navigator.of(context).canPop())
+                          OutlinedButton.icon(
+                            onPressed: () => Navigator.of(context).maybePop(),
+                            icon: const Icon(Icons.close, size: 17),
+                            label: const Text('Close'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.onSurface,
+                            ),
+                          ),
+                        if (kIsWeb)
+                          TextButton.icon(
+                            onPressed: () => reloadWebApp(),
+                            icon: const Icon(Icons.sync, size: 16),
+                            label: const Text('Reload Page'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: colors.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
                     ),
                   ],
                 ),

@@ -4,3 +4,7 @@
 void downloadCsvBytes(List<int> bytes, String filename) {
   // No-op on non-web platforms
 }
+
+void downloadRawBytes(List<int> bytes, String filename, {String mimeType = 'application/octet-stream'}) {
+  // No-op on non-web platforms
+}

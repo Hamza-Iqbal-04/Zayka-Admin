@@ -121,7 +121,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
   void _decrement() => _setQty(_quantity - 1);
 
   double get _addonTotal =>
-      widget.addons.fold(0.0, (s, a) => s + a.price) * _quantity;
+      widget.addons.fold(0.0, (s, a) => s + a.totalPrice) * _quantity;
 
   double get _subtotal => (widget.price * _quantity) + _addonTotal;
 
@@ -262,7 +262,7 @@ class _BulkOrderSheetState extends State<_BulkOrderSheet>
                           ),
                         ),
                         Text(
-                          '+${AppConstants.currencySymbol}${(widget.addons.fold(0.0, (s, a) => s + a.price)).toStringAsFixed(2)}',
+                          '+${AppConstants.currencySymbol}${(widget.addons.fold(0.0, (s, a) => s + a.totalPrice)).toStringAsFixed(2)}',
                           style: GoogleFonts.outfit(
                             fontSize: 14,
                             fontWeight: FontWeight.bold,

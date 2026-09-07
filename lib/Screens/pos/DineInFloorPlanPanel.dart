@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/scheduler.dart';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -1647,8 +1645,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         seatsRaw != null ? int.tryParse(seatsRaw.toString()) : null;
     final shape = (tableData['shape'] ?? 'rectangle').toString().toLowerCase();
 
+    final pos = context.watch<PosService>();
+    final optimisticStatus = pos.getOptimisticTableStatus(tableId);
     final String tableStatus =
-        (tableData['status'] ?? 'available').toString().toLowerCase();
+        (optimisticStatus ?? tableData['status'] ?? 'available').toString().toLowerCase();
     final bool isOccupiedByOrder = occupiedTableIds.contains(tableId);
     final nowQatar = TimeUtils.nowQatar();
     final activeReservations = reservations
@@ -1691,15 +1691,24 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             occupiedSource == 'reservation_seated' ||
             (occupiedResId != null && occupiedResId.isNotEmpty));
 
-    final dynamic occupiedAtRaw = tableData['occupiedAt'];
+    final dynamic occupiedAtRaw = tableData['occupiedAt'] ??
+        tableData['lastTableReconciledAt'] ??
+        tableData['seatedAt'];
     DateTime? occupiedAt;
     if (occupiedAtRaw is Timestamp) {
       occupiedAt = occupiedAtRaw.toDate();
     } else if (occupiedAtRaw is num) {
       occupiedAt = DateTime.fromMillisecondsSinceEpoch(occupiedAtRaw.toInt());
+    } else if (occupiedAtRaw is String) {
+      occupiedAt = DateTime.tryParse(occupiedAtRaw);
     }
     final bool isRecentlyOccupied = occupiedAt != null &&
         DateTime.now().difference(occupiedAt).inHours < 4;
+
+    final currentOrderId = tableData['currentOrderId']?.toString().trim() ?? '';
+    final rawActiveOrderIds = tableData['activeOrderIds'];
+    final bool hasActiveOrderRef = currentOrderId.isNotEmpty ||
+        (rawActiveOrderIds is List && rawActiveOrderIds.isNotEmpty);
 
     final bool isStaleOccupied = orderStreamHealthy &&
         tableStatus == 'occupied' &&
@@ -1708,8 +1717,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
         !isReservationSeated &&
         !isRecentlyOccupied &&
         !isActiveSeatingHold &&
+        !hasActiveOrderRef &&
         occupiedSource != 'walkin' &&
-        occupiedSource != 'pos';
+        occupiedSource != 'pos' &&
+        occupiedSource != 'pos_order';
     final bool isOccupied = (isOccupiedByOrder ||
             isStaleOccupied ||
             isReservationOccupied ||
@@ -1853,10 +1864,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 final branchFilter = context.read<BranchFilterService>();
                 final effectiveBranchIds =
                     branchFilter.getFilterBranchIds(userScope.branchIds);
-                await pos.markTableClean(
+                unawaited(pos.markTableClean(
                   branchIds: effectiveBranchIds,
                   tableId: tableId,
-                );
+                ));
               }
             } else if (isAvailable) {
               onSelect(tableId, tableName);
@@ -1907,7 +1918,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 ),
               );
               if (proceed == true) {
-                if (isOccupiedByOrder) {
+                if (isOccupiedByOrder || tableStatus == 'occupied') {
                   onOccupiedTap(tableId, tableName);
                 } else {
                   onSelect(tableId, tableName);
@@ -1918,7 +1929,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
             } else if (tableStatus == 'occupied' && !isStaleOccupied) {
-              onSelect(tableId, tableName);
+              // Table is marked occupied and not stale. Treat as occupied — load
+              // context, recover existing guest count. Never show the guest count
+              // dialog for a table that already has guests / an active session.
+              onOccupiedTap(tableId, tableName);
             } else if (isStaleOccupied) {
               final proceed = await showDialog<bool>(
                 context: context,
@@ -2050,17 +2064,17 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                         message: 'Mark Table Clean',
                         child: InkWell(
                           borderRadius: BorderRadius.circular(20),
-                          onTap: () async {
+                          onTap: () {
                             final pos = context.read<PosService>();
                             final userScope = context.read<UserScopeService>();
                             final branchFilter =
                                 context.read<BranchFilterService>();
                             final effectiveBranchIds = branchFilter
                                 .getFilterBranchIds(userScope.branchIds);
-                            await pos.markTableClean(
+                            unawaited(pos.markTableClean(
                               branchIds: effectiveBranchIds,
                               tableId: tableId,
-                            );
+                            ));
                           },
                           child: Container(
                             padding: const EdgeInsets.all(8),
@@ -2124,7 +2138,6 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                   .where('branchIds',
                                       arrayContains: safeBranchId)
                                   .where('tableId', isEqualTo: tableId)
-                                  .where('Order_type', isEqualTo: 'dine_in')
                                   .limit(100)
                                   .get();
 

@@ -128,6 +128,7 @@ class PromoSaleModel {
   final double? maxDiscountCap;
   final int priority;
   final List<String> branchIds;
+  final List<String> channelScope;
 
   PromoSaleModel({
     required this.saleId,
@@ -149,6 +150,7 @@ class PromoSaleModel {
     this.maxDiscountCap,
     required this.priority,
     required this.branchIds,
+    this.channelScope = const ['direct_web', 'pos'],
   });
 
   factory PromoSaleModel.fromMap(Map<String, dynamic> map, String id) {
@@ -158,6 +160,11 @@ class PromoSaleModel {
       bIds = List<String>.from(map['branchIds'] as List);
     } else if (map['branchids'] is List) {
       bIds = List<String>.from(map['branchids'] as List);
+    }
+
+    List<String> cScope = ['direct_web', 'pos'];
+    if (map['channelScope'] is List) {
+      cScope = List<String>.from(map['channelScope'] as List);
     }
 
     return PromoSaleModel(
@@ -184,6 +191,7 @@ class PromoSaleModel {
       maxDiscountCap: (map['maxDiscountCap'] as num?)?.toDouble(),
       priority: map['priority'] ?? 0,
       branchIds: bIds,
+      channelScope: cScope,
     );
   }
 
@@ -209,6 +217,7 @@ class PromoSaleModel {
       'maxDiscountCap': maxDiscountCap,
       'priority': priority,
       'branchIds': branchIds,
+      'channelScope': channelScope,
     };
   }
 }

@@ -9,6 +9,7 @@ import '../../services/inventory/bulk_import_image_uploader.dart';
 import '../../services/inventory/bulk_import_models.dart';
 import '../../services/inventory/bulk_import_service.dart';
 import '../../services/inventory/bulk_upload_sample_builder.dart';
+import '../core/ConnectionUtils.dart';
 
 Future<BulkImportCommitResult?> showBulkUploadStudio(
   BuildContext context, {
@@ -169,8 +170,12 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
         _sessionPreview = session;
         _currentStep = 1;
       });
+    } on OfflineOperationException catch (e) {
+      _setError(e.message);
+    } on FormatException catch (e) {
+      _setError(e.message);
     } catch (e) {
-      _setError(e is FormatException ? e.message : 'Validation error: $e');
+      _setError('Validation error: $e');
     } finally {
       _setBusy(false, '');
     }
@@ -190,6 +195,8 @@ class _BulkUploadStudioDialogState extends State<_BulkUploadStudioDialog> {
         _commitResult = res;
         _currentStep = 2;
       });
+    } on OfflineOperationException catch (e) {
+      _setError(e.message);
     } catch (e) {
       _setError('Import failed: $e');
     } finally {

@@ -29,7 +29,7 @@ class KioskProductDetailSheet extends StatefulWidget {
 class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   int _qty = 1;
   String _notes = '';
-  final Set<int> _selectedAddonIndexes = {};
+  final Map<int, int> _addonCounts = {};
   final TextEditingController _notesController = TextEditingController();
 
   bool get isAr => widget.isAr;
@@ -41,9 +41,11 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   String get displayDesc =>
       isAr && item.descriptionAr.isNotEmpty ? item.descriptionAr : item.description;
 
-  double get addonTotal => _selectedAddonIndexes.fold(0.0, (acc, i) {
-        final addon = item.addons[i];
-        return acc + ((addon['price'] as num?)?.toDouble() ?? 0.0);
+  double get addonTotal => _addonCounts.entries.fold(0.0, (acc, entry) {
+        if (entry.value <= 0) return acc;
+        final addon = item.addons[entry.key];
+        final price = ((addon['price'] ?? addon['variantprice'] ?? addon['amount']) as num?)?.toDouble() ?? 0.0;
+        return acc + (price * entry.value);
       });
 
   double get unitPrice => item.price + addonTotal;
@@ -55,25 +57,55 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
     super.dispose();
   }
 
-  void _toggleAddon(int index) {
+  void _incrementAddon(int index) {
     setState(() {
-      if (_selectedAddonIndexes.contains(index)) {
-        _selectedAddonIndexes.remove(index);
+      _addonCounts[index] = (_addonCounts[index] ?? 0) + 1;
+    });
+  }
+
+  void _decrementAddon(int index) {
+    setState(() {
+      final current = _addonCounts[index] ?? 0;
+      if (current <= 1) {
+        _addonCounts.remove(index);
       } else {
-        _selectedAddonIndexes.add(index);
+        _addonCounts[index] = current - 1;
       }
     });
   }
 
   void _addToCart(BuildContext context) {
-    final selectedAddons = _selectedAddonIndexes.map((i) {
+    final selectedAddons = _addonCounts.entries.where((e) => e.value > 0).map((entry) {
+      final i = entry.key;
+      final count = entry.value;
       final raw = item.addons[i];
       final addonName = isAr && (raw['name_ar']?.toString().isNotEmpty == true)
           ? raw['name_ar'].toString()
           : raw['name']?.toString() ?? '';
+      final rawPrice = raw['price'] ?? raw['variantprice'] ?? raw['amount'];
+      final price = rawPrice is num
+          ? rawPrice.toDouble()
+          : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+
+      final rawIngredients = raw['ingredients'];
+      List<Map<String, dynamic>>? ingList;
+      if (rawIngredients is Iterable) {
+        ingList = rawIngredients
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+      }
+
       return PosAddon(
         name: addonName,
-        price: (raw['price'] as num?)?.toDouble() ?? 0.0,
+        price: price,
+        count: count,
+        id: raw['id']?.toString(),
+        recipeId: raw['recipeId']?.toString(),
+        ingredientId: raw['ingredientId']?.toString(),
+        ingredientQuantity: ((raw['ingredientQuantity'] ?? raw['quantity'] ?? raw['qty']) as num?)?.toDouble(),
+        ingredientUnit: (raw['ingredientUnit'] ?? raw['unit'])?.toString(),
+        ingredients: ingList,
       );
     }).toList();
 
@@ -231,73 +263,105 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
                                     ? addon['name_ar'].toString()
                                     : addon['name']?.toString() ?? '';
                                 final addonPrice =
-                                    (addon['price'] as num?)?.toDouble() ?? 0.0;
-                                final selected =
-                                    _selectedAddonIndexes.contains(i);
+                                    ((addon['price'] ?? addon['variantprice'] ?? addon['amount']) as num?)?.toDouble() ?? 0.0;
+                                final count = _addonCounts[i] ?? 0;
+                                final selected = count > 0;
 
-                                return GestureDetector(
-                                  onTap: () => _toggleAddon(i),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 150),
-                                    margin: const EdgeInsets.only(bottom: 8),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 12),
-                                    decoration: BoxDecoration(
+                                return Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? const Color(0xFF4F8EF7).withValues(alpha: 0.12)
+                                        : const Color(0xFFF9FAFB),
+                                    borderRadius: BorderRadius.circular(14),
+                                    border: Border.all(
                                       color: selected
-                                          ? const Color(0xFF4F8EF7).withValues(alpha: 0.15)
-                                          : const Color(0xFFF9FAFB),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: selected
-                                            ? const Color(0xFF4F8EF7)
-                                            : const Color(0xFFE5E7EB),
-                                        width: 1.5,
-                                      ),
+                                          ? const Color(0xFF4F8EF7)
+                                          : const Color(0xFFE5E7EB),
+                                      width: selected ? 1.8 : 1,
                                     ),
-                                    child: Row(
-                                      children: [
-                                        AnimatedContainer(
-                                          duration: const Duration(milliseconds: 150),
-                                          width: 22,
-                                          height: 22,
-                                          decoration: BoxDecoration(
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: isAr
+                                              ? CrossAxisAlignment.end
+                                              : CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              addonName,
+                                              style: TextStyle(
+                                                color: selected
+                                                    ? const Color(0xFF1E40AF)
+                                                    : const Color(0xFF111827),
+                                                fontSize: 15,
+                                                fontWeight: selected
+                                                    ? FontWeight.w800
+                                                    : FontWeight.w600,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              '+$currency ${addonPrice.toStringAsFixed(2)} each',
+                                              style: const TextStyle(
+                                                color: Color(0xFF4F8EF7),
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      // Stepper
+                                      Container(
+                                        decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius: BorderRadius.circular(10),
+                                          border: Border.all(
                                             color: selected
                                                 ? const Color(0xFF4F8EF7)
-                                                : Colors.transparent,
-                                            borderRadius: BorderRadius.circular(6),
-                                            border: Border.all(
-                                              color: selected
-                                                  ? const Color(0xFF4F8EF7)
-                                                  : const Color(0xFFD1D5DB),
-                                              width: 2,
+                                                : const Color(0xFFE5E7EB),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            IconButton(
+                                              icon: const Icon(Icons.remove, size: 16),
+                                              constraints: const BoxConstraints(
+                                                  minWidth: 32, minHeight: 32),
+                                              padding: EdgeInsets.zero,
+                                              onPressed: count > 0
+                                                  ? () => _decrementAddon(i)
+                                                  : null,
                                             ),
-                                          ),
-                                          child: selected
-                                              ? const Icon(Icons.check_rounded,
-                                                  color: Colors.white, size: 14)
-                                              : null,
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Text(
-                                            addonName,
-                                            style: const TextStyle(
-                                              color: Color(0xFF111827),
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w600,
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                                              child: Text(
+                                                '$count',
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: selected
+                                                      ? const Color(0xFF4F8EF7)
+                                                      : Colors.grey,
+                                                ),
+                                              ),
                                             ),
-                                          ),
+                                            IconButton(
+                                              icon: const Icon(Icons.add, size: 16),
+                                              constraints: const BoxConstraints(
+                                                  minWidth: 32, minHeight: 32),
+                                              padding: EdgeInsets.zero,
+                                              onPressed: () => _incrementAddon(i),
+                                            ),
+                                          ],
                                         ),
-                                        Text(
-                                          '+$currency ${addonPrice.toStringAsFixed(2)}',
-                                          style: const TextStyle(
-                                            color: Color(0xFF4F8EF7),
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
                                 );
                               }),

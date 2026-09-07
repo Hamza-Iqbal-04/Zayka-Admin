@@ -28,8 +28,13 @@ class KdsData {
   static List<String> addonLabels(dynamic value) {
     final Iterable<dynamic> rows;
     if (value is Map) {
-      final name = value['name']?.toString().trim() ?? '';
-      if (name.isNotEmpty) return [name];
+      final name = value['name']?.toString().trim() ?? value['title']?.toString().trim() ?? '';
+      final rawCount = value['count'] ?? value['quantity'] ?? value['qty'] ?? 1;
+      final count = (rawCount is num)
+          ? rawCount.toInt()
+          : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+      final prefix = count > 1 ? '${count}x ' : '';
+      if (name.isNotEmpty) return ['$prefix$name'];
       rows = value.values;
     } else if (value is Iterable) {
       rows = value;
@@ -40,8 +45,13 @@ class KdsData {
     final labels = <String>[];
     for (final addon in rows) {
       if (addon is Map) {
-        final name = addon['name']?.toString().trim() ?? '';
-        if (name.isNotEmpty) labels.add(name);
+        final name = addon['name']?.toString().trim() ?? addon['title']?.toString().trim() ?? '';
+        final rawCount = addon['count'] ?? addon['quantity'] ?? addon['qty'] ?? 1;
+        final count = (rawCount is num)
+            ? rawCount.toInt()
+            : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+        final prefix = count > 1 ? '${count}x ' : '';
+        if (name.isNotEmpty) labels.add('$prefix$name');
       } else {
         final label = addon?.toString().trim() ?? '';
         if (label.isNotEmpty) labels.add(label);

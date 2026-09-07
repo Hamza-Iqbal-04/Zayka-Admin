@@ -239,6 +239,12 @@ class _PromoSaleCard extends StatelessWidget {
               'Scope: ${sale.targetType.toUpperCase()}',
               style: TextStyle(fontSize: 13, color: mutedColor),
             ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: sale.channelScope.map((ch) => _buildChannelBadge(ch)).toList(),
+            ),
 
             const SizedBox(height: 12),
             Divider(height: 1, color: theme.dividerColor),
@@ -352,6 +358,62 @@ class _PromoSaleCard extends StatelessWidget {
     );
   }
 
+  Widget _buildChannelBadge(String channel) {
+    String label;
+    Color color;
+    IconData icon;
+    switch (channel) {
+      case 'direct_web':
+        label = 'Web & App';
+        color = Colors.blue;
+        icon = Icons.language_rounded;
+        break;
+      case 'pos':
+        label = 'POS';
+        color = Colors.purple;
+        icon = Icons.point_of_sale_rounded;
+        break;
+      case 'talabat':
+        label = 'Talabat';
+        color = Colors.orange;
+        icon = Icons.delivery_dining_rounded;
+        break;
+      case 'keeta':
+        label = 'Keeta';
+        color = Colors.amber.shade800;
+        icon = Icons.shopping_bag_outlined;
+        break;
+      case 'snoonu':
+        label = 'Snoonu';
+        color = Colors.red;
+        icon = Icons.storefront_rounded;
+        break;
+      default:
+        label = channel;
+        color = Colors.teal;
+        icon = Icons.hub_outlined;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 10, color: color),
+          const SizedBox(width: 3),
+          Text(
+            label,
+            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: color),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _confirmDelete(BuildContext context) async {
     final res = await showDialog(
       context: context,
@@ -417,6 +479,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
   List<String> _selectedItemIds = [];
   List<String> _selectedCategoryIds = [];
   List<String> _selectedBranchIds = [];
+  List<String> _channelScope = ['direct_web', 'pos'];
 
   bool _isLoading = false;
 
@@ -462,6 +525,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         _selectedCategoryIds = List<String>.from(sale.targetCategoryIds!);
       }
       _selectedBranchIds = List<String>.from(sale.branchIds);
+      _channelScope = List<String>.from(sale.channelScope);
     }
 
     _fetchLookups();
@@ -508,6 +572,13 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
     if (_selectedBranchIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please select at least one branch.')),
+      );
+      return;
+    }
+
+    if (_channelScope.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select at least one channel (Web, POS, or Aggregator).')),
       );
       return;
     }
@@ -565,6 +636,7 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         maxDiscountCap: double.tryParse(_maxDiscountCapCtrl.text),
         priority: int.tryParse(_priorityCtrl.text) ?? 0,
         branchIds: _selectedBranchIds,
+        channelScope: _channelScope,
       );
 
       await db.collection('promoSales').doc(saleId).set(sale.toMap());
@@ -1101,6 +1173,34 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
         ),
         const SizedBox(height: 24),
 
+        _sectionHeader('Channel Scope', Icons.hub_outlined),
+        Text(
+          'Select which sales channels apply this discount:',
+          style: TextStyle(fontSize: 12, color: theme.hintColor),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _buildChannelFilterChip('direct_web', 'Web & App', Icons.language_rounded, Colors.blue),
+            _buildChannelFilterChip('pos', 'POS In-Store', Icons.point_of_sale_rounded, Colors.purple),
+            _buildChannelFilterChip('talabat', 'Talabat', Icons.delivery_dining_rounded, Colors.orange),
+            _buildChannelFilterChip('keeta', 'Keeta', Icons.shopping_bag_outlined, Colors.amber.shade800),
+            _buildChannelFilterChip('snoonu', 'Snoonu', Icons.storefront_rounded, Colors.red),
+          ],
+        ),
+        if (_channelScope.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Text('At least 1 channel required *',
+                style: GoogleFonts.inter(
+                    color: Colors.red,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold)),
+          ),
+        const SizedBox(height: 24),
+
         _sectionHeader('Branch Availability', Icons.business_outlined),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1260,6 +1360,30 @@ class _PromoSaleAddEditScreenState extends State<PromoSaleAddEditScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildChannelFilterChip(String channelKey, String label, IconData icon, Color activeColor) {
+    final isSelected = _channelScope.contains(channelKey);
+    return FilterChip(
+      selected: isSelected,
+      avatar: Icon(icon, size: 14, color: isSelected ? Colors.white : Colors.grey),
+      label: Text(label),
+      selectedColor: activeColor.withValues(alpha: 0.8),
+      labelStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+        color: isSelected ? Colors.white : null,
+      ),
+      onSelected: (selected) {
+        setState(() {
+          if (selected) {
+            if (!_channelScope.contains(channelKey)) _channelScope.add(channelKey);
+          } else {
+            _channelScope.remove(channelKey);
+          }
+        });
+      },
     );
   }
 }

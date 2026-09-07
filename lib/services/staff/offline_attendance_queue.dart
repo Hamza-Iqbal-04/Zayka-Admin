@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../Widgets/TimeUtils.dart';
 
 class OfflineAttendanceQueue {
   static const collection = 'offline_attendance_operations';
@@ -32,7 +33,9 @@ class OfflineAttendanceQueue {
   }) async {
     final normalizedBranches = normalizeBranchIds(branchIds);
     final ref = FirebaseFirestore.instance.collection(collection).doc();
-    final now = Timestamp.fromDate(DateTime.now());
+    // [C-4 FIX] Use TimeUtils.nowQatar() so all queue timestamps are in restaurant
+    // timezone, not the device's local time (which may be wrong on non-QAT devices).
+    final now = Timestamp.fromDate(TimeUtils.nowQatar());
 
     await ref.set({
       'type': type,

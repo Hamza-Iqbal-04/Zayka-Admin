@@ -244,9 +244,28 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   double get _calculatedSubtotal {
     if (widget.additionalItems != null && widget.additionalItems!.isNotEmpty) {
       return widget.additionalItems!.fold(0.0, (runningTotal, item) {
+        final total = (item['total'] as num?)?.toDouble();
+        if (total != null && total > 0) return runningTotal + total;
         final price = (item['price'] as num?)?.toDouble() ?? 0.0;
         final qty = (item['quantity'] as num?)?.toInt() ?? 1;
-        return runningTotal + (price * qty);
+        final rawAddons = item['addons'] ?? item['addOns'] ?? item['modifiers'] ?? item['extras'];
+        double addonTotal = 0;
+        if (rawAddons is Iterable) {
+          for (final a in rawAddons) {
+            if (a is Map) {
+              final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+              final count = (rawCount is num)
+                  ? rawCount.toInt()
+                  : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+              final aPrice = ((a['price'] ?? a['amount'] ?? a['variantprice']) as num?)?.toDouble() ?? 0.0;
+              addonTotal += aPrice * (count > 0 ? count : 1);
+            }
+          }
+        }
+        final discPercent = (item['discountPercent'] as num?)?.toDouble() ?? 0.0;
+        final gross = (price + addonTotal) * qty;
+        final disc = gross * (discPercent / 100);
+        return runningTotal + (gross - disc);
       });
     }
     final pos = context.read<PosService>();
@@ -427,7 +446,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   int _walletPointsForAmount(double amount) {
-    return ((amount * 100) / _walletPointValueMinor).ceil();
+    return ((amount * 100) / _walletPointValueMinor).round();
   }
 
   double _walletValueForPoints(int points) {
@@ -1051,6 +1070,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           _buildInvoiceTotalRow('Subtotal', _calculatedSubtotal),
           if (discountAmount > 0)
             _buildInvoiceTotalRow('Discount', -discountAmount, color: _success),
+          if (pos.orderType == PosOrderType.delivery && pos.deliveryFee > 0)
+            _buildInvoiceTotalRow('Delivery Fee', pos.deliveryFee, color: Colors.blue[700]),
           const SizedBox(height: 8),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

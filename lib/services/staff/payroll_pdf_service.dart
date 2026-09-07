@@ -16,6 +16,10 @@ class PayrollPdfService {
   static final _qar = NumberFormat('#,##0.00');
   static final _intFmt = NumberFormat('#,##0');
 
+  // EC-8: Static caches for fallback assets and branch identities
+  static Uint8List? _fallbackLogoCache;
+  static final Map<String, _PayrollBranchIdentity> _branchIdentityCache = {};
+
   // ─── Individual Payslip ─────────────────────────────────────────────────
 
   static Future<void> printPayslip({
@@ -57,10 +61,11 @@ class PayrollPdfService {
     double bonusTotal = 0, deductionTotal = 0;
     for (final adj in adjustments) {
       final amt = (adj['amount'] as num?)?.toDouble() ?? 0;
-      if (adj['type'] == 'bonus')
+      if (adj['type'] == 'bonus') {
         bonusTotal += amt;
-      else
+      } else {
         deductionTotal += amt;
+      }
     }
     final adjustedNet = (summary.netPay + bonusTotal - deductionTotal)
         .clamp(0.0, double.infinity)
@@ -190,9 +195,9 @@ class PayrollPdfService {
                     _attRow('Overtime Days', '${summary.overtimeDays}'),
                     _attRow('Partial Shifts', '${summary.partialDays}'),
                     _attRow('Hours Worked',
-                        '${summary.totalHoursWorked.toStringAsFixed(3)} hrs'),
+                        '${summary.totalHoursWorked.toStringAsFixed(1)} hrs'),
                     _attRow('OT Hours',
-                        '${(summary.totalOvertimeMinutes / 60).toStringAsFixed(3)} hrs'),
+                        '${(summary.totalOvertimeMinutes / 60).toStringAsFixed(1)} hrs'),
                     _attRow('Late Minutes', '${summary.totalLateMinutes} min'),
                   ]),
             )),
@@ -384,7 +389,9 @@ class PayrollPdfService {
     required PayrollConfigService config,
     String branchLabel = 'All Branches',
     String? branchId,
+    void Function(double progress, String status)? onProgress,
   }) async {
+    onProgress?.call(0.1, 'Loading fonts and branch identity...');
     final pdf = pw.Document();
     pw.Font? regular, bold;
     try {
@@ -446,6 +453,46 @@ class PayrollPdfService {
               style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey)),
         );
 
+    // EC-7: Chunked formatting with cooperative yields for large runs
+    final tableData = <List<String>>[];
+    final totalSummaries = run.summaries.length;
+    for (var i = 0; i < totalSummaries; i++) {
+      final s = run.summaries[i];
+      final cur = s.currency.isNotEmpty ? s.currency : globalCur;
+      final adjs = run.adjustmentsForStaff(s.staffId);
+      double adjTotal = 0;
+      for (final a in adjs) {
+        final amt = (a['amount'] as num?)?.toDouble() ?? 0;
+        adjTotal += (a['type'] == 'bonus') ? amt : -amt;
+      }
+      final net =
+          (s.netPay + adjTotal).clamp(0.0, double.infinity).toDouble();
+      tableData.add([
+        s.staffName,
+        _formatRole(s.staffRole),
+        '${s.presentDays}',
+        '${s.absentDays}',
+        '${s.lateDays}',
+        (s.totalOvertimeMinutes / 60).toStringAsFixed(1),
+        '$cur ${_qar.format(s.totalGrossEarnings)}',
+        '-$cur ${_qar.format(s.totalDeductions)}',
+        adjTotal != 0
+            ? '${adjTotal > 0 ? '+' : ''}$cur ${_qar.format(adjTotal.abs())}'
+            : '-',
+        '$cur ${_qar.format(net)}',
+      ]);
+
+      if (totalSummaries > 40 && i % 20 == 0) {
+        onProgress?.call(
+          0.2 + 0.6 * (i / totalSummaries),
+          'Formatting staff ${i + 1} of $totalSummaries...',
+        );
+        await Future.delayed(Duration.zero);
+      }
+    }
+
+    onProgress?.call(0.85, 'Rendering PDF pages...');
+
     pdf.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
       theme: theme,
@@ -478,7 +525,7 @@ class PayrollPdfService {
         pw.SizedBox(height: 16),
 
         // Summary Table
-        pw.Table.fromTextArray(
+        pw.TableHelper.fromTextArray(
           headerStyle: pw.TextStyle(
               fontWeight: pw.FontWeight.bold,
               color: PdfColors.white,
@@ -500,31 +547,7 @@ class PayrollPdfService {
             'Adjustments',
             'Net Pay'
           ],
-          data: run.summaries.map((s) {
-            final cur = s.currency.isNotEmpty ? s.currency : globalCur;
-            final adjs = run.adjustmentsForStaff(s.staffId);
-            double adjTotal = 0;
-            for (final a in adjs) {
-              final amt = (a['amount'] as num?)?.toDouble() ?? 0;
-              adjTotal += (a['type'] == 'bonus') ? amt : -amt;
-            }
-            final net =
-                (s.netPay + adjTotal).clamp(0.0, double.infinity).toDouble();
-            return [
-              s.staffName,
-              _formatRole(s.staffRole),
-              '${s.presentDays}',
-              '${s.absentDays}',
-              '${s.lateDays}',
-              (s.totalOvertimeMinutes / 60).toStringAsFixed(3),
-              '$cur ${_qar.format(s.totalGrossEarnings)}',
-              '-$cur ${_qar.format(s.totalDeductions)}',
-              adjTotal != 0
-                  ? '${adjTotal > 0 ? '+' : ''}$cur ${_qar.format(adjTotal.abs())}'
-                  : '-',
-              '$cur ${_qar.format(net)}',
-            ];
-          }).toList(),
+          data: tableData,
         ),
         pw.SizedBox(height: 16),
 
@@ -552,10 +575,13 @@ class PayrollPdfService {
       ],
     ));
 
+    onProgress?.call(0.95, 'Opening print preview...');
+
     await Printing.layoutPdf(
       onLayout: (_) async => pdf.save(),
       name: 'Payroll_Run_$period.pdf',
     );
+    onProgress?.call(1.0, 'Complete');
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -633,9 +659,11 @@ class PayrollPdfService {
       ]);
 
   static Future<Uint8List?> _loadFallbackLogo() async {
+    if (_fallbackLogoCache != null) return _fallbackLogoCache;
     try {
       final data = await rootBundle.load('assets/Qore.JPG');
-      return data.buffer.asUint8List();
+      _fallbackLogoCache = data.buffer.asUint8List();
+      return _fallbackLogoCache;
     } catch (_) {
       return null;
     }
@@ -645,15 +673,23 @@ class PayrollPdfService {
     String? branchId, {
     required String fallbackName,
   }) async {
-    if (branchId == null || branchId.trim().isEmpty) {
+    final key = (branchId ?? '').trim();
+    if (key.isEmpty) {
       return _PayrollBranchIdentity(name: fallbackName);
+    }
+    if (_branchIdentityCache.containsKey(key)) {
+      return _branchIdentityCache[key]!;
     }
     try {
       final snap = await FirebaseFirestore.instance
           .collection('Branch')
-          .doc(branchId.trim())
+          .doc(key)
           .get();
-      if (!snap.exists) return _PayrollBranchIdentity(name: fallbackName);
+      if (!snap.exists) {
+        final identity = _PayrollBranchIdentity(name: fallbackName);
+        _branchIdentityCache[key] = identity;
+        return identity;
+      }
       final data = snap.data() ?? {};
       Uint8List? logoBytes;
       final logoUrl = (data['logoUrl'] ?? '').toString().trim();
@@ -672,12 +708,16 @@ class PayrollPdfService {
           }
         } catch (_) {}
       }
-      return _PayrollBranchIdentity(
+      final identity = _PayrollBranchIdentity(
         name: (data['name'] ?? fallbackName).toString(),
         logoBytes: logoBytes,
       );
+      _branchIdentityCache[key] = identity;
+      return identity;
     } catch (_) {
-      return _PayrollBranchIdentity(name: fallbackName);
+      final identity = _PayrollBranchIdentity(name: fallbackName);
+      _branchIdentityCache[key] = identity;
+      return identity;
     }
   }
 

@@ -367,7 +367,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
     if (data['isKdsDismissed'] == true) return false;
     final cancelledAt = KdsData.dateTime(data['cancelledAt']) ??
         KdsData.dateTime(data['timestamp']);
-    if (cancelledAt == null) return true;
+    if (cancelledAt == null) return false;
     return _kdsNow.difference(cancelledAt).inMinutes < 10;
   }
 
@@ -663,6 +663,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         if (os == AppConstants.statusPending ||
                             os == AppConstants.statusPreparing ||
                             os == AppConstants.statusRiderAssigned ||
+                            os == AppConstants.statusNeedsAssignment ||
                             data['status'] == AppConstants.statusPending ||
                             data['status'] ==
                                 AppConstants.statusNeedsAssignment) {
@@ -727,7 +728,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
                         return ta.compareTo(tb);
                       });
 
-                      final staleBannerDocs = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(hours: 4))).toList();
+                      final staleBannerDocs = allDocs.where((d) => PosOrderLifecycle.isStaleOrder(d.data(), threshold: const Duration(minutes: 30))).toList();
                       final staleBannerCount = staleBannerDocs.length;
                       if (staleBannerCount == 0) {
                         _dismissedStaleCount = 0;
@@ -1053,7 +1054,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              '$staleCount order(s) need attention (stale >4h)',
+              '$staleCount order(s) need attention (stale >30m)',
               style: GoogleFonts.outfit(
                 fontWeight: FontWeight.bold,
                 fontSize: 14,

@@ -288,8 +288,9 @@ class _OrdersScreenState extends State<OrdersScreen>
   Widget build(BuildContext context) {
     if (ResponsiveHelper.isLargeWorkspace(context)) {
       return OrdersScreenLarge(
-        initialOrderType: widget.initialOrderType,
-        initialOrderId: widget.initialOrderId,
+        initialOrderType: widget.initialOrderType ?? _orderToScrollType,
+        initialOrderId: widget.initialOrderId ?? _orderToScrollTo,
+        initialStatus: widget.initialStatus ?? _orderToScrollStatus,
       );
     }
 
@@ -308,87 +309,6 @@ class _OrdersScreenState extends State<OrdersScreen>
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  // Same branch selector logic as DashboardScreen
-  Widget _buildBranchSelector(
-      UserScopeService userScope, BranchFilterService branchFilter) {
-    return Container(
-      margin: const EdgeInsets.only(right: 12),
-      child: PopupMenuButton<String>(
-        offset: const Offset(0, 45),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: const Color(0xFF8AB4F8).withOpacity(0.1),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: const Color(0xFF8AB4F8).withOpacity(0.3)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.store, size: 18, color: const Color(0xFF8AB4F8)),
-              const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 100),
-                child: Text(
-                  branchFilter.selectedBranchId == null
-                      ? 'All Branches'
-                      : branchFilter
-                          .getBranchName(branchFilter.selectedBranchId!),
-                  style: const TextStyle(
-                    color: Color(0xFF8AB4F8),
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(Icons.arrow_drop_down,
-                  color: const Color(0xFF8AB4F8), size: 20),
-            ],
-          ),
-        ),
-        itemBuilder: (context) => [
-          PopupMenuItem<String>(
-            value: BranchFilterService.allBranchesValue,
-            child: Row(children: [
-              Icon(
-                  branchFilter.selectedBranchId == null
-                      ? Icons.check_circle
-                      : Icons.circle_outlined,
-                  size: 18,
-                  color: branchFilter.selectedBranchId == null
-                      ? const Color(0xFF8AB4F8)
-                      : Colors.grey),
-              const SizedBox(width: 10),
-              const Text('All Branches'),
-            ]),
-          ),
-          const PopupMenuDivider(),
-          ...userScope.branchIds.map((branchId) => PopupMenuItem<String>(
-                value: branchId,
-                child: Row(children: [
-                  Icon(
-                      branchFilter.selectedBranchId == branchId
-                          ? Icons.check_circle
-                          : Icons.circle_outlined,
-                      size: 18,
-                      color: branchFilter.selectedBranchId == branchId
-                          ? const Color(0xFF8AB4F8)
-                          : Colors.grey),
-                  const SizedBox(width: 10),
-                  Flexible(
-                      child: Text(branchFilter.getBranchName(branchId),
-                          overflow: TextOverflow.ellipsis)),
-                ]),
-              )),
-        ],
-        onSelected: (value) => branchFilter.selectBranch(value),
       ),
     );
   }
@@ -1954,11 +1874,6 @@ class _OrderCardState extends State<_OrderCard> {
         paymentMethod == 'cod' ||
         paymentMethod == 'cash_on_delivery' ||
         paymentMethod.isEmpty; // Treat empty as cash for safety
-    final bool isPrepaid = paymentMethod == 'online' ||
-        paymentMethod == 'card' ||
-        paymentMethod == 'prepaid' ||
-        paymentMethod == 'apple_pay' ||
-        paymentMethod == 'google_pay';
 
     // --- BANNER LOGIC ---
     Color? bannerColor;

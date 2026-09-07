@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../Widgets/Permissions.dart';
+import '../../Widgets/TimeUtils.dart';
 import '../../utils/safe_firestore_value.dart';
 import '../core/app_feature_service.dart';
 import '../core/feature_access_matrix.dart';
@@ -27,7 +28,7 @@ class HrSafety {
   static DateTime? date(dynamic value) => SafeFirestoreValue.timestamp(value);
 
   static DateTime dateOrNow(dynamic value) =>
-      date(value) ?? DateTime.now();
+      date(value) ?? TimeUtils.nowQatar();
 
   static double number(dynamic value, {double fallback = 0}) =>
       SafeFirestoreValue.number(value, fallback: fallback);

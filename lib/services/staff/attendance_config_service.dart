@@ -14,7 +14,12 @@ import 'hr_safety.dart';
 // ═══════════════════════════════════════════════════════════════════════════
 
 class AttendanceConfigService extends ChangeNotifier {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore? _customDb;
+  FirebaseFirestore get _db => _customDb ?? FirebaseFirestore.instance;
+  StreamSubscription<DocumentSnapshot>? _subscription;
+
+  AttendanceConfigService({FirebaseFirestore? firestore})
+      : _customDb = firestore;
 
   // ── Thresholds ────────────────────────────────────────────────────────────
   int gracePeriodMinutes = 10;
@@ -30,17 +35,22 @@ class AttendanceConfigService extends ChangeNotifier {
   static const String _docId = 'default';
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
-  /// Call once the user has authenticated. Loads the config once.
+  /// Call once the user has authenticated. Starts real-time sync with attendance_config document.
   Future<void> load() async {
     if (kIsWeb) {
       await Future.delayed(const Duration(milliseconds: 1500));
     }
 
     try {
-      final snap = await _db.collection(_docPath).doc(_docId).get();
-      _onSnapshot(snap);
+      _subscription?.cancel();
+      _subscription = _db.collection(_docPath).doc(_docId).snapshots().listen(
+        _onSnapshot,
+        onError: (e) {
+          debugPrint('⛔ Ignored AttendanceConfigService listener error: $e');
+        },
+      );
     } catch (e) {
-      debugPrint('⛔ Ignored AttendanceConfigService listener error: $e');
+      debugPrint('⛔ Ignored AttendanceConfigService load error: $e');
     }
   }
 
@@ -94,7 +104,7 @@ class AttendanceConfigService extends ChangeNotifier {
       'very_late_threshold_minutes': 60,
       'max_hours_per_day': 16,
       'allow_unscheduled': true,
-    });
+    }, SetOptions(merge: true));
   }
 
   // ── Public Write ─────────────────────────────────────────────────────────
@@ -155,4 +165,9 @@ class AttendanceConfigService extends ChangeNotifier {
         .set(updates, SetOptions(merge: true));
   }
 
+  @override
+  void dispose() {
+    _subscription?.cancel();
+    super.dispose();
+  }
 }

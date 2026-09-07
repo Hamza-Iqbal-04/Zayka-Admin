@@ -2377,12 +2377,26 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
     _isGlobal = data['isGlobal'] as bool? ?? false;
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
-    _variants.addAll(variantsData.entries.map((entry) => {
-          'id': entry.key,
-          'name': entry.value['name'] ?? '',
-          'variantprice':
-              (entry.value['variantprice'] as num?)?.toDouble() ?? 0.0,
-        }));
+    _variants.addAll(variantsData.entries.map((entry) {
+      final val = entry.value is Map
+          ? Map<String, dynamic>.from(entry.value as Map)
+          : <String, dynamic>{};
+      return {
+        'id': entry.key,
+        'name': val['name'] ?? '',
+        'variantprice': ((val['variantprice'] ?? val['price'] ?? val['amount'])
+                    as num?)
+                ?.toDouble() ??
+            0.0,
+        if (val['recipeId'] != null) 'recipeId': val['recipeId'],
+        if (val['ingredientId'] != null) 'ingredientId': val['ingredientId'],
+        if (val['ingredientQuantity'] != null)
+          'ingredientQuantity': val['ingredientQuantity'],
+        if (val['ingredientUnit'] != null)
+          'ingredientUnit': val['ingredientUnit'],
+        if (val['ingredients'] != null) 'ingredients': val['ingredients'],
+      };
+    }));
 
     final tagsData = data['tags'] as Map<String, dynamic>? ?? {};
     _tags.forEach((key, value) {
@@ -2490,6 +2504,15 @@ class _MenuItemDialogState extends State<MenuItemDialog> {
         variantsMap[variant['id']] = {
           'name': variant['name'],
           'variantprice': variant['variantprice'],
+          if (variant['recipeId'] != null) 'recipeId': variant['recipeId'],
+          if (variant['ingredientId'] != null)
+            'ingredientId': variant['ingredientId'],
+          if (variant['ingredientQuantity'] != null)
+            'ingredientQuantity': variant['ingredientQuantity'],
+          if (variant['ingredientUnit'] != null)
+            'ingredientUnit': variant['ingredientUnit'],
+          if (variant['ingredients'] != null)
+            'ingredients': variant['ingredients'],
         };
       }
     }

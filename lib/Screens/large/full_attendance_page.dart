@@ -16,6 +16,7 @@ import '../../services/staff/attendance_read_model.dart';
 import '../../services/staff/hr_safety.dart';
 import '../../services/staff/staff_service.dart';
 import '../../theme/app_theme_tokens.dart';
+import '../../Widgets/TimeUtils.dart';
 
 // =============================================================================
 // FULL ATTENDANCE PAGE — Industry-grade, shift-driven attendance view
@@ -125,7 +126,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     super.initState();
     _fadeCtrl = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 350));
-    final now = DateTime.now();
+    // [FIX] Use Qatar timezone for week calculation so the initial range
+    // matches the restaurant's local date, not the device/server timezone.
+    final now = TimeUtils.nowQatar();
     final mon = now.subtract(Duration(days: now.weekday - 1));
     _start = DateTime(mon.year, mon.month, mon.day);
     _end = _start.add(const Duration(days: 6));
@@ -530,7 +533,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       ][d.weekday - 1];
 
   void _setThisWeek() {
-    final now = DateTime.now();
+    // [FIX] Use Qatar timezone for consistency
+    final now = TimeUtils.nowQatar();
     final mon = now.subtract(Duration(days: now.weekday - 1));
     setState(() {
       _start = DateTime(mon.year, mon.month, mon.day);
@@ -540,7 +544,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
   }
 
   void _setLastWeek() {
-    final now = DateTime.now();
+    // [FIX] Use Qatar timezone for consistency
+    final now = TimeUtils.nowQatar();
     final mon = now.subtract(Duration(days: now.weekday - 1 + 7));
     setState(() {
       _start = DateTime(mon.year, mon.month, mon.day);
@@ -550,7 +555,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
   }
 
   void _setThisMonth() {
-    final now = DateTime.now();
+    // [FIX] Use Qatar timezone for consistency
+    final now = TimeUtils.nowQatar();
     setState(() {
       _start = DateTime(now.year, now.month, 1);
       _end = DateTime(now.year, now.month + 1, 0);
@@ -579,10 +585,16 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         ],
       ];
       for (final r in _filteredRows) {
-        final h = (r.clockIn != null && r.clockOut != null)
-            ? (r.clockOut!.difference(r.clockIn!).inMinutes / 60)
-                .toStringAsFixed(2)
-            : '';
+        // [FIX] Use stored totalHoursWorked (capped, payroll-aligned) to match
+        // what AttendanceScreen CSV and payroll use. Fall back to raw diff for
+        // legacy records that predate the field.
+        final storedH = r.totalHoursWorked;
+        final h = storedH > 0
+            ? storedH.toStringAsFixed(2)
+            : (r.clockIn != null && r.clockOut != null)
+                ? (r.clockOut!.difference(r.clockIn!).inMinutes / 60)
+                    .toStringAsFixed(2)
+                : '';
         rows.add([
           r.date,
           _dayName(r.dayOfWeek),
@@ -647,11 +659,15 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         'Status'
       ];
       final data = _filteredRows.map((r) {
-        final h = (r.clockIn != null && r.clockOut != null)
-            ? '${r.clockOut!.difference(r.clockIn!).inHours}h ${r.clockOut!.difference(r.clockIn!).inMinutes % 60}m'
-            : r.clockIn != null
-                ? 'Active'
-                : '-';
+        // [FIX] Use stored totalHoursWorked for PDF export — same fix as CSV.
+        final storedH = r.totalHoursWorked;
+        final h = storedH > 0
+            ? '${storedH.truncate()}h ${((storedH - storedH.truncateToDouble()) * 60).round()}m'
+            : r.clockIn != null && r.clockOut != null
+                ? '${r.clockOut!.difference(r.clockIn!).inHours}h ${r.clockOut!.difference(r.clockIn!).inMinutes % 60}m'
+                : r.clockIn != null
+                    ? 'Active'
+                    : '-';
         return [
           r.date,
           _dayName(r.dayOfWeek),
@@ -961,9 +977,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
+        color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(0.22)),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(icon, size: 13, color: color),
@@ -1026,7 +1042,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: 'Rostered shifts',
         icon: Icons.calendar_today_rounded,
         color: pc,
-        progress: _totalScheduled == 0 ? 0 : 1,
+        progress: _totalScheduled == 0 ? 0.0 : 1.0,
       ),
       LargeKpiMetric(
         label: 'Present',
@@ -1034,7 +1050,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: '${(_rate * 100).toStringAsFixed(3)}% rate',
         icon: Icons.check_circle_rounded,
         color: const Color(0xFF22C55E),
-        progress: _rate,
+        progress: _rate.clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Late',
@@ -1042,7 +1058,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: _totalLate == 0 ? 'On time' : 'Needs review',
         icon: Icons.timer_off_rounded,
         color: const Color(0xFFF59E0B),
-        progress: _totalScheduled == 0 ? 0 : _totalLate / _totalScheduled,
+        progress: _totalScheduled == 0 ? 0.0 : (_totalLate / _totalScheduled).clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Absent',
@@ -1050,7 +1066,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: _totalAbsent == 0 ? 'No absence' : 'Follow up',
         icon: Icons.person_off_rounded,
         color: const Color(0xFFEF4444),
-        progress: _totalScheduled == 0 ? 0 : _totalAbsent / _totalScheduled,
+        progress: _totalScheduled == 0 ? 0.0 : (_totalAbsent / _totalScheduled).clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Overtime',
@@ -1058,7 +1074,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: 'Extra hours',
         icon: Icons.more_time_rounded,
         color: const Color(0xFF8B5CF6),
-        progress: _totalScheduled == 0 ? 0 : _totalOvertime / _totalScheduled,
+        progress: _totalScheduled == 0 ? 0.0 : (_totalOvertime / _totalScheduled).clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Pending',
@@ -1066,7 +1082,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         trend: _totalPending == 0 ? 'Clear' : 'Approval needed',
         icon: Icons.pending_actions_rounded,
         color: const Color(0xFFF59E0B),
-        progress: _totalScheduled == 0 ? 0 : _totalPending / _totalScheduled,
+        progress: _totalScheduled == 0 ? 0.0 : (_totalPending / _totalScheduled).clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Locked',
@@ -1075,8 +1091,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         icon: Icons.lock_clock_rounded,
         color: const Color(0xFF0EA5E9),
         progress: _rows.isEmpty
-            ? 0
-            : (_totalPayrollLocked / _rows.length).clamp(0, 1),
+            ? 0.0
+            : (_totalPayrollLocked / _rows.length).clamp(0.0, 1.0),
       ),
       // Leave KPIs — added so managers see leave at a glance alongside presence
       LargeKpiMetric(
@@ -1086,8 +1102,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         icon: Icons.event_available_rounded,
         color: const Color(0xFF0EA5E9),
         progress: _totalScheduled == 0
-            ? 0
-            : (_totalApprovedLeave / _totalScheduled).clamp(0, 1),
+            ? 0.0
+            : (_totalApprovedLeave / _totalScheduled).clamp(0.0, 1.0),
       ),
       LargeKpiMetric(
         label: 'Unpaid Leave',
@@ -1096,13 +1112,13 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         icon: Icons.money_off_rounded,
         color: const Color(0xFFDC2626),
         progress: _totalScheduled == 0
-            ? 0
-            : (_totalUnpaidLeave / _totalScheduled).clamp(0, 1),
+            ? 0.0
+            : (_totalUnpaidLeave / _totalScheduled).clamp(0.0, 1.0),
       ),
     ];
 
     return Container(
-      color: isDark ? Colors.white.withOpacity(0.02) : Colors.grey.shade50,
+      color: isDark ? Colors.white.withValues(alpha: 0.02) : Colors.grey.shade50,
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
       child: LargeKpiGrid(
         metrics: metrics,
@@ -1175,9 +1191,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: const Color(0xFFEF4444).withOpacity(0.08),
+          color: const Color(0xFFEF4444).withValues(alpha: 0.08),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.25)),
+          border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.25)),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           const Icon(Icons.clear_rounded, size: 12, color: Color(0xFFEF4444)),
@@ -1218,12 +1234,12 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: active
-              ? color.withOpacity(0.1)
+              ? color.withValues(alpha: 0.1)
               : Theme.of(context).brightness == Brightness.dark
                   ? const Color(0xFF303134)
                   : Colors.white,
           border: Border.all(
-              color: active ? color.withOpacity(0.4) : theme.dividerColor),
+              color: active ? color.withValues(alpha: 0.4) : theme.dividerColor),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -1307,7 +1323,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
             child: Row(children: [
               CircleAvatar(
                 radius: 12,
-                backgroundColor: pc.withOpacity(0.15),
+                backgroundColor: pc.withValues(alpha: 0.15),
                 child: Text(
                     (s['name'] as String).isNotEmpty
                         ? (s['name'] as String)[0].toUpperCase()
@@ -1406,10 +1422,10 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         border: Border.all(
-            color: active ? pc.withOpacity(0.5) : theme.dividerColor),
+            color: active ? pc.withValues(alpha: 0.5) : theme.dividerColor),
         borderRadius: BorderRadius.circular(10),
         color: active
-            ? pc.withOpacity(0.08)
+            ? pc.withValues(alpha: 0.08)
             : Theme.of(context).brightness == Brightness.dark
                 ? const Color(0xFF303134)
                 : Colors.white,
@@ -1424,7 +1440,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                 color: active ? pc : theme.textTheme.bodyMedium?.color)),
         const SizedBox(width: 4),
         Icon(Icons.keyboard_arrow_down_rounded,
-            size: 15, color: active ? pc.withOpacity(0.7) : theme.hintColor),
+            size: 15, color: active ? pc.withValues(alpha: 0.7) : theme.hintColor),
       ]),
     );
   }
@@ -1434,7 +1450,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       ThemeData theme, Color pc) {
     const hLbl =
         TextStyle(fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: 1.1);
-    final hc = theme.hintColor.withOpacity(0.5);
+    final hc = theme.hintColor.withValues(alpha: 0.5);
 
     return Container(
       decoration: BoxDecoration(
@@ -1445,7 +1461,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         border: Border.all(color: theme.dividerColor),
         boxShadow: [
           BoxShadow(
-              color: Colors.black.withOpacity(0.04),
+              color: Colors.black.withValues(alpha: 0.04),
               blurRadius: 12,
               offset: const Offset(0, 4)),
         ],
@@ -1454,7 +1470,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         // Table header
         Container(
           decoration: BoxDecoration(
-            color: theme.hintColor.withOpacity(0.04),
+            color: theme.hintColor.withValues(alpha: 0.04),
             borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(16), topRight: Radius.circular(16)),
             border: Border(bottom: BorderSide(color: theme.dividerColor)),
@@ -1498,11 +1514,15 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     final shiftStr = r.scheduledStart != null
         ? '${r.scheduledStart} – ${r.scheduledEnd ?? ''}'
         : '—';
-    final hoursStr = (r.clockIn != null && r.clockOut != null)
-        ? '${r.clockOut!.difference(r.clockIn!).inHours}h ${r.clockOut!.difference(r.clockIn!).inMinutes % 60}m'
-        : r.clockIn != null
-            ? 'Active'
-            : '—';
+    // [FIX] Use stored totalHoursWorked for the hours column
+    final storedH = r.totalHoursWorked;
+    final hoursStr = storedH > 0
+        ? '${storedH.truncate()}h ${((storedH - storedH.truncateToDouble()) * 60).round()}m'
+        : r.clockIn != null && r.clockOut != null
+            ? '${r.clockOut!.difference(r.clockIn!).inHours}h ${r.clockOut!.difference(r.clockIn!).inMinutes % 60}m'
+            : r.clockIn != null
+                ? 'Active'
+                : '—';
     final isDimmed = r.status == 'day_off' || r.status == 'restaurant_closed';
     final isAbsent = r.status == 'absent';
 
@@ -1511,9 +1531,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       child: Container(
         decoration: BoxDecoration(
           color: isAbsent
-              ? const Color(0xFFEF4444).withOpacity(0.04)
+              ? const Color(0xFFEF4444).withValues(alpha: 0.04)
               : alt
-                  ? theme.hintColor.withOpacity(0.02)
+                  ? theme.hintColor.withValues(alpha: 0.02)
                   : null,
           border: Border(bottom: BorderSide(color: theme.dividerColor)),
         ),
@@ -1543,7 +1563,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                 child: Row(children: [
                   CircleAvatar(
                     radius: 14,
-                    backgroundColor: sColor.withOpacity(0.15),
+                    backgroundColor: sColor.withValues(alpha: 0.15),
                     child: Text(
                         r.staffName.isNotEmpty
                             ? r.staffName[0].toUpperCase()
@@ -1576,7 +1596,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                 child: Row(children: [
                   if (r.scheduledStart != null) ...[
                     Icon(Icons.schedule_rounded,
-                        size: 11, color: theme.hintColor.withOpacity(0.5)),
+                        size: 11, color: theme.hintColor.withValues(alpha: 0.5)),
                     const SizedBox(width: 4),
                   ],
                   Flexible(
@@ -1613,9 +1633,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                           padding: const EdgeInsets.only(left: 11),
                           child: Text('+${r.lateMinutes}m late',
                               style: const TextStyle(
-                                  fontSize: 9,
-                                  color: Color(0xFFF59E0B),
-                                  fontWeight: FontWeight.w700)),
+                                   fontSize: 9,
+                                   color: Color(0xFFF59E0B),
+                                   fontWeight: FontWeight.w700)),
                         ),
                     ])),
             // Clock Out
@@ -1667,9 +1687,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                   padding:
                       const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                   decoration: BoxDecoration(
-                    color: sColor.withOpacity(0.1),
+                    color: sColor.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: sColor.withOpacity(0.3)),
+                    border: Border.all(color: sColor.withValues(alpha: 0.3)),
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
                     Icon(sIcon, size: 10, color: sColor),
@@ -1720,7 +1740,8 @@ class _FullAttendancePageState extends State<FullAttendancePage>
     const cellW = 72.0;
     const nameW = 180.0;
     const rowH = 44.0;
-    final today = _dateStr(DateTime.now());
+    // [FIX] Use Qatar timezone so "today" highlight matches the restaurant date
+    final today = _dateStr(TimeUtils.nowQatar());
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(28),
@@ -1787,7 +1808,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
                     child: Row(children: [
                       CircleAvatar(
                         radius: 14,
-                        backgroundColor: pc.withOpacity(isDark ? 0.15 : 0.1),
+                        backgroundColor: pc.withValues(alpha: isDark ? 0.15 : 0.1),
                         child: Text(
                             (staffNames[staffId] ?? '?').isNotEmpty
                                 ? (staffNames[staffId]!)[0].toUpperCase()
@@ -1873,13 +1894,13 @@ class _FullAttendancePageState extends State<FullAttendancePage>
       return Container(
         height: 36,
         decoration: BoxDecoration(
-          color: theme.hintColor.withOpacity(0.04),
+          color: theme.hintColor.withValues(alpha: 0.04),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: theme.dividerColor),
         ),
         child: Center(
             child: Icon(Icons.remove,
-                size: 10, color: theme.hintColor.withOpacity(0.2))),
+                size: 10, color: theme.hintColor.withValues(alpha: 0.2))),
       );
     }
 
@@ -1903,9 +1924,9 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         child: Container(
           height: 36,
           decoration: BoxDecoration(
-            color: color.withOpacity(0.12),
+            color: color.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: color.withOpacity(0.35)),
+            border: Border.all(color: color.withValues(alpha: 0.35)),
           ),
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             Icon(icon, size: 13, color: color),
@@ -1931,11 +1952,11 @@ class _FullAttendancePageState extends State<FullAttendancePage>
         width: 80,
         height: 80,
         decoration: BoxDecoration(
-          color: pc.withOpacity(0.08),
+          color: pc.withValues(alpha: 0.08),
           shape: BoxShape.circle,
         ),
         child: Icon(Icons.event_busy_rounded,
-            size: 36, color: pc.withOpacity(0.4)),
+            size: 36, color: pc.withValues(alpha: 0.4)),
       ),
       const SizedBox(height: 16),
       Text('No records found',
@@ -1963,7 +1984,7 @@ class _FullAttendancePageState extends State<FullAttendancePage>
           label: const Text('Clear Filters'),
           style: OutlinedButton.styleFrom(
             foregroundColor: pc,
-            side: BorderSide(color: pc.withOpacity(0.4)),
+            side: BorderSide(color: pc.withValues(alpha: 0.4)),
           ),
         ),
     ]));

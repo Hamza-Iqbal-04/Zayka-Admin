@@ -7,6 +7,7 @@ import 'package:excel/excel.dart';
 import '../../Models/IngredientModel.dart';
 import '../../Models/RecipeModel.dart';
 import '../../Models/inventory/supplier.dart';
+import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
 
@@ -178,6 +179,14 @@ class BulkImportService {
     List<BulkImportPickedImage> pickedImages = const [],
     required void Function(String progress) onProgress,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'preview bulk import');
+
+    if (bytes.lengthInBytes > maxFileBytes) {
+      throw FormatException(
+        'File size (${(bytes.lengthInBytes / (1024 * 1024)).toStringAsFixed(1)}MB) exceeds the ${maxFileBytes ~/ (1024 * 1024)}MB limit.',
+      );
+    }
+
     List<BulkImportPickedImage> finalImages = List.from(pickedImages);
     String targetFileName = fileName;
     Uint8List targetBytes = bytes;
@@ -189,17 +198,20 @@ class BulkImportService {
       for (final file in archive) {
         if (file.isFile && !file.name.contains('__MACOSX') && !file.name.startsWith('.')) {
           final ext = file.name.split('.').last.toLowerCase();
+          final contentBytes = file.content is Uint8List
+              ? file.content as Uint8List
+              : Uint8List.fromList(file.content as List<int>);
           if (!spreadsheetFound && (ext == 'xlsx' || ext == 'csv')) {
              targetFileName = file.name.split('/').last;
-             targetBytes = file.content as Uint8List;
+             targetBytes = contentBytes;
              spreadsheetFound = true;
-          } else if (ext == 'png' || ext == 'jpg' || ext == 'jpeg') {
+          } else if (ext == 'png' || ext == 'jpg' || ext == 'jpeg' || ext == 'webp' || ext == 'gif') {
              final shortName = file.name.split('/').last;
              final cleanName = BulkImportImageUploader.normalizeName(shortName);
              finalImages.add(BulkImportPickedImage(
                 fileName: shortName,
                 cleanName: cleanName,
-                bytes: file.content as Uint8List,
+                bytes: contentBytes,
              ));
           }
         }
@@ -363,11 +375,24 @@ class BulkImportService {
       if (result.isEmpty && excel.tables.isNotEmpty) {
         for (final sheetName in excel.tables.keys) {
           if (sheetName.toLowerCase().contains('instruction') ||
-              sheetName.toLowerCase().contains('accepted')) continue;
+              sheetName.toLowerCase().contains('accepted')) {
+            continue;
+          }
           final sheet = excel.tables[sheetName]!;
           final rows = sheet.rows.map((r) => r.map((cell) => cell?.value).toList()).toList();
           if (rows.length >= 2) {
-            result[BulkImportEntityType.ingredients] = rows;
+            final headerRow = rows.first.map((e) => _cellToString(e).toLowerCase().trim()).toList();
+            if (headerRow.contains('cost_per_unit') || headerRow.contains('cost')) {
+              result[BulkImportEntityType.ingredients] = rows;
+            } else if (headerRow.contains('ingredient_name_1') || headerRow.contains('instructions')) {
+              result[BulkImportEntityType.recipes] = rows;
+            } else if (headerRow.contains('price') || headerRow.contains('category')) {
+              result[BulkImportEntityType.menuItems] = rows;
+            } else if (headerRow.contains('email') || headerRow.contains('role')) {
+              result[BulkImportEntityType.staff] = rows;
+            } else {
+              result[BulkImportEntityType.ingredients] = rows;
+            }
             break;
           }
         }
@@ -394,6 +419,10 @@ class BulkImportService {
       );
     }
 
+    if (rows.length > maxRowsPerEntity + 1) {
+      throw FormatException('Ingredients sheet contains ${rows.length - 1} rows, exceeding the $maxRowsPerEntity limit.');
+    }
+
     final headers = _buildHeaderMap(rows.first);
     final results = <BulkImportRowResult>[];
     final seenNames = <String, int>{};
@@ -407,7 +436,7 @@ class BulkImportService {
       final issues = <BulkImportIssue>[];
 
       final name = _readString(row, _resolveHeader(headers, ['name']));
-      final normName = BulkImportImageUploader.normalizeName(name);
+      final normName = normalizeEntityName(name);
 
       if (name.isEmpty) {
         issues.add(BulkImportIssue(
@@ -433,7 +462,34 @@ class BulkImportService {
       final category = _readOptionalCategory(row, headers, rowNum, issues);
       final unit = _readOptionalUnit(row, headers, rowNum, issues);
       final sku = _readOptionalString(row, headers, ['sku']);
+      if (sku != null && sku.isNotEmpty) {
+        final normSku = sku.toLowerCase();
+        if (seenSkus.containsKey(normSku)) {
+          issues.add(BulkImportIssue(
+            rowNumber: rowNum,
+            field: 'sku',
+            message: 'Duplicate SKU in spreadsheet (Row ${seenSkus[normSku]}).',
+            severity: BulkImportIssueSeverity.error,
+          ));
+        } else {
+          seenSkus[normSku] = rowNum;
+        }
+      }
+
       final barcode = _readOptionalString(row, headers, ['barcode']);
+      if (barcode != null && barcode.isNotEmpty) {
+        final normBarcode = barcode.toLowerCase();
+        if (seenBarcodes.containsKey(normBarcode)) {
+          issues.add(BulkImportIssue(
+            rowNumber: rowNum,
+            field: 'barcode',
+            message: 'Duplicate barcode in spreadsheet (Row ${seenBarcodes[normBarcode]}).',
+            severity: BulkImportIssueSeverity.error,
+          ));
+        } else {
+          seenBarcodes[normBarcode] = rowNum;
+        }
+      }
       final stock = _readOptionalNonNegativeNumber(row, headers, ['stock', 'current_stock'], rowNum, 'stock', issues);
       final minStock = _readOptionalNonNegativeNumber(row, headers, ['min_stock', 'minimum_stock'], rowNum, 'min_stock', issues);
       final parLevel = _readOptionalNonNegativeNumber(row, headers, ['par_level', 'par'], rowNum, 'par_level', issues);
@@ -511,6 +567,10 @@ class BulkImportService {
       );
     }
 
+    if (rows.length > maxRowsPerEntity + 1) {
+      throw FormatException('Recipes sheet contains ${rows.length - 1} rows, exceeding the $maxRowsPerEntity limit.');
+    }
+
     final headers = _buildHeaderMap(rows.first);
     final results = <BulkImportRowResult>[];
     final seenNames = <String, int>{};
@@ -522,7 +582,7 @@ class BulkImportService {
       final issues = <BulkImportIssue>[];
 
       final name = _readString(row, _resolveHeader(headers, ['name']));
-      final normName = BulkImportImageUploader.normalizeName(name);
+      final normName = normalizeEntityName(name);
 
       if (name.isEmpty) {
         issues.add(BulkImportIssue(
@@ -656,6 +716,10 @@ class BulkImportService {
       );
     }
 
+    if (rows.length > maxRowsPerEntity + 1) {
+      throw FormatException('Menu Items sheet contains ${rows.length - 1} rows, exceeding the $maxRowsPerEntity limit.');
+    }
+
     final headers = _buildHeaderMap(rows.first);
     final results = <BulkImportRowResult>[];
     final seenNames = <String, int>{};
@@ -667,7 +731,7 @@ class BulkImportService {
       final issues = <BulkImportIssue>[];
 
       final name = _readString(row, _resolveHeader(headers, ['name']));
-      final normName = BulkImportImageUploader.normalizeName(name);
+      final normName = normalizeEntityName(name);
 
       if (name.isEmpty) {
         issues.add(BulkImportIssue(
@@ -815,6 +879,10 @@ class BulkImportService {
       );
     }
 
+    if (rows.length > maxRowsPerEntity + 1) {
+      throw FormatException('Staff sheet contains ${rows.length - 1} rows, exceeding the $maxRowsPerEntity limit.');
+    }
+
     final headers = _buildHeaderMap(rows.first);
     final results = <BulkImportRowResult>[];
     final seenEmails = <String, int>{};
@@ -902,6 +970,8 @@ class BulkImportService {
     required BulkImportSessionPreview session,
     required void Function(String status) onProgress,
   }) async {
+    await ConnectionUtils.requireOnline(action: 'commit bulk import');
+
     final branchIds = session.branchIds;
     final createdCategoryNames = <String, String>{}; // name -> categoryId
 
@@ -1021,7 +1091,7 @@ class BulkImportService {
         if (existing != null) {
           createdRecipeIdsByName[normName] = existing.id;
           final updatedRecipe = existing.copyWith(
-            branchIds: branchIds,
+            branchIds: [...{...existing.branchIds, ...branchIds}],
             name: draft.name,
             description: draft.description,
             ingredients: resolvedLines,
@@ -1032,6 +1102,8 @@ class BulkImportService {
             servingSize: draft.servingSize,
             difficultyLevel: draft.difficultyLevel,
             photoUrls: finalImageUrl != null ? [finalImageUrl] : existing.photoUrls,
+            linkedMenuItemId: draft.linkedMenuItemName ?? existing.linkedMenuItemId,
+            linkedMenuItemName: draft.linkedMenuItemName ?? existing.linkedMenuItemName,
             isActive: draft.isActive ?? existing.isActive,
             updatedAt: TimeUtils.nowQatar(),
           );
@@ -1046,6 +1118,7 @@ class BulkImportService {
             name: draft.name,
             description: draft.description,
             ingredients: resolvedLines,
+            ingredientIds: RecipeModel.ingredientIdsFromLines(resolvedLines),
             totalCost: _calculateRecipeCost(resolvedLines, allIngredients),
             instructions: draft.instructions,
             prepTimeMinutes: draft.prepTimeMinutes,
@@ -1055,6 +1128,7 @@ class BulkImportService {
             categoryTags: [],
             allergenTags: [],
             photoUrls: finalImageUrl != null ? [finalImageUrl] : [],
+            linkedMenuItemId: draft.linkedMenuItemName,
             linkedMenuItemName: draft.linkedMenuItemName,
             isActive: draft.isActive ?? true,
             createdAt: TimeUtils.nowQatar(),
@@ -1109,6 +1183,14 @@ class BulkImportService {
           categoryLookup.register({'id': catRef.id, 'name': catName});
           catsCreated++;
           pendingWrites++;
+        } else if (existingCat != null) {
+          final catId = existingCat['id']?.toString() ?? '';
+          if (catId.isNotEmpty) {
+            batch.update(_categoriesCol.doc(catId), {
+              'branchIds': FieldValue.arrayUnion(branchIds),
+            });
+            pendingWrites++;
+          }
         }
       }
 
@@ -1128,6 +1210,10 @@ class BulkImportService {
           final recNorm = BulkImportImageUploader.normalizeName(draft.linkedRecipeName!);
           recipeId = createdRecipeIdsByName[recNorm] ?? recipeLookup.find(name: draft.linkedRecipeName!)?.id;
         }
+
+        final recipeCost = (recipeId != null && recipeId.isNotEmpty)
+            ? latestRecipes.where((r) => r.id == recipeId).firstOrNull?.totalCost
+            : null;
 
         final docId = draft.name;
         final docRef = _menuItemsCol.doc(docId);
@@ -1153,6 +1239,7 @@ class BulkImportService {
           },
           'EstimatedTime': draft.estimatedTime ?? '25-35',
           'recipeId': recipeId,
+          if (recipeCost != null) 'dishCost': recipeCost,
           'variants': draft.variants,
           'allergens': draft.allergens,
           'lastUpdated': FieldValue.serverTimestamp(),
@@ -1193,8 +1280,10 @@ class BulkImportService {
         final existing = staffLookup.find(draft.email);
         final staffType = draft.role.toLowerCase() == 'driver' ? 'driver' : 'staff';
         
-        // Use standard staffId logic (safeDocIdSegment)
-        final staffId = draft.email.replaceAll(RegExp(r'[.#$\[\]]'), '_');
+        // Use existing document ID if found, otherwise fallback to sanitized email
+        final staffId = existing != null && existing['id'] != null
+            ? existing['id'].toString()
+            : draft.email.replaceAll(RegExp(r'[.#$\[\]]'), '_');
         final docRef = _firestore.collection('staff').doc(staffId);
 
         if (existing != null) {
@@ -1220,6 +1309,7 @@ class BulkImportService {
           }
 
           batch.update(docRef, updateData);
+          pendingWrites++;
           
           if (draft.salary != null && (newSalary - previousSalary).abs() >= 0.01) {
              final compensationRef = _firestore.collection('staff_compensation_history').doc();
@@ -1234,6 +1324,7 @@ class BulkImportService {
                'reason': 'salary_updated',
                'timestamp': FieldValue.serverTimestamp(),
              });
+             pendingWrites++;
           }
           staffUpdated++;
         } else {
@@ -1278,6 +1369,7 @@ class BulkImportService {
           }
 
           batch.set(docRef, newData);
+          pendingWrites++;
           
           if (draft.salary != null) {
              final compensationRef = _firestore.collection('staff_compensation_history').doc();
@@ -1291,12 +1383,12 @@ class BulkImportService {
                'reason': 'staff_created',
                'timestamp': FieldValue.serverTimestamp(),
              });
+             pendingWrites++;
           }
           staffCreated++;
         }
 
-        pendingWrites++;
-        if (pendingWrites >= 300) { // Keep lower because of compensation history
+        if (pendingWrites >= 400) {
           await batch.commit();
           batch = _firestore.batch();
           pendingWrites = 0;
@@ -1447,10 +1539,29 @@ class BulkImportService {
   }
 
   // ─── Generic Parsing Utilities ────────────────────────────────────────────
+  static String _cellToString(dynamic value) {
+    if (value == null) return '';
+    if (value is TextCellValue) return value.value.text ?? '';
+    if (value is IntCellValue) return value.value.toString();
+    if (value is DoubleCellValue) return value.value.toString();
+    if (value is BoolCellValue) return value.value.toString();
+    if (value is DateCellValue) {
+      return value.asDateTimeLocal().toIso8601String().split('T').first;
+    }
+    if (value is DateTimeCellValue) {
+      return value.asDateTimeLocal().toIso8601String();
+    }
+    return value.toString();
+  }
+
+  static String normalizeEntityName(String name) {
+    return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
   Map<String, int> _buildHeaderMap(List<dynamic> headerRow) {
     final map = <String, int>{};
     for (var i = 0; i < headerRow.length; i++) {
-      final val = headerRow[i]?.toString().trim().toLowerCase() ?? '';
+      final val = _cellToString(headerRow[i]).trim().toLowerCase();
       if (val.isNotEmpty) map[val] = i;
     }
     return map;
@@ -1465,12 +1576,12 @@ class BulkImportService {
   }
 
   bool _isRowEmpty(List<dynamic> row) {
-    return row.every((c) => c == null || c.toString().trim().isEmpty);
+    return row.every((c) => _cellToString(c).trim().isEmpty);
   }
 
   String _readString(List<dynamic> row, int? index) {
     if (index == null || index < 0 || index >= row.length) return '';
-    return row[index]?.toString().trim() ?? '';
+    return _cellToString(row[index]).trim();
   }
 
   String? _readOptionalString(List<dynamic> row, Map<String, int> headers, List<String> candidates) {
@@ -1485,7 +1596,8 @@ class BulkImportService {
       issues.add(BulkImportIssue(rowNumber: rowNum, field: field, message: '$field is required.', severity: BulkImportIssueSeverity.error));
       return null;
     }
-    final numVal = double.tryParse(valStr.replaceAll(',', ''));
+    final cleaned = valStr.replaceAll(',', '').replaceAll(RegExp(r'[^0-9.\-]'), '');
+    final numVal = double.tryParse(cleaned);
     if (numVal == null || !numVal.isFinite || numVal < 0) {
       issues.add(BulkImportIssue(rowNumber: rowNum, field: field, message: '$field must be a positive number.', severity: BulkImportIssueSeverity.error));
       return null;
@@ -1496,7 +1608,8 @@ class BulkImportService {
   double? _readOptionalNonNegativeNumber(List<dynamic> row, Map<String, int> headers, List<String> candidates, int rowNum, String field, List<BulkImportIssue> issues) {
     final valStr = _readOptionalString(row, headers, candidates);
     if (valStr == null) return null;
-    final numVal = double.tryParse(valStr.replaceAll(',', ''));
+    final cleaned = valStr.replaceAll(',', '').replaceAll(RegExp(r'[^0-9.\-]'), '');
+    final numVal = double.tryParse(cleaned);
     if (numVal == null || !numVal.isFinite || numVal < 0) {
       issues.add(BulkImportIssue(rowNumber: rowNum, field: field, message: '$field must be a non-negative number.', severity: BulkImportIssueSeverity.error));
       return null;
@@ -1507,7 +1620,8 @@ class BulkImportService {
   int? _readOptionalPositiveInt(List<dynamic> row, Map<String, int> headers, List<String> candidates, int rowNum, String field, List<BulkImportIssue> issues) {
     final valStr = _readOptionalString(row, headers, candidates);
     if (valStr == null) return null;
-    final intVal = int.tryParse(valStr.replaceAll(',', ''));
+    final cleaned = valStr.replaceAll(',', '').replaceAll(RegExp(r'[^0-9.\-]'), '');
+    final intVal = int.tryParse(cleaned);
     if (intVal == null || intVal <= 0) {
       issues.add(BulkImportIssue(rowNumber: rowNum, field: field, message: '$field must be a positive integer.', severity: BulkImportIssueSeverity.error));
       return null;

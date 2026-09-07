@@ -25,6 +25,7 @@ import '../../services/inventory/menu_item_stock_assessment_service.dart';
 import '../../services/inventory/out_of_stock_resolver.dart';
 import '../../services/upload/image_upload_service.dart';
 import '../../utils/currency_formatter.dart';
+import '../../services/aggregators/aggregator_controls_service.dart';
 
 class DishEditScreenLarge extends StatefulWidget {
   final DocumentSnapshot? doc;
@@ -73,10 +74,22 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   late TextEditingController _discountedPriceController;
   late TextEditingController _caloriesController;
 
+  // Omnichannel & Aggregator Pricing Controllers
+  late TextEditingController _talabatPriceController;
+  late TextEditingController _keetaPriceController;
+  late TextEditingController _snoonuPriceController;
+  late TextEditingController _webPriceController;
+  late TextEditingController _posPriceController;
+  late TextEditingController _aggregatorMarkupPercentController;
+
+  late Map<String, bool> _channelAvailability;
+  bool _isLiveSyncingChannels = false;
+
   // Memory-safe controller maps
   final Map<int, TextEditingController> _ingredientQtyControllers = {};
   final Map<String, TextEditingController> _variantNameControllers = {};
   final Map<String, TextEditingController> _variantPriceControllers = {};
+  final Map<String, TextEditingController> _variantIngredientQtyControllers = {};
   final Map<int, TextEditingController> _instructionControllers = {};
 
   bool _isDirty = false;
@@ -93,6 +106,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   late bool _isOutOfStock;
   bool _isAutoOutOfStock = false;
   String? _autoOutOfStockReason;
+  final Map<String, MenuItemStockAssessment> _lastAssessmentsByBranch = {};
   late bool _isHealthy;
   late bool _isSpicy;
   late bool _isVeg;
@@ -290,6 +304,50 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _sortOrderController.addListener(_markDirty);
     _caloriesController.addListener(_markDirty);
 
+    final channelPricesData = data['channelPrices'] as Map<String, dynamic>? ?? {};
+    _talabatPriceController = TextEditingController(
+      text: (channelPricesData['talabat'] != null && (channelPricesData['talabat'] as num) > 0)
+          ? channelPricesData['talabat'].toString()
+          : '',
+    );
+    _keetaPriceController = TextEditingController(
+      text: (channelPricesData['keeta'] != null && (channelPricesData['keeta'] as num) > 0)
+          ? channelPricesData['keeta'].toString()
+          : '',
+    );
+    _snoonuPriceController = TextEditingController(
+      text: (channelPricesData['snoonu'] != null && (channelPricesData['snoonu'] as num) > 0)
+          ? channelPricesData['snoonu'].toString()
+          : '',
+    );
+    _webPriceController = TextEditingController(
+      text: (channelPricesData['web'] != null && (channelPricesData['web'] as num) > 0)
+          ? channelPricesData['web'].toString()
+          : '',
+    );
+    _posPriceController = TextEditingController(
+      text: (channelPricesData['pos'] != null && (channelPricesData['pos'] as num) > 0)
+          ? channelPricesData['pos'].toString()
+          : '',
+    );
+    _aggregatorMarkupPercentController = TextEditingController();
+
+    _talabatPriceController.addListener(_markDirty);
+    _keetaPriceController.addListener(_markDirty);
+    _snoonuPriceController.addListener(_markDirty);
+    _webPriceController.addListener(_markDirty);
+    _posPriceController.addListener(_markDirty);
+
+    final rawChannelAvail = data['channelAvailability'] as Map<String, dynamic>? ?? {};
+    final isBaseAvail = data['isAvailable'] ?? true;
+    _channelAvailability = {
+      'pos': rawChannelAvail['pos'] ?? isBaseAvail,
+      'web': rawChannelAvail['web'] ?? isBaseAvail,
+      'talabat': rawChannelAvail['talabat'] ?? isBaseAvail,
+      'keeta': rawChannelAvail['keeta'] ?? isBaseAvail,
+      'snoonu': rawChannelAvail['snoonu'] ?? isBaseAvail,
+    };
+
     final expiryTimestamp = data['discountExpiryDate'] as Timestamp?;
     _discountExpiryDate = expiryTimestamp?.toDate();
 
@@ -307,13 +365,52 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     }
     _linkedAllergens = List<String>.from(data['allergenWarnings'] ?? []);
 
-    final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
-    _variants.addAll(variantsData.entries.map((entry) => {
-          'id': entry.key,
-          'name': entry.value['name'] ?? '',
-          'variantprice':
-              (entry.value['variantprice'] as num?)?.toDouble() ?? 0.0,
-        }));
+    final rawVariants = data['variants'] ??
+        data['addons'] ??
+        data['addOns'] ??
+        data['modifiers'] ??
+        data['extras'];
+    if (rawVariants is Map) {
+      _variants.addAll(rawVariants.entries.map((entry) {
+        final val = entry.value is Map
+            ? Map<String, dynamic>.from(entry.value as Map)
+            : <String, dynamic>{};
+        return {
+          'id': entry.key.toString(),
+          'name': val['name'] ?? val['title'] ?? '',
+          'variantprice': ((val['variantprice'] ?? val['price'] ?? val['amount'])
+                      as num?)
+                  ?.toDouble() ??
+              0.0,
+          if (val['recipeId'] != null) 'recipeId': val['recipeId'],
+          if (val['ingredientId'] != null) 'ingredientId': val['ingredientId'],
+          if (val['ingredientQuantity'] != null)
+            'ingredientQuantity': val['ingredientQuantity'],
+          if (val['ingredientUnit'] != null)
+            'ingredientUnit': val['ingredientUnit'],
+          if (val['ingredients'] != null) 'ingredients': val['ingredients'],
+        };
+      }));
+    } else if (rawVariants is Iterable) {
+      _variants.addAll(rawVariants.whereType<Map>().map((val) {
+        final map = Map<String, dynamic>.from(val);
+        return {
+          'id': map['id']?.toString() ?? UniqueKey().toString(),
+          'name': map['name'] ?? map['title'] ?? '',
+          'variantprice': ((map['variantprice'] ?? map['price'] ?? map['amount'])
+                      as num?)
+                  ?.toDouble() ??
+              0.0,
+          if (map['recipeId'] != null) 'recipeId': map['recipeId'],
+          if (map['ingredientId'] != null) 'ingredientId': map['ingredientId'],
+          if (map['ingredientQuantity'] != null)
+            'ingredientQuantity': map['ingredientQuantity'],
+          if (map['ingredientUnit'] != null)
+            'ingredientUnit': map['ingredientUnit'],
+          if (map['ingredients'] != null) 'ingredients': map['ingredients'],
+        };
+      }));
+    }
 
     final tagsData = data['tags'] as Map<String, dynamic>? ?? {};
     _tags.forEach((key, _) {
@@ -347,12 +444,22 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       );
       // Ingredient OOS: gated by feature flag across all candidate branches.
       _isAutoOutOfStock = _menuInventoryIntegrationEnabled &&
-          OutOfStockResolver.isIngredientOOS(
-            data,
-            targetBranchIds.isNotEmpty ? targetBranchIds.first : '',
-            ingredientTrackingEnabled: _menuInventoryIntegrationEnabled,
-          );
-      _autoOutOfStockReason = null;
+          targetBranchIds.any((b) => OutOfStockResolver.isIngredientOOS(
+                data,
+                b,
+                ingredientTrackingEnabled: _menuInventoryIntegrationEnabled,
+              ));
+      final firstOosBranch = targetBranchIds
+          .where((b) => OutOfStockResolver.isIngredientOOS(
+                data,
+                b,
+                ingredientTrackingEnabled: _menuInventoryIntegrationEnabled,
+              ))
+          .firstOrNull;
+      _autoOutOfStockReason = firstOosBranch != null
+          ? MenuItemStockAssessmentService.computedUnavailableReasonForBranch(
+              data, firstOosBranch)
+          : null;
     }
 
     // Load existing recipe link
@@ -678,6 +785,17 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     _sortOrderController.dispose();
     _discountedPriceController.dispose();
     _caloriesController.dispose();
+    _talabatPriceController.removeListener(_markDirty);
+    _keetaPriceController.removeListener(_markDirty);
+    _snoonuPriceController.removeListener(_markDirty);
+    _webPriceController.removeListener(_markDirty);
+    _posPriceController.removeListener(_markDirty);
+    _talabatPriceController.dispose();
+    _keetaPriceController.dispose();
+    _snoonuPriceController.dispose();
+    _webPriceController.dispose();
+    _posPriceController.dispose();
+    _aggregatorMarkupPercentController.dispose();
     for (var controller in _ingredientQtyControllers.values) {
       controller.dispose();
     }
@@ -685,6 +803,9 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       controller.dispose();
     }
     for (var controller in _variantPriceControllers.values) {
+      controller.dispose();
+    }
+    for (var controller in _variantIngredientQtyControllers.values) {
       controller.dispose();
     }
     for (var controller in _instructionControllers.values) {
@@ -821,12 +942,34 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
         variantsMap[variant['id']] = {
           'name': variant['name'],
           'variantprice': variant['variantprice'],
+          if (variant['recipeId'] != null) 'recipeId': variant['recipeId'],
+          if (variant['ingredientId'] != null)
+            'ingredientId': variant['ingredientId'],
+          if (variant['ingredientQuantity'] != null)
+            'ingredientQuantity': variant['ingredientQuantity'],
+          if (variant['ingredientUnit'] != null)
+            'ingredientUnit': variant['ingredientUnit'],
+          if (variant['ingredients'] != null)
+            'ingredients': variant['ingredients'],
         };
       }
     }
 
     final double? discountedPrice =
         double.tryParse(_discountedPriceController.text);
+
+    // Build channel prices map
+    final Map<String, dynamic> channelPricesMap = {};
+    final tPrice = double.tryParse(_talabatPriceController.text.trim());
+    if (tPrice != null && tPrice > 0) channelPricesMap['talabat'] = tPrice;
+    final kPrice = double.tryParse(_keetaPriceController.text.trim());
+    if (kPrice != null && kPrice > 0) channelPricesMap['keeta'] = kPrice;
+    final sPrice = double.tryParse(_snoonuPriceController.text.trim());
+    if (sPrice != null && sPrice > 0) channelPricesMap['snoonu'] = sPrice;
+    final wPrice = double.tryParse(_webPriceController.text.trim());
+    if (wPrice != null && wPrice > 0) channelPricesMap['web'] = wPrice;
+    final pPrice = double.tryParse(_posPriceController.text.trim());
+    if (pPrice != null && pPrice > 0) channelPricesMap['pos'] = pPrice;
 
     final data = {
       'name': _nameController.text.trim(),
@@ -841,6 +984,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       'EstimatedTime': _estimatedTimeController.text.trim(),
       'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
       'isAvailable': _isAvailable,
+      'channelAvailability': _channelAvailability,
+      'channelPrices': channelPricesMap.isNotEmpty ? channelPricesMap : null,
       'isPopular': _isPopular,
       'isVeg': _isVeg,
       'calories': int.tryParse(_caloriesController.text.trim()),
@@ -849,6 +994,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       'branchIds': branchIdsToSave,
       'tags': _tags,
       'variants': variantsMap.isNotEmpty ? variantsMap : null,
+      'addons': variantsMap.isNotEmpty ? variantsMap.values.toList() : null,
       'discountExpiryDate': _discountExpiryDate != null
           ? Timestamp.fromDate(_discountExpiryDate!)
           : null,
@@ -937,29 +1083,50 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
       if (!mounted) return;
       if (_isEdit) {
-        final filterService = context.read<BranchFilterService>();
-        final currentBranch = filterService.selectedBranchId;
-        final List<String> branchIdsForStock = (currentBranch != null && currentBranch.isNotEmpty)
-            ? <String>[currentBranch]
-            : List<String>.from(_selectedBranchIds.isNotEmpty ? _selectedBranchIds : branchIdsToSave);
-
-        if (!_isOutOfStock || branchIdsForStock.isNotEmpty) {
-          final oosData = MenuItemStockAssessmentService.manualOutOfStockUpdate(
-            branchIds: branchIdsForStock.isNotEmpty
-                ? branchIdsForStock
-                : <String>['_placeholder_'],
-            isOutOfStock: _isOutOfStock,
+        if (_menuInventoryIntegrationEnabled) {
+          final computedFields = MenuItemStockAssessmentService.buildComputedAvailabilityFields(
+            targetBranchIds: branchIdsToSave,
+            assessmentsByBranch: _lastAssessmentsByBranch,
+            isManualOutOfStock: _isOutOfStock,
+            existingData: widget.doc?.data() as Map<String, dynamic>?,
             updatedBy: userScope.userIdentifier,
           );
-          data.addAll(oosData);
+          data.addAll(computedFields);
+        } else {
+          final filterService = context.read<BranchFilterService>();
+          final currentBranch = filterService.selectedBranchId;
+          final List<String> branchIdsForStock = (currentBranch != null && currentBranch.isNotEmpty)
+              ? <String>[currentBranch]
+              : List<String>.from(_selectedBranchIds.isNotEmpty ? _selectedBranchIds : branchIdsToSave);
+
+          if (!_isOutOfStock || branchIdsForStock.isNotEmpty) {
+            final oosData = MenuItemStockAssessmentService.manualOutOfStockUpdate(
+              branchIds: branchIdsForStock.isNotEmpty
+                  ? branchIdsForStock
+                  : <String>['_placeholder_'],
+              isOutOfStock: _isOutOfStock,
+              updatedBy: userScope.userIdentifier,
+            );
+            data.addAll(oosData);
+          }
         }
         await db.collection('menu_items').doc(docId).update(data);
       } else {
-        data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
-          branchIds: branchIdsToSave,
-          isOutOfStock: _isOutOfStock,
-          updatedBy: userScope.userIdentifier,
-        ));
+        if (_menuInventoryIntegrationEnabled) {
+          final computedFields = MenuItemStockAssessmentService.buildComputedAvailabilityFields(
+            targetBranchIds: branchIdsToSave,
+            assessmentsByBranch: _lastAssessmentsByBranch,
+            isManualOutOfStock: _isOutOfStock,
+            updatedBy: userScope.userIdentifier,
+          );
+          data.addAll(computedFields);
+        } else {
+          data.addAll(MenuItemStockAssessmentService.manualOutOfStockCreateFields(
+            branchIds: branchIdsToSave,
+            isOutOfStock: _isOutOfStock,
+            updatedBy: userScope.userIdentifier,
+          ));
+        }
         await db.collection('menu_items').doc(docId).set(data);
       }
 
@@ -1015,13 +1182,30 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       return false;
     }
 
-    final userScope = context.read<UserScopeService>();
-    final filterService = context.read<BranchFilterService>();
+    _lastAssessmentsByBranch.clear();
 
-    // Determine which branches to validate stock against
-    final branchIdsToCheck = filterService.selectedBranchId != null
+    // Evaluate stock individually for every branch being saved
+    for (final branchId in branchIdsToSave) {
+      final branchAssessment = _stockAssessmentService.assessDraftMenuItem(
+        menuItemId: widget.doc?.id ?? '__draft__',
+        menuItemName: itemName,
+        recipeId: _linkedRecipeId,
+        recipeName: _linkedRecipeName,
+        ingredientLines: _ingredientLines,
+        ingredients: _allIngredients,
+        quantity: 1,
+        branchIds: [branchId],
+      );
+      _lastAssessmentsByBranch[branchId] = branchAssessment;
+    }
+
+    final filterService = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+
+    // Overall assessment across branches for confirmation prompt
+    final branchesToPrompt = filterService.selectedBranchId != null
         ? [filterService.selectedBranchId!]
-        : userScope.branchIds;
+        : (branchIdsToSave.isNotEmpty ? branchIdsToSave : userScope.branchIds);
 
     final assessment = _stockAssessmentService.assessDraftMenuItem(
       menuItemId: widget.doc?.id ?? '__draft__',
@@ -1031,12 +1215,12 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
       ingredientLines: _ingredientLines,
       ingredients: _allIngredients,
       quantity: 1,
-      branchIds: branchIdsToCheck,
+      branchIds: branchesToPrompt,
     );
 
     final String branchContext = filterService.selectedBranchId != null
         ? filterService.getBranchName(filterService.selectedBranchId!)
-        : 'All Branches';
+        : 'All Saved Branches';
 
     if (!assessment.needsAttention) {
       return true;
@@ -1107,7 +1291,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                     ),
                   ),
                 ),
-                if (hasBlockingIssues && branchIdsToCheck.isNotEmpty) ...[
+                if (hasBlockingIssues && branchesToPrompt.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Text(
                     'If you continue, POS will block this dish dynamically until the ingredient stock is refilled. This will not create a manual out-of-stock override for $branchContext.',
@@ -1417,6 +1601,7 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
     final varId = v['id'].toString();
     _variantNameControllers.remove(varId)?.dispose();
     _variantPriceControllers.remove(varId)?.dispose();
+    _variantIngredientQtyControllers.remove(varId)?.dispose();
     setState(() => _variants.removeAt(index));
   }
 
@@ -1498,6 +1683,8 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                                 ],
                                 const SizedBox(height: 20),
                                 _buildVariantsCard(),
+                                const SizedBox(height: 20),
+                                _buildAggregatorPricingCard(),
                                 const SizedBox(height: 20),
                                 _buildTagsCard(),
                                 const SizedBox(height: 20),
@@ -1913,11 +2100,11 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
   Widget _buildVariantsCard() {
     return _card(
       icon: Icons.tune_rounded,
-      title: 'Variants',
+      title: 'Variants & Add-ons',
       trailing: TextButton.icon(
         onPressed: _addVariant,
         icon: const Icon(Icons.add, size: 18),
-        label: const Text('Add Variant'),
+        label: const Text('Add Variant / Add-on'),
         style: TextButton.styleFrom(foregroundColor: _primary),
       ),
       child: Column(
@@ -1931,8 +2118,23 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                 border: Border.all(color: _border),
               ),
               child: Center(
-                child: Text('No variants added',
-                    style: TextStyle(color: _textMuted)),
+                child: Column(
+                  children: [
+                    Icon(Icons.layers_clear_outlined,
+                        size: 32, color: _textMuted),
+                    const SizedBox(height: 8),
+                    Text(
+                      'No variants or add-ons configured for this dish',
+                      style: TextStyle(
+                          color: _textMuted, fontWeight: FontWeight.w500),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Click "Add Variant / Add-on" above to add customizable options (e.g. Extra Cheese, Double Patty).',
+                      style: TextStyle(color: _textMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
               ),
             )
           else
@@ -1950,65 +2152,251 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
                   text: (v['variantprice'] as num?)?.toStringAsFixed(2) ?? '0.00',
                 ),
               );
+              final qtyCtrl = _variantIngredientQtyControllers.putIfAbsent(
+                varId,
+                () => TextEditingController(
+                  text: (v['ingredientQuantity'] as num?)?.toString() ?? '1',
+                ),
+              );
+
+              final String linkType = v['ingredientId'] != null &&
+                      v['ingredientId'].toString().isNotEmpty
+                  ? 'ingredient'
+                  : (v['recipeId'] != null &&
+                          v['recipeId'].toString().isNotEmpty
+                      ? 'recipe'
+                      : 'none');
+
               return Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(14),
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: _surface,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                   border: Border.all(color: _border),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.label_outline, size: 20, color: _primary),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 3,
-                      child: TextField(
-                        controller: nameCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Variant Name',
-                          border: OutlineInputBorder(),
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                    Row(
+                      children: [
+                        Icon(Icons.layers_outlined, size: 20, color: _primary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: nameCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Variant / Add-on Name (e.g. Extra Cheese)',
+                              border: OutlineInputBorder(),
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                            ),
+                            onChanged: (val) {
+                              _variants[i]['name'] = val;
+                              _isDirty = true;
+                            },
+                          ),
                         ),
-                        onChanged: (val) {
-                          _variants[i]['name'] = val;
-                          _isDirty = true;
-                        },
-                      ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: priceCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Extra Price',
+                              border: OutlineInputBorder(),
+                              prefixText: 'QAR ',
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 10),
+                            ),
+                            keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true),
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(
+                                  RegExp(r'[0-9.]')),
+                            ],
+                            onChanged: (val) {
+                              final parsed = double.tryParse(val) ?? 0.0;
+                              _variants[i]['variantprice'] =
+                                  parsed >= 0 ? parsed : 0.0;
+                              _isDirty = true;
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.delete_outline,
+                              color: Colors.red, size: 20),
+                          onPressed: () => _removeVariant(i),
+                          tooltip: 'Remove Variant',
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: priceCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Extra Price',
-                          border: OutlineInputBorder(),
-                          prefixText: 'QAR ',
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                    const SizedBox(height: 12),
+                    // Linkage Type & Settings
+                    Row(
+                      children: [
+                        const Text(
+                          'Stock Link:',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                        keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
-                        inputFormatters: [
-                          FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+                        const SizedBox(width: 12),
+                        ChoiceChip(
+                          label: const Text('None'),
+                          selected: linkType == 'none',
+                          onSelected: (selected) {
+                            if (selected) {
+                              setState(() {
+                                v.remove('recipeId');
+                                v.remove('ingredientId');
+                                v.remove('ingredientQuantity');
+                                v.remove('ingredientUnit');
+                                _isDirty = true;
+                              });
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: const Text('Raw Ingredient'),
+                          selected: linkType == 'ingredient',
+                          onSelected: (selected) {
+                            if (selected) {
+                              setState(() {
+                                v.remove('recipeId');
+                                if (_allIngredients.isNotEmpty) {
+                                  v['ingredientId'] = _allIngredients.first.id;
+                                  v['ingredientUnit'] =
+                                      _allIngredients.first.unit;
+                                  v['ingredientQuantity'] = 1.0;
+                                }
+                                _isDirty = true;
+                              });
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          label: const Text('Sub-Recipe'),
+                          selected: linkType == 'recipe',
+                          onSelected: (selected) {
+                            if (selected) {
+                              setState(() {
+                                v.remove('ingredientId');
+                                v.remove('ingredientQuantity');
+                                v.remove('ingredientUnit');
+                                if (_allRecipes.isNotEmpty) {
+                                  v['recipeId'] =
+                                      _allRecipes.first['id']?.toString();
+                                }
+                                _isDirty = true;
+                              });
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    if (linkType == 'ingredient' && _allIngredients.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: DropdownButtonFormField<String>(
+                              value: v['ingredientId']?.toString() ??
+                                  _allIngredients.first.id,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Select Raw Ingredient',
+                                border: OutlineInputBorder(),
+                                contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 10),
+                                prefixIcon: Icon(Icons.egg_alt_outlined, size: 18),
+                              ),
+                              items: _allIngredients.map((ing) {
+                                return DropdownMenuItem<String>(
+                                  value: ing.id,
+                                  child: Text(
+                                    '${ing.name} (${ing.unit})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (selectedId) {
+                                if (selectedId == null) return;
+                                final found = _allIngredients
+                                    .where((item) => item.id == selectedId)
+                                    .firstOrNull;
+                                setState(() {
+                                  v['ingredientId'] = selectedId;
+                                  if (found != null) {
+                                    v['ingredientUnit'] = found.unit;
+                                  }
+                                  _isDirty = true;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: qtyCtrl,
+                              decoration: InputDecoration(
+                                labelText: 'Qty per add-on',
+                                suffixText: v['ingredientUnit']?.toString() ??
+                                    'unit',
+                                border: const OutlineInputBorder(),
+                                contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 10),
+                              ),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                      decimal: true),
+                              onChanged: (val) {
+                                final parsed = double.tryParse(val) ?? 1.0;
+                                v['ingredientQuantity'] =
+                                    parsed > 0 ? parsed : 1.0;
+                                _isDirty = true;
+                              },
+                            ),
+                          ),
                         ],
-                        onChanged: (val) {
-                          final parsed = double.tryParse(val) ?? 0.0;
-                          _variants[i]['variantprice'] =
-                              parsed >= 0 ? parsed : 0.0;
-                          _isDirty = true;
+                      ),
+                    ],
+                    if (linkType == 'recipe' && _allRecipes.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String?>(
+                        value: v['recipeId']?.toString(),
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Linked Sub-Recipe / Kitchen Prep',
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          prefixIcon:
+                              Icon(Icons.restaurant_menu_outlined, size: 18),
+                        ),
+                        items: _allRecipes.map((r) {
+                          final rId = r['id']?.toString() ?? '';
+                          final rName = r['name']?.toString() ?? 'Recipe';
+                          return DropdownMenuItem<String?>(
+                            value: rId,
+                            child: Text(rName, overflow: TextOverflow.ellipsis),
+                          );
+                        }).toList(),
+                        onChanged: (selectedId) {
+                          setState(() {
+                            v['recipeId'] = selectedId;
+                            _isDirty = true;
+                          });
                         },
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline,
-                          color: Colors.red, size: 20),
-                      onPressed: () => _removeVariant(i),
-                    ),
+                    ],
                   ],
                 ),
               );
@@ -2221,13 +2609,21 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
 
     return _card(
       icon: Icons.storefront_rounded,
-      title: 'Availability',
+      title: 'Availability & Channels',
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _toggleRow(
-              'Available for Order', _isAvailable, Icons.check_circle_outline,
+              'Available for Order (Master)', _isAvailable, Icons.check_circle_outline,
               (val) {
-            setState(() => _isAvailable = val);
+            setState(() {
+              _isAvailable = val;
+              if (!val) {
+                _channelAvailability.updateAll((key, value) => false);
+              } else {
+                _channelAvailability.updateAll((key, value) => true);
+              }
+            });
           }),
           const Divider(height: 16),
           // Out of stock toggle
@@ -2292,6 +2688,265 @@ class _DishEditScreenLargeState extends State<DishEditScreenLarge> {
               },
               activeColor: _primary,
             ),
+          ),
+          const SizedBox(height: 16),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+
+          // Channel specific section
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Channel Availability (86 Control)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: _textMuted,
+                ),
+              ),
+              if (_isEdit)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: _isLiveSyncingChannels
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded, size: 14),
+                  label: const Text('Live Sync', style: TextStyle(fontSize: 11)),
+                  onPressed: _isLiveSyncingChannels ? null : _sync86Now,
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+
+          _buildChannelSwitch('pos', 'In-Store POS', Icons.point_of_sale_rounded, Colors.blue),
+          _buildChannelSwitch('web', 'Web & App', Icons.language_rounded, Colors.teal),
+          _buildChannelSwitch('talabat', 'Talabat', Icons.delivery_dining_rounded, Colors.orange),
+          _buildChannelSwitch('keeta', 'Keeta', Icons.shopping_bag_outlined, Colors.amber.shade800),
+          _buildChannelSwitch('snoonu', 'Snoonu', Icons.storefront_rounded, Colors.red),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChannelSwitch(String channelKey, String label, IconData icon, Color color) {
+    final isEnabled = _channelAvailability[channelKey] ?? true;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: isEnabled ? FontWeight.w500 : FontWeight.normal,
+                color: isEnabled ? _text : _textMuted,
+              ),
+            ),
+          ),
+          Switch.adaptive(
+            value: isEnabled,
+            activeColor: color,
+            onChanged: (val) {
+              setState(() {
+                _channelAvailability[channelKey] = val;
+                _markDirty();
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _sync86Now() async {
+    if (widget.doc == null) return;
+    setState(() => _isLiveSyncingChannels = true);
+    final userScope = context.read<UserScopeService>();
+    final filter = context.read<BranchFilterService>();
+    final branchId = filter.effectiveSelectedBranchId(userScope.branchIds) ??
+        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+
+    try {
+      final service = AggregatorControlsService();
+      for (final entry in _channelAvailability.entries) {
+        await service.syncItemAvailability(
+          itemId: widget.doc!.id,
+          branchId: branchId,
+          isAvailable: entry.value,
+          channels: [entry.key],
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Omnichannel 86 status synced with aggregators'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Sync failed: $e'), backgroundColor: Colors.red),
+      );
+    } finally {
+      if (mounted) setState(() => _isLiveSyncingChannels = false);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //  AGGREGATOR & OMNICHANNEL PRICING CARD
+  // ─────────────────────────────────────────────────────────────────────────────
+  Widget _buildAggregatorPricingCard() {
+    return _card(
+      icon: Icons.price_change_outlined,
+      title: 'Aggregator & Channel Pricing',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Set custom price overrides for delivery platforms (0 or empty = uses base price)',
+            style: TextStyle(fontSize: 12, color: _textMuted),
+          ),
+          const SizedBox(height: 12),
+          // Quick markup calculator
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _subtleSurface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: _border),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.calculate_outlined, size: 20, color: _primary),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Auto Markup Calculator',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _text,
+                        ),
+                      ),
+                      Text(
+                        'Apply a percentage increase over base price to aggregators',
+                        style: TextStyle(fontSize: 11, color: _textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 70,
+                  child: TextField(
+                    controller: _aggregatorMarkupPercentController,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      hintText: '+15%',
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  onPressed: () {
+                    final base = double.tryParse(_priceController.text.trim()) ?? 0.0;
+                    final pct = double.tryParse(
+                        _aggregatorMarkupPercentController.text.replaceAll('%', '').trim());
+                    if (base > 0 && pct != null && pct > 0) {
+                      final markedUp = (base * (1 + (pct / 100))).toStringAsFixed(2);
+                      setState(() {
+                        _talabatPriceController.text = markedUp;
+                        _keetaPriceController.text = markedUp;
+                        _snoonuPriceController.text = markedUp;
+                        _markDirty();
+                      });
+                    }
+                  },
+                  child: const Text('Apply'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          Row(
+            children: [
+              Expanded(
+                child: _textField(
+                  controller: _talabatPriceController,
+                  label: 'Talabat Price (QAR)',
+                  prefixText: 'QAR ',
+                  helperText: 'Talabat menu price',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _textField(
+                  controller: _keetaPriceController,
+                  label: 'Keeta Price (QAR)',
+                  prefixText: 'QAR ',
+                  helperText: 'Keeta menu price',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          Row(
+            children: [
+              Expanded(
+                child: _textField(
+                  controller: _snoonuPriceController,
+                  label: 'Snoonu Price (QAR)',
+                  prefixText: 'QAR ',
+                  helperText: 'Snoonu menu price',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: _textField(
+                  controller: _webPriceController,
+                  label: 'Direct Web / App Price (QAR)',
+                  prefixText: 'QAR ',
+                  helperText: 'Direct customer ordering price',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          Row(
+            children: [
+              Expanded(
+                child: _textField(
+                  controller: _posPriceController,
+                  label: 'POS Price Override (QAR)',
+                  prefixText: 'QAR ',
+                  helperText: 'In-store price (optional override)',
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                ),
+              ),
+            ],
           ),
         ],
       ),

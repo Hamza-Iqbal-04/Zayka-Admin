@@ -28,6 +28,8 @@ import '../../services/core/feature_access_matrix.dart';
 import '../inventory/bulk_upload_studio.dart';
 import '../../services/inventory/bulk_import_service.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../services/aggregators/aggregator_controls_service.dart';
+import '../../Widgets/Permissions.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -105,6 +107,9 @@ class _InventoryScreenState extends State<InventoryScreen>
       return const MenuManagementScreenLarge();
     }
 
+    final userScope = context.watch<UserScopeService>();
+    final canManageMenu = userScope.can(Permissions.canManageInventory);
+
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
@@ -126,6 +131,19 @@ class _InventoryScreenState extends State<InventoryScreen>
             tooltip: 'Bulk Upload Studio',
           ),
           if (!_showAiTrendingTab || _tabController.index != 2)
+          Container(
+            margin: const EdgeInsets.only(right: 8),
+            decoration: BoxDecoration(
+              color: Colors.orange.withOpacity(0.15),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: IconButton(
+              icon: const Icon(Icons.cloud_upload_outlined, color: Colors.orange),
+              onPressed: () => _showPushCatalogDialog(context),
+              tooltip: 'Push Catalog to Aggregators',
+            ),
+          ),
+          if (canManageMenu)
             Container(
               margin: const EdgeInsets.only(right: 16),
               decoration: BoxDecoration(
@@ -239,6 +257,93 @@ class _InventoryScreenState extends State<InventoryScreen>
       context: context,
       builder: (context) => const _MenuItemDialog(),
     );
+  }
+
+  Future<void> _showPushCatalogDialog(BuildContext context) async {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final branchId = branchFilter.effectiveSelectedBranchId(userScope.branchIds) ??
+        (userScope.branchIds.isNotEmpty ? userScope.branchIds.first : '');
+
+    if (branchId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please select a branch first')),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.cloud_upload_outlined, color: Color(0xFF8AB4F8)),
+            SizedBox(width: 8),
+            Text('Push Menu Catalog'),
+          ],
+        ),
+        content: const Text(
+          'Push the current menu catalog and channel pricing overrides to connected aggregators (Talabat, Keeta) for this branch?\n\n'
+          'This will publish your live categories, items, and aggregator price overrides.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFF8AB4F8)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Push Catalog'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => const Center(
+        child: Card(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 16),
+                Text('Publishing catalog to aggregators...'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    try {
+      final service = AggregatorControlsService();
+      final result = await service.pushMenuCatalog(branchId: branchId);
+      if (mounted) Navigator.pop(context); // Close loading
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result['success'] == true
+                ? 'Catalog pushed successfully to aggregators!'
+                : 'Catalog push finished with warnings. Check diagnostics for details.',
+          ),
+          backgroundColor: result['success'] == true ? Colors.green : Colors.orange,
+        ),
+      );
+    } catch (e) {
+      if (mounted) Navigator.pop(context); // Close loading
+      if (!mounted) return;
+      showAppErrorDialog(context, Exception('Catalog push failed: $e'));
+    }
   }
 
   Future<void> _handleBulkUpload(BuildContext context) async {
@@ -3023,6 +3128,16 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   late TextEditingController _sortOrderController;
   late TextEditingController _discountedPriceController;
   late TextEditingController _caloriesController;
+
+  // Channel Pricing Controllers
+  late TextEditingController _talabatPriceController;
+  late TextEditingController _keetaPriceController;
+  late TextEditingController _snoonuPriceController;
+  late TextEditingController _webPriceController;
+  late TextEditingController _posPriceController;
+  late TextEditingController _aggregatorMarkupPercentController;
+  late Map<String, bool> _channelAvailability;
+
   late bool _isAvailable;
   late bool _isPopular;
   late bool _isOutOfStock;
@@ -3080,6 +3195,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
   ];
 
   final List<Map<String, dynamic>> _variants = [];
+  final Map<String, TextEditingController> _variantIngredientQtyControllers = {};
   final Map<String, bool> _tags = {
     'Vegan': false,
     'Gluten-Free': false,
@@ -3128,6 +3244,44 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     _preparationTime = (data['preparationTime'] as num?)?.toInt() ?? 15;
     _caloriesController = TextEditingController(
         text: (data['calories'] as num?)?.toString() ?? '');
+
+    final channelPricesData = data['channelPrices'] as Map<String, dynamic>? ?? {};
+    _talabatPriceController = TextEditingController(
+      text: (channelPricesData['talabat'] != null && (channelPricesData['talabat'] as num) > 0)
+          ? channelPricesData['talabat'].toString()
+          : '',
+    );
+    _keetaPriceController = TextEditingController(
+      text: (channelPricesData['keeta'] != null && (channelPricesData['keeta'] as num) > 0)
+          ? channelPricesData['keeta'].toString()
+          : '',
+    );
+    _snoonuPriceController = TextEditingController(
+      text: (channelPricesData['snoonu'] != null && (channelPricesData['snoonu'] as num) > 0)
+          ? channelPricesData['snoonu'].toString()
+          : '',
+    );
+    _webPriceController = TextEditingController(
+      text: (channelPricesData['web'] != null && (channelPricesData['web'] as num) > 0)
+          ? channelPricesData['web'].toString()
+          : '',
+    );
+    _posPriceController = TextEditingController(
+      text: (channelPricesData['pos'] != null && (channelPricesData['pos'] as num) > 0)
+          ? channelPricesData['pos'].toString()
+          : '',
+    );
+    _aggregatorMarkupPercentController = TextEditingController();
+
+    final rawChannelAvail = data['channelAvailability'] as Map<String, dynamic>? ?? {};
+    _channelAvailability = {
+      'pos': rawChannelAvail['pos'] ?? _isAvailable,
+      'web': rawChannelAvail['web'] ?? _isAvailable,
+      'talabat': rawChannelAvail['talabat'] ?? _isAvailable,
+      'keeta': rawChannelAvail['keeta'] ?? _isAvailable,
+      'snoonu': rawChannelAvail['snoonu'] ?? _isAvailable,
+    };
+
     final userScope = context.read<UserScopeService>();
     _selectedCategoryId = data['categoryId'];
     _selectedBranchIds = List<String>.from(data['branchIds'] ?? []);
@@ -3137,12 +3291,26 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     _fetchWeeklySales();
 
     final variantsData = data['variants'] as Map<String, dynamic>? ?? {};
-    _variants.addAll(variantsData.entries.map((entry) => {
-          'id': entry.key,
-          'name': entry.value['name'] ?? '',
-          'variantprice':
-              (entry.value['variantprice'] as num?)?.toDouble() ?? 0.0,
-        }));
+    _variants.addAll(variantsData.entries.map((entry) {
+      final val = entry.value is Map
+          ? Map<String, dynamic>.from(entry.value as Map)
+          : <String, dynamic>{};
+      return {
+        'id': entry.key,
+        'name': val['name'] ?? '',
+        'variantprice': ((val['variantprice'] ?? val['price'] ?? val['amount'])
+                    as num?)
+                ?.toDouble() ??
+            0.0,
+        if (val['recipeId'] != null) 'recipeId': val['recipeId'],
+        if (val['ingredientId'] != null) 'ingredientId': val['ingredientId'],
+        if (val['ingredientQuantity'] != null)
+          'ingredientQuantity': val['ingredientQuantity'],
+        if (val['ingredientUnit'] != null)
+          'ingredientUnit': val['ingredientUnit'],
+        if (val['ingredients'] != null) 'ingredients': val['ingredients'],
+      };
+    }));
 
     final tagsData = data['tags'] as Map<String, dynamic>? ?? {};
     _tags.forEach((key, value) {
@@ -3410,6 +3578,16 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     _sortOrderController.dispose();
     _discountedPriceController.dispose();
     _caloriesController.dispose();
+    _talabatPriceController.dispose();
+    _keetaPriceController.dispose();
+    _snoonuPriceController.dispose();
+    _webPriceController.dispose();
+    _posPriceController.dispose();
+    _aggregatorMarkupPercentController.dispose();
+    for (final ctrl in _variantIngredientQtyControllers.values) {
+      ctrl.dispose();
+    }
+    _variantIngredientQtyControllers.clear();
     super.dispose();
   }
 
@@ -3456,6 +3634,15 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
         variantsMap[variant['id']] = {
           'name': variant['name'],
           'variantprice': variant['variantprice'],
+          if (variant['recipeId'] != null) 'recipeId': variant['recipeId'],
+          if (variant['ingredientId'] != null)
+            'ingredientId': variant['ingredientId'],
+          if (variant['ingredientQuantity'] != null)
+            'ingredientQuantity': variant['ingredientQuantity'],
+          if (variant['ingredientUnit'] != null)
+            'ingredientUnit': variant['ingredientUnit'],
+          if (variant['ingredients'] != null)
+            'ingredients': variant['ingredients'],
         };
       }
     }
@@ -3463,8 +3650,19 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     final double? discountedPrice =
         double.tryParse(_discountedPriceController.text);
 
-    // âœ… CRITICAL FIX: Prepare the base data map
-    // We do NOT include 'outOfStockBranches' here for edits to avoid the race condition.
+    final Map<String, dynamic> channelPricesMap = {};
+    final tPrice = double.tryParse(_talabatPriceController.text.trim());
+    if (tPrice != null && tPrice > 0) channelPricesMap['talabat'] = tPrice;
+    final kPrice = double.tryParse(_keetaPriceController.text.trim());
+    if (kPrice != null && kPrice > 0) channelPricesMap['keeta'] = kPrice;
+    final sPrice = double.tryParse(_snoonuPriceController.text.trim());
+    if (sPrice != null && sPrice > 0) channelPricesMap['snoonu'] = sPrice;
+    final wPrice = double.tryParse(_webPriceController.text.trim());
+    if (wPrice != null && wPrice > 0) channelPricesMap['web'] = wPrice;
+    final pPrice = double.tryParse(_posPriceController.text.trim());
+    if (pPrice != null && pPrice > 0) channelPricesMap['pos'] = pPrice;
+
+    // Base data map
     final data = {
       'name': _nameController.text.trim(),
       'name_ar': _nameArController.text.trim(),
@@ -3478,6 +3676,8 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       'EstimatedTime': _estimatedTimeController.text.trim(),
       'sortOrder': int.tryParse(_sortOrderController.text) ?? 0,
       'isAvailable': _isAvailable,
+      'channelAvailability': _channelAvailability,
+      'channelPrices': channelPricesMap.isNotEmpty ? channelPricesMap : null,
       'isPopular': _isPopular,
       'isVeg': _isVeg,
       'calories': int.tryParse(_caloriesController.text.trim()),
@@ -4370,6 +4570,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
 
   void _removeVariant(int index) {
     if (!mounted) return;
+    final vId = _variants[index]['id']?.toString() ?? '$index';
+    _variantIngredientQtyControllers[vId]?.dispose();
+    _variantIngredientQtyControllers.remove(vId);
     setState(() {
       _variants.removeAt(index);
     });
@@ -4380,6 +4583,24 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
     final priceController = TextEditingController(
         text: (variant['variantprice'] as num?)?.toStringAsFixed(2) ?? '0.00');
 
+    final String vId = variant['id']?.toString() ?? '$index';
+    if (!_variantIngredientQtyControllers.containsKey(vId)) {
+      final initialQty = (variant['ingredientQuantity'] as num?)?.toDouble() ?? 1.0;
+      _variantIngredientQtyControllers[vId] = TextEditingController(
+        text: initialQty > 0 ? initialQty.toString() : '1',
+      );
+    }
+    final qtyController = _variantIngredientQtyControllers[vId]!;
+
+    String linkType = 'none';
+    if (variant['ingredientId'] != null &&
+        variant['ingredientId'].toString().isNotEmpty) {
+      linkType = 'ingredient';
+    } else if (variant['recipeId'] != null &&
+        variant['recipeId'].toString().isNotEmpty) {
+      linkType = 'recipe';
+    }
+
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       elevation: 1,
@@ -4387,6 +4608,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
@@ -4395,9 +4617,9 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 const SizedBox(width: 8),
                 Text(
                   'Variant ${index + 1}',
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF8AB4F8),
+                    color: Color(0xFF8AB4F8),
                   ),
                 ),
                 const Spacer(),
@@ -4439,7 +4661,7 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 fillColor: Colors.white,
                 prefixText: 'QAR ',
               ),
-              keyboardType: TextInputType.numberWithOptions(decimal: true),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
               validator: (value) {
                 if (value == null || value.isEmpty) {
                   return 'Please enter a price';
@@ -4454,6 +4676,165 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                 _updateVariant(index, variant);
               },
             ),
+            const SizedBox(height: 12),
+            // Stock Linkage Selector
+            Row(
+              children: [
+                const Text(
+                  'Stock Link:',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                ChoiceChip(
+                  label: const Text('None'),
+                  selected: linkType == 'none',
+                  onSelected: (selected) {
+                    if (selected) {
+                      setState(() {
+                        variant.remove('recipeId');
+                        variant.remove('ingredientId');
+                        variant.remove('ingredientQuantity');
+                        variant.remove('ingredientUnit');
+                        _updateVariant(index, variant);
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Raw Ingredient'),
+                  selected: linkType == 'ingredient',
+                  onSelected: (selected) {
+                    if (selected) {
+                      setState(() {
+                        variant.remove('recipeId');
+                        if (_allIngredients.isNotEmpty) {
+                          variant['ingredientId'] = _allIngredients.first.id;
+                          variant['ingredientUnit'] = _allIngredients.first.unit;
+                          variant['ingredientQuantity'] = 1.0;
+                        }
+                        _updateVariant(index, variant);
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('Sub-Recipe'),
+                  selected: linkType == 'recipe',
+                  onSelected: (selected) {
+                    if (selected) {
+                      setState(() {
+                        variant.remove('ingredientId');
+                        variant.remove('ingredientQuantity');
+                        variant.remove('ingredientUnit');
+                        if (_allRecipes.isNotEmpty) {
+                          variant['recipeId'] = _allRecipes.first['id']?.toString() ?? '';
+                        }
+                        _updateVariant(index, variant);
+                      });
+                    }
+                  },
+                ),
+              ],
+            ),
+            if (linkType == 'ingredient') ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String?>(
+                value: variant['ingredientId']?.toString(),
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Linked Raw Ingredient',
+                  border: OutlineInputBorder(),
+                  filled: true,
+                  fillColor: Colors.white,
+                  prefixIcon: Icon(Icons.egg_outlined, size: 20),
+                ),
+                items: _allIngredients.map((ing) {
+                  return DropdownMenuItem<String?>(
+                    value: ing.id,
+                    child: Text('${ing.name} (${ing.unit})',
+                        overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: (selectedId) {
+                  setState(() {
+                    if (selectedId != null) {
+                      final matched = _allIngredients.firstWhere(
+                        (i) => i.id == selectedId,
+                        orElse: () => _allIngredients.first,
+                      );
+                      variant['ingredientId'] = matched.id;
+                      variant['ingredientUnit'] = matched.unit;
+                      _updateVariant(index, variant);
+                    }
+                  });
+                },
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: qtyController,
+                      decoration: InputDecoration(
+                        labelText: 'Deduction Amount per Add-on Unit',
+                        border: const OutlineInputBorder(),
+                        filled: true,
+                        fillColor: Colors.white,
+                        suffixText: variant['ingredientUnit']?.toString() ?? '',
+                      ),
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (val) {
+                        final parsed = double.tryParse(val) ?? 1.0;
+                        variant['ingredientQuantity'] = parsed > 0 ? parsed : 1.0;
+                        _updateVariant(index, variant);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ] else if (linkType == 'recipe') ...[
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String?>(
+                value: variant['recipeId']?.toString(),
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Linked Sub-Recipe / Kitchen Preparation',
+                  border: OutlineInputBorder(),
+                  filled: true,
+                  fillColor: Colors.white,
+                  prefixIcon: Icon(Icons.restaurant_menu, size: 20),
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('None (No Recipe Deduction)'),
+                  ),
+                  ..._allRecipes.map((r) {
+                    final rId = r['id']?.toString() ?? '';
+                    final rName = r['name']?.toString() ?? 'Recipe';
+                    return DropdownMenuItem<String?>(
+                      value: rId,
+                      child: Text(rName, overflow: TextOverflow.ellipsis),
+                    );
+                  }),
+                ],
+                onChanged: (selectedId) {
+                  setState(() {
+                    if (selectedId == null || selectedId.isEmpty) {
+                      variant.remove('recipeId');
+                    } else {
+                      variant['recipeId'] = selectedId;
+                    }
+                    _updateVariant(index, variant);
+                  });
+                },
+              ),
+            ],
           ],
         ),
       ),
@@ -4762,6 +5143,124 @@ class _MenuItemDialogState extends State<_MenuItemDialog> {
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 12),
+                    // Aggregator & Channel Pricing expansion
+                    Theme(
+                      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                      child: ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.price_change_outlined, color: Color(0xFF8AB4F8), size: 20),
+                        title: const Text(
+                          'Aggregator & Channel Pricing',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                        ),
+                        subtitle: const Text(
+                          'Set platform-specific price overrides',
+                          style: TextStyle(fontSize: 11, color: Colors.grey),
+                        ),
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade50,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Colors.grey.shade200),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _talabatPriceController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Talabat (QAR)',
+                                          border: OutlineInputBorder(),
+                                          filled: true,
+                                          fillColor: Colors.white,
+                                          prefixText: 'QAR ',
+                                          isDense: true,
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _keetaPriceController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Keeta (QAR)',
+                                          border: OutlineInputBorder(),
+                                          filled: true,
+                                          fillColor: Colors.white,
+                                          prefixText: 'QAR ',
+                                          isDense: true,
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _snoonuPriceController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Snoonu (QAR)',
+                                          border: OutlineInputBorder(),
+                                          filled: true,
+                                          fillColor: Colors.white,
+                                          prefixText: 'QAR ',
+                                          isDense: true,
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _webPriceController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Direct Web (QAR)',
+                                          border: OutlineInputBorder(),
+                                          filled: true,
+                                          fillColor: Colors.white,
+                                          prefixText: 'QAR ',
+                                          isDense: true,
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextFormField(
+                                        controller: _posPriceController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'POS (QAR)',
+                                          border: OutlineInputBorder(),
+                                          filled: true,
+                                          fillColor: Colors.white,
+                                          prefixText: 'QAR ',
+                                          isDense: true,
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     // Calories and Preparation Time in one row

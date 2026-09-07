@@ -119,6 +119,12 @@ class ConnectivityService extends ChangeNotifier {
     final online = await ConnectionUtils.hasInternetConnection();
     _isChecking = false;
     _applyProbeResult(online);
+    // Always notify after _isChecking resets so the RETRY button
+    // re-enables in the UI even when the online state didn't change
+    // (e.g. user tapped Retry but still offline). Without this call,
+    // _setOnline() early-exits when value == _isOnline, leaving the
+    // button stuck in the "CHECKING" label indefinitely.
+    notifyListeners();
     return online;
   }
 

@@ -14,6 +14,7 @@ import '../../services/core/dashboard_theme_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/expenses/expense_export_service.dart';
 import '../../services/expenses/expense_service.dart';
+import '../../utils/currency_formatter.dart';
 
 class ExpenseDetailSheet extends StatefulWidget {
   final ExpenseModel expense;
@@ -401,7 +402,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                               children: [
                                 Expanded(
                                     child: _buildMetaItem(context, 'Amount',
-                                        'QAR ${expense.amount.toStringAsFixed(2)}',
+                                        CurrencyFormatter.format(expense.amount),
                                         isBold: true)),
                                 Expanded(
                                     child: _buildMetaItem(context, 'Category',
@@ -534,7 +535,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                         fontWeight: FontWeight.w600)),
                                 subtitle: Text(
                                   item.unitCost != null && item.unitCost! > 0
-                                      ? 'Unit cost: QAR ${item.unitCost!.toStringAsFixed(2)}'
+                                      ? 'Unit cost: ${CurrencyFormatter.format(item.unitCost!)}'
                                       : 'Unit: ${item.unit}',
                                   style: const TextStyle(fontSize: 11),
                                 ),
@@ -649,7 +650,7 @@ class _ExpenseDetailSheetState extends State<ExpenseDetailSheet> {
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                            '${DateFormat('MMM dd, yyyy').format(p.paidAt)} • QAR ${p.amount.toStringAsFixed(2)}',
+                                            '${DateFormat('MMM dd, yyyy').format(p.paidAt)} • ${CurrencyFormatter.format(p.amount)}',
                                             style: const TextStyle(
                                                 fontWeight: FontWeight.bold)),
                                         const SizedBox(height: 4),

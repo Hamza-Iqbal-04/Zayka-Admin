@@ -1105,7 +1105,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   builder: () => Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildSectionTitle(context, 'Sales Snapshot', isDark),
+                      _buildSectionHeaderWithDateFilter(
+                        context,
+                        title: 'Sales Snapshot',
+                        primary: primary,
+                        compact: ResponsiveHelper.isCompactWithinLarge(context),
+                      ),
                       const SizedBox(height: 14),
                       _buildKpiCardsRow(
                         context,
@@ -1179,7 +1184,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                 builder: () => Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _buildSectionTitle(context, 'Live Operations', isDark),
+                    _buildSectionHeaderWithDateFilter(
+                      context,
+                      title: 'Live Operations',
+                      primary: primary,
+                      compact: ResponsiveHelper.isCompactWithinLarge(context),
+                    ),
                     const SizedBox(height: 14),
                     _buildGroupedOrdersActivity(context, primary, isDark,
                         cardBg, glassBorder, premiumShadow, orderState),
@@ -1460,6 +1470,11 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                   _dashboardStatsStream = null;
                   _lastDateRange = null;
                 });
+                // ✅ FIX: _updateStreamsAndFutures is only called from
+                // didChangeDependencies, which does NOT fire on setState.
+                // We must call it explicitly here so new date-ranged streams
+                // are created immediately after the filter changes.
+                _updateStreamsAndFutures(context);
               },
               borderRadius: BorderRadius.circular(9),
               child: AnimatedContainer(
@@ -1532,15 +1547,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final hasOrderError = orderState.hasError;
     final dateWindow = _dateWindow(_selectedDateRange);
     final windowLabel = dateWindow.shortLabel;
-    final totalOrders = stats != null ? stats.orderCount : docs.length;
-    final revenue = stats != null
+    final hasStatsData = stats != null && (stats.orderCount > 0 || docs.isEmpty);
+    final totalOrders = hasStatsData ? stats.orderCount : docs.length;
+    final revenue = hasStatsData
         ? stats.totalRevenue
         : _safeDashboardValue<double>(
             'overview.revenue',
             0,
             () => hasOrderError ? 0.0 : _safeRevenue(docs),
           );
-    final aggregatorSummary = stats != null
+    final aggregatorSummary = hasStatsData
         ? _AggregatorDashboardSummary(
             totalOrders: stats.aggregatorSummary.orderCount,
             activeOrders: stats.activeOrders,
@@ -1563,35 +1579,35 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             ),
             () => _buildAggregatorSummary(docs, aggregatorConfigs),
           );
-    final bestSeller = stats != null
+    final bestSeller = (hasStatsData && stats.bestSeller.isNotEmpty && stats.bestSeller != 'No sales')
         ? stats.bestSeller
         : _safeDashboardValue<String>(
             'overview.bestSeller',
             'Unavailable',
             () => _bestSellerLabelCached(docs),
           );
-    final delayedOrders = stats != null
+    final delayedOrders = hasStatsData
         ? stats.delayedOrders
         : _safeDashboardValue<int>(
             'overview.delayedOrders',
             0,
             () => _delayedOrderCount(docs),
           );
-    final walkInOrders = stats != null
+    final walkInOrders = hasStatsData
         ? stats.walkInOrders
         : _safeDashboardValue<int>(
             'overview.walkInOrders',
             0,
             () => _walkInOrderCount(docs, aggregatorConfigs),
           );
-    final onlineOrders = stats != null
+    final onlineOrders = hasStatsData
         ? stats.onlineOrders
         : _safeDashboardValue<int>(
             'overview.onlineOrders',
             0,
             () => _onlineOrderCount(docs, aggregatorConfigs),
           );
-    final takeawayOrders = stats != null
+    final takeawayOrders = hasStatsData
         ? stats.takeawayOrders
         : _safeDashboardValue<int>(
             'overview.takeawayOrders',
@@ -2276,13 +2292,15 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       child: Builder(
         builder: (context) {
           final docs = orderState.docs;
+          final dateWindow = _dateWindow(_selectedDateRange);
           final hourlyData = <_HourlyOrderData>[];
           var totalRevenue = 0.0;
           var totalOrders = 0;
           final hourlyCount = <int, int>{};
           final hourlyRevenue = <int, double>{};
 
-          if (stats != null) {
+          final hasStatsData = stats != null && (stats.orderCount > 0 || docs.isEmpty);
+          if (hasStatsData) {
             totalOrders = stats.orderCount;
             totalRevenue = stats.totalRevenue;
             for (final h in stats.hourlyData) {
@@ -2295,7 +2313,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
             totalRevenue = _safeRevenue(docs);
             for (final doc in docs) {
               final data = doc.data();
-              final timestamp = _dateValue(data['timestamp']);
+              final timestamp = _dateValue(data['timestamp'] ?? data['createdAt']);
               if (timestamp != null) {
                 final qatarTime = TimeUtils.getRestaurantTime(timestamp);
                 final hour = qatarTime.hour;
@@ -2390,7 +2408,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           Text(
                             orderState.hasError
                                 ? 'Orders unavailable'
-                                : '$totalOrders orders today',
+                                : '$totalOrders orders (${dateWindow.shortLabel})',
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.bold,
@@ -2529,7 +2547,6 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
   }
 
   _DashboardDateWindow _dateWindow(_DashboardDateRange range) {
-    final now = TimeUtils.nowQatar();
     final todayStart = TimeUtils.getBusinessStartDateTime();
     final todayEnd = todayStart.add(const Duration(hours: 24));
     switch (range) {
@@ -2555,10 +2572,16 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
           shortLabel: '7 Days',
         );
       case _DashboardDateRange.month:
+        final monthStart = TimeUtils.restaurantDateTime(
+          todayStart.year,
+          todayStart.month,
+          1,
+          todayStart.hour,
+        );
         return _DashboardDateWindow(
-          start: TimeUtils.restaurantDateTime(now.year, now.month, 1, todayStart.hour),
+          start: monthStart,
           end: todayEnd,
-          label: DateFormat('MMMM').format(now),
+          label: DateFormat('MMMM yyyy').format(todayStart),
           shortLabel: 'Month',
         );
     }
@@ -2900,7 +2923,12 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildSectionTitle(context, 'Aggregator Performance', isDark),
+        _buildSectionHeaderWithDateFilter(
+          context,
+          title: 'Aggregator Performance',
+          primary: primary,
+          compact: ResponsiveHelper.isCompactWithinLarge(context),
+        ),
         const SizedBox(height: 14),
         LargeKpiGrid(
           metrics: [

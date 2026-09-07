@@ -360,6 +360,8 @@ class AttendanceActionGuard {
     required int year,
     required String branchId,
   }) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
     try {
       final snap = await db
           .collection('payroll_runs')
@@ -367,13 +369,16 @@ class AttendanceActionGuard {
           .where('year', isEqualTo: year)
           .get();
       for (final doc in snap.docs) {
-        final status = doc.data()['status']?.toString().toLowerCase().trim() ?? '';
-        if (status == 'cancelled' || status == 'voided') continue;
-        final runBranches = doc.data()['branchIds'];
+        final data = doc.data();
+        final status = data['status']?.toString().toLowerCase().trim() ?? '';
+        if (status == 'cancelled' || status == 'voided' || status == 'deleted') continue;
+        final runBranches = data['branchIds'];
         if (runBranches is List) {
-          if (runBranches.map((b) => b.toString().trim()).contains(branchId.trim())) {
+          if (runBranches.map((b) => b.toString().trim()).contains(cleanBranchId)) {
             return true;
           }
+        } else if (data['branchId']?.toString().trim() == cleanBranchId) {
+          return true;
         }
       }
     } catch (e) {

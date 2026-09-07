@@ -386,7 +386,9 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 _startTimer(clockIn);
               }
             });
-            final elapsed = DateTime.now().difference(clockIn);
+            // [FIX] Use Qatar timezone for elapsed calculation — clockIn is
+            // stored in Qatar time, so the diff must be against Qatar now.
+            final elapsed = TimeUtils.nowQatar().difference(clockIn);
             return AnimatedSwitcher(
               duration: const Duration(milliseconds: 180),
               child: _buildClockOutChip(

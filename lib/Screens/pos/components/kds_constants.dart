@@ -9,20 +9,20 @@ class KDSConfig {
   static const int lateMinutes = 20; // Red (late)
   static const int columnsCount = 3; // 3 orders per row
 
-  // Grid View time thresholds (Odoo Kitchen Display style)
-  static const int gridFreshMinutes = 5; // Green — just arrived
-  static const int gridWarningMinutes = 10; // Orange — waiting too long
-  // 10+ min = Red (urgent)
+  // Grid View time thresholds aligned with List View
+  static const int gridFreshMinutes = 10; // Green — on time (<10 min)
+  static const int gridWarningMinutes = 15; // Orange — warning (10-15 min)
+  // 20+ min = Red (late)
 
   // Delayed alert threshold (configurable)
   static const int delayedAlertMinutes = 15;
 
   /// Color for grid tile background based on elapsed minutes
   static Color getGridTileColor(int elapsedMinutes) {
-    if (elapsedMinutes >= gridWarningMinutes) {
+    if (elapsedMinutes >= lateMinutes) {
       return const Color(0xFFE53935); // Red
     }
-    if (elapsedMinutes >= gridFreshMinutes) {
+    if (elapsedMinutes >= onTimeMinutes) {
       return const Color(0xFFF57C00); // Orange
     }
     return const Color(0xFF43A047); // Green

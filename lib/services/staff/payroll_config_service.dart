@@ -342,6 +342,7 @@ class PayrollConfigService extends ChangeNotifier {
 
   Future<void> updateConfig({
     required String? branchId,
+    String? changedBy,
     int? workingDaysPerMonth,
     double? overtimeMultiplier,
     bool? absentDeductionEnabled,
@@ -451,6 +452,8 @@ class PayrollConfigService extends ChangeNotifier {
         ...snapshotUpdates,
         'branchIds': targetDoc == _defaultDocId ? <String>[] : [targetDoc],
         'scope': targetDoc == _defaultDocId ? 'default' : 'branch',
+        'changed_by': changedBy ?? 'system',
+        'changed_fields': snapshotUpdates.keys.toList(),
         'effective_at': FieldValue.serverTimestamp(),
         'created_at': FieldValue.serverTimestamp(),
       };
@@ -468,7 +471,7 @@ class PayrollConfigService extends ChangeNotifier {
   }
 
   /// Helper to delete a branch-specific override and revert to global default
-  Future<void> removeBranchOverride(String branchId) async {
+  Future<void> removeBranchOverride(String branchId, {String? changedBy}) async {
     if (branchId == _defaultDocId) return; // Cannot delete default
     final defaultSnapshot = getConfigForBranch(null).toMap();
     final batch = _db.batch();
@@ -478,10 +481,22 @@ class PayrollConfigService extends ChangeNotifier {
       'branchIds': [branchId],
       'scope': 'branch',
       'overrideDeleted': true,
+      'changed_by': changedBy ?? 'system',
       'effective_at': FieldValue.serverTimestamp(),
       'created_at': FieldValue.serverTimestamp(),
     });
     await batch.commit();
   }
 
+  /// Stream recent configuration audit history
+  Stream<QuerySnapshot> getConfigHistoryStream({String? branchId, int limit = 10}) {
+    Query q = _db
+        .collection('payroll_config_history')
+        .orderBy('created_at', descending: true)
+        .limit(limit);
+    if (branchId != null) {
+      q = q.where('branchIds', arrayContains: branchId);
+    }
+    return q.snapshots();
+  }
 }

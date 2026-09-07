@@ -74,8 +74,13 @@ AggregatorOrderCharge _safeOrderAggregatorCharge(
 class OrdersScreenLarge extends StatefulWidget {
   final String? initialOrderType;
   final String? initialOrderId;
-  const OrdersScreenLarge(
-      {super.key, this.initialOrderType, this.initialOrderId});
+  final String? initialStatus;
+  const OrdersScreenLarge({
+    super.key,
+    this.initialOrderType,
+    this.initialOrderId,
+    this.initialStatus,
+  });
   @override
   State<OrdersScreenLarge> createState() => _OrdersScreenLargeState();
 }
@@ -94,7 +99,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   String? _selectedOrderId;
   DocumentSnapshot? _selectedOrderDoc;
   String _statusFilter = 'all';
-  final _searchController = TextEditingController();
 
   // Track last branch so we can clear selection when it changes
   String? _lastBranchFilterId;
@@ -113,6 +117,36 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
           _orderTypeMap.values.toList().indexOf(widget.initialOrderType!);
       if (idx != -1) _tabController.animateTo(idx);
     }
+    if (widget.initialStatus != null && widget.initialStatus!.isNotEmpty) {
+      _statusFilter = widget.initialStatus!;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant OrdersScreenLarge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialOrderId != widget.initialOrderId &&
+        widget.initialOrderId != null) {
+      setState(() {
+        _selectedOrderId = widget.initialOrderId;
+        _selectedOrderDoc = null;
+      });
+    }
+    if (oldWidget.initialOrderType != widget.initialOrderType &&
+        widget.initialOrderType != null) {
+      final idx =
+          _orderTypeMap.values.toList().indexOf(widget.initialOrderType!);
+      if (idx != -1 && idx != _tabController.index) {
+        _tabController.animateTo(idx);
+      }
+    }
+    if (oldWidget.initialStatus != widget.initialStatus &&
+        widget.initialStatus != null &&
+        widget.initialStatus!.isNotEmpty) {
+      setState(() {
+        _statusFilter = widget.initialStatus!;
+      });
+    }
   }
 
   void _clearSelectedOrderPostFrame() {
@@ -129,7 +163,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
   @override
   void dispose() {
     _tabController.dispose();
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -386,7 +419,99 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
             onRetry: () => setState(() {}),
           );
         }
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
+        var orders = snapshot.data!;
+
+        // Auto-select document if selectedOrderId is set but selectedOrderDoc is null
+        if (_selectedOrderId != null && _selectedOrderDoc == null) {
+          final matchIndex =
+              orders.indexWhere((order) => order.id == _selectedOrderId);
+          if (matchIndex != -1) {
+            final matchingDoc = orders[matchIndex];
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted &&
+                  _selectedOrderId != null &&
+                  _selectedOrderDoc == null) {
+                setState(() {
+                  _selectedOrderDoc = matchingDoc;
+                });
+              }
+            });
+          }
+        }
+
+        if (_selectedOrderId != null &&
+            !orders.any((order) => order.id == _selectedOrderId)) {
+          _clearSelectedOrderPostFrame();
+        }
+
+        // Apply normalized search filter
+        final cleanQuery = currentSearchQuery.trim().toLowerCase();
+        if (cleanQuery.isNotEmpty) {
+          orders = orders.where((o) {
+            final d = o.data();
+            final orderNum = SafeFirestoreValue.text(
+              d['dailyOrderNumber'],
+              fallback: o.id,
+            ).toLowerCase();
+            final docId = o.id.toLowerCase();
+            final customer =
+                SafeFirestoreValue.text(d['customerName']).toLowerCase();
+            final phone =
+                SafeFirestoreValue.text(d['customerPhone']).toLowerCase();
+            final tableNumber =
+                SafeFirestoreValue.text(d['tableNumber']).toLowerCase();
+            final carPlate =
+                SafeFirestoreValue.text(d['carPlateNumber']).toLowerCase();
+            final address =
+                SafeFirestoreValue.text(d['address']).toLowerCase();
+            final rawItems = d['items'];
+            final itemsMatch = rawItems is Iterable &&
+                rawItems.any((it) {
+                  if (it is Map) {
+                    final name = (it['name'] ?? '').toString().toLowerCase();
+                    return name.contains(cleanQuery);
+                  }
+                  return false;
+                });
+
+            return orderNum.contains(cleanQuery) ||
+                docId.contains(cleanQuery) ||
+                customer.contains(cleanQuery) ||
+                phone.contains(cleanQuery) ||
+                tableNumber.contains(cleanQuery) ||
+                carPlate.contains(cleanQuery) ||
+                address.contains(cleanQuery) ||
+                itemsMatch;
+          }).toList();
+        }
+
+        if (_selectedOrderId != null &&
+            !orders.any((order) => order.id == _selectedOrderId)) {
+          _clearSelectedOrderPostFrame();
+        }
+
+        if (orders.isEmpty) {
+          if (cleanQuery.isNotEmpty) {
+            return Center(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.search_off_rounded,
+                    size: 64, color: Theme.of(context).disabledColor),
+                const SizedBox(height: 16),
+                Text('No orders matching "$cleanQuery"',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).textTheme.bodyMedium?.color)),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      context.read<GlobalSearchService>().clearQuery(),
+                  icon: const Icon(Icons.clear, size: 16),
+                  label: const Text('Clear Search'),
+                ),
+              ]),
+            );
+          }
           return Center(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.receipt_long_outlined,
@@ -398,33 +523,6 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
                       color: Theme.of(context).textTheme.bodySmall?.color)),
             ]),
           );
-        }
-
-        var orders = snapshot.data!;
-        if (_selectedOrderId != null &&
-            !orders.any((order) => order.id == _selectedOrderId)) {
-          _clearSelectedOrderPostFrame();
-        }
-        // Apply search filter
-        if (currentSearchQuery.isNotEmpty) {
-          orders = orders.where((o) {
-            final d = o.data();
-            final orderNum = SafeFirestoreValue.text(
-              d['dailyOrderNumber'],
-              fallback: o.id,
-            ).toLowerCase();
-            final customer =
-                SafeFirestoreValue.text(d['customerName']).toLowerCase();
-            final phone =
-                SafeFirestoreValue.text(d['customerPhone']).toLowerCase();
-            return orderNum.contains(currentSearchQuery) ||
-                customer.contains(currentSearchQuery) ||
-                phone.contains(currentSearchQuery);
-          }).toList();
-        }
-        if (_selectedOrderId != null &&
-            !orders.any((order) => order.id == _selectedOrderId)) {
-          _clearSelectedOrderPostFrame();
         }
 
         return Container(
@@ -632,7 +730,7 @@ class _OrdersScreenLargeState extends State<OrdersScreenLarge>
               Expanded(
                   flex: 2,
                   child: Text(
-                      '${AppConstants.currencySymbol}${total.toStringAsFixed(2)}',
+                      CurrencyFormatter.format(total),
                       style: TextStyle(
                           fontWeight: FontWeight.w700,
                           color: primary,
@@ -1576,7 +1674,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
                 color: isTotal
                     ? Theme.of(context).textTheme.bodyLarge?.color
                     : Theme.of(context).textTheme.bodySmall?.color)),
-        Text('${AppConstants.currencySymbol}${amount.toStringAsFixed(2)}',
+        Text(CurrencyFormatter.format(amount),
             style: TextStyle(
                 fontSize: isTotal ? 16 : 14,
                 fontWeight: isTotal ? FontWeight.w900 : FontWeight.w600,
@@ -1693,11 +1791,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final isCombo = item['isCombo'] == true;
     final hasDiscount = discountedPrice != null && discountedPrice < price;
     final subItems = <Map<String, dynamic>>[];
-    if (isCombo && item['comboSubItems'] is Iterable) {
-      for (final s in item['comboSubItems'] as Iterable) {
-        final safeS = _orderDataMap(s);
-        if (safeS.isNotEmpty) subItems.add(safeS);
-      }
+    if (isCombo && item['comboSubItems'] != null) {
+      subItems.addAll(_orderMapList(item['comboSubItems']));
     }
 
     return Padding(
@@ -1774,13 +1869,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             if (hasDiscount)
               Text(
-                  '${AppConstants.currencySymbol}${(price * qty).toStringAsFixed(2)}',
+                  CurrencyFormatter.format(price * qty),
                   style: TextStyle(
                       fontSize: 12,
                       color: Theme.of(context).disabledColor,
                       decoration: TextDecoration.lineThrough)),
             Text(
-                '${AppConstants.currencySymbol}${(finalPrice * qty).toStringAsFixed(2)}',
+                CurrencyFormatter.format(finalPrice * qty),
                 style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.bold,
@@ -1966,8 +2061,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     );
   }
 
-  Future<void> _approvePricingReview(
-      DocumentReference ref) async {
+  Future<void> _approvePricingReview(DocumentReference ref) async {
+    if (!await NetworkUtils.hasConnectivity()) {
+      if (mounted) NetworkUtils.showNetworkError(context);
+      return;
+    }
     final userScope = context.read<UserScopeService>();
     try {
       await ref.update({
@@ -2131,8 +2229,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           Theme.of(context).colorScheme.primary, () async {
         await _updateStatus(AppConstants.statusPreparing);
         if (isDelivery && aggregatorCharge.requiresOwnRider) {
-          await RiderAssignmentService.autoAssignRider(
-              orderId: widget.order.id);
+          try {
+            await RiderAssignmentService.autoAssignRider(
+                orderId: widget.order.id);
+          } catch (e, stack) {
+            LargeScreenErrorState.logTechnical(
+              'OrdersScreenLarge.autoAssignRider.${widget.order.id}',
+              e,
+              stack,
+            );
+          }
         }
       }, actionKey: 'status:${AppConstants.statusPreparing}'));
     }
@@ -2267,10 +2373,22 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             Colors.orange.shade700,
             () => _updateStatus(AppConstants.statusPickedUp),
             actionKey: 'status:${AppConstants.statusPickedUp}'));
+        buttons.add(_actionBtn(
+            'Mark Delivered',
+            Icons.done_all,
+            Colors.green.shade700,
+            () => _updateStatus(AppConstants.statusDelivered),
+            actionKey: 'status:${AppConstants.statusDelivered}'));
       } else if (status == AppConstants.statusRiderAssigned) {
         buttons.add(_actionBtn('Mark Picked Up', Icons.local_shipping,
             Colors.indigo, () => _updateStatus(AppConstants.statusPickedUp),
             actionKey: 'status:${AppConstants.statusPickedUp}'));
+        buttons.add(_actionBtn(
+            'Mark Delivered',
+            Icons.done_all,
+            Colors.green.shade700,
+            () => _updateStatus(AppConstants.statusDelivered),
+            actionKey: 'status:${AppConstants.statusDelivered}'));
       } else if (status == AppConstants.statusPickedUp) {
         buttons.add(_actionBtn(
             'Mark Delivered',
@@ -2385,8 +2503,7 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
     // ── SIMPLE QUERY: Only filter by staffType to avoid composite index issues ──
     final query = FirebaseFirestore.instance
         .collection(AppConstants.collectionStaff)
-        .where('staffType', isEqualTo: 'driver')
-        .orderBy('name');
+        .where('staffType', isEqualTo: 'driver');
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -2475,12 +2592,15 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
           ),
         ]),
       ),
-      content: SizedBox(
-        width: 580, // Increased from 480
-        height: 520, // Increased from 420
-        child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: query.snapshots(),
-          builder: (context, snapshot) {
+      content: Builder(builder: (dialogCtx) {
+        final screenHeight = MediaQuery.of(dialogCtx).size.height;
+        final dialogHeight = (screenHeight * 0.7).clamp(360.0, 540.0);
+        return SizedBox(
+          width: 580,
+          height: dialogHeight,
+          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: query.snapshots(),
+            builder: (context, snapshot) {
             if (snapshot.hasError) {
               debugPrint('Orders rider dialog failed: ${snapshot.error}');
               return _buildErrorState(
@@ -2805,7 +2925,8 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
             ]);
           },
         ),
-      ),
+      );
+    }),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
@@ -2910,8 +3031,12 @@ class _RiderSelectionDialogState extends State<_RiderSelectionDialog> {
 
   /// Check if rider belongs to the order's branch
   bool _isBranchMatch(Map<String, dynamic> data) {
-    if (widget.currentBranchId == null || widget.currentBranchId!.isEmpty) {
+    if (data['isActive'] == false ||
+        (data['role'] ?? '').toString() == 'dev_admin') {
       return false;
+    }
+    if (widget.currentBranchId == null || widget.currentBranchId!.isEmpty) {
+      return true;
     }
     final branchIds = data['branchIds'];
     if (branchIds is List) {

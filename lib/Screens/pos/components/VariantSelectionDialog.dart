@@ -19,21 +19,41 @@ class VariantSelectionDialog extends StatefulWidget {
 }
 
 class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
-  final Set<String> _selectedVariantIds = {};
+  final Map<String, int> _addonCounts = {};
+
+  double get _totalCustomizationPrice {
+    double sum = 0.0;
+    for (final entry in _addonCounts.entries) {
+      if (entry.value <= 0) continue;
+      final raw = widget.variants[entry.key];
+      if (raw is! Map) continue;
+      final rawPrice = raw['variantprice'] ?? raw['price'] ?? raw['amount'];
+      final price = (rawPrice is num)
+          ? rawPrice.toDouble()
+          : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+      sum += price * entry.value;
+    }
+    return sum;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final surfaceBg = isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final borderColor = isDark
+        ? const Color(0xFF3C4043).withValues(alpha: 0.3)
+        : Colors.black.withValues(alpha: 0.08);
+
     return Dialog(
-      backgroundColor: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white,
+      backgroundColor: cardBg,
       shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? const Color(0xFF3C4043).withOpacity(0.15)
-                : Colors.black.withOpacity(0.06),
-          )),
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: borderColor),
+      ),
       child: Container(
-        width: 400,
+        width: 440,
+        constraints: const BoxConstraints(maxHeight: 650),
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -46,20 +66,23 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Customize Your Dish',
+                        'CUSTOMIZE DISH & ADD-ONS',
                         style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
                           color: Color(0xFF8AB4F8),
-                          letterSpacing: 0.5,
+                          letterSpacing: 0.8,
                         ),
                       ),
+                      const SizedBox(height: 4),
                       Text(
                         widget.productName,
                         style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
@@ -68,17 +91,17 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close),
                   style: IconButton.styleFrom(
-                    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    backgroundColor: surfaceBg,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
             const Text(
-              'Select Add-ons',
+              'Select custom ingredients, patties & modifiers:',
               style: TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w700,
+                fontWeight: FontWeight.w600,
                 color: Colors.grey,
               ),
             ),
@@ -88,109 +111,257 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                 child: Column(
                   children: widget.variants.entries.map((entry) {
                     final variantId = entry.key;
-                    final variantData = entry.value as Map<String, dynamic>;
-                    final name = variantData['name'] ?? '';
-                    final price =
-                        (variantData['variantprice'] as num?)?.toDouble() ??
-                            0.0;
-                    final isSelected = _selectedVariantIds.contains(variantId);
+                    final rawData = entry.value;
+                    final variantData = rawData is Map
+                        ? Map<String, dynamic>.from(rawData)
+                        : <String, dynamic>{};
+                    final name = (variantData['name'] ??
+                            variantData['title'] ??
+                            'Addon')
+                        .toString();
+                    final rawPrice = variantData['variantprice'] ??
+                        variantData['price'] ??
+                        variantData['amount'];
+                    final price = rawPrice is num
+                        ? rawPrice.toDouble()
+                        : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+                    final ingQty = variantData['ingredientQuantity'] ??
+                        variantData['quantity'];
+                    final ingUnit = variantData['ingredientUnit'] ??
+                        variantData['unit'];
 
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: InkWell(
-                        onTap: () {
-                          setState(() {
-                            if (isSelected) {
-                              _selectedVariantIds.remove(variantId);
-                            } else {
-                              _selectedVariantIds.add(variantId);
-                            }
-                          });
-                        },
-                        borderRadius: BorderRadius.circular(12),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? const Color(0xFF8AB4F8).withValues(alpha: 0.05)
-                                : Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected
-                                  ? const Color(0xFF8AB4F8)
-                                  : Colors.grey.withValues(alpha: 0.2),
-                              width: isSelected ? 2 : 1,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 20,
-                                height: 20,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: isSelected
-                                      ? const Color(0xFF8AB4F8)
-                                      : Colors.transparent,
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? const Color(0xFF8AB4F8)
-                                        : Colors.grey.withValues(alpha: 0.5),
-                                    width: 2,
-                                  ),
-                                ),
-                                child: isSelected
-                                    ? Icon(Icons.check,
-                                        size: 14, color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF303134) : Colors.white)
-                                    : null,
-                              ),
-                              const SizedBox(width: 16),
-                              Expanded(
-                                child: Text(
+                    final rawMax = variantData['maxQuantity'] ??
+                        variantData['maxCount'] ??
+                        variantData['max'];
+                    final maxQuantity = rawMax is num
+                        ? rawMax.toInt()
+                        : (int.tryParse(rawMax?.toString() ?? '') ?? 10);
+
+                    final int currentCount = _addonCounts[variantId] ?? 0;
+                    final bool isSelected = currentCount > 0;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? const Color(0xFF8AB4F8).withValues(alpha: 0.08)
+                            : surfaceBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: isSelected
+                              ? const Color(0xFF8AB4F8)
+                              : borderColor,
+                          width: isSelected ? 1.8 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
                                   name,
                                   style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: isSelected
-                                        ? FontWeight.bold
-                                        : FontWeight.w500,
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
                                     color: isSelected
-                                        ? const Color(0xFF8AB4F8)
-                                        : Colors.black87,
+                                        ? (isDark
+                                            ? const Color(0xFF8AB4F8)
+                                            : const Color(0xFF1A73E8))
+                                        : (isDark
+                                            ? Colors.white
+                                            : Colors.black87),
                                   ),
                                 ),
-                              ),
-                              Text(
-                                '+ ${AppConstants.currencySymbol}${price.toStringAsFixed(2)}',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold,
-                                  color: isSelected
-                                      ? const Color(0xFF8AB4F8)
-                                      : Colors.grey[700],
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Text(
+                                      '+ ${AppConstants.currencySymbol}${price.toStringAsFixed(2)} each',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: isDark
+                                            ? Colors.white70
+                                            : Colors.grey[700],
+                                      ),
+                                    ),
+                                    if (ingQty != null &&
+                                        ingQty.toString().isNotEmpty) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 1.5),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? Colors.white10
+                                              : Colors.grey[200],
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '$ingQty ${ingUnit ?? ''}'.trim(),
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : Colors.black54,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 12),
+                          // Stepper
+                          Container(
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.remove, size: 16),
+                                  constraints: const BoxConstraints(
+                                      minWidth: 32, minHeight: 32),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: currentCount > 0
+                                      ? () {
+                                          setState(() {
+                                            if (currentCount == 1) {
+                                              _addonCounts.remove(variantId);
+                                            } else {
+                                              _addonCounts[variantId] =
+                                                  currentCount - 1;
+                                            }
+                                          });
+                                        }
+                                      : null,
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8),
+                                  child: Text(
+                                    '$currentCount',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.bold,
+                                      color: isSelected
+                                          ? const Color(0xFF8AB4F8)
+                                          : (isDark
+                                              ? Colors.white54
+                                              : Colors.grey),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.add, size: 16),
+                                  constraints: const BoxConstraints(
+                                      minWidth: 32, minHeight: 32),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: currentCount < maxQuantity
+                                      ? () {
+                                          setState(() {
+                                            _addonCounts[variantId] =
+                                                currentCount + 1;
+                                          });
+                                        }
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
                     );
                   }).toList(),
                 ),
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 16),
+            if (_totalCustomizationPrice > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Total Add-on Cost:',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      '+ ${AppConstants.currencySymbol}${_totalCustomizationPrice.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFF8AB4F8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             SizedBox(
               width: double.infinity,
-              height: 54,
+              height: 50,
               child: ElevatedButton(
                 onPressed: () {
                   final List<PosAddon> selectedAddons = [];
-                  for (final id in _selectedVariantIds) {
-                    final data = widget.variants[id] as Map<String, dynamic>;
+                  for (final entry in _addonCounts.entries) {
+                    final id = entry.key;
+                    final count = entry.value;
+                    if (count <= 0) continue;
+
+                    final raw = widget.variants[id];
+                    if (raw is! Map) continue;
+                    final data = Map<String, dynamic>.from(raw);
+                    final name = (data['name'] ?? data['title'] ?? '').toString();
+                    final rawPrice = data['variantprice'] ??
+                        data['price'] ??
+                        data['amount'];
+                    final price = rawPrice is num
+                        ? rawPrice.toDouble()
+                        : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+                    final recipeId = data['recipeId']?.toString();
+                    final ingredientId = data['ingredientId']?.toString();
+                    final ingredientQuantity = ((data['ingredientQuantity'] ??
+                            data['quantity'] ??
+                            data['qty']) as num?)
+                        ?.toDouble();
+                    final ingredientUnit =
+                        (data['ingredientUnit'] ?? data['unit'])?.toString();
+                    final rawIngredients = data['ingredients'];
+                    List<Map<String, dynamic>>? ingList;
+                    if (rawIngredients is Iterable) {
+                      ingList = rawIngredients
+                          .whereType<Map>()
+                          .map((m) => Map<String, dynamic>.from(m))
+                          .toList();
+                    }
+
                     selectedAddons.add(PosAddon(
-                      name: data['name'] ?? '',
-                      price: (data['variantprice'] as num?)?.toDouble() ?? 0.0,
+                      name: name,
+                      price: price,
+                      count: count,
+                      id: id,
+                      recipeId: recipeId,
+                      ingredientId: ingredientId,
+                      ingredientQuantity: ingredientQuantity,
+                      ingredientUnit: ingredientUnit,
+                      ingredients: ingList,
                     ));
                   }
                   Navigator.pop(context, selectedAddons);
@@ -199,7 +370,7 @@ class _VariantSelectionDialogState extends State<VariantSelectionDialog> {
                   backgroundColor: const Color(0xFF8AB4F8),
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(14),
                   ),
                   elevation: 0,
                 ),

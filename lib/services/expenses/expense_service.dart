@@ -65,16 +65,16 @@ class ExpenseService extends ChangeNotifier {
     try {
       final sanitized = <String, double>{};
       for (final entry in newBudgets.entries) {
-        sanitized[entry.key] = _sanitizeMoney(entry.value);
+        final amount = _sanitizeMoney(entry.value);
+        if (amount > 0) {
+          sanitized[entry.key] = amount;
+        }
       }
       await _db
           .collection('settings')
           .doc('expense_budgets_$budgetBranchScope')
-          .set(
-            sanitized,
-            SetOptions(merge: true),
-          );
-      _categoryBudgets.addAll(sanitized);
+          .set(sanitized);
+      _categoryBudgets = Map<String, double>.from(sanitized);
       notifyListeners();
     } catch (e) {
       debugPrint('Error setting budgets: $e');
@@ -610,19 +610,20 @@ class ExpenseService extends ChangeNotifier {
     final normalizedBranchIds = normalizeBranchIds(branchIds);
     if (normalizedBranchIds.isEmpty) return [];
 
-    final snapshot = await _db
-        .collection(AppConstants.collectionExpenses)
-        .limit(5000)
-        .get();
-
-    final expenses = snapshot.docs
-        .map((doc) => ExpenseModel.fromFirestore(doc))
-        .toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return expenses
-        .where((expense) =>
-            branchMatches(expense.branchIds, normalizedBranchIds))
-        .toList();
+    try {
+      final docs = await _fetchExpenseDocsForBranches(normalizedBranchIds);
+      final expenses = docs
+          .map((doc) => ExpenseModel.fromFirestore(doc))
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return expenses
+          .where((expense) =>
+              branchMatches(expense.branchIds, normalizedBranchIds))
+          .toList();
+    } catch (e) {
+      debugPrint('Error fetching expenses for branches: $e');
+      return [];
+    }
   }
 
   Future<List<ExpenseModel>> getExpensesByDateRange(
@@ -1089,7 +1090,7 @@ class ExpenseService extends ChangeNotifier {
   static double _paidAmount(ExpenseModel expense) {
     final historyTotal = expense.paymentHistory.fold<double>(
       0.0,
-      (sum, payment) => sum + payment.amount,
+      (runningTotal, payment) => runningTotal + payment.amount,
     );
     final explicitPaid = _safeMoney(expense.extraFields['paidAmount']);
     return historyTotal > explicitPaid ? historyTotal : explicitPaid;
@@ -1156,16 +1157,27 @@ class ExpenseService extends ChangeNotifier {
     final targetMonth = ((targetMonthIndex - 1) % 12) + 1;
     final lastDay = DateTime(targetYear, targetMonth + 1, 0).day;
     final day = baseDate.day > lastDay ? lastDay : baseDate.day;
-    return DateTime(
-      targetYear,
-      targetMonth,
-      day,
-      baseDate.hour,
-      baseDate.minute,
-      baseDate.second,
-      baseDate.millisecond,
-      baseDate.microsecond,
-    );
+    return baseDate.isUtc
+        ? DateTime.utc(
+            targetYear,
+            targetMonth,
+            day,
+            baseDate.hour,
+            baseDate.minute,
+            baseDate.second,
+            baseDate.millisecond,
+            baseDate.microsecond,
+          )
+        : DateTime(
+            targetYear,
+            targetMonth,
+            day,
+            baseDate.hour,
+            baseDate.minute,
+            baseDate.second,
+            baseDate.millisecond,
+            baseDate.microsecond,
+          );
   }
 
   static double _safeMoney(dynamic value, {double fallback = 0.0}) {

@@ -18,7 +18,6 @@ import '../../Widgets/mobile/qore_mobile_branch_selector.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../services/pos/pos_service.dart';
 import '../../services/pos/pos_models.dart';
-import '../../services/orders/order_mutation_service.dart';
 import '../../services/core/app_feature_service.dart';
 import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
@@ -214,13 +213,7 @@ class _PosScreenState extends State<PosScreen> {
             !_isRegisterDialogOpen &&
             !_optedOutRegisterOpen &&
             _isPosSubFeatureEnabled('cash_register')) {
-          final userScope = context.read<UserScopeService>();
-          if (userScope.branchIds.length == 1) {
-            _showOpenRegisterDialog(context);
-          } else {
-            // Multi-branch users see the overlay and click the button themselves
-            setState(() => _optedOutRegisterOpen = true);
-          }
+          _showOpenRegisterDialog(context);
         }
       },
       onError: (error) {
@@ -584,7 +577,7 @@ class _PosScreenState extends State<PosScreen> {
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeInCubic,
               child: KeyedSubtree(
-                key: ValueKey('pos-subview-${_viewMode?.name ?? 'pos'}'),
+                key: ValueKey('pos-subview-${_viewMode.name}'),
                 child: _buildPosSubview(context, activeBranchId),
               ),
             ),

@@ -230,6 +230,49 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
     return stream;
   }
 
+  Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+      _activeDeliveryOrdersStream({
+    required List<String> branchIds,
+  }) {
+    final cleanBranchIds = _uniqueBranchIds(branchIds);
+    return FirebaseFirestore.instance
+        .collection('Orders')
+        .where('status', whereIn: [
+          AppConstants.statusRiderAssigned,
+          AppConstants.statusPickedUp,
+          'on_delivery',
+        ])
+        .snapshots()
+        .map((snapshot) {
+          var docs = snapshot.docs;
+          if (cleanBranchIds.isNotEmpty) {
+            docs = docs.where((doc) {
+              final data = doc.data();
+              final orderBranchId = (data['branchId'] ?? '').toString();
+              if (orderBranchId.isNotEmpty &&
+                  cleanBranchIds.contains(orderBranchId)) {
+                return true;
+              }
+              final orderBranchIds = data['branchIds'];
+              if (orderBranchIds is List) {
+                return orderBranchIds
+                    .any((b) => cleanBranchIds.contains(b.toString()));
+              }
+              return false;
+            }).toList();
+          }
+          docs.sort((a, b) {
+            final aTime = a.data()['timestamp'] ?? a.data()['createdAt'];
+            final bTime = b.data()['timestamp'] ?? b.data()['createdAt'];
+            if (aTime is Timestamp && bTime is Timestamp) {
+              return bTime.compareTo(aTime);
+            }
+            return b.id.compareTo(a.id);
+          });
+          return docs;
+        });
+  }
+
   void _updateStableStreams(
       List<String> filterBranchIds, List<String> userBranchIds) {
     final effectiveBranchIds = _uniqueBranchIds(
@@ -250,10 +293,8 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         liveOnly: true,
       );
       _cachedMapDocs = const [];
-      _trackingStream = _driverDocsStream(
+      _trackingStream = _activeDeliveryOrdersStream(
         branchIds: effectiveBranchIds,
-        liveOnly: true,
-        limit: 5,
       );
 
       if (branchIdsChanged) {
@@ -976,127 +1017,440 @@ class _RidersScreenLargeState extends State<RidersScreenLarge> {
         boxShadow: premiumShadow,
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Text(
-              'Active Delivery Tracking',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: theme.textTheme.bodyLarge?.color,
-              ),
-            ),
-          ),
-          Expanded(
-            child: StreamBuilder<
-                List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-              stream: _trackingStream,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  _logFirestoreQueryError('Active Tracking', snapshot.error);
-                  return ProfessionalErrorWidget(
-                    title: 'Tracking unavailable',
-                    message: 'Could not load active rider tracking.',
-                    icon: Icons.location_off_outlined,
-                  );
-                }
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final docs = (snapshot.data ?? [])
-                    .where((doc) => RiderStatusUtils.isBusy(doc.data()))
-                    .toList();
-                if (docs.isEmpty) {
-                  return Center(
-                    child: Text('No active deliveries',
-                        style: TextStyle(
-                            color: theme.textTheme.bodyMedium?.color
-                                ?.withOpacity(0.5))),
-                  );
-                }
-                return ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  itemCount: docs.length,
-                  itemBuilder: (context, index) {
-                    final doc = docs[index];
-                    final data = doc.data();
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.all(16),
-                      // Subtle contrast for inner boxes without breaking the clean look
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF202124)
-                            : const Color(0xFFF9FAFB),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: glassBorder),
+      child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
+        stream: _trackingStream,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            _logFirestoreQueryError('Active Tracking', snapshot.error);
+            return ProfessionalErrorWidget(
+              title: 'Tracking unavailable',
+              message: 'Could not load active delivery tracking.',
+              icon: Icons.location_off_outlined,
+            );
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data ?? const [];
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+                child: Row(
+                  children: [
+                    Text(
+                      'Active Delivery Tracking',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: theme.textTheme.bodyLarge?.color,
                       ),
-                      child: Row(
-                        children: [
-                          SafeNetworkAvatar(
-                            imageUrl: data['profileImageUrl']?.toString(),
-                            radius: 20,
-                            iconColor: theme.dividerColor,
-                            backgroundColor: Colors.transparent,
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  data['name'] ?? 'Unknown',
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14,
-                                      color: theme.textTheme.bodyLarge?.color),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Order: ${data['assignedOrderId'] ?? 'N/A'}',
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      color: theme.textTheme.bodyMedium?.color
-                                          ?.withOpacity(0.5)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: primary.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: primary.withOpacity(0.3)),
+                      ),
+                      child: Text(
+                        '${docs.length} In Transit',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: docs.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Text(
-                                '${(data['distanceToNext'] ?? '?')} km',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 15,
-                                    color: Colors.orange),
+                              Icon(
+                                Icons.delivery_dining_outlined,
+                                size: 48,
+                                color: theme.textTheme.bodyMedium?.color
+                                    ?.withOpacity(0.3),
                               ),
+                              const SizedBox(height: 12),
                               Text(
-                                'ETA: ${(data['eta'] ?? '?')} min',
+                                'No active deliveries',
                                 style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.grey[600]),
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 15,
+                                  color: theme.textTheme.bodyMedium?.color
+                                      ?.withOpacity(0.7),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Orders assigned to riders or out for delivery will appear here.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: theme.textTheme.bodyMedium?.color
+                                      ?.withOpacity(0.4),
+                                ),
                               ),
                             ],
                           ),
-                        ],
+                        ),
+                      )
+                    : ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        itemCount: docs.length,
+                        itemBuilder: (context, index) {
+                          final doc = docs[index];
+                          final data = doc.data();
+                          final orderId = doc.id;
+                          final orderNumber =
+                              OrderNumberHelper.getDisplayNumber(data,
+                                  orderId: orderId);
+                          final status = (data['status'] ?? '').toString();
+                          final isPickedUp =
+                              status == AppConstants.statusPickedUp ||
+                                  status == 'on_delivery';
+
+                          final riderName = (data['riderName'] ??
+                                  data['rider_name'] ??
+                                  data['driverName'] ??
+                                  data['driver_name'] ??
+                                  (data['rider_info'] is Map
+                                      ? data['rider_info']['name']
+                                      : null) ??
+                                  'Assigned Rider')
+                              .toString();
+                          final riderId = (data['riderId'] ??
+                                  data['driverId'] ??
+                                  '')
+                              .toString();
+                          final riderPhone = (data['riderPhone'] ??
+                                  data['driverPhone'] ??
+                                  '')
+                              .toString();
+
+                          final customerName = (data['customerName'] ??
+                                  data['customer_name'] ??
+                                  data['name'] ??
+                                  'Customer')
+                              .toString();
+                          final deliveryAddress = (data['deliveryAddress'] ??
+                                  data['customerAddress'] ??
+                                  data['address'] ??
+                                  data['deliveryLocation'] ??
+                                  'Delivery address')
+                              .toString();
+
+                          final rawTotal = data['total'] ??
+                              data['finalAmount'] ??
+                              data['totalAmount'] ??
+                              data['grandTotal'] ??
+                              0;
+                          final total = rawTotal is num
+                              ? rawTotal.toDouble()
+                              : (double.tryParse(rawTotal.toString()) ?? 0.0);
+                          final items = data['items'] is List
+                              ? (data['items'] as List)
+                              : const [];
+
+                          final rawTs = data['timestamps'] is Map
+                              ? (data['timestamps']['picked_up'] ??
+                                  data['timestamps']['rider_assigned'])
+                              : null;
+                          final orderTs =
+                              rawTs ?? data['timestamp'] ?? data['createdAt'];
+                          String timeAgo = '';
+                          if (orderTs is Timestamp) {
+                            final diff =
+                                DateTime.now().difference(orderTs.toDate());
+                            if (diff.inMinutes < 1) {
+                              timeAgo = 'Just now';
+                            } else if (diff.inMinutes < 60) {
+                              timeAgo = '${diff.inMinutes}m ago';
+                            } else {
+                              timeAgo =
+                                  '${diff.inHours}h ${diff.inMinutes % 60}m ago';
+                            }
+                          }
+
+                          final bool isSelected = riderId.isNotEmpty &&
+                              riderId == _selectedDriverId;
+
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? (isSelected
+                                      ? primary.withOpacity(0.12)
+                                      : const Color(0xFF202124))
+                                  : (isSelected
+                                      ? primary.withOpacity(0.06)
+                                      : const Color(0xFFF9FAFB)),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isSelected
+                                    ? primary
+                                    : glassBorder,
+                                width: isSelected ? 1.5 : 1,
+                              ),
+                            ),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () {
+                                if (riderId.isNotEmpty) {
+                                  setState(() {
+                                    if (_selectedDriverId == riderId) {
+                                      _selectedDriverId = null;
+                                      _selectedDriverDoc = null;
+                                    } else {
+                                      _selectedDriverId = riderId;
+                                    }
+                                  });
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Row 1: Order # + Status badge + Amount
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: primary.withOpacity(0.1),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Text(
+                                            '#$orderNumber',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.bold,
+                                              fontFamily: 'monospace',
+                                              color: primary,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: isPickedUp
+                                                ? Colors.orange.withOpacity(0.15)
+                                                : Colors.blue.withOpacity(0.15),
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                isPickedUp
+                                                    ? Icons.two_wheeler
+                                                    : Icons.assignment_ind,
+                                                size: 13,
+                                                color: isPickedUp
+                                                    ? Colors.orange.shade700
+                                                    : Colors.blue.shade700,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                isPickedUp
+                                                    ? 'OUT FOR DELIVERY'
+                                                    : 'RIDER ASSIGNED',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isPickedUp
+                                                      ? Colors.orange.shade700
+                                                      : Colors.blue.shade700,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          CurrencyFormatter.format(total),
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.green,
+                                          ),
+                                        ),
+                                        if (riderId.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Tooltip(
+                                            message: 'Live GPS Tracking Dialog',
+                                            child: InkWell(
+                                              borderRadius: BorderRadius.circular(8),
+                                              onTap: () async {
+                                                final staffDoc = await FirebaseFirestore.instance
+                                                    .collection('staff')
+                                                    .doc(riderId)
+                                                    .get();
+                                                if (context.mounted && staffDoc.exists) {
+                                                  _showTrackingDialog(context, staffDoc);
+                                                }
+                                              },
+                                              child: Container(
+                                                padding: const EdgeInsets.all(4),
+                                                decoration: BoxDecoration(
+                                                  color: primary.withOpacity(0.1),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Icon(
+                                                  Icons.my_location,
+                                                  size: 14,
+                                                  color: primary,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 10),
+
+                                    // Row 2: Rider details
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(6),
+                                          decoration: BoxDecoration(
+                                            color: primary.withOpacity(0.08),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            Icons.delivery_dining,
+                                            size: 16,
+                                            color: primary,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                riderName,
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 13,
+                                                  color: theme
+                                                      .textTheme.bodyLarge?.color,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                              if (riderPhone.isNotEmpty)
+                                                Text(
+                                                  riderPhone,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: theme
+                                                        .textTheme.bodyMedium?.color
+                                                        ?.withOpacity(0.5),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (timeAgo.isNotEmpty)
+                                          Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.access_time,
+                                                size: 12,
+                                                color: Colors.grey.shade500,
+                                              ),
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                timeAgo,
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: Colors.grey.shade500,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+
+                                    // Row 3: Destination / Customer
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          Icons.location_on_outlined,
+                                          size: 14,
+                                          color: Colors.red.shade400,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Expanded(
+                                          child: Text(
+                                            '$deliveryAddress ($customerName)',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: theme
+                                                  .textTheme.bodyMedium?.color
+                                                  ?.withOpacity(0.7),
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        if (items.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 6, vertical: 2),
+                                            decoration: BoxDecoration(
+                                              color: Colors.grey.withOpacity(0.12),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              '${items.length} items',
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                color: theme
+                                                    .textTheme.bodyMedium?.color
+                                                    ?.withOpacity(0.6),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                );
-              },
-            ),
-          ),
-        ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }

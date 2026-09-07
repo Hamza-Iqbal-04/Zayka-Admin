@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../Widgets/TimeUtils.dart';
 import 'hr_safety.dart';
 
 const attendanceDisplayStatuses = <String>{
@@ -47,6 +48,9 @@ class AttendanceRowModel {
   final int overtimeMinutes;
   final double totalHoursWorked;
   final String? attendanceDocId;
+  final String? leaveType;
+  final String? leaveRequestId;
+  final String? note;
   final bool isRestaurantOpen;
   final bool payrollLocked;
   final bool malformed;
@@ -69,6 +73,9 @@ class AttendanceRowModel {
     this.overtimeMinutes = 0,
     this.totalHoursWorked = 0,
     this.attendanceDocId,
+    this.leaveType,
+    this.leaveRequestId,
+    this.note,
     this.isRestaurantOpen = true,
     this.payrollLocked = false,
     this.malformed = false,
@@ -158,8 +165,17 @@ class AttendanceRowModel {
         HrSafety.text(data['staffId'], fallback: fallbackStaffId ?? '');
     final clockIn = HrSafety.date(data['clockIn']);
     final clockOut = HrSafety.date(data['clockOut']);
+    // [FIX] Prefer the stored totalHoursWorked field — it is capped by
+    // maxHoursPerDay and adjusted by regularization, matching payroll.
+    // Fall back to raw clock diff only for legacy records that predate the field.
+    final rawStored = data['totalHoursWorked'];
+    final storedHours = rawStored is num
+        ? rawStored.toDouble()
+        : double.tryParse(rawStored?.toString() ?? '');
     double totalHours = 0.0;
-    if (clockIn != null && clockOut != null) {
+    if (storedHours != null && storedHours > 0) {
+      totalHours = storedHours;
+    } else if (clockIn != null && clockOut != null) {
       totalHours = clockOut.difference(clockIn).inSeconds / 3600.0;
       if (totalHours < 0) totalHours = 0.0;
     }
@@ -189,6 +205,9 @@ class AttendanceRowModel {
       overtimeMinutes: HrSafety.integer(data['overtimeMinutes']),
       totalHoursWorked: totalHours.isFinite ? totalHours : 0,
       attendanceDocId: _nonEmpty(HrSafety.text(data['_docId'])),
+      leaveType: _nonEmpty(HrSafety.text(data['leaveType'])),
+      leaveRequestId: _nonEmpty(HrSafety.text(data['leaveRequestId'])),
+      note: _nonEmpty(HrSafety.text(data['note'])),
       isRestaurantOpen: isRestaurantOpen,
       payrollLocked: HrSafety.isPayrollLocked(data),
       malformed: date.isEmpty || staffId.isEmpty,
@@ -292,7 +311,7 @@ class AttendanceRowModel {
   static String _scheduledStatusForDate(String date) {
     final parsed = parseDateString(date);
     if (parsed == null) return 'scheduled';
-    final today = DateTime.now();
+    final today = TimeUtils.nowQatar();
     final todayDate = DateTime(today.year, today.month, today.day);
     final rowDate = DateTime(parsed.year, parsed.month, parsed.day);
     return rowDate.isBefore(todayDate) ? 'absent' : 'scheduled';

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -36,6 +37,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   final Map<String, String> _reasons = {};
   final Map<String, TextEditingController> _noteControllers = {};
 
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
   String _searchQuery = '';
   String _selectedCategory = 'All';
   bool _isSavingDraft = false;
@@ -50,6 +53,15 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
   bool _approvalDialogPushed = false;
   final ValueNotifier<int> _tableUpdateNotifier = ValueNotifier<int>(0);
 
+  void _onSearchChanged(String v) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) {
+        setState(() => _searchQuery = v.trim());
+      }
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -61,6 +73,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
     _tableUpdateNotifier.dispose();
     for (final c in _actualControllers.values) {
       c.dispose();
@@ -104,7 +118,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final List<String> branchIds =
         concreteBranchId == null ? [] : [concreteBranchId];
     final bool isAllBranches = concreteBranchId == null;
-    final String? draftKey = branchIds.isNotEmpty ? _draftKey(branchIds) : null;
+    final String? draftKey =
+        branchIds.isNotEmpty ? _draftKey(branchIds, userScope) : null;
 
     if (!isAllBranches && branchIds.isEmpty && userScope.branchIds.isEmpty) {
       return _buildNoBranchState();
@@ -183,7 +198,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           return _buildSelectBranchPrompt();
                         }
 
-                        final safeDraftKey = draftKey ?? _draftKey(branchIds);
+                        final safeDraftKey =
+                            draftKey ?? _draftKey(branchIds, userScope);
 
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           if (mounted) _loadDraftOnce(safeDraftKey);
@@ -446,9 +462,11 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
           itemBuilder: (context, index) {
             final data = docs[index].data();
             final docBranchIds = List<String>.from(data['branchIds'] ?? []);
-            final branchLabel = docBranchIds.isNotEmpty
-                ? docBranchIds.first.replaceAll('_', ' ')
-                : 'Unknown';
+            final rawBranchId = docBranchIds.isNotEmpty ? docBranchIds.first : '';
+            final branchFilter = context.read<BranchFilterService>();
+            final branchLabel = rawBranchId.isNotEmpty
+                ? branchFilter.getBranchName(rawBranchId)
+                : 'Unknown Branch';
             final date = SafeFirestoreValue.timestamp(data['createdAt']) ??
                 DateTime.now();
             final recorder = data['recordedBy'] as String? ?? 'Unknown';
@@ -726,33 +744,55 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     final controller = TextEditingController();
     final confirm = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reject Stocktake'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Please provide a reason for rejection:'),
-            const SizedBox(height: 16),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'e.g. Inaccurate counts, recount needed'),
-              maxLines: 3,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final isReasonEmpty = controller.text.trim().isEmpty;
+          return AlertDialog(
+            title: const Text('Reject Stocktake'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Please provide a reason for rejection:'),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: controller,
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'e.g. Inaccurate counts, recount needed',
+                  ),
+                  maxLines: 3,
+                ),
+                if (isReasonEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8.0),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        'Reason is required to reject.',
+                        style: TextStyle(color: Colors.red, fontSize: 12),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.red, foregroundColor: Colors.white),
-            child: const Text('Reject Stocktake'),
-          ),
-        ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed:
+                    isReasonEmpty ? null : () => Navigator.pop(context, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Reject Stocktake'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
@@ -870,7 +910,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                       child: SizedBox(
                         height: 40,
                         child: TextField(
-                          onChanged: (v) => setState(() => _searchQuery = v),
+                          controller: _searchController,
+                          onChanged: _onSearchChanged,
                           decoration: InputDecoration(
                             hintText: 'Search ingredients...',
                             hintStyle: TextStyle(
@@ -887,6 +928,16 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                     .bodyMedium
                                     ?.color
                                     ?.withOpacity(0.6)),
+                            suffixIcon: _searchQuery.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    onPressed: () {
+                                      _searchController.clear();
+                                      _searchDebounce?.cancel();
+                                      setState(() => _searchQuery = '');
+                                    },
+                                  )
+                                : null,
                             filled: true,
                             fillColor:
                                 (Theme.of(context).brightness == Brightness.dark
@@ -953,7 +1004,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                           width: 256,
                           height: 40,
                           child: TextField(
-                            onChanged: (v) => setState(() => _searchQuery = v),
+                            controller: _searchController,
+                            onChanged: _onSearchChanged,
                             decoration: InputDecoration(
                               hintText: 'Search ingredients...',
                               hintStyle: TextStyle(
@@ -970,6 +1022,16 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                                       .bodyMedium
                                       ?.color
                                       ?.withOpacity(0.6)),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close, size: 16),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _searchDebounce?.cancel();
+                                        setState(() => _searchQuery = '');
+                                      },
+                                    )
+                                  : null,
                               filled: true,
                               fillColor: (Theme.of(context).brightness ==
                                       Brightness.dark
@@ -1504,7 +1566,8 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: TextField(
-                                controller: _noteControllers[item.id],
+                                controller: _noteControllers[item.id] ??=
+                                    TextEditingController(),
                                 style: const TextStyle(
                                     fontSize: 12, fontStyle: FontStyle.italic),
                                 decoration: InputDecoration(
@@ -2401,8 +2464,15 @@ class _StocktakeScreenState extends State<StocktakeScreen> {
     }
   }
 
-  String _draftKey(List<String> branchIds) =>
-      'stocktake_draft_v2_${branchIds.join("_")}';
+  String _draftKey(List<String> branchIds, [UserScopeService? userScope]) {
+    final userPart = userScope != null && userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : (userScope?.userEmail.isNotEmpty == true
+            ? userScope!.userEmail
+            : 'default_user');
+    final cleanUser = userPart.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return 'stocktake_draft_v2_${cleanUser}_${branchIds.join("_")}';
+  }
 
   Future<void> _loadDraftOnce(String key) async {
     if (_lastLoadedDraftKey == key) return;

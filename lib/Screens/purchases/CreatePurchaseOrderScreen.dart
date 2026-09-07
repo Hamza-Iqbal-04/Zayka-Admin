@@ -154,6 +154,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
             fallback: line.stockUnit,
           );
           line.costCtrl.text = (item['unitCost'] ?? '').toString();
+          line.receivedQty = (item['receivedQty'] as num?)?.toDouble() ?? 0.0;
           line.supplierId = (item['supplierId'] ?? '').toString();
           line.supplierName = (item['supplierName'] ?? '').toString();
           line.supplierPriceListId =
@@ -1786,6 +1787,15 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
   }
 
   Widget _removeLineButton(int index, _PoLine line) {
+    if (line.receivedQty > 0) {
+      return const IconButton(
+        onPressed: null,
+        icon: Icon(Icons.lock_outline, size: 20, color: Colors.grey),
+        tooltip: 'Cannot remove item with received stock',
+        padding: EdgeInsets.zero,
+        constraints: BoxConstraints(minWidth: 40, minHeight: 40),
+      );
+    }
     return IconButton(
       onPressed: (_lines.length == 1 || widget.isReadOnly)
           ? null
@@ -2434,7 +2444,7 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
               fallback: l.unitCtrl.text,
             ),
             'orderedQty': qty,
-            'receivedQty': 0.0,
+            'receivedQty': l.receivedQty,
             'unitCost': cost,
             'lineTotal': qty * cost,
             if (lineSupplierId.isNotEmpty) 'supplierId': lineSupplierId,
@@ -2477,6 +2487,16 @@ class _CreatePurchaseOrderScreenState extends State<CreatePurchaseOrderScreen> {
         'Each line must have an ingredient, approved compatible unit, and quantity greater than 0.',
       );
       return;
+    }
+
+    for (final l in _lines) {
+      final qty = double.tryParse(l.qtyCtrl.text.trim()) ?? 0.0;
+      if (l.receivedQty > 0 && qty < l.receivedQty) {
+        _showError(
+          '${l.ingredientNameCtrl.text}: Ordered quantity cannot be less than already received quantity (${l.receivedQty}).',
+        );
+        return;
+      }
     }
 
     if (!_isRequestMode) {
@@ -2601,6 +2621,7 @@ class _PoLine {
   String supplierPriceListId = '';
   double quotedUnitCost = 0.0;
   double normalizedUnitCost = 0.0;
+  double receivedQty = 0.0;
   String priceSource = '';
   List<Map<String, dynamic>> comparisonOptions = const [];
   String selectedReason = '';

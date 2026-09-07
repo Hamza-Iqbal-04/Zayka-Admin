@@ -287,8 +287,7 @@ class StaffService {
         branchIds: branchIds,
         createdBy: updatedBy,
         description: 'Update staff $staffId',
-        idempotencyKey:
-            'staff_update_${_safeDocIdSegment(staffId)}_${DateTime.now().millisecondsSinceEpoch}',
+        idempotencyKey: 'staff_update_${_safeDocIdSegment(staffId)}',
         payload: {
           'staffId': staffId,
           'data': data,
@@ -480,7 +479,7 @@ class StaffService {
         createdBy: createdBy,
         description: 'Add shift for $staffName',
         idempotencyKey:
-            'shift_add_${_safeDocIdSegment(staffId)}_${dayOfWeek}_${DateTime.now().millisecondsSinceEpoch}',
+            'shift_add_${_safeDocIdSegment(staffId)}_$dayOfWeek',
         payload: {
           'staffId': staffId,
           'staffEmail': staffEmail,
@@ -572,8 +571,7 @@ class StaffService {
         type: 'shift.update',
         branchIds: data['branchIds'] is List ? data['branchIds'] as List : [],
         description: 'Update shift $shiftId',
-        idempotencyKey:
-            'shift_update_${shiftId}_${DateTime.now().millisecondsSinceEpoch}',
+        idempotencyKey: 'shift_update_$shiftId',
         payload: {
           'shiftId': shiftId,
           'data': data,
@@ -666,21 +664,23 @@ class StaffService {
         return;
       }
 
+      // [H-5 FIX] Use a direct field update instead of regularizeRecord() so
+      // schedule-auto-syncs do NOT create immutable audit-trail entries that
+      // would appear as manager corrections in payroll reports.
       try {
+        final directUpdates = <String, dynamic>{
+          'lastUpdated': FieldValue.serverTimestamp(),
+          'scheduleAutoSyncedAt': FieldValue.serverTimestamp(),
+          'scheduleAutoSyncedBy': updatedBy,
+        };
         if (!scheduleUnchanged) {
-          await regularizeRecord(
-            docId: docId,
-            managerId: updatedBy,
-            reason: 'Automatic sync from schedule update',
-            newScheduledStart: newStart,
-            newScheduledEnd: newEnd,
-          );
+          directUpdates['scheduledStart'] = newStart;
+          directUpdates['scheduledEnd'] = newEnd;
         }
         if (normalizedBranchIds.isNotEmpty) {
-          await _db.collection('attendance').doc(docId).update({
-            'branchIds': normalizedBranchIds,
-          });
+          directUpdates['branchIds'] = normalizedBranchIds;
         }
+        await _db.collection('attendance').doc(docId).update(directUpdates);
         debugPrint(
             '✅ Synced schedule update to today attendance record for $staffId');
       } catch (e) {
@@ -1026,6 +1026,10 @@ class StaffService {
     final existing = await _cachedDoc(docRef);
     if (existing.exists) {
       final data = existing.data() as Map<String, dynamic>? ?? {};
+      _assertAttendanceNotPayrollLocked(
+        data,
+        action: 'queue clock-in for that date',
+      );
       if (data['clockIn'] != null && data['clockOut'] == null) {
         throw Exception('$staffName is already clocked in.');
       }
@@ -1033,6 +1037,64 @@ class StaffService {
         throw Exception(
             '$staffName already has a completed attendance record for $attendanceDate. Please regularize that record instead of creating another one.');
       }
+    }
+
+    // [C-3 FIX] Scan cached docs for any open session from a prior date and
+    // auto-close it inline — mirrors the online path's stale-session resolution.
+    // Without this, an employee could accumulate duplicate open sessions while
+    // offline if they forgot to clock out yesterday.
+    try {
+      final openSessionQuery = _db
+          .collection('attendance')
+          .where('staffId', isEqualTo: staffId);
+      // Try cache first (same pattern as _cachedDoc); fall back to server.
+      // Note: Firestore does not support isNull in offline cache queries,
+      // so we query all records for this staff and filter client-side.
+      QuerySnapshot openSnap;
+      try {
+        openSnap = await openSessionQuery.get(
+            const GetOptions(source: Source.cache));
+      } catch (_) {
+        openSnap = await openSessionQuery.get();
+      }
+      for (final openDoc in openSnap.docs) {
+        final openData = openDoc.data() as Map<String, dynamic>? ?? {};
+        final openDate = openData['date'] as String? ?? '';
+        final openStatus = openData['status'] as String? ?? '';
+        final hasClockIn = openData['clockIn'] != null;
+        final hasClockOut = openData['clockOut'] != null;
+        // Only auto-close prior-date sessions that are still open with a clock-in
+        if (hasClockIn &&
+            !hasClockOut &&
+            openDate.isNotEmpty &&
+            openDate != attendanceDate &&
+            openStatus != 'absent' &&
+            openStatus != 'rejected' &&
+            openStatus != 'auto_closed') {
+          final staleRef = _db.collection('attendance').doc(openDoc.id);
+          final staleClockIn = HrSafety.date(openData['clockIn']);
+          final staleClose = staleClockIn != null
+              ? staleClockIn.add(const Duration(hours: 24))
+              : clockInAt;
+          final autoClockOut =
+              staleClose.isAfter(clockInAt) ? clockInAt : staleClose;
+          await staleRef.set({
+            'clockOut': Timestamp.fromDate(autoClockOut),
+            'status': 'auto_closed',
+            'isSuspicious': true,
+            'note':
+                'Auto force-closed offline: stale session from $openDate resolved during new clock-in.',
+            'lastUpdated': Timestamp.fromDate(clockInAt),
+            'offlineUpdated': true,
+            'offlineSyncStatus': 'pending_upload',
+          }, SetOptions(merge: true));
+          debugPrint(
+              '🔒 [OfflineClockIn] Auto-closed stale session ${openDoc.id} for $staffName');
+        }
+      }
+    } catch (e) {
+      // Non-fatal: failure to close a stale session should not block the new clock-in.
+      debugPrint('⚠️ [OfflineClockIn] Failed to scan for stale sessions: $e');
     }
 
     String status;
@@ -1207,8 +1269,7 @@ class StaffService {
       branchIds: branchIds,
       createdBy: (data['staffEmail'] ?? '').toString(),
       description: 'Clock out ${data['staffName'] ?? attendanceDocId}',
-      idempotencyKey:
-          'clock_out_${attendanceDocId}_${clockOutAt.millisecondsSinceEpoch}',
+      idempotencyKey: 'clock_out_$attendanceDocId',
       payload: {
         'attendanceDocId': attendanceDocId,
         'clockOutAt': clockOutAt,
@@ -1343,68 +1404,78 @@ class StaffService {
     final cutoff = now.subtract(Duration(hours: maxOpenHours));
     final normalizedBranchIds = _normalizeBranchIds(branchIds ?? const []);
 
-    try {
-      // Fetch open sessions older than the cutoff.
-      // Firestore does not support isNull queries, so we filter client-side.
-      final query = _db
-          .collection('attendance')
-          .where('clockIn', isLessThanOrEqualTo: Timestamp.fromDate(cutoff));
+    // Fetch open sessions older than the cutoff.
+    // Firestore does not support isNull queries, so we filter client-side.
+    final query = _db
+        .collection('attendance')
+        .where('clockIn', isLessThanOrEqualTo: Timestamp.fromDate(cutoff));
 
-      final docs = await BranchQuerySnapshotHelper.getByBranches(
+    final List<DocumentSnapshot<Map<String, dynamic>>> docs;
+    try {
+      docs = await BranchQuerySnapshotHelper.getByBranches(
         baseQuery: query,
         branchIds: normalizedBranchIds,
         isSuperAdmin: normalizedBranchIds.isEmpty,
         operation: 'StaffService.autoForceClockOutStaleSessions',
       );
+    } catch (e) {
+      debugPrint('⚠️ [AutoClose] Failed to fetch stale sessions: $e');
+      return 0;
+    }
 
-      for (final doc in docs) {
-        final d = doc.data();
-        if (normalizedBranchIds.isNotEmpty &&
-            !_hasBranchOverlap(d['branchIds'], normalizedBranchIds)) {
-          continue;
-        }
+    for (final doc in docs) {
+      final d = doc.data();
+      if (d == null) continue;
+      if (normalizedBranchIds.isNotEmpty &&
+          !_hasBranchOverlap(d['branchIds'], normalizedBranchIds)) {
+        continue;
+      }
 
-        // Skip if already clocked out or is an absent record.
-        if (d['clockOut'] != null) continue;
-        if (d['clockIn'] == null) continue;
-        if (d['status'] == 'absent') continue;
+      // Skip if already clocked out or is an absent/auto-closed record.
+      if (d['clockOut'] != null) continue;
+      if (d['clockIn'] == null) continue;
+      if (d['status'] == 'absent') continue;
 
-        final clockInDt = HrSafety.date(d['clockIn']);
-        if (clockInDt == null) continue;
+      final clockInDt = HrSafety.date(d['clockIn']);
+      if (clockInDt == null) continue;
 
-        // Derive a reasonable auto-clockout time:
-        // Use scheduled end if available, else clockIn + maxOpenHours.
-        DateTime autoClockOut;
-        final scheduledEnd = (d['scheduledEnd'] as String?) ?? '';
-        final scheduledStart = (d['scheduledStart'] as String?) ?? '';
+      // Derive a reasonable auto-clockout time:
+      // Use scheduled end if available, else clockIn + maxOpenHours.
+      DateTime autoClockOut;
+      final scheduledEnd = (d['scheduledEnd'] as String?) ?? '';
+      final scheduledStart = (d['scheduledStart'] as String?) ?? '';
 
-        if (scheduledEnd.isNotEmpty) {
-          final scheduledClockOut = _shiftEndOnClockInDate(
-            clockInDate: clockInDt,
-            scheduledStart: scheduledStart,
-            scheduledEnd: scheduledEnd,
-          );
-          if (scheduledClockOut != null) {
-            autoClockOut = scheduledClockOut;
-            // Make sure auto-clockout is in the past.
-            if (autoClockOut.isAfter(now)) {
-              autoClockOut = now;
-            }
-          } else {
-            autoClockOut = clockInDt.add(Duration(hours: maxOpenHours));
-          }
-        } else {
-          autoClockOut = clockInDt.add(Duration(hours: maxOpenHours));
+      if (scheduledEnd.isNotEmpty) {
+        final scheduledClockOut = _shiftEndOnClockInDate(
+          clockInDate: clockInDt,
+          scheduledStart: scheduledStart,
+          scheduledEnd: scheduledEnd,
+        );
+        if (scheduledClockOut != null) {
+          autoClockOut = scheduledClockOut;
+          // Make sure auto-clockout is in the past.
           if (autoClockOut.isAfter(now)) {
             autoClockOut = now;
           }
+        } else {
+          autoClockOut = clockInDt.add(Duration(hours: maxOpenHours));
         }
+      } else {
+        autoClockOut = clockInDt.add(Duration(hours: maxOpenHours));
+        if (autoClockOut.isAfter(now)) {
+          autoClockOut = now;
+        }
+      }
 
-        final name = d['staffName'] as String? ?? 'Unknown';
-        debugPrint('🔒 [AutoClose] Force-closing stale session for $name '
-            '(clockIn: ${clockInDt.toIso8601String()}, '
-            'autoClockOut: ${autoClockOut.toIso8601String()})');
+      final name = d['staffName'] as String? ?? 'Unknown';
+      debugPrint('🔒 [AutoClose] Force-closing stale session for $name '
+          '(clockIn: ${clockInDt.toIso8601String()}, '
+          'autoClockOut: ${autoClockOut.toIso8601String()})');
 
+      // [C-2 FIX] Per-doc try/catch: one failure must NOT abort remaining docs.
+      // Previously the catch was around the whole loop which caused partial
+      // failures to silently skip all remaining stale sessions.
+      try {
         await clockOut(
           doc.id,
           notes:
@@ -1412,22 +1483,20 @@ class StaffService {
           overrideClockOutTime: autoClockOut,
         );
         closedCount++;
+      } catch (e) {
+        final msg = e.toString().toLowerCase();
+        final isIdempotent = msg.contains('already clocked out') ||
+            msg.contains('attendance record not found') ||
+            msg.contains('record not found');
+        if (isIdempotent) {
+          debugPrint(
+              '⚠️ [AutoClose] Idempotent skip for ${doc.id}: $e');
+        } else {
+          debugPrint(
+              '⚠️ [AutoClose] Non-idempotent error for ${doc.id}: $e');
+        }
+        // Continue to next doc regardless — never abort the loop.
       }
-    } catch (e) {
-      // [BUG-7 FIX] Only swallow errors that indicate the session was already
-      // closed (idempotent condition). Any other error (network, permission,
-      // transaction conflict) should be rethrown so the caller is aware of
-      // the failure and can retry or surface it to the operator.
-      final msg = e.toString().toLowerCase();
-      final isIdempotentError = msg.contains('already clocked out') ||
-          msg.contains('attendance record not found') ||
-          msg.contains('record not found');
-      if (!isIdempotentError) {
-        debugPrint('⚠️ [AutoClose] Non-idempotent error, rethrowing: $e');
-        rethrow;
-      }
-      debugPrint(
-          '⚠️ [AutoClose] Swallowing idempotent error during force-clockout scan: $e');
     }
 
     return closedCount;
@@ -1743,10 +1812,98 @@ class StaffService {
           'retroShiftId': retroShiftId,
         },
       );
+
+      final cfg = await _getAttendanceConfigCached();
+      final gracePeriod = _configInt(
+        cfg,
+        'grace_period_minutes',
+        10,
+        min: 0,
+        max: 240,
+      );
+      final earlyWindow = _configInt(
+        cfg,
+        'early_arrival_minutes',
+        15,
+        min: 0,
+        max: 240,
+      );
+      final veryLateThreshold = _configInt(
+        cfg,
+        'very_late_threshold_minutes',
+        60,
+        min: gracePeriod,
+        max: 1440,
+      );
+      final overtimeTrigger = _configInt(
+        cfg,
+        'overtime_trigger_minutes',
+        10,
+        min: 0,
+        max: 240,
+      );
+
+      String approvedStatus = 'present';
+      int lateMinutes = 0;
+      int earlyLeaveMinutes = 0;
+      int overtimeMinutes = 0;
+
+      final cachedData = cached.exists
+          ? (cached.data() as Map<String, dynamic>? ?? {})
+          : <String, dynamic>{};
+      final clockInDt = HrSafety.date(cachedData['clockIn']);
+      final clockOutDt = HrSafety.date(cachedData['clockOut']);
+
+      if (clockInDt != null &&
+          retroShiftStart != null &&
+          retroShiftStart.isNotEmpty) {
+        final shiftStart = _timeOnDate(clockInDt, retroShiftStart);
+        if (shiftStart != null) {
+          final diffMinutes = clockInDt.difference(shiftStart).inMinutes;
+          if (diffMinutes < -earlyWindow) {
+            approvedStatus = 'early';
+          } else if (diffMinutes <= gracePeriod) {
+            approvedStatus = 'present';
+          } else if (diffMinutes <= veryLateThreshold) {
+            approvedStatus = 'late';
+            lateMinutes = diffMinutes - gracePeriod;
+          } else {
+            approvedStatus = 'very_late';
+            lateMinutes = diffMinutes - gracePeriod;
+          }
+        }
+      }
+
+      if (clockInDt != null &&
+          clockOutDt != null &&
+          retroShiftEnd != null &&
+          retroShiftEnd.isNotEmpty) {
+        final shiftEnd = _shiftEndOnClockInDate(
+          clockInDate: clockInDt,
+          scheduledStart: retroShiftStart ?? '',
+          scheduledEnd: retroShiftEnd,
+        );
+        if (shiftEnd != null) {
+          final diffFromEnd = clockOutDt.difference(shiftEnd).inMinutes;
+          if (diffFromEnd < 0) {
+            earlyLeaveMinutes = diffFromEnd.abs();
+            final wasLate =
+                approvedStatus == 'late' || approvedStatus == 'very_late';
+            approvedStatus = wasLate ? 'partial_shift' : 'early_leave';
+          } else if (diffFromEnd > overtimeTrigger) {
+            overtimeMinutes = diffFromEnd - overtimeTrigger;
+            approvedStatus = 'overtime';
+          }
+        }
+      }
+
       await docRef.set({
         'isApproved': true,
         'approvedBy': approvedBy,
-        'status': 'present',
+        'status': approvedStatus,
+        'lateMinutes': lateMinutes,
+        'earlyLeaveMinutes': earlyLeaveMinutes,
+        'overtimeMinutes': overtimeMinutes,
         if (note != null && note.isNotEmpty) 'note': note,
         if (retroShiftStart != null) 'scheduledStart': retroShiftStart,
         if (retroShiftEnd != null) 'scheduledEnd': retroShiftEnd,
@@ -1775,10 +1932,94 @@ class StaffService {
       throw Exception('Scheduled end time is invalid.');
     }
 
+    final cfg = await getAttendanceConfig();
+    final gracePeriod = _configInt(
+      cfg,
+      'grace_period_minutes',
+      10,
+      min: 0,
+      max: 240,
+    );
+    final earlyWindow = _configInt(
+      cfg,
+      'early_arrival_minutes',
+      15,
+      min: 0,
+      max: 240,
+    );
+    final veryLateThreshold = _configInt(
+      cfg,
+      'very_late_threshold_minutes',
+      60,
+      min: gracePeriod,
+      max: 1440,
+    );
+    final overtimeTrigger = _configInt(
+      cfg,
+      'overtime_trigger_minutes',
+      10,
+      min: 0,
+      max: 240,
+    );
+
+    String approvedStatus = 'present';
+    int lateMinutes = 0;
+    int earlyLeaveMinutes = 0;
+    int overtimeMinutes = 0;
+
+    final clockInDt = HrSafety.date(data['clockIn']);
+    final clockOutDt = HrSafety.date(data['clockOut']);
+
+    if (clockInDt != null &&
+        retroShiftStart != null &&
+        retroShiftStart.isNotEmpty) {
+      final shiftStart = _timeOnDate(clockInDt, retroShiftStart);
+      if (shiftStart != null) {
+        final diffMinutes = clockInDt.difference(shiftStart).inMinutes;
+        if (diffMinutes < -earlyWindow) {
+          approvedStatus = 'early';
+        } else if (diffMinutes <= gracePeriod) {
+          approvedStatus = 'present';
+        } else if (diffMinutes <= veryLateThreshold) {
+          approvedStatus = 'late';
+          lateMinutes = diffMinutes - gracePeriod;
+        } else {
+          approvedStatus = 'very_late';
+          lateMinutes = diffMinutes - gracePeriod;
+        }
+      }
+    }
+
+    if (clockInDt != null &&
+        clockOutDt != null &&
+        retroShiftEnd != null &&
+        retroShiftEnd.isNotEmpty) {
+      final shiftEnd = _shiftEndOnClockInDate(
+        clockInDate: clockInDt,
+        scheduledStart: retroShiftStart ?? '',
+        scheduledEnd: retroShiftEnd,
+      );
+      if (shiftEnd != null) {
+        final diffFromEnd = clockOutDt.difference(shiftEnd).inMinutes;
+        if (diffFromEnd < 0) {
+          earlyLeaveMinutes = diffFromEnd.abs();
+          final wasLate =
+              approvedStatus == 'late' || approvedStatus == 'very_late';
+          approvedStatus = wasLate ? 'partial_shift' : 'early_leave';
+        } else if (diffFromEnd > overtimeTrigger) {
+          overtimeMinutes = diffFromEnd - overtimeTrigger;
+          approvedStatus = 'overtime';
+        }
+      }
+    }
+
     final updates = <String, dynamic>{
       'isApproved': true,
       'approvedBy': approvedBy,
-      'status': 'present',
+      'status': approvedStatus,
+      'lateMinutes': lateMinutes,
+      'earlyLeaveMinutes': earlyLeaveMinutes,
+      'overtimeMinutes': overtimeMinutes,
       'lastUpdated': FieldValue.serverTimestamp(),
     };
     if (note != null && note.isNotEmpty) updates['note'] = note;
@@ -2262,61 +2503,56 @@ class StaffService {
       }, SetOptions(merge: true));
       return true;
     }
-    final existing = await _db
-        .collection('attendance')
-        .where('staffId', isEqualTo: staffId)
-        .where('date', isEqualTo: targetDate)
-        .limit(10)
-        .get();
 
-    if (existing.docs.isNotEmpty) {
-      QueryDocumentSnapshot<Map<String, dynamic>>? matchingDoc;
-      for (final doc in existing.docs) {
-        final data = doc.data();
-        final docShiftId = data['shiftId'] as String? ?? '';
-        if (shiftId.isNotEmpty && docShiftId.isNotEmpty) {
-          if (docShiftId == shiftId) {
-            matchingDoc = doc;
-            break;
-          }
-        } else {
-          matchingDoc = doc;
-          break;
-        }
+    // [C-1 FIX] Wrap the check-then-write inside a Firestore transaction to
+    // eliminate the TOCTOU race condition. Previously, a concurrent clock-in
+    // between the pre-flight query and the .set() call could be overwritten
+    // with 'absent'. The transaction serialises both reads and the write.
+    bool wasAbsentMarked = false;
+    await _db.runTransaction((transaction) async {
+      final targetRef = _db.collection('attendance').doc(attendanceDocId);
+      final snap = await transaction.get(targetRef);
+
+      if (snap.exists) {
+        // A record already exists — could be a clock-in, a leave record, etc.
+        // Do NOT overwrite it. Check payroll lock and bail.
+        final existingData = HrSafety.map(snap.data());
+        _assertAttendanceNotPayrollLocked(
+          existingData,
+          action: 'mark absent',
+        );
+        // Already has a record for this shift/date — idempotent.
+        wasAbsentMarked = false;
+        return;
       }
-      matchingDoc ??= existing.docs.first;
-      
-      _assertAttendanceNotPayrollLocked(
-        matchingDoc.data(),
-        action: 'mark absent',
-      );
-      return false; // Already has a record for this shift/date
-    }
 
-    await _db.collection('attendance').doc(attendanceDocId).set({
-      'staffId': staffId,
-      'staffEmail': staffEmail,
-      'staffName': staffName,
-      'branchIds': normalizedBranchIds,
-      'date': targetDate,
-      'clockIn': null,
-      'clockOut': null,
-      'status': 'absent',
-      'lateMinutes': 0,
-      'earlyLeaveMinutes': 0,
-      'overtimeMinutes': 0,
-      'totalHoursWorked': 0.0,
-      'scheduledStart': scheduledStart,
-      'scheduledEnd': scheduledEnd,
-      'shiftId': shiftId,
-      'isApproved': true,
-      'approvedBy': 'system_auto',
-      'note':
-          'Auto-marked absent: no clock-in after $autoAbsentAfterMinutes min.',
-      'createdAt': FieldValue.serverTimestamp(),
-      'isAutoAbsent': true,
+      // No record exists — safe to create the absent record.
+      transaction.set(targetRef, {
+        'staffId': staffId,
+        'staffEmail': staffEmail,
+        'staffName': staffName,
+        'branchIds': normalizedBranchIds,
+        'date': targetDate,
+        'clockIn': null,
+        'clockOut': null,
+        'status': 'absent',
+        'lateMinutes': 0,
+        'earlyLeaveMinutes': 0,
+        'overtimeMinutes': 0,
+        'totalHoursWorked': 0.0,
+        'scheduledStart': scheduledStart,
+        'scheduledEnd': scheduledEnd,
+        'shiftId': shiftId,
+        'isApproved': true,
+        'approvedBy': 'system_auto',
+        'note':
+            'Auto-marked absent: no clock-in after $autoAbsentAfterMinutes min.',
+        'createdAt': FieldValue.serverTimestamp(),
+        'isAutoAbsent': true,
+      });
+      wasAbsentMarked = true;
     });
-    return true;
+    return wasAbsentMarked;
   }
 
   // ---------------------------------------------------------------------------

@@ -18,7 +18,6 @@ import '../../services/core/global_search_service.dart';
 import '../../services/core/screen_action_service.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../services/core/industry_context_service.dart';
-import '../../Models/industry_model.dart';
 
 class SuppliersScreen extends StatefulWidget {
   const SuppliersScreen({
@@ -289,7 +288,6 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     if (_filter == 'inactive') streamIsActive = false;
 
     final searchService = context.watch<GlobalSearchService>();
-    final actionService = context.watch<ScreenActionService>();
     final currentSearchQuery = searchService.query.trim().toLowerCase();
     final supplierStream =
         _getSupplierStream(poService, branchIds, streamIsActive);
@@ -327,47 +325,73 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
                           debugPrint(
                               'Suppliers stream failed: ${snapshot.error}');
                           return _buildEmptyState(
-                              'Suppliers could not load. Refresh this screen and try again.',
-                              theme);
+                            theme: theme,
+                            message:
+                                'Suppliers could not load. Refresh this screen and try again.',
+                          );
                         }
 
-                        var suppliers = snapshot.data!
-                            .where((s) => _matchesSupplierSearch(s, currentSearchQuery))
-                            .where((s) => _categoryFilter == 'All' || s.supplierCategories.contains(_categoryFilter))
-                            .toList();
-
-                        if (_sortOrder == 'rating') {
-                          suppliers.sort((a, b) => b.ratingAvg.compareTo(a.ratingAvg));
-                        } else {
-                          suppliers.sort((a, b) => a.companyName.toLowerCase().compareTo(b.companyName.toLowerCase()));
-                        }
-
-                        if (suppliers.isEmpty) {
-                          return _buildEmptyState(
-                              'No suppliers found matching your criteria.',
-                              theme);
-                        }
-
-                        final dynamicCategories = suppliers
+                        final allSuppliers = snapshot.data ?? const [];
+                        final dynamicCategories = allSuppliers
                             .expand((s) => s.supplierCategories)
                             .map((c) => c.trim())
                             .where((c) => c.isNotEmpty)
                             .toSet();
-                        
+
                         final displayCategories = [
                           ...availableCategories,
-                          ...dynamicCategories.where((c) => !availableCategories.contains(c))
+                          ...dynamicCategories
+                              .where((c) => !availableCategories.contains(c))
                         ];
+
+                        var suppliers = allSuppliers
+                            .where((s) =>
+                                _matchesSupplierSearch(s, currentSearchQuery))
+                            .where((s) =>
+                                _categoryFilter == 'All' ||
+                                s.supplierCategories.contains(_categoryFilter))
+                            .toList();
+
+                        if (_sortOrder == 'rating') {
+                          suppliers.sort(
+                              (a, b) => b.ratingAvg.compareTo(a.ratingAvg));
+                        } else {
+                          suppliers.sort((a, b) => a.companyName
+                              .toLowerCase()
+                              .compareTo(b.companyName.toLowerCase()));
+                        }
+
+                        final hasActiveFilters = _categoryFilter != 'All' ||
+                            currentSearchQuery.isNotEmpty ||
+                            _filter != 'all';
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             _buildCategoryFilter(theme, displayCategories),
-                            const SizedBox(height: 24),
+                            const SizedBox(height: 20),
                             Expanded(
-                              child: _viewMode == _SupplierViewMode.list
-                                  ? _buildSupplierList(suppliers, branchIds)
-                                  : _buildSupplierGrid(suppliers, branchIds),
+                              child: suppliers.isEmpty
+                                  ? _buildEmptyState(
+                                      theme: theme,
+                                      hasActiveFilters: hasActiveFilters,
+                                      activeCategory: _categoryFilter,
+                                      searchQuery: currentSearchQuery,
+                                      onClearFilters: () {
+                                        setState(() {
+                                          _categoryFilter = 'All';
+                                          _filter = 'all';
+                                        });
+                                        context
+                                            .read<GlobalSearchService>()
+                                            .clearQuery();
+                                      },
+                                    )
+                                  : (_viewMode == _SupplierViewMode.list
+                                      ? _buildSupplierList(
+                                          suppliers, branchIds)
+                                      : _buildSupplierGrid(
+                                          suppliers, branchIds)),
                             ),
                           ],
                         );
@@ -1278,19 +1302,86 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
     );
   }
 
-  Widget _buildEmptyState(String message, ThemeData theme) {
+  Widget _buildEmptyState({
+    required ThemeData theme,
+    String? message,
+    bool hasActiveFilters = false,
+    String? activeCategory,
+    String? searchQuery,
+    VoidCallback? onClearFilters,
+  }) {
+    final colors = context.appColors;
+    final isFiltered = hasActiveFilters ||
+        (activeCategory != null && activeCategory != 'All') ||
+        (searchQuery != null && searchQuery.isNotEmpty);
+
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.business_outlined, size: 64, color: theme.dividerColor),
-          const SizedBox(height: 16),
-          Text(message,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 440),
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: (isFiltered ? Colors.amber : colors.primary)
+                    .withValues(alpha: 0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                isFiltered
+                    ? Icons.filter_alt_off_outlined
+                    : Icons.business_outlined,
+                size: 48,
+                color: isFiltered ? Colors.amber.shade700 : colors.primary,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              isFiltered ? 'No Suppliers Found' : 'No Suppliers Registered',
               style: TextStyle(
-                  color:
-                      theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.6),
-                  fontSize: 16)),
-        ],
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              message ??
+                  (isFiltered
+                      ? (activeCategory != null && activeCategory != 'All'
+                          ? 'No suppliers match category "$activeCategory". Try selecting another category or clearing all filters.'
+                          : 'No suppliers match your filter criteria. Try clearing search or filters.')
+                      : 'You have not added any suppliers yet.'),
+              style: TextStyle(
+                color: theme.textTheme.bodyMedium?.color
+                    ?.withValues(alpha: 0.6),
+                fontSize: 14,
+                height: 1.4,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            if (isFiltered && onClearFilters != null) ...[
+              const SizedBox(height: 20),
+              ElevatedButton.icon(
+                onPressed: onClearFilters,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Clear All Filters'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: colors.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

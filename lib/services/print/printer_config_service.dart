@@ -116,7 +116,8 @@ class PrinterConfigService extends ChangeNotifier {
         return (_kitchenPrinterName != null &&
                 _kitchenPrinterName!.trim().isNotEmpty) ||
             (_kitchenPrinterUrl != null &&
-                _kitchenPrinterUrl!.trim().isNotEmpty);
+                _kitchenPrinterUrl!.trim().isNotEmpty) ||
+            isConfigured(PrinterSlot.receipt);
     }
   }
 
@@ -125,7 +126,10 @@ class PrinterConfigService extends ChangeNotifier {
       case PrinterSlot.receipt:
         return _receiptPrinterName;
       case PrinterSlot.kitchen:
-        return _kitchenPrinterName;
+        return (_kitchenPrinterName != null &&
+                _kitchenPrinterName!.trim().isNotEmpty)
+            ? _kitchenPrinterName
+            : _receiptPrinterName;
     }
   }
 
@@ -134,7 +138,10 @@ class PrinterConfigService extends ChangeNotifier {
       case PrinterSlot.receipt:
         return _receiptPrinterUrl;
       case PrinterSlot.kitchen:
-        return _kitchenPrinterUrl;
+        return (_kitchenPrinterUrl != null &&
+                _kitchenPrinterUrl!.trim().isNotEmpty)
+            ? _kitchenPrinterUrl
+            : _receiptPrinterUrl;
     }
   }
 
@@ -143,7 +150,7 @@ class PrinterConfigService extends ChangeNotifier {
       case PrinterSlot.receipt:
         return _silentPrintReceipt;
       case PrinterSlot.kitchen:
-        return _silentPrintKitchen;
+        return _silentPrintKitchen || _silentPrintReceipt;
     }
   }
 

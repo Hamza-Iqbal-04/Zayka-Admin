@@ -214,6 +214,21 @@ class AppConstants {
     if (cleaned == 'takeaway' || cleaned == 'take_away') {
       return orderTypeTakeaway;
     }
+    if (cleaned == 'walkin' || cleaned == 'walk_in') {
+      return orderTypeWalkIn;
+    }
+    if (cleaned == 'appointment') {
+      return orderTypeAppointment;
+    }
+    if (cleaned == 'jobcard' || cleaned == 'job_card') {
+      return orderTypeJobCard;
+    }
+    if (cleaned == 'homevisit' || cleaned == 'home_visit') {
+      return orderTypeHomeVisit;
+    }
+    if (cleaned == 'prescription') {
+      return orderTypePrescription;
+    }
 
     return cleaned;
   }
@@ -257,8 +272,8 @@ class AppConstants {
     final normalized = normalizeOrderType(orderType);
     if (normalized == orderTypeDineIn) return statusServed;
     if (normalized == orderTypePickup) return statusCollected;
-    if (normalized == orderTypeTakeaway) return statusPaid;
-    return statusDelivered; // Fallback
+    if (normalized == orderTypeDelivery) return statusDelivered;
+    return statusPaid;
   }
 
   /// Get the completion button text based on order type and current status
@@ -273,9 +288,20 @@ class AppConstants {
 
     // For prepared -> next status
     if (currentStatus == statusPrepared) {
-      if (normalized == orderTypeDineIn) return 'Mark Served';
-      if (normalized == orderTypePickup) return 'Collected';
-      if (normalized == orderTypeTakeaway) return 'Mark Paid';
+      if (normalized == orderTypeDineIn) {
+        return 'Mark Served';
+      }
+      if (normalized == orderTypePickup) {
+        return 'Collected';
+      }
+      if (normalized == orderTypeTakeaway ||
+          normalized == orderTypeWalkIn ||
+          normalized == orderTypeAppointment ||
+          normalized == orderTypeJobCard ||
+          normalized == orderTypeHomeVisit ||
+          normalized == orderTypePrescription) {
+        return 'Mark Paid';
+      }
     }
 
     // For served -> paid (dine-in only)

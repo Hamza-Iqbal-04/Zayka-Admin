@@ -4,7 +4,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import '../../../../services/pos/pos_register_service.dart';
+import '../../services/pos/pos_register_service.dart';
+import '../../services/pos/z_report_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../utils/currency_formatter.dart';
@@ -790,7 +791,20 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
                         child: const Text('Cancel'),
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: OutlinedButton.icon(
+                        onPressed: _isClosing ? null : _handlePrintZReport,
+                        icon: const Icon(Icons.print, size: 16),
+                        label: const Text('Z-REPORT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Expanded(
                       flex: 2,
                       child: ElevatedButton.icon(
@@ -854,6 +868,26 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
         ),
       ),
     );
+  }
+
+  Future<void> _handlePrintZReport() async {
+    final closing = double.tryParse(_closingBalanceController.text) ?? _expectedCashBalance;
+    try {
+      await ZReportService.printZReport(
+        context: context,
+        session: widget.session,
+        metrics: widget.metrics,
+        closingBalance: closing,
+        expectedCashBalance: _expectedCashBalance,
+        variance: closing - _expectedCashBalance,
+        closedBy: widget.userEmail,
+        notes: _notesController.text,
+      );
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to print Z-Report: $e'));
+      }
+    }
   }
 
   Future<void> _closeRegister() async {

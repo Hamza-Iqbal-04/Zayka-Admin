@@ -1,3 +1,4 @@
+// ignore_for_file: file_names
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -45,31 +46,33 @@ class _PayrollScreenState extends State<PayrollScreen>
               style: TextStyle(
                   fontWeight: FontWeight.bold, color: colors.textPrimary)),
         ]),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _HelpRow(
-                icon: Icons.play_circle_fill,
-                color: colors.success,
-                title: 'Run Payroll',
-                desc:
-                    'Select a month, click "Run Payroll" to preview, then "Approve & Lock" to save.'),
-            const SizedBox(height: 12),
-            _HelpRow(
-                icon: Icons.history,
-                color: colors.info,
-                title: 'History & Payslips',
-                desc:
-                    'Browse past runs, download individual payslips, or add manual bonuses / deductions.'),
-            const SizedBox(height: 12),
-            _HelpRow(
-                icon: Icons.settings,
-                color: colors.warning,
-                title: 'Rules & Settings',
-                desc:
-                    'Configure working days, overtime rate, deduction policies, and minimum wage floor.'),
-          ],
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _HelpRow(
+                  icon: Icons.play_circle_fill,
+                  color: colors.success,
+                  title: 'Run Payroll',
+                  desc:
+                      'Select a month, click "Run Payroll" to preview, then "Approve & Lock" to save.'),
+              const SizedBox(height: 12),
+              _HelpRow(
+                  icon: Icons.history,
+                  color: colors.info,
+                  title: 'History & Payslips',
+                  desc:
+                      'Browse past runs, download individual payslips, or add manual bonuses / deductions.'),
+              const SizedBox(height: 12),
+              _HelpRow(
+                  icon: Icons.settings,
+                  color: colors.warning,
+                  title: 'Rules & Settings',
+                  desc:
+                      'Configure working days, overtime rate, deduction policies, and minimum wage floor.'),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -155,9 +158,9 @@ class _PayrollScreenState extends State<PayrollScreen>
       margin: EdgeInsets.symmetric(horizontal: horizontalPadding, vertical: 8),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFFF59E0B).withOpacity(0.08),
+        color: const Color(0xFFF59E0B).withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFF59E0B).withOpacity(0.3)),
+        border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.3)),
       ),
       child: const Row(
         children: [

@@ -670,8 +670,9 @@ class _BranchManagementScreenLargeState
     final addressMap = data['address'] is Map ? data['address'] as Map : null;
     final city = addressMap?['city']?.toString() ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
-    final logoUrl = data['logoUrl'] as String? ?? '';
-    final int maxCapacity = (data['maxCapacity'] as num?)?.toInt() ?? 50;
+    final logoUrl = data['logoUrl']?.toString() ?? '';
+    final int maxCapacity =
+        num.tryParse(data['maxCapacity']?.toString() ?? '')?.toInt() ?? 50;
     final capacity = (activeOrders / maxCapacity * 100).clamp(0.0, 100.0).toInt();
 
     return Padding(
@@ -719,10 +720,35 @@ class _BranchManagementScreenLargeState
                           ],
                         ],
                       ),
-                      const SizedBox(height: 2),
-                      Text(city,
-                          style:
-                              TextStyle(fontSize: 12, color: theme.hintColor)),
+                      Row(
+                        children: [
+                          Text(city,
+                              style:
+                                  TextStyle(fontSize: 12, color: theme.hintColor)),
+                          if ((data['website']?.toString() ?? '').isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Text('•',
+                                style: TextStyle(
+                                    fontSize: 12, color: theme.hintColor)),
+                            const SizedBox(width: 8),
+                            Icon(Icons.language, size: 12, color: primary),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                data['website']
+                                    .toString()
+                                    .replaceFirst(RegExp(r'^https?:\/\/'), '')
+                                    .replaceAll(RegExp(r'\/$'), ''),
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: primary),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -903,8 +929,9 @@ class _BranchManagementScreenLargeState
     final addressMap = data['address'] is Map ? data['address'] as Map : null;
     final city = addressMap?['city']?.toString() ?? 'Unknown';
     final estimatedTime = (data['estimatedTime'] ?? 25).toString();
-    final logoUrl = data['logoUrl'] as String? ?? '';
-    final int maxCapacity = (data['maxCapacity'] as num?)?.toInt() ?? 50;
+    final logoUrl = data['logoUrl']?.toString() ?? '';
+    final int maxCapacity =
+        num.tryParse(data['maxCapacity']?.toString() ?? '')?.toInt() ?? 50;
     final capacity = (activeOrders / maxCapacity * 100).clamp(0.0, 100.0).toInt();
 
     return Container(
@@ -973,6 +1000,29 @@ class _BranchManagementScreenLargeState
                                   letterSpacing: 0.5)),
                         ],
                       ),
+                      if ((data['website']?.toString() ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Row(
+                          children: [
+                            Icon(Icons.language,
+                                size: 12, color: primary),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                data['website']
+                                    .toString()
+                                    .replaceFirst(RegExp(r'^https?:\/\/'), '')
+                                    .replaceAll(RegExp(r'\/$'), ''),
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: primary),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),

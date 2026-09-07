@@ -11,6 +11,7 @@ import '../../../main.dart';
 import '../../../services/pos/pos_order_lifecycle.dart';
 import '../../../services/pos/pos_service.dart';
 import '../../../services/pos/stale_order_resolution_service.dart';
+import '../../core/ConnectionUtils.dart';
 import '../force_clear_pin_dialog.dart';
 
 void showStaleOrdersPanel(
@@ -142,6 +143,22 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
           behavior: SnackBarBehavior.floating,
         ),
       );
+    } on OfflineOperationException catch (e) {
+      if (context.mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Internet Required'),
+            content: Text(e.message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              )
+            ],
+          ),
+        );
+      }
     } catch (e) {
       if (context.mounted) {
         showDialog(
@@ -225,7 +242,7 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
       );
 
       if (context.mounted) {
-        final summaryText = 'Bulk resolve complete:\n'
+        final summaryText = 'Bulk resolution finished:\n\n'
             '• Cancelled: ${result.cancelledCount}\n'
             '• Completed: ${result.completedCount}';
         showDialog(
@@ -243,6 +260,22 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
                       : ''),
               style: GoogleFonts.inter(),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              )
+            ],
+          ),
+        );
+      }
+    } on OfflineOperationException catch (e) {
+      if (context.mounted) {
+        showDialog(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Internet Required'),
+            content: Text(e.message),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),

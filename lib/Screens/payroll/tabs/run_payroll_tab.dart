@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../../../Widgets/AppErrorDialog.dart';
@@ -11,6 +13,24 @@ import '../../../services/staff/payroll_config_service.dart';
 import '../../../utils/responsive_helper.dart';
 import '../../../theme/app_theme_tokens.dart';
 import '../../../Widgets/large_kpi_card.dart';
+import '../widgets/payroll_chips.dart';
+
+class _RunPayrollIntent extends Intent {
+  const _RunPayrollIntent();
+}
+
+class _ApprovePayrollIntent extends Intent {
+  const _ApprovePayrollIntent();
+}
+
+enum _PayrollSortColumn {
+  name,
+  attendance,
+  earnings,
+  deductions,
+  leave,
+  netPay,
+}
 
 class RunPayrollTab extends StatefulWidget {
   const RunPayrollTab({super.key});
@@ -21,6 +41,7 @@ class RunPayrollTab extends StatefulWidget {
 
 class _RunPayrollTabState extends State<RunPayrollTab>
     with AutomaticKeepAliveClientMixin {
+  final _payrollService = PayrollService();
   DateTime _startDate = DateTime(DateTime.now().year, DateTime.now().month, 1);
   DateTime _endDate = DateTime(DateTime.now().year, DateTime.now().month + 1, 0);
   bool _isLoading = false;
@@ -28,11 +49,66 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   String? _lastSavedRunId;
   DateTime? _dataComputedAt;
   List<String>? _lastComputedBranchIds;
+  List<String>? _computingForBranchIds;
   PayrollPreviewFingerprint? _previewFingerprint;
   bool _isOverlapping = false;
   String? _overlappingRunMessage;
   // Number of staff skipped because they're already in another run for this period.
   int _alreadyProcessedCount = 0;
+
+  // Review table sorting & filtering state
+  String _previewSearchQuery = '';
+  _PayrollSortColumn _sortColumn = _PayrollSortColumn.name;
+  bool _sortAscending = true;
+  final _searchController = TextEditingController();
+
+  List<PayrollSummary> get _filteredAndSortedPreview {
+    if (_previewData == null) return [];
+    var list = _previewData!;
+    if (_previewSearchQuery.trim().isNotEmpty) {
+      final q = _previewSearchQuery.trim().toLowerCase();
+      list = list.where((s) =>
+        s.staffName.toLowerCase().contains(q) ||
+        s.staffRole.toLowerCase().contains(q) ||
+        s.staffEmail.toLowerCase().contains(q)
+      ).toList();
+    } else {
+      list = List.from(list);
+    }
+
+    list.sort((a, b) {
+      int cmp;
+      switch (_sortColumn) {
+        case _PayrollSortColumn.name:
+          cmp = a.staffName.toLowerCase().compareTo(b.staffName.toLowerCase());
+          break;
+        case _PayrollSortColumn.attendance:
+          cmp = a.presentDays.compareTo(b.presentDays);
+          break;
+        case _PayrollSortColumn.earnings:
+          cmp = a.totalGrossEarnings.compareTo(b.totalGrossEarnings);
+          break;
+        case _PayrollSortColumn.deductions:
+          cmp = a.totalDeductions.compareTo(b.totalDeductions);
+          break;
+        case _PayrollSortColumn.leave:
+          cmp = a.approvedLeaveDays.compareTo(b.approvedLeaveDays);
+          break;
+        case _PayrollSortColumn.netPay:
+          cmp = a.netPay.compareTo(b.netPay);
+          break;
+      }
+      return _sortAscending ? cmp : -cmp;
+    });
+
+    return list;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   bool get wantKeepAlive => true;
@@ -65,17 +141,20 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       final branchIds = branchFilter.getFilterBranchIds(
             context.read<UserScopeService>().branchIds,
           );
-      final runId = await PayrollService().findExistingPayrollRunId(
-        startDate: _startDate,
-        endDate: _endDate,
-        branchIds: branchIds,
-      );
-      
-      final overlappingRun = await PayrollService().findOverlappingPayrollRun(
-        startDate: _startDate,
-        endDate: _endDate,
-        branchIds: branchIds,
-      );
+      final results = await Future.wait([
+        _payrollService.findExistingPayrollRunId(
+          startDate: _startDate,
+          endDate: _endDate,
+          branchIds: branchIds,
+        ),
+        _payrollService.findOverlappingPayrollRun(
+          startDate: _startDate,
+          endDate: _endDate,
+          branchIds: branchIds,
+        ),
+      ]);
+      final runId = results[0] as String?;
+      final overlappingRun = results[1] as PayrollRun?;
 
       if (mounted) {
         setState(() {
@@ -110,7 +189,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       context: context,
       initialDateRange: initialRange,
       firstDate: DateTime(2020),
-      lastDate: DateTime(2030),
+      lastDate: DateTime(DateTime.now().year + 10),
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -120,7 +199,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               surface: colors.surface,
               onSurface: colors.textPrimary,
             ),
-            dialogBackgroundColor: colors.surface,
+            dialogTheme: DialogThemeData(backgroundColor: colors.surface),
           ),
           child: child!,
         );
@@ -156,13 +235,23 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       final branchIds = context.read<BranchFilterService>().getFilterBranchIds(
             context.read<UserScopeService>().branchIds,
           );
+      _computingForBranchIds = List.from(branchIds);
 
-      final result = await PayrollService().computeForBranch(
+      final result = await _payrollService.computeForBranch(
         startDate: _startDate,
         endDate: _endDate,
         config: config,
         branchIds: branchIds,
       );
+
+      if (!mounted) return;
+      final currentBranchIds = context.read<BranchFilterService>().getFilterBranchIds(
+            context.read<UserScopeService>().branchIds,
+          );
+      if (!listEquals(_computingForBranchIds, currentBranchIds)) {
+        debugPrint('⚠️ [Payroll] Branch selection changed during compute. Discarding stale result.');
+        return;
+      }
 
       await _checkIfAlreadySaved();
 
@@ -212,18 +301,122 @@ class _RunPayrollTabState extends State<RunPayrollTab>
       );
       return;
     }
+
+    final config = context.read<PayrollConfigService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final userScope = context.read<UserScopeService>();
+    final branchId = branchFilter.selectedBranchId;
+    final user = userScope.userEmail;
+    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    final totalNet = _previewData!.fold<double>(0, (p, c) => p + c.netPay);
+    final cur = config.getConfigForBranch(branchId).currency;
+    final numberFormat = NumberFormat('#,##0.00');
+    final colors = context.appColors;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: colors.success.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(Icons.verified_rounded, color: colors.success, size: 20),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Approve & Lock Payroll',
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  fontSize: 18,
+                  color: colors.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Are you sure you want to approve and lock the payroll for ${_previewData!.length} staff member${_previewData!.length == 1 ? '' : 's'}?',
+              style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: colors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Total Net Payout', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+                      Text(
+                        '$cur ${numberFormat.format(totalNet)}',
+                        style: TextStyle(fontWeight: FontWeight.w900, color: colors.primary, fontSize: 15),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('Period', style: TextStyle(fontSize: 12, color: colors.textMuted)),
+                      Text(
+                        '${DateFormat('dd MMM yyyy').format(_startDate)} - ${DateFormat('dd MMM yyyy').format(_endDate)}',
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: colors.textPrimary),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '⚠️ This will lock attendance records and create an official payable expense record for finance.',
+              style: TextStyle(fontSize: 12, color: colors.textMuted, height: 1.35),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(ctx, true),
+            icon: const Icon(Icons.lock_outline_rounded, size: 18),
+            label: const Text('Confirm & Lock'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: colors.success,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
     setState(() => _isLoading = true);
     try {
-      final config = context.read<PayrollConfigService>();
-      final branchFilter = context.read<BranchFilterService>();
-      final branchId = branchFilter.selectedBranchId;
       PayrollActionGuard.checkConfigReady(config, branchId: branchId)
           .throwIfBlocked();
-      final user = context.read<UserScopeService>().userEmail;
-      final branchIds = branchFilter.getFilterBranchIds(
-        context.read<UserScopeService>().branchIds,
-      );
-      final latestRunId = await PayrollService().findExistingPayrollRunId(
+      final latestRunId = await _payrollService.findExistingPayrollRunId(
         startDate: _startDate,
         endDate: _endDate,
         branchIds: branchIds,
@@ -233,7 +426,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           'This payroll period is already approved and locked. Use adjustments for corrections.',
         );
       }
-      final overlappingRun = await PayrollService().findOverlappingPayrollRun(
+      final overlappingRun = await _payrollService.findOverlappingPayrollRun(
         startDate: _startDate,
         endDate: _endDate,
         branchIds: branchIds,
@@ -250,7 +443,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           );
         }
       }
-      final latestPreviewResult = await PayrollService().computeForBranch(
+      final latestPreviewResult = await _payrollService.computeForBranch(
         startDate: _startDate,
         endDate: _endDate,
         config: config,
@@ -277,7 +470,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
         throw Exception('Payroll preview is stale. Re-compute required.');
       }
 
-      final newRunId = await PayrollService().savePayrollRun(
+      final newRunId = await _payrollService.savePayrollRun(
         startDate: _startDate,
         endDate: _endDate,
         runBy: user,
@@ -421,42 +614,42 @@ class _RunPayrollTabState extends State<RunPayrollTab>
             spacing: 4,
             runSpacing: 4,
             children: [
-              _InfoChip('Base', summary.grossBasePay, summary.currency),
+              PayrollInfoChip('Base', summary.grossBasePay, summary.currency),
               if (summary.housingAllowance > 0)
-                _InfoChip(
+                PayrollInfoChip(
                     'Housing', summary.housingAllowance, summary.currency),
               if (summary.transportAllowance > 0)
-                _InfoChip(
+                PayrollInfoChip(
                     'Transport', summary.transportAllowance, summary.currency),
               if (summary.overtimePay > 0)
-                _InfoChip('OT', summary.overtimePay, summary.currency),
+                PayrollInfoChip('OT', summary.overtimePay, summary.currency),
               if (summary.totalDeductions > 0)
-                _InfoChip(
+                PayrollInfoChip(
                   'Deds',
                   -summary.totalDeductions,
                   summary.currency,
                   isNegative: true,
                 ),
               if (summary.totalLateMinutes > 0)
-                _TextInfoChip(
+                PayrollTextInfoChip(
                   'Late',
                   '${summary.totalLateMinutes}m',
                   color: colors.warning,
                 ),
               if (summary.absentDays > 0)
-                _TextInfoChip(
+                PayrollTextInfoChip(
                   'Absent',
                   '${summary.absentDays}d',
                   color: colors.danger,
                 ),
               if (summary.approvedLeaveDays > 0)
-                _TextInfoChip(
+                PayrollTextInfoChip(
                   'Paid leave',
                   '${summary.approvedLeaveDays}d',
                   color: colors.info,
                 ),
               if (summary.unpaidLeaveDays > 0)
-                _TextInfoChip(
+                PayrollTextInfoChip(
                   'Unpaid leave',
                   '${summary.unpaidLeaveDays}d',
                   color: colors.warning,
@@ -655,7 +848,14 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                     numberFormat: numberFormat,
                   );
 
-    return Column(
+    final currencies = _previewData
+            ?.map((s) => s.currency.trim())
+            .where((c) => c.isNotEmpty)
+            .toSet() ??
+        {};
+    final hasMixedCurrencies = currencies.length > 1;
+
+    final content = Column(
       children: [
         Expanded(
           child: SingleChildScrollView(
@@ -688,6 +888,14 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                     icon: Icons.warning_amber_rounded,
                     color: colors.danger,
                     message: _overlappingRunMessage ?? 'Overlapping payroll run detected.',
+                  ),
+                if (hasMixedCurrencies && !_isStalePreview)
+                  _buildStatusNotice(
+                    colors: colors,
+                    icon: Icons.currency_exchange_rounded,
+                    color: colors.warning,
+                    message:
+                        'Multiple currencies detected (${currencies.join(', ')}). Individual currencies are displayed on employee rows.',
                   ),
                 if (_isPartialMonth && !_isStalePreview)
                   _buildStatusNotice(
@@ -748,6 +956,45 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           ),
       ],
     );
+
+    return Shortcuts(
+      shortcuts: {
+        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.enter):
+            const _RunPayrollIntent(),
+        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.enter):
+            const _RunPayrollIntent(),
+        LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.shift, LogicalKeyboardKey.enter):
+            const _ApprovePayrollIntent(),
+        LogicalKeySet(LogicalKeyboardKey.meta, LogicalKeyboardKey.shift, LogicalKeyboardKey.enter):
+            const _ApprovePayrollIntent(),
+      },
+      child: Actions(
+        actions: {
+          _RunPayrollIntent: CallbackAction<_RunPayrollIntent>(
+            onInvoke: (_) {
+              if (!_isLoading) _runGeneration();
+              return null;
+            },
+          ),
+          _ApprovePayrollIntent: CallbackAction<_ApprovePayrollIntent>(
+            onInvoke: (_) {
+              if (!_isLoading &&
+                  _lastSavedRunId == null &&
+                  !_isOverlapping &&
+                  _previewData != null &&
+                  !_isStalePreview) {
+                _savePayroll();
+              }
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: content,
+        ),
+      ),
+    );
   }
 
   Widget _buildScrollableEmptyPrompt({
@@ -781,7 +1028,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           for (var index = 0; index < _previewData!.length; index++)
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0.0, end: 1.0),
-              duration: Duration(milliseconds: 300 + index * 60),
+              duration: Duration(milliseconds: 300 + (index.clamp(0, 10)) * 60),
               curve: Curves.easeOutCubic,
               builder: (ctx, val, child) => Opacity(
                 opacity: val,
@@ -850,7 +1097,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: approvalLabel,
               icon: Icons.payments_rounded,
               color: colors.primary,
-              progress: totalGross <= 0 ? 0 : totalNet / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : totalNet / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Gross Earnings',
@@ -858,7 +1105,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: 'Before deductions',
               icon: Icons.account_balance_wallet_rounded,
               color: colors.info,
-              progress: totalGross <= 0 ? 0 : 1,
+              progress: totalGross <= 0 ? 0.0 : 1.0,
             ),
             LargeKpiMetric(
               label: 'Staff Included',
@@ -866,7 +1113,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: branchLabel,
               icon: Icons.groups_rounded,
               color: colors.info,
-              progress: staffCount == 0 ? 0 : 1,
+              progress: staffCount == 0 ? 0.0 : 1.0,
             ),
             LargeKpiMetric(
               label: 'Average Net',
@@ -874,7 +1121,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: 'Per employee',
               icon: Icons.trending_up_rounded,
               color: colors.primary,
-              progress: totalGross <= 0 ? 0 : avgNet / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : avgNet / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Allowances',
@@ -882,7 +1129,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: 'Housing + transport',
               icon: Icons.add_card_rounded,
               color: colors.success,
-              progress: totalGross <= 0 ? 0 : totalAllowances / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : totalAllowances / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Deductions',
@@ -890,7 +1137,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: totalDeductions > 0 ? 'Review' : 'Clear',
               icon: Icons.remove_circle_outline_rounded,
               color: totalDeductions > 0 ? colors.warning : colors.success,
-              progress: totalGross <= 0 ? 0 : totalDeductions / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : totalDeductions / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Overtime Impact',
@@ -898,7 +1145,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: '$overtimeMinutes min',
               icon: Icons.more_time_rounded,
               color: colors.success,
-              progress: totalGross <= 0 ? 0 : overtimePay / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : overtimePay / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Late / Absence',
@@ -906,7 +1153,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: '$lateMinutes late min',
               icon: Icons.event_busy_rounded,
               color: absenceLateImpact > 0 ? colors.warning : colors.success,
-              progress: totalGross <= 0 ? 0 : absenceLateImpact / totalGross,
+              progress: (totalGross <= 0 ? 0.0 : absenceLateImpact / totalGross).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Leave Impact',
@@ -914,9 +1161,9 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: 'Paid / unpaid days',
               icon: Icons.beach_access_rounded,
               color: unpaidLeaveDays > 0 ? colors.warning : colors.info,
-              progress: (paidLeaveDays + unpaidLeaveDays) == 0
-                  ? 0
-                  : paidLeaveDays / (paidLeaveDays + unpaidLeaveDays),
+              progress: ((paidLeaveDays + unpaidLeaveDays) == 0
+                  ? 0.0
+                  : paidLeaveDays / (paidLeaveDays + unpaidLeaveDays)).clamp(0.0, 1.0),
             ),
             LargeKpiMetric(
               label: 'Warnings',
@@ -924,7 +1171,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               trend: warningCount == 0 ? 'Clean' : 'Needs setup',
               icon: Icons.warning_amber_rounded,
               color: warningCount == 0 ? colors.success : colors.danger,
-              progress: staffCount == 0 ? 0 : 1 - (warningCount / staffCount),
+              progress: (staffCount == 0 ? 0.0 : 1.0 - (warningCount / staffCount)).clamp(0.0, 1.0),
             ),
           ]
         : <LargeKpiMetric>[
@@ -990,8 +1237,10 @@ class _RunPayrollTabState extends State<RunPayrollTab>
     required int warningCount,
     required String currency,
   }) {
+    final isDesktop = ResponsiveHelper.isLargeWorkspace(context);
+    final horizontalPad = isDesktop ? 24.0 : 16.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+      padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 0),
       child: Container(
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
@@ -1040,24 +1289,24 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               ),
             );
 
-            final actions = Wrap(
+            final statusBadges = Wrap(
               spacing: 10,
               runSpacing: 10,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _RunStatusBadge(
+                PayrollRunStatusBadge(
                   icon: Icons.storefront_rounded,
                   label: branchLabel,
                   color: colors.primary,
                 ),
-                _RunStatusBadge(
+                PayrollRunStatusBadge(
                   icon: configReady
                       ? Icons.verified_rounded
                       : Icons.sync_problem_rounded,
                   label: configReady ? 'Rules ready' : 'Rules loading',
                   color: configReady ? colors.success : colors.warning,
                 ),
-                _RunStatusBadge(
+                PayrollRunStatusBadge(
                   icon: _lastSavedRunId != null
                       ? Icons.lock_rounded
                       : _isStalePreview
@@ -1075,24 +1324,30 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                           : colors.info,
                 ),
                 if (_isPartialMonth)
-                  _RunStatusBadge(
+                  PayrollRunStatusBadge(
                     icon: Icons.timelapse_rounded,
                     label: 'Partial month',
                     color: colors.info,
                   ),
                 if (warningCount > 0)
-                  _RunStatusBadge(
+                  PayrollRunStatusBadge(
                     icon: Icons.warning_amber_rounded,
                     label: '$warningCount warnings',
                     color: colors.danger,
                   ),
                 if (_dataComputedAt != null)
-                  _RunStatusBadge(
+                  PayrollRunStatusBadge(
                     icon: Icons.update_rounded,
                     label:
                         'Computed ${DateFormat('HH:mm').format(_dataComputedAt!)}',
                     color: colors.textMuted,
                   ),
+              ],
+            );
+
+            final actionButtons = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 ElevatedButton.icon(
                   onPressed: _isLoading ? null : _runGeneration,
                   icon: _isLoading
@@ -1121,7 +1376,8 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                     elevation: 0,
                   ),
                 ),
-                if (_previewData != null && !_isStalePreview)
+                if (_previewData != null && !_isStalePreview) ...[
+                  const SizedBox(width: 10),
                   ElevatedButton.icon(
                     onPressed: _isLoading || _lastSavedRunId != null || _isOverlapping
                         ? null
@@ -1145,6 +1401,7 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                       elevation: 0,
                     ),
                   ),
+                ],
               ],
             );
 
@@ -1154,9 +1411,11 @@ class _RunPayrollTabState extends State<RunPayrollTab>
                 children: [
                   periodSelector,
                   const SizedBox(height: 14),
-                  actions,
+                  statusBadges,
                   const SizedBox(height: 12),
-                  _PayrollReadinessStrip(
+                  actionButtons,
+                  const SizedBox(height: 12),
+                  PayrollReadinessStrip(
                     colors: colors,
                     branchLabel: branchLabel,
                     branchCount: branchCount,
@@ -1172,14 +1431,17 @@ class _RunPayrollTabState extends State<RunPayrollTab>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     periodSelector,
                     const SizedBox(width: 16),
-                    Expanded(child: actions),
+                    Expanded(child: statusBadges),
+                    const SizedBox(width: 16),
+                    actionButtons,
                   ],
                 ),
                 const SizedBox(height: 14),
-                _PayrollReadinessStrip(
+                PayrollReadinessStrip(
                   colors: colors,
                   branchLabel: branchLabel,
                   branchCount: branchCount,
@@ -1290,7 +1552,9 @@ class _RunPayrollTabState extends State<RunPayrollTab>
     required String cur,
   }) {
     final reviewHeight =
-        (MediaQuery.sizeOf(context).height * 0.58).clamp(420.0, 660.0);
+        (MediaQuery.sizeOf(context).height * 0.65).clamp(480.0, 1600.0);
+    final displayedList = _filteredAndSortedPreview;
+
     return Padding(
       padding: const EdgeInsets.all(24),
       child: SizedBox(
@@ -1305,57 +1569,189 @@ class _RunPayrollTabState extends State<RunPayrollTab>
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 12),
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        'Payroll Review',
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                        ),
+                      child: Row(
+                        children: [
+                          Text(
+                            'Payroll Review',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              _previewSearchQuery.isEmpty
+                                  ? '${displayedList.length} staff'
+                                  : '${displayedList.length} / ${_previewData!.length} staff',
+                              style: TextStyle(
+                                color: colors.primary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    Text(
-                      '${_previewData!.length} staff',
-                      style: TextStyle(
-                        color: colors.textMuted,
-                        fontWeight: FontWeight.w800,
+                    SizedBox(
+                      width: 260,
+                      height: 38,
+                      child: TextField(
+                        controller: _searchController,
+                        onChanged: (val) {
+                          setState(() {
+                            _previewSearchQuery = val;
+                          });
+                        },
+                        style: TextStyle(fontSize: 13, color: colors.textPrimary),
+                        decoration: InputDecoration(
+                          hintText: 'Search staff by name or role...',
+                          hintStyle: TextStyle(
+                            fontSize: 12,
+                            color: colors.textMuted,
+                          ),
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            size: 18,
+                            color: colors.textMuted,
+                          ),
+                          suffixIcon: _previewSearchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.clear_rounded, size: 16),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    setState(() {
+                                      _previewSearchQuery = '';
+                                    });
+                                  },
+                                )
+                              : null,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          filled: true,
+                          fillColor: colors.surfaceSubtle,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: colors.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: colors.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(color: colors.primary),
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                decoration: BoxDecoration(
-                  color: colors.surfaceSubtle,
-                  border: Border(
-                    top: BorderSide(color: colors.border),
-                    bottom: BorderSide(color: colors.border),
-                  ),
-                ),
-                child: _PayrollReviewHeader(colors: colors),
-              ),
               Expanded(
-                child: ListView.separated(
-                  padding: EdgeInsets.zero,
-                  itemCount: _previewData!.length,
-                  separatorBuilder: (_, __) => Divider(
-                    height: 1,
-                    color: colors.border,
-                  ),
-                  itemBuilder: (context, index) {
-                    final summary = _previewData![index];
-                    return _PayrollReviewRow(
-                      summary: summary,
-                      initials: _initials(summary.staffName),
-                      numberFormat: numberFormat,
-                      cur: cur,
-                      colors: colors,
+                child: LayoutBuilder(
+                  builder: (context, tableConstraints) {
+                    final isWide = tableConstraints.maxWidth >= 1000;
+                    Widget buildTableContent() {
+                      return Column(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 18, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: colors.surfaceSubtle,
+                              border: Border(
+                                top: BorderSide(color: colors.border),
+                                bottom: BorderSide(color: colors.border),
+                              ),
+                            ),
+                            child: _PayrollReviewHeader(
+                              colors: colors,
+                              sortColumn: _sortColumn,
+                              sortAscending: _sortAscending,
+                              onSort: (col) {
+                                setState(() {
+                                  if (_sortColumn == col) {
+                                    _sortAscending = !_sortAscending;
+                                  } else {
+                                    _sortColumn = col;
+                                    _sortAscending = true;
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                          Expanded(
+                            child: displayedList.isEmpty
+                                ? Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(32),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.person_search_rounded,
+                                            size: 40,
+                                            color: colors.textMuted,
+                                          ),
+                                          const SizedBox(height: 12),
+                                          Text(
+                                            'No employees match "$_previewSearchQuery"',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w700,
+                                              color: colors.textPrimary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    padding: EdgeInsets.zero,
+                                    itemCount: displayedList.length,
+                                    separatorBuilder: (_, __) => Divider(
+                                      height: 1,
+                                      color: colors.border,
+                                    ),
+                                    itemBuilder: (context, index) {
+                                      final summary = displayedList[index];
+                                      return _PayrollReviewRow(
+                                        summary: summary,
+                                        initials: _initials(summary.staffName),
+                                        numberFormat: numberFormat,
+                                        cur: cur,
+                                        colors: colors,
+                                      );
+                                    },
+                                  ),
+                          ),
+                        ],
+                      );
+                    }
+
+                    if (isWide) {
+                      return buildTableContent();
+                    }
+
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: 1000,
+                        child: buildTableContent(),
+                      ),
                     );
                   },
                 ),
@@ -1413,12 +1809,12 @@ class _RunPayrollTabState extends State<RunPayrollTab>
             spacing: 10,
             runSpacing: 10,
             children: [
-              _RunStatusBadge(
+              PayrollRunStatusBadge(
                 icon: Icons.groups_rounded,
                 label: '$staffCount Staff',
                 color: colors.primary,
               ),
-              _RunStatusBadge(
+              PayrollRunStatusBadge(
                 icon: Icons.account_balance_wallet_rounded,
                 label: 'Gross $cur ${numberFormat.format(totalGross)}',
                 color: colors.info,
@@ -1449,216 +1845,85 @@ class _RunPayrollTabState extends State<RunPayrollTab>
   }
 
   String _initials(String name) {
-    final initials = name
-        .split(' ')
-        .where((part) => part.trim().isNotEmpty)
-        .take(2)
-        .map((part) => part.trim()[0].toUpperCase())
-        .join();
-    return initials.isEmpty ? '?' : initials;
-  }
-}
-
-class _RunStatusBadge extends StatelessWidget {
-  const _RunStatusBadge({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 240),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: color.withValues(alpha: 0.22)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 17, color: color),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: colors.textPrimary,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PayrollReadinessStrip extends StatelessWidget {
-  const _PayrollReadinessStrip({
-    required this.colors,
-    required this.branchLabel,
-    required this.branchCount,
-    required this.currency,
-    required this.configReady,
-    required this.computedAt,
-  });
-
-  final AppThemeColors colors;
-  final String branchLabel;
-  final int branchCount;
-  final String currency;
-  final bool configReady;
-  final DateTime? computedAt;
-
-  @override
-  Widget build(BuildContext context) {
-    final items = [
-      _ReadinessItem(
-        icon: Icons.account_tree_rounded,
-        label: 'Scope',
-        value: branchCount == 0 ? branchLabel : '$branchCount branch scope',
-      ),
-      _ReadinessItem(
-        icon: Icons.rule_folder_rounded,
-        label: 'Rules',
-        value: configReady ? '$currency configured' : 'Checking setup',
-      ),
-      const _ReadinessItem(
-        icon: Icons.fact_check_rounded,
-        label: 'Attendance',
-        value: 'Live records used on compute',
-      ),
-      _ReadinessItem(
-        icon: Icons.schedule_rounded,
-        label: 'Preview',
-        value: computedAt == null
-            ? 'Not computed yet'
-            : 'Computed ${DateFormat('MMM dd, HH:mm').format(computedAt!)}',
-      ),
-    ];
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: colors.surfaceSubtle,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.border),
-      ),
-      child: Wrap(
-        spacing: 12,
-        runSpacing: 8,
-        children: [
-          for (final item in items)
-            _ReadinessChip(
-              item: item,
-              colors: colors,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ReadinessItem {
-  const _ReadinessItem({
-    required this.icon,
-    required this.label,
-    required this.value,
-  });
-
-  final IconData icon;
-  final String label;
-  final String value;
-}
-
-class _ReadinessChip extends StatelessWidget {
-  const _ReadinessChip({
-    required this.item,
-    required this.colors,
-  });
-
-  final _ReadinessItem item;
-  final AppThemeColors colors;
-
-  @override
-  Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 260),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(item.icon, size: 16, color: colors.primary),
-          const SizedBox(width: 7),
-          Flexible(
-            child: RichText(
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              text: TextSpan(
-                style: TextStyle(
-                  color: colors.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-                children: [
-                  TextSpan(text: '${item.label}: '),
-                  TextSpan(
-                    text: item.value,
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final meaningful = parts.where((p) => !RegExp(r'^(dr|mr|ms|mrs|engr|prof)\.?$', caseSensitive: false).hasMatch(p)).toList();
+    final source = meaningful.isNotEmpty ? meaningful : parts;
+    final inits = source.take(2).map((p) => p[0].toUpperCase()).join();
+    return inits.isEmpty ? '?' : inits;
   }
 }
 
 class _PayrollReviewHeader extends StatelessWidget {
-  const _PayrollReviewHeader({required this.colors});
+  const _PayrollReviewHeader({
+    required this.colors,
+    required this.sortColumn,
+    required this.sortAscending,
+    required this.onSort,
+  });
 
   final AppThemeColors colors;
+  final _PayrollSortColumn sortColumn;
+  final bool sortAscending;
+  final ValueChanged<_PayrollSortColumn> onSort;
+
+  Widget _headerCell({
+    required String label,
+    required _PayrollSortColumn column,
+    required int flex,
+  }) {
+    final isSorted = sortColumn == column;
+    return Expanded(
+      flex: flex,
+      child: InkWell(
+        onTap: () => onSort(column),
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isSorted ? colors.primary : colors.textMuted,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                isSorted
+                    ? (sortAscending
+                        ? Icons.arrow_upward_rounded
+                        : Icons.arrow_downward_rounded)
+                    : Icons.unfold_more_rounded,
+                size: 13,
+                color: isSorted
+                    ? colors.primary
+                    : colors.textMuted.withValues(alpha: 0.5),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    Text label(String value) => Text(
-          value.toUpperCase(),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: colors.textMuted,
-            fontSize: 10,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 0.8,
-          ),
-        );
-
     return Row(
       children: [
-        Expanded(flex: 4, child: label('Staff')),
-        Expanded(flex: 3, child: label('Attendance')),
-        Expanded(flex: 3, child: label('Earnings')),
-        Expanded(flex: 3, child: label('Deductions')),
-        Expanded(flex: 2, child: label('Leave')),
-        Expanded(flex: 2, child: label('Net Pay')),
+        _headerCell(label: 'Staff', column: _PayrollSortColumn.name, flex: 4),
+        _headerCell(label: 'Attendance', column: _PayrollSortColumn.attendance, flex: 3),
+        _headerCell(label: 'Earnings', column: _PayrollSortColumn.earnings, flex: 3),
+        _headerCell(label: 'Deductions', column: _PayrollSortColumn.deductions, flex: 3),
+        _headerCell(label: 'Leave', column: _PayrollSortColumn.leave, flex: 2),
+        _headerCell(label: 'Net Pay', column: _PayrollSortColumn.netPay, flex: 2),
       ],
     );
   }
@@ -1681,6 +1946,7 @@ class _PayrollReviewRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final staffCur = summary.currency.isNotEmpty ? summary.currency : cur;
     final lateOtLabel = [
       if (summary.totalLateMinutes > 0) '${summary.totalLateMinutes}m late',
       if (summary.totalOvertimeMinutes > 0)
@@ -1831,7 +2097,7 @@ class _PayrollReviewRow extends StatelessWidget {
           Expanded(
             flex: 3,
             child: detailBlock(
-              title: '$cur ${numberFormat.format(summary.totalGrossEarnings)}',
+              title: '$staffCur ${numberFormat.format(summary.totalGrossEarnings)}',
               subtitle: earningsDetail.isEmpty ? 'No earnings' : earningsDetail,
               titleColor: colors.success,
             ),
@@ -1840,7 +2106,7 @@ class _PayrollReviewRow extends StatelessWidget {
             flex: 3,
             child: detailBlock(
               title: summary.totalDeductions > 0
-                  ? '-$cur ${numberFormat.format(summary.totalDeductions)}'
+                  ? '-$staffCur ${numberFormat.format(summary.totalDeductions)}'
                   : 'None',
               subtitle:
                   deductionDetail.isEmpty ? 'No deductions' : deductionDetail,
@@ -1874,7 +2140,7 @@ class _PayrollReviewRow extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  '$cur ${numberFormat.format(summary.netPay)}',
+                  '$staffCur ${numberFormat.format(summary.netPay)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1887,72 +2153,6 @@ class _PayrollReviewRow extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _InfoChip extends StatelessWidget {
-  final String label;
-  final double amount;
-  final String cur;
-  final bool isNegative;
-
-  const _InfoChip(this.label, this.amount, this.cur, {this.isNegative = false});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-    final accent = isNegative ? colors.danger : colors.info;
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 220),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: accent.withValues(alpha: 0.22)),
-      ),
-      child: Text(
-        '$label: ${isNegative ? '-' : '+'}$cur ${NumberFormat('#,##0.00').format(amount.abs())}',
-        style:
-            TextStyle(fontSize: 10, color: accent, fontWeight: FontWeight.w500),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-    );
-  }
-}
-
-class _TextInfoChip extends StatelessWidget {
-  const _TextInfoChip(
-    this.label,
-    this.value, {
-    required this.color,
-  });
-
-  final String label;
-  final String value;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 180),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
-      ),
-      child: Text(
-        '$label: $value',
-        style: TextStyle(
-          fontSize: 10,
-          color: color,
-          fontWeight: FontWeight.w600,
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
       ),
     );
   }

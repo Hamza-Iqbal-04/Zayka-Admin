@@ -54,6 +54,7 @@ import '../../services/core/critical_modal_service.dart';
 import '../../services/core/feature_access_matrix.dart';
 import '../../services/core/branch_query_snapshot_helper.dart';
 import '../../services/aggregators/aggregator_service.dart';
+import '../../Widgets/aggregator_store_status_dropdown.dart';
 import '../../Widgets/HelpCenterDialog.dart';
 import '../../Widgets/mobile/qore_mobile_components.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -3150,6 +3151,17 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
 
+    final currentSelectedBranch = branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    if (currentSelectedBranch != null && currentSelectedBranch.isNotEmpty) {
+      add(
+        label: 'Aggregator Status',
+        icon: Icons.delivery_dining_rounded,
+        onTap: () {
+          showAggregatorStoreStatusSheet(context, currentSelectedBranch);
+        },
+      );
+    }
+
     if (FeatureAccessMatrix.forTab(AppTab.attendance)
         .allows(featureService, isDevAdmin: false)) {
       add(
@@ -3655,11 +3667,17 @@ class _HomeScreenState extends State<HomeScreen> {
         if (canUseAttendanceClock) const MyTimeClockWidget(),
         if (userScope.role != 'sales' && userScope.role != 'sales_agent' && appBarTitle != 'App Control' && appBarTitle != 'Client Onboarding') ...[
           _buildGlobalBranchSelector(),
-          if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null)
+          if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8.0),
               child: _buildRestaurantToggle(statusService),
             ),
+            if (!isMobile)
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4.0),
+                child: AggregatorStoreStatusDropdown(),
+              ),
+          ],
         ],
         if (isMobile &&
             userScope.can(Permissions.canManageSettings) &&

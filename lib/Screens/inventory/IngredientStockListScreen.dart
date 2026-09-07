@@ -18,6 +18,7 @@ import '../../services/inventory/inventory_service.dart';
 import '../../Widgets/Permissions.dart';
 import '../purchases/CreatePurchaseOrderScreen.dart';
 import 'components/expired_stock_review_panel.dart';
+import 'components/batch_expiry_management_dialog.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/responsive_helper.dart';
 import '../../utils/safe_firestore_value.dart';
@@ -103,6 +104,20 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+
+    // Ensure _dataStream is synchronized when branch IDs change
+    if (_dataStream == null || !_listsEqual(branchIds, _lastBranchIds)) {
+      _lastBranchIds = List.from(branchIds);
+      _dataStream = Rx.combineLatest2<List<IngredientModel>, List<RecipeModel>,
+          Map<String, dynamic>>(
+        _service.streamIngredients(branchIds,
+            isSuperAdmin: userScope.isSuperAdmin),
+        _service.streamRecipes(branchIds, isSuperAdmin: userScope.isSuperAdmin),
+        (ingredients, recipes) =>
+            {'ingredients': ingredients, 'recipes': recipes},
+      );
+    }
+
     final canRestock = context.select<AppFeatureService, bool>(
       (features) =>
           FeatureAccessMatrix.forTab(AppTab.purchases).allowsOperational(
@@ -370,6 +385,24 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         branchIds: branchIds,
         service: IngredientService(),
       ),
+    );
+  }
+
+  void _openBatchManagementDialog(
+    BuildContext context,
+    IngredientModel ingredient,
+    UserScopeService userScope,
+    List<String> branchIds,
+  ) {
+    BatchExpiryManagementDialog.show(
+      context,
+      ingredient: ingredient,
+      branchIds: branchIds,
+      userScope: userScope,
+      onIngredientUpdated: () {
+        if (mounted) setState(() {});
+      },
+      onOpenEditDetails: () => _openEditIngredientForm(context, ingredient),
     );
   }
 
@@ -1395,32 +1428,72 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
               SizedBox(
                 width: widths.status,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(expiryIcon, size: 14, color: expiryColor),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(expiryText,
-                              style: TextStyle(
-                                  color: expiryColor,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700),
-                              overflow: TextOverflow.ellipsis),
+                child: () {
+                  int totalLots = 0;
+                  for (final bId in branchIds) {
+                    totalLots += (i.branchExpiryBatches[bId] ?? const []).length;
+                  }
+                  return Tooltip(
+                    message: 'Click to manage batches & expiry dates (FEFO)',
+                    child: InkWell(
+                      onTap: () => _openBatchManagementDialog(
+                          context, i, userScope, branchIds),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(expiryIcon, size: 14, color: expiryColor),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(expiryText,
+                                      style: TextStyle(
+                                          color: expiryColor,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700),
+                                      overflow: TextOverflow.ellipsis),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                Text(statusStr.toUpperCase(),
+                                    style: TextStyle(
+                                        color: expiryColor.withOpacity(0.8),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold),
+                                    overflow: TextOverflow.ellipsis),
+                                if (i.isPerishable && totalLots > 0) ...[
+                                  const SizedBox(width: 5),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: Colors.teal.withOpacity(0.12),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      '$totalLots lot${totalLots == 1 ? '' : 's'}',
+                                      style: TextStyle(
+                                        color: Colors.teal.shade700,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(statusStr.toUpperCase(),
-                        style: TextStyle(
-                            color: expiryColor.withOpacity(0.8),
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis),
-                  ],
-                ),
+                  );
+                }(),
               ),
               SizedBox(
                 width: widths.actions,
@@ -1457,6 +1530,14 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           ),
                         ),
                       IconButton(
+                        icon: Icon(Icons.layers_outlined,
+                            size: 18, color: Colors.teal.shade500),
+                        onPressed: () => _openBatchManagementDialog(
+                            context, i, userScope, branchIds),
+                        tooltip: 'Batches & Expiry (FEFO)',
+                        splashRadius: 20,
+                      ),
+                      IconButton(
                         icon: Icon(Icons.edit,
                             size: 18, color: Colors.blue.shade400),
                         onPressed: () => _openEditIngredientForm(context, i),
@@ -1489,9 +1570,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       ),
     );
   }
-
-  static _StockTableWidths _calculateTableWidths(double maxWidth) =>
-      _StockTableWidths.fromAvailable(maxWidth);
 
   Widget _buildAvatarPC(IngredientModel i, Color catColor, IconData catIcon) {
     return Container(
@@ -1793,6 +1871,23 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8)),
                       ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _openBatchManagementDialog(
+                        context, i, userScope, branchIds),
+                    icon: Icon(Icons.layers_outlined,
+                        size: 16, color: Colors.teal.shade500),
+                    label: Text('Batches',
+                        style: TextStyle(
+                            color: Colors.teal.shade700, fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      side: BorderSide(color: Colors.teal.shade200),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -2970,8 +3065,8 @@ class _StockTableWidths {
     final minThreshold = (effectiveWidth * 0.08).clamp(90.0, 140.0);
     final unitCost = (effectiveWidth * 0.08).clamp(90.0, 140.0);
     final allergens = (effectiveWidth * 0.08).clamp(90.0, 150.0);
-    final status = (effectiveWidth * 0.09).clamp(100.0, 160.0);
-    final actions = (effectiveWidth * 0.09).clamp(130.0, 180.0);
+    final status = (effectiveWidth * 0.09).clamp(110.0, 170.0);
+    final actions = (effectiveWidth * 0.10).clamp(160.0, 220.0);
     final sum = name +
         category +
         onHand +

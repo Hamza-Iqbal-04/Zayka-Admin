@@ -210,6 +210,11 @@ class LeaveBalance {
   final int emergencyUsed;
   final int totalApproved;
   final int totalPending;
+  final int annualQuota;
+  final int sickQuota;
+
+  int get annualRemaining => (annualQuota - annualUsed - totalPending).clamp(0, annualQuota);
+  int get sickRemaining => (sickQuota - sickUsed - totalPending).clamp(0, sickQuota);
 
   const LeaveBalance({
     required this.staffId,
@@ -219,6 +224,8 @@ class LeaveBalance {
     required this.emergencyUsed,
     required this.totalApproved,
     required this.totalPending,
+    this.annualQuota = 30,
+    this.sickQuota = 14,
   });
 }
 
@@ -451,6 +458,17 @@ class LeaveManagementService {
       final days = _getDaysInRange(request.startDate, request.endDate)
           .where((d) => !weekendDays.contains(d.weekday))
           .toList();
+
+      // [H-3 FIX] Guard: if the leave covers only weekend/off days, the
+      // attendance write loop would be a no-op — the leave would appear
+      // approved in Firestore but create zero attendance records, silently
+      // breaking payroll calculations. Reject with a clear message instead.
+      if (days.isEmpty) {
+        throw Exception(
+          'This leave request covers only weekend or off days. '
+          'No working days are affected. Please reject or adjust the date range.',
+        );
+      }
       final attendanceRefs = {
         for (final day in days)
           _dateStr(day): _db.collection(_attendance).doc(
@@ -752,7 +770,10 @@ class LeaveManagementService {
       {List<int> weekendDays = const [
         DateTime.friday,
         DateTime.saturday
-      ]}) async {
+      ],
+      int annualQuota = 30,
+      int sickQuota = 14,
+      }) async {
     final startLimit = '${year - 1}-12-01';
     final endLimit = '${year + 1}-01-31';
 
@@ -824,6 +845,8 @@ class LeaveManagementService {
       emergencyUsed: emergencyUsed,
       totalApproved: totalApproved,
       totalPending: totalPending,
+      annualQuota: annualQuota,
+      sickQuota: sickQuota,
     );
   }
 

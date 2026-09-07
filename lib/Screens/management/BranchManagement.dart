@@ -16,6 +16,25 @@ import '../../utils/currency_formatter.dart';
 import '../../services/branch/branch_service.dart'; // ✅ Added
 import '../../services/upload/image_upload_service.dart';
 
+Map<String, dynamic> _safeDocData(dynamic raw) {
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  return <String, dynamic>{};
+}
+
+double _safeDouble(dynamic value, [double fallback = 0.0]) {
+  if (value == null) return fallback;
+  if (value is num) return value.toDouble();
+  return double.tryParse(value.toString()) ?? fallback;
+}
+
+String _safeNumStr(dynamic value, [String fallback = '0']) {
+  if (value == null) return fallback;
+  if (value is num) return value.toString();
+  final n = num.tryParse(value.toString());
+  return n != null ? n.toString() : fallback;
+}
+
 class MultiBranchSelector extends StatefulWidget {
   final List<String> selectedIds;
   final ValueChanged<List<String>> onChanged;
@@ -209,7 +228,7 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
                 child: SingleChildScrollView(
                   child: Column(
                     children: branches.map((doc) {
-                      final data = doc.data() as Map<String, dynamic>;
+                      final data = _safeDocData(doc.data());
                       final branchName = data['name']?.toString() ?? doc.id;
                       final isSelected = _selectedIds.contains(doc.id);
 
@@ -437,7 +456,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
 
                 // Filter branches based on search query
                 final filteredDocs = docs.where((doc) {
-                  final data = doc.data() as Map<String, dynamic>;
+                  final data = _safeDocData(doc.data());
                   final name = (data['name'] ?? '').toString().toLowerCase();
                   final address = data['address'] as Map? ?? {};
                   final city = (address['city'] ?? '').toString().toLowerCase();
@@ -496,7 +515,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
                       return _BranchCardLarge(
                         doc: doc,
                         onEdit: () {
-                          final data = doc.data() as Map<String, dynamic>;
+                          final data = _safeDocData(doc.data());
                           showDialog(
                             context: context,
                             builder: (_) => BranchDialog(
@@ -534,7 +553,7 @@ class _BranchManagementScreenState extends State<BranchManagementScreen> {
                     return _BranchCard(
                       doc: doc,
                       onEdit: () {
-                        final data = doc.data() as Map<String, dynamic>;
+                        final data = _safeDocData(doc.data());
                         showDialog(
                           context: context,
                           builder: (_) => BranchDialog(
@@ -627,21 +646,19 @@ class _BranchCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final data = doc.data() as Map<String, dynamic>;
-    final name = data['name'] ?? 'Unnamed Branch';
-    final email = data['email'] ?? '';
+    final data = _safeDocData(doc.data());
+    final name = data['name']?.toString() ?? 'Unnamed Branch';
+    final email = data['email']?.toString() ?? '';
     final phone = data['phone']?.toString() ?? '';
     final address = data['address'] as Map? ?? {};
-    final city = address['city'] ?? '';
-    final street = address['street'] ?? '';
+    final city = address['city']?.toString() ?? '';
+    final street = address['street']?.toString() ?? '';
     final isOpen = data['isOpen'] ?? false;
     final logoUrl = data['logoUrl'] as String? ?? '';
     final estimatedTime = (data['estimatedTime'] ?? '').toString();
-    final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
-    final freeDeliveryRange =
-        (data['freeDeliveryRange'] as num?)?.toDouble() ?? 0.0;
-    final noDeliveryRange =
-        (data['noDeliveryRange'] as num?)?.toDouble() ?? 0.0;
+    final deliveryFee = _safeDouble(data['deliveryFee']);
+    final freeDeliveryRange = _safeDouble(data['freeDeliveryRange']);
+    final noDeliveryRange = _safeDouble(data['noDeliveryRange']);
     final tables = data['Tables'] as Map? ?? {};
     final isCentralKitchen = data['isCentralKitchen'] ?? false;
     final brand = data['brand'] as String? ?? '';
@@ -1018,20 +1035,18 @@ class _BranchCard extends StatelessWidget {
   }
 
   void _showBranchDetails(BuildContext context) {
-    final data = doc.data() as Map<String, dynamic>;
-    final name = data['name'] ?? 'Unnamed Branch';
-    final email = data['email'] ?? 'Not provided';
+    final data = _safeDocData(doc.data());
+    final name = data['name']?.toString() ?? 'Unnamed Branch';
+    final email = data['email']?.toString() ?? 'Not provided';
     final phone = data['phone']?.toString() ?? 'Not provided';
     final address = data['address'] as Map? ?? {};
     final estimatedTime = (data['estimatedTime'] ?? 'Not set').toString();
-    final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
-    final freeDeliveryRange =
-        (data['freeDeliveryRange'] as num?)?.toDouble() ?? 0.0;
-    final noDeliveryRange =
-        (data['noDeliveryRange'] as num?)?.toDouble() ?? 0.0;
-    final logoUrl = data['logoUrl'] as String? ?? '';
+    final deliveryFee = _safeDouble(data['deliveryFee']);
+    final freeDeliveryRange = _safeDouble(data['freeDeliveryRange']);
+    final noDeliveryRange = _safeDouble(data['noDeliveryRange']);
+    final logoUrl = data['logoUrl']?.toString() ?? '';
     final isOpen = data['isOpen'] ?? false;
-    final offerCarousel = List.from(data['offer_carousel'] ?? []);
+    final offerCarousel = List.from(data['offer_carousel'] is Iterable ? data['offer_carousel'] : []);
     final tables = data['Tables'] as Map? ?? {};
     final isCentralKitchen = data['isCentralKitchen'] ?? false;
     final brand = data['brand'] as String? ?? 'Not specified';
@@ -1323,6 +1338,7 @@ class _BranchDialogState extends State<BranchDialog> {
   late TextEditingController _nameCtrl,
       _emailCtrl,
       _phoneCtrl,
+      _websiteCtrl,
       _estimatedTimeCtrl,
       _logoUrlCtrl,
       _deliveryFeeCtrl,
@@ -1353,35 +1369,87 @@ class _BranchDialogState extends State<BranchDialog> {
 
     mapController = MapController();
 
-    final data = widget.initialData ?? {};
+    final data = widget.initialData != null
+        ? _safeDocData(widget.initialData)
+        : <String, dynamic>{};
 
-    _nameCtrl = TextEditingController(text: data['name'] ?? '');
-    _emailCtrl = TextEditingController(text: data['email'] ?? '');
+    _nameCtrl = TextEditingController(text: data['name']?.toString() ?? '');
+    _emailCtrl = TextEditingController(text: data['email']?.toString() ?? '');
     _phoneCtrl = TextEditingController(text: data['phone']?.toString() ?? '');
+    _websiteCtrl = TextEditingController(
+        text: data['website']?.toString() ??
+            data['websiteUrl']?.toString() ??
+            data['url']?.toString() ??
+            '');
     _estimatedTimeCtrl =
         TextEditingController(text: data['estimatedTime']?.toString() ?? '');
-    _logoUrlCtrl = TextEditingController(text: data['logoUrl'] ?? '');
+    _logoUrlCtrl = TextEditingController(text: data['logoUrl']?.toString() ?? '');
     _deliveryFeeCtrl = TextEditingController(
-        text: (data['deliveryFee'] as num?)?.toString() ?? '0');
+        text: _safeNumStr(data['deliveryFee'], '0'));
     _freeDeliveryRangeCtrl = TextEditingController(
-        text: (data['freeDeliveryRange'] as num?)?.toString() ?? '0');
+        text: _safeNumStr(data['freeDeliveryRange'], '0'));
     _noDeliveryRangeCtrl = TextEditingController(
-        text: (data['noDeliveryRange'] as num?)?.toString() ?? '0');
-    _attendanceValidationMode = data['attendanceValidationMode'] ?? 'No Restriction';
-    _geofenceRadiusCtrl = TextEditingController(text: (data['geofenceRadius'] as num?)?.toString() ?? '100');
-    _geofenceGraceBandCtrl = TextEditingController(text: (data['geofenceGraceBand'] as num?)?.toString() ?? '50');
-    _maxGpsAccuracyCtrl = TextEditingController(text: (data['maxGpsAccuracy'] as num?)?.toString() ?? '50');
-    _brandCtrl = TextEditingController(text: data['brand'] ?? '');
+        text: _safeNumStr(data['noDeliveryRange'], '0'));
 
-    final address = data['address'] as Map<String, dynamic>? ?? {};
-    _cityCtrl = TextEditingController(text: address['city'] ?? '');
-    _streetCtrl = TextEditingController(text: address['street'] ?? '');
+    final rawMode = data['attendanceValidationMode']?.toString().trim();
+    const validModes = {
+      'No Restriction',
+      'GPS Geofence',
+      'GPS Geofence + Manager Override',
+      'Manager Approval Only',
+    };
+    if (validModes.contains(rawMode)) {
+      _attendanceValidationMode = rawMode!;
+    } else if (rawMode == 'strict' || rawMode == 'gps' || rawMode == 'geofence') {
+      _attendanceValidationMode = 'GPS Geofence';
+    } else if (rawMode == 'override' || rawMode == 'gps_override') {
+      _attendanceValidationMode = 'GPS Geofence + Manager Override';
+    } else if (rawMode == 'manager' || rawMode == 'approval') {
+      _attendanceValidationMode = 'Manager Approval Only';
+    } else {
+      _attendanceValidationMode = 'No Restriction';
+    }
+
+    _geofenceRadiusCtrl =
+        TextEditingController(text: _safeNumStr(data['geofenceRadius'], '100'));
+    _geofenceGraceBandCtrl =
+        TextEditingController(text: _safeNumStr(data['geofenceGraceBand'], '50'));
+    _maxGpsAccuracyCtrl =
+        TextEditingController(text: _safeNumStr(data['maxGpsAccuracy'], '50'));
+    _brandCtrl = TextEditingController(text: data['brand']?.toString() ?? '');
+
+    final rawAddress = data['address'];
+    final Map<String, dynamic> address = rawAddress is Map
+        ? Map<String, dynamic>.from(rawAddress)
+        : <String, dynamic>{};
+    _cityCtrl = TextEditingController(text: address['city']?.toString() ?? '');
+    _streetCtrl =
+        TextEditingController(text: address['street']?.toString() ?? '');
 
     // <-- INITIALIZE NEW ARABIC CONTROLLERS
-    _cityArCtrl = TextEditingController(text: address['city_ar'] ?? '');
-    _streetArCtrl = TextEditingController(text: address['street_ar'] ?? '');
+    _cityArCtrl =
+        TextEditingController(text: address['city_ar']?.toString() ?? '');
+    _streetArCtrl =
+        TextEditingController(text: address['street_ar']?.toString() ?? '');
 
-    final geo = address['geolocation'] as GeoPoint?;
+    GeoPoint? geo;
+    final rawGeo =
+        address['geolocation'] ?? data['geolocation'] ?? data['location'];
+    if (rawGeo is GeoPoint) {
+      geo = rawGeo;
+    } else if (rawGeo is Map) {
+      final lat = rawGeo['latitude'] ?? rawGeo['lat'];
+      final lng = rawGeo['longitude'] ?? rawGeo['lng'];
+      final latD = lat is num
+          ? lat.toDouble()
+          : double.tryParse(lat?.toString() ?? '');
+      final lngD = lng is num
+          ? lng.toDouble()
+          : double.tryParse(lng?.toString() ?? '');
+      if (latD != null && lngD != null && (latD != 0 || lngD != 0)) {
+        geo = GeoPoint(latD, lngD);
+      }
+    }
 
     if (geo != null && (geo.latitude != 0 || geo.longitude != 0)) {
       selectedGeoPoint = geo;
@@ -1396,9 +1464,14 @@ class _BranchDialogState extends State<BranchDialog> {
     _lngCtrl = TextEditingController(
         text: selectedGeoPoint?.longitude.toString() ?? '0');
 
-    _offerCarousel = List<String>.from(data['offer_carousel'] ?? []);
-    _isOpen = data['isOpen'] ?? true;
-    _isCentralKitchen = data['isCentralKitchen'] ?? false;
+    final rawCarousel = data['offer_carousel'];
+    if (rawCarousel is Iterable) {
+      _offerCarousel = rawCarousel.map((e) => e.toString()).toList();
+    } else {
+      _offerCarousel = [];
+    }
+    _isOpen = data['isOpen'] == true || data['isOpen'] == null;
+    _isCentralKitchen = data['isCentralKitchen'] == true;
   }
 
   Future<void> _initializeMapToCurrentUserLocation() async {
@@ -1412,7 +1485,15 @@ class _BranchDialogState extends State<BranchDialog> {
           _lngCtrl.text = position.longitude.toString();
           isMapLoading = false;
         });
-        mapController.move(initialCenter!, 15.0);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && initialCenter != null) {
+            try {
+              mapController.move(initialCenter!, 15.0);
+            } catch (e) {
+              debugPrint('⚠️ [BranchDialog] mapController.move safe catch: $e');
+            }
+          }
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -1517,6 +1598,7 @@ class _BranchDialogState extends State<BranchDialog> {
     _nameCtrl.dispose();
     _emailCtrl.dispose();
     _phoneCtrl.dispose();
+    _websiteCtrl.dispose();
     _estimatedTimeCtrl.dispose();
     _logoUrlCtrl.dispose();
     _deliveryFeeCtrl.dispose();
@@ -1590,6 +1672,7 @@ class _BranchDialogState extends State<BranchDialog> {
         'name': name,
         'email': _emailCtrl.text.trim(),
         'phone': _phoneCtrl.text.trim(),
+        'website': _websiteCtrl.text.trim(),
         'estimatedTime': estimatedTime,
         'logoUrl': _logoUrlCtrl.text.trim(),
         'deliveryFee': deliveryFee,
@@ -1903,6 +1986,23 @@ class _BranchDialogState extends State<BranchDialog> {
                                       color: Color(0xFF8AB4F8)),
                                 ),
                                 keyboardType: TextInputType.phone,
+                              ),
+                              const SizedBox(height: 16),
+                              TextFormField(
+                                controller: _websiteCtrl,
+                                decoration: InputDecoration(
+                                  labelText: 'Website / QR Ordering Link',
+                                  hintText: 'https://yourbrand.com/order',
+                                  helperText:
+                                      'Encoded into printed invoice QR codes so customers can scan & reorder',
+                                  border: OutlineInputBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(12.0)),
+                                  prefixIcon: const Icon(
+                                      Icons.language_outlined,
+                                      color: Color(0xFF8AB4F8)),
+                                ),
+                                keyboardType: TextInputType.url,
                               ),
                             ],
                           ),
@@ -2344,7 +2444,14 @@ class _BranchDialogState extends State<BranchDialog> {
                                       color: Color(0xFF8AB4F8))),
                               const SizedBox(height: 12),
                               DropdownButtonFormField<String>(
-                                value: _attendanceValidationMode,
+                                value: const {
+                                  'No Restriction',
+                                  'GPS Geofence',
+                                  'GPS Geofence + Manager Override',
+                                  'Manager Approval Only',
+                                }.contains(_attendanceValidationMode)
+                                    ? _attendanceValidationMode
+                                    : 'No Restriction',
                                 decoration: InputDecoration(
                                   labelText: 'Attendance Validation Mode',
                                   border: OutlineInputBorder(
@@ -2355,16 +2462,30 @@ class _BranchDialogState extends State<BranchDialog> {
                                       color: Color(0xFF8AB4F8)),
                                 ),
                                 items: const [
-                                  DropdownMenuItem(value: 'No Restriction', child: Text('No Restriction')),
-                                  DropdownMenuItem(value: 'GPS Geofence', child: Text('GPS Geofence (Strict)')),
-                                  DropdownMenuItem(value: 'GPS Geofence + Manager Override', child: Text('Geofence + Manager Override')),
-                                  DropdownMenuItem(value: 'Manager Approval Only', child: Text('Manager Approval Only')),
+                                  DropdownMenuItem(
+                                      value: 'No Restriction',
+                                      child: Text('No Restriction')),
+                                  DropdownMenuItem(
+                                      value: 'GPS Geofence',
+                                      child: Text('GPS Geofence (Strict)')),
+                                  DropdownMenuItem(
+                                      value: 'GPS Geofence + Manager Override',
+                                      child: Text(
+                                          'Geofence + Manager Override')),
+                                  DropdownMenuItem(
+                                      value: 'Manager Approval Only',
+                                      child: Text('Manager Approval Only')),
                                 ],
                                 onChanged: (val) {
-                                  if (val != null) setState(() => _attendanceValidationMode = val);
+                                  if (val != null) {
+                                    setState(() =>
+                                        _attendanceValidationMode = val);
+                                  }
                                 },
                               ),
-                              if (_attendanceValidationMode == 'GPS Geofence' || _attendanceValidationMode == 'GPS Geofence + Manager Override') ...[
+                              if (_attendanceValidationMode == 'GPS Geofence' ||
+                                  _attendanceValidationMode ==
+                                      'GPS Geofence + Manager Override') ...[
                                 const SizedBox(height: 16),
                                 TextFormField(
                                   controller: _geofenceRadiusCtrl,
@@ -2788,15 +2909,14 @@ class _BranchCardLarge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final data = doc.data() as Map<String, dynamic>;
-    final name = data['name'] ?? 'Unnamed Branch';
+    final data = _safeDocData(doc.data());
+    final name = data['name']?.toString() ?? 'Unnamed Branch';
     final address = data['address'] as Map? ?? {};
-    final city = address['city'] ?? '';
-    final street = address['street'] ?? '';
+    final city = address['city']?.toString() ?? '';
     final isOpen = data['isOpen'] ?? false;
-    final logoUrl = data['logoUrl'] as String? ?? '';
+    final logoUrl = data['logoUrl']?.toString() ?? '';
     final estimatedTime = (data['estimatedTime'] ?? '').toString();
-    final deliveryFee = (data['deliveryFee'] as num?)?.toDouble() ?? 0.0;
+    final deliveryFee = _safeDouble(data['deliveryFee']);
     final tables = data['Tables'] as Map? ?? {};
 
     final theme = Theme.of(context);

@@ -129,13 +129,52 @@ class _RestaurantTimingScreenLargeState
     );
   }
 
+  // --- Safe Data Extractors ---
+
+  int _getPrepTime() {
+    final raw = _branchData['estimatedTime'];
+    if (raw is int) return raw;
+    if (raw is double) return raw.round();
+    if (raw is String) return int.tryParse(raw) ?? 20;
+    return 20;
+  }
+
+  List<Map<String, dynamic>> _getThrottleRules() {
+    final raw = _branchData['throttleRules'];
+    if (raw is! List) return <Map<String, dynamic>>[];
+    return raw
+        .map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{})
+        .toList();
+  }
+
+  List<Map<String, dynamic>> _getHolidayClosures() {
+    final raw = _branchData['holidayClosures'];
+    if (raw is! List) return <Map<String, dynamic>>[];
+    return raw
+        .map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{})
+        .toList();
+  }
+
+  Map<String, dynamic> _getWorkingHours() {
+    final raw = _branchData['workingHours'];
+    if (raw is! Map) return <String, dynamic>{};
+    return raw.map((k, v) => MapEntry(
+          k.toString(),
+          v is Map ? Map<String, dynamic>.from(v) : v,
+        ));
+  }
+
+  List<Map<String, dynamic>> _safeSlotsList(dynamic rawSlots) {
+    if (rawSlots is! List) return <Map<String, dynamic>>[];
+    return rawSlots
+        .map((e) => e is Map ? Map<String, dynamic>.from(e) : <String, dynamic>{})
+        .toList();
+  }
+
   // --- Calculations ---
 
   double _calculateLaborCost() {
-    final rawWorkingHours = _branchData['workingHours'];
-    final workingHoursMap = rawWorkingHours is Map
-        ? Map<String, dynamic>.from(rawWorkingHours)
-        : <String, dynamic>{};
+    final workingHoursMap = _getWorkingHours();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
       workingHoursMap,
       includeStaffingDefaults: true,
@@ -249,7 +288,7 @@ class _RestaurantTimingScreenLargeState
     }
 
     final existingNormalized = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
 
@@ -294,7 +333,7 @@ class _RestaurantTimingScreenLargeState
         onValidate: (candidateDraft) async {
           final dayKey = day.toLowerCase();
           final workingHours = WorkingHoursUtils.cloneWorkingHours(
-            Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+            _getWorkingHours(),
             includeStaffingDefaults: true,
           );
           final dayData = Map<String, dynamic>.from(
@@ -304,8 +343,7 @@ class _RestaurantTimingScreenLargeState
                   'slots': <Map<String, dynamic>>[]
                 },
           );
-          final slots =
-              List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+          final slots = _safeSlotsList(dayData['slots']);
 
           if (index != null && index >= 0 && index < slots.length) {
             slots[index] = candidateDraft;
@@ -337,7 +375,7 @@ class _RestaurantTimingScreenLargeState
 
     final dayKey = day.toLowerCase();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     final dayData = Map<String, dynamic>.from(
@@ -347,8 +385,7 @@ class _RestaurantTimingScreenLargeState
             'slots': <Map<String, dynamic>>[]
           },
     );
-    final slots =
-        List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+    final slots = _safeSlotsList(dayData['slots']);
 
     if (index != null && index >= 0 && index < slots.length) {
       slots[index] = result;
@@ -399,8 +436,7 @@ class _RestaurantTimingScreenLargeState
   }
 
   Future<void> _showHolidayEditor({int? index}) async {
-    final holidays =
-        List<Map<String, dynamic>>.from(_branchData['holidayClosures'] ?? []);
+    final holidays = _getHolidayClosures();
     Map<String, dynamic> initialData;
     if (index != null && index >= 0 && index < holidays.length) {
       initialData = Map<String, dynamic>.from(holidays[index]);
@@ -489,7 +525,7 @@ class _RestaurantTimingScreenLargeState
 
   int _calculateConflicts() {
     final validation = WorkingHoursUtils.validateWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
 
@@ -502,7 +538,7 @@ class _RestaurantTimingScreenLargeState
 
   int _calculateCoverage() {
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     int totalMinutes = 0;
@@ -528,9 +564,10 @@ class _RestaurantTimingScreenLargeState
     try {
       await _updateFirestore({
         'estimatedTime': value,
-        'prepTimeMinutes': value,
-        'estimatedTimeUpdatedAt': DateTime.now().toIso8601String(),
-      }, 'Updated estimated prep time to $value mins');
+        'estimatedTimeUpdatedAt': FieldValue.serverTimestamp(),
+      }, 'Updated kitchen preparation time');
+      _showSnackBar('Updated preparation time to $value mins',
+          backgroundColor: Colors.green);
     } catch (e) {
       if (mounted) {
         _showSnackBar(RestaurantStatusService.displayError(e), backgroundColor: Colors.red);
@@ -543,8 +580,7 @@ class _RestaurantTimingScreenLargeState
   }
 
   Future<void> _showThrottleRuleDialog([int? index]) async {
-    final rules =
-        List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
+    final rules = _getThrottleRules();
         
     if (index != null && (index < 0 || index >= rules.length)) {
       _showSnackBar('Invalid rule selected.', backgroundColor: Colors.red);
@@ -703,8 +739,7 @@ class _RestaurantTimingScreenLargeState
   }
 
   Future<void> _deleteThrottleRule(int index) async {
-    final rules =
-        List<Map<String, dynamic>>.from(_branchData['throttleRules'] ?? []);
+    final rules = _getThrottleRules();
     if (index < 0 || index >= rules.length) {
       _showSnackBar('Invalid rule selected.', backgroundColor: Colors.red);
       return;
@@ -758,7 +793,7 @@ class _RestaurantTimingScreenLargeState
       );
     }
 
-    final prepTime = (_branchData['estimatedTime'] as num?)?.toInt() ?? 20;
+    final prepTime = _getPrepTime();
 
     // ✅ Premium Layout Box Config (Google Palette Support)
     final isDark = theme.brightness == Brightness.dark;
@@ -837,8 +872,7 @@ class _RestaurantTimingScreenLargeState
                             _branchData['rushModeEnabled'] ?? false,
                         onRushModeChanged: (v) => _toggleRushMode(v),
                         isTogglingRushMode: _isTogglingRushMode,
-                        throttleRules: List<Map<String, dynamic>>.from(
-                            _branchData['throttleRules'] ?? []),
+                        throttleRules: _getThrottleRules(),
                         onAddRule: () => _showThrottleRuleDialog(),
                         onDeleteRule: _deleteThrottleRule,
                         onEditRule: (idx) => _showThrottleRuleDialog(idx),
@@ -1141,7 +1175,7 @@ class _RestaurantTimingScreenLargeState
       'Sunday'
     ];
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     final conflictKeys = WorkingHoursUtils.validateWorkingHours(
@@ -1152,8 +1186,7 @@ class _RestaurantTimingScreenLargeState
     for (var day in days) {
       final dayKey = day.toLowerCase();
       final dayData = workingHours[dayKey] as Map? ?? {};
-      final slots =
-          List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+      final slots = _safeSlotsList(dayData['slots']);
 
       schedule[day] = slots.asMap().entries.map((entry) {
         final index = entry.key;
@@ -1184,7 +1217,7 @@ class _RestaurantTimingScreenLargeState
       'Sunday'
     ];
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
 
@@ -1207,7 +1240,7 @@ class _RestaurantTimingScreenLargeState
   }
 
   List<Map<String, dynamic>> _prepareHolidayData() {
-    final raw = _branchData['holidayClosures'] as List? ?? [];
+    final raw = _getHolidayClosures();
     return raw.map((h) {
       final map = Map<String, dynamic>.from(h);
       final date = _safeDate(map['date']) ?? TimeUtils.nowQatar();
@@ -1225,11 +1258,11 @@ class _RestaurantTimingScreenLargeState
   Future<void> _deleteShift(String day, int index) async {
     final dayKey = day.toLowerCase();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     final dayData = Map<String, dynamic>.from(workingHours[dayKey] ?? {});
-    final slots = List<Map<String, dynamic>>.from(dayData['slots'] ?? []);
+    final slots = _safeSlotsList(dayData['slots']);
 
     if (index < 0 || index >= slots.length) {
       _showSnackBar(
@@ -1261,11 +1294,11 @@ class _RestaurantTimingScreenLargeState
       {Map<String, dynamic>? existing}) async {
     final dayKey = day.toLowerCase();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     final dayData = Map<String, dynamic>.from(workingHours[dayKey] ?? {});
-    final slots = List<Map<String, dynamic>>.from(dayData['slots'] ?? const []);
+    final slots = _safeSlotsList(dayData['slots']);
 
     if (index < 0 || index >= slots.length) {
       _showSnackBar(
@@ -1285,7 +1318,7 @@ class _RestaurantTimingScreenLargeState
   Future<void> _toggleDay(String day, bool isOpen) async {
     final dayKey = day.toLowerCase();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
-      Map<String, dynamic>.from(_branchData['workingHours'] ?? {}),
+      _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     final dayData = Map<String, dynamic>.from(
@@ -1351,8 +1384,7 @@ class _RestaurantTimingScreenLargeState
   }
 
   Future<void> _deleteHoliday(int index) async {
-    final holidays =
-        List<Map<String, dynamic>>.from(_branchData['holidayClosures'] ?? []);
+    final holidays = _getHolidayClosures();
     if (index < 0 || index >= holidays.length) {
       _showSnackBar(
         'Unable to delete holiday exception.',

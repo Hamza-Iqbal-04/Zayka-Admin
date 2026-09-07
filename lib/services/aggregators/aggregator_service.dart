@@ -292,6 +292,7 @@ class AggregatorApiConfig {
   final String apiKey;
   final String apiSecret;
   final String storeId;
+  final String chainId;
   final String baseUrl;
   final String environment;
   final int pollingIntervalMinutes;
@@ -308,6 +309,7 @@ class AggregatorApiConfig {
     required this.apiKey,
     required this.apiSecret,
     required this.storeId,
+    this.chainId = '',
     required this.baseUrl,
     required this.environment,
     required this.pollingIntervalMinutes,
@@ -326,6 +328,7 @@ class AggregatorApiConfig {
       apiKey: '',
       apiSecret: '',
       storeId: '',
+      chainId: '',
       baseUrl: '',
       environment: envSandbox,
       pollingIntervalMinutes: 2,
@@ -343,6 +346,7 @@ class AggregatorApiConfig {
       apiKey: _string(data['apiKey']),
       apiSecret: _string(data['apiSecret']),
       storeId: _string(data['storeId']),
+      chainId: _string(data['chainId']),
       baseUrl: _string(data['baseUrl']),
       environment: _normalizeApiEnvironment(data['environment']),
       pollingIntervalMinutes:
@@ -372,6 +376,7 @@ class AggregatorApiConfig {
       'apiKey': apiKey,
       'apiSecret': apiSecret,
       'storeId': storeId.trim(),
+      'chainId': chainId.trim(),
       'baseUrl': baseUrl.trim(),
       'environment': _normalizeApiEnvironment(environment),
       'pollingIntervalMinutes': pollingIntervalMinutes.clamp(1, 60),
@@ -391,6 +396,7 @@ class AggregatorApiConfig {
     String? apiKey,
     String? apiSecret,
     String? storeId,
+    String? chainId,
     String? baseUrl,
     String? environment,
     int? pollingIntervalMinutes,
@@ -407,6 +413,7 @@ class AggregatorApiConfig {
       apiKey: apiKey ?? this.apiKey,
       apiSecret: apiSecret ?? this.apiSecret,
       storeId: storeId ?? this.storeId,
+      chainId: chainId ?? this.chainId,
       baseUrl: baseUrl ?? this.baseUrl,
       environment: environment ?? this.environment,
       pollingIntervalMinutes:

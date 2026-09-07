@@ -307,7 +307,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     final value = (pointValueMinor == null || pointValueMinor <= 0)
         ? 100
         : pointValueMinor;
-    return ((amount * 100) / value).ceil();
+    return ((amount * 100) / value).round();
   }
 
   void _primeWalletCustomerFields() {
@@ -381,21 +381,26 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   }
 
   /// Cost for one person's share of one item.
-  /// Normal mode (totalAssigned <= totalQty): person pays price × their units.
+  /// Normal mode (totalAssigned <= totalQty): person pays effective unit price × their units.
   /// Shared mode (totalAssigned > totalQty): total item cost splits proportionally.
   double _personItemCost(int itemIndex, String personId) {
     final item = widget.orderItems[itemIndex];
-    final price = (item['price'] as num?)?.toDouble() ?? 0;
     final totalQty = (item['quantity'] as num?)?.toInt() ?? 1;
+    if (totalQty <= 0) return 0;
     final assignedQty = _assignments[itemIndex].personQuantities[personId] ?? 0;
     if (assignedQty == 0) return 0;
+
+    final lineTotal = (item['total'] as num?)?.toDouble() ??
+        (((item['price'] as num?)?.toDouble() ?? 0) * totalQty);
+    final unitCost = lineTotal / totalQty;
+
     final totalAssigned = _assignments[itemIndex].totalAssigned;
     if (totalAssigned <= totalQty) {
       // Direct: each person pays for their units
-      return price * assignedQty;
+      return unitCost * assignedQty;
     }
     // Sharing: split total item cost proportionally among sharers
-    return (assignedQty / totalAssigned) * (price * totalQty);
+    return (assignedQty / totalAssigned) * lineTotal;
   }
 
   /// ISSUE #2 FIX: Returns totals with penny-rounding correction so the
@@ -1036,9 +1041,31 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
     final name = item['name']?.toString() ?? 'Item';
     final price = (item['price'] as num?)?.toDouble() ?? 0;
     final totalQty = (item['quantity'] as num?)?.toInt() ?? 1;
+    final lineTotal = (item['total'] as num?)?.toDouble() ?? (price * totalQty);
+    final effectiveUnitPrice = totalQty > 0 ? (lineTotal / totalQty) : price;
     final assigned = _assignments[index].totalAssigned;
     final remaining = totalQty - assigned;
     final isFullyAssigned = remaining <= 0;
+
+    final rawAddons = item['addons'] ?? item['addOns'] ?? item['modifiers'] ?? item['extras'];
+    final List<String> addonTexts = [];
+    if (rawAddons is Iterable) {
+      for (final a in rawAddons) {
+        if (a is Map) {
+          final aName = a['name']?.toString() ?? '';
+          final rawCount = a['count'] ?? a['quantity'] ?? a['qty'] ?? 1;
+          final count = (rawCount is num)
+              ? rawCount.toInt()
+              : (int.tryParse(rawCount?.toString() ?? '') ?? 1);
+          final aPrice = ((a['price'] ?? a['amount'] ?? a['variantprice']) as num?)?.toDouble() ?? 0.0;
+          final tPrice = aPrice * (count > 0 ? count : 1);
+          if (aName.isNotEmpty) {
+            final prefix = count > 1 ? '${count}x ' : '';
+            addonTexts.add('$prefix$aName (+${AppConstants.currencySymbol}${tPrice.toStringAsFixed(2)})');
+          }
+        }
+      }
+    }
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1095,9 +1122,22 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${AppConstants.currencySymbol}${price.toStringAsFixed(2)} each',
+                      '${AppConstants.currencySymbol}${effectiveUnitPrice.toStringAsFixed(2)} each',
                       style: TextStyle(fontSize: 12, color: _textMuted),
                     ),
+                    if (addonTexts.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        addonTexts.join(' • '),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: _primary,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ],
                 ),
               ),

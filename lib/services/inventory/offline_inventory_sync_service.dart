@@ -294,6 +294,21 @@ class OfflineInventorySyncService extends ChangeNotifier {
           userName: _optionalStr(payload['userName']),
         );
         return;
+      case 'purchase_request.approve':
+        await PurchaseOrderService().approvePurchaseRequest(
+          id: _str(payload['id']),
+          userId: _optionalStr(payload['userId']),
+          userName: _optionalStr(payload['userName']),
+        );
+        return;
+      case 'purchase_request.reject':
+        await PurchaseOrderService().rejectPurchaseRequest(
+          id: _str(payload['id']),
+          userId: _optionalStr(payload['userId']),
+          userName: _optionalStr(payload['userName']),
+          reason: _str(payload['reason']),
+        );
+        return;
       case 'purchase_order.update':
         await PurchaseOrderService().updatePurchaseOrder(
           id: _str(payload['id']),

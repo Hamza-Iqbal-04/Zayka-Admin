@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
 import 'hr_safety.dart';
 import 'offline_attendance_queue.dart';
 import 'staff_service.dart';
@@ -204,7 +205,8 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     } catch (e) {
       debugPrint('⚠️ Offline attendance reconcile failed: $e');
     } finally {
-      _lastRunAt = DateTime.now();
+      // [FIX] Use Qatar timezone for the lastRunAt audit field
+      _lastRunAt = TimeUtils.nowQatar();
       _lastSyncedCount = synced;
       _lastFailedCount = failed;
       _isReconciling = false;
@@ -220,7 +222,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
   }) async {
     final attempts = (data['attempts'] as num?)?.toInt() ?? 0;
     final nextAttempt = attempts + 1;
-    final now = Timestamp.fromDate(DateTime.now());
+    // [FIX] Use Qatar time as the operation's processing timestamp so it aligns
+    // with all other attendance timestamps in the system.
+    final now = Timestamp.fromDate(TimeUtils.nowQatar());
 
     try {
       final type = data['type']?.toString() ?? '';
@@ -720,7 +724,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
   /// Extracts and validates offline device timestamps, clamping them if the clock has been tampered with to show a future time.
   DateTime _dateTamperProof(dynamic value) {
     final clientTime = _date(value);
-    final serverTime = DateTime.now();
+    // [FIX] Use Qatar timezone as the server reference for tamper detection —
+    // prevents the +3h UTC offset from creating a false-positive tamper alarm.
+    final serverTime = TimeUtils.nowQatar();
     // Allow up to 5 minutes of client clock drift (latency/transit delay), clamp to server sync time if set in future
     if (clientTime.isAfter(serverTime.add(const Duration(minutes: 5)))) {
       debugPrint(
