@@ -39,12 +39,16 @@ class MultiBranchSelector extends StatefulWidget {
   final List<String> selectedIds;
   final ValueChanged<List<String>> onChanged;
   final List<String>? allowedBranchIds;
+  final bool shrinkWrap;
+  final double? maxHeight;
 
   const MultiBranchSelector({
     super.key,
     required this.selectedIds,
     required this.onChanged,
     this.allowedBranchIds,
+    this.shrinkWrap = false,
+    this.maxHeight,
   });
 
   @override
@@ -53,11 +57,18 @@ class MultiBranchSelector extends StatefulWidget {
 
 class _MultiBranchSelectorState extends State<MultiBranchSelector> {
   late List<String> _selectedIds;
+  final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
     super.initState();
     _selectedIds = List.from(widget.selectedIds);
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   void _handleSelectionChange(String branchId, bool selected) {
@@ -218,61 +229,123 @@ class _MultiBranchSelectorState extends State<MultiBranchSelector> {
               const SizedBox(height: 12),
 
               // Branches list
-              Container(
-                height: 200,
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.grey.shade300),
-                  borderRadius: BorderRadius.circular(8),
-                  color: Colors.white,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    children: branches.map((doc) {
-                      final data = _safeDocData(doc.data());
-                      final branchName = data['name']?.toString() ?? doc.id;
-                      final isSelected = _selectedIds.contains(doc.id);
+              widget.shrinkWrap
+                  ? Container(
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                        color: Colors.white,
+                      ),
+                      padding: const EdgeInsets.only(top: 4, bottom: 8),
+                      child: Column(
+                        children: branches.map((doc) {
+                          final data = _safeDocData(doc.data());
+                          final branchName = data['name']?.toString() ?? doc.id;
+                          final isSelected = _selectedIds.contains(doc.id);
 
-                      return Container(
-                        margin: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? const Color(0xFF8AB4F8).withOpacity(0.05)
-                              : null,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: isSelected
-                                ? const Color(0xFF8AB4F8).withOpacity(0.3)
-                                : Colors.transparent,
-                          ),
-                        ),
-                        child: CheckboxListTile(
-                          dense: true,
-                          title: Text(
-                            branchName,
-                            style: TextStyle(
-                              fontWeight: isSelected
-                                  ? FontWeight.w600
-                                  : FontWeight.normal,
+                          return Container(
+                            margin: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
                               color: isSelected
-                                  ? const Color(0xFF8AB4F8)
-                                  : Colors.black87,
+                                  ? const Color(0xFF8AB4F8).withValues(alpha: 0.08)
+                                  : null,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: isSelected
+                                    ? const Color(0xFF8AB4F8).withValues(alpha: 0.4)
+                                    : Colors.transparent,
+                              ),
                             ),
+                            child: CheckboxListTile(
+                              dense: true,
+                              title: Text(
+                                branchName,
+                                style: TextStyle(
+                                  fontWeight: isSelected
+                                      ? FontWeight.w600
+                                      : FontWeight.normal,
+                                  color: isSelected
+                                      ? const Color(0xFF8AB4F8)
+                                      : Colors.black87,
+                                ),
+                              ),
+                              value: isSelected,
+                              onChanged: (bool? selected) {
+                                if (selected != null) {
+                                  _handleSelectionChange(doc.id, selected);
+                                }
+                              },
+                              activeColor: Theme.of(context).colorScheme.primary,
+                              controlAffinity: ListTileControlAffinity.leading,
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    )
+                  : Container(
+                      constraints: BoxConstraints(
+                          maxHeight: widget.maxHeight ?? 220),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.grey.shade300),
+                        borderRadius: BorderRadius.circular(8),
+                        color: Colors.white,
+                      ),
+                      child: Scrollbar(
+                        controller: _scrollController,
+                        thumbVisibility: branches.length > 2,
+                        child: SingleChildScrollView(
+                          controller: _scrollController,
+                          primary: false,
+                          padding: const EdgeInsets.only(top: 4, bottom: 12),
+                          child: Column(
+                            children: branches.map((doc) {
+                              final data = _safeDocData(doc.data());
+                              final branchName = data['name']?.toString() ?? doc.id;
+                              final isSelected = _selectedIds.contains(doc.id);
+
+                              return Container(
+                                margin: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? const Color(0xFF8AB4F8).withValues(alpha: 0.08)
+                                      : null,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? const Color(0xFF8AB4F8).withValues(alpha: 0.4)
+                                        : Colors.transparent,
+                                  ),
+                                ),
+                                child: CheckboxListTile(
+                                  dense: true,
+                                  title: Text(
+                                    branchName,
+                                    style: TextStyle(
+                                      fontWeight: isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                      color: isSelected
+                                          ? const Color(0xFF8AB4F8)
+                                          : Colors.black87,
+                                    ),
+                                  ),
+                                  value: isSelected,
+                                  onChanged: (bool? selected) {
+                                    if (selected != null) {
+                                      _handleSelectionChange(doc.id, selected);
+                                    }
+                                  },
+                                  activeColor: Theme.of(context).colorScheme.primary,
+                                  controlAffinity: ListTileControlAffinity.leading,
+                                ),
+                              );
+                            }).toList(),
                           ),
-                          value: isSelected,
-                          onChanged: (bool? selected) {
-                            if (selected != null) {
-                              _handleSelectionChange(doc.id, selected);
-                            }
-                          },
-                          activeColor: Theme.of(context).colorScheme.primary,
-                          controlAffinity: ListTileControlAffinity.leading,
                         ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
+                      ),
+                    ),
             ],
           ),
         );

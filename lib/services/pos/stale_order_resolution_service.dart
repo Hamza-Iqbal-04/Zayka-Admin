@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../constants.dart';
+import '../inventory/inventory_service.dart';
 import 'pos_firestore_mutation_service.dart';
 import 'pos_order_lifecycle.dart';
 import 'pos_order_query_service.dart';
@@ -236,6 +238,21 @@ class StaleOrderResolutionService {
         actor: actor,
         reason: reason ?? 'Stale order cancelled via resolution panel',
       );
+
+      final orderBranchIds = PosOrderLifecycle.branchIdsFromData(currentData);
+      if (currentData['inventoryDeducted'] == true &&
+          currentData['inventoryRestored'] != true) {
+        unawaited(
+          InventoryService().restoreForOrder(
+            orderId: orderId,
+            branchIds: orderBranchIds,
+            recordedBy: actor.id,
+          ).catchError((e) {
+            debugPrint(
+                '⚠️ StaleOrderResolution: Inventory restoration failed for order=$orderId: $e');
+          }),
+        );
+      }
     } else if (resolution == 'complete') {
       if (!isPaid && !forceMode) {
         throw StateError('Cannot mark an unpaid order complete. Please collect payment or cancel it.');

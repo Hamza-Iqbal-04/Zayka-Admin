@@ -74,6 +74,50 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   String? _selectedFoodIngredientId;
   String? _selectedPurchaseIngredientId;
 
+  static double _extractOrderTotal(Map<String, dynamic> data) {
+    final rawTotal = ((data['totalAmount'] ??
+            data['grandTotal'] ??
+            data['finalTotal'] ??
+            data['amount'] ??
+            data['total']) as num?)
+        ?.toDouble() ??
+        0.0;
+    final subtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
+    final discount = (data['discount'] as num? ?? data['discountAmount'] as num?)?.toDouble() ?? 0.0;
+    final deliveryFee = ((data['deliveryFee'] ??
+            data['deliveryCharge'] ??
+            data['riderPaymentAmount'] ??
+            data['delivery']) as num?)
+        ?.toDouble() ??
+        0.0;
+    final orderTypeStr = data['Order_type']?.toString() ?? data['orderType']?.toString() ?? '';
+    final isDelivery = AppConstants.isDeliveryOrder(orderTypeStr);
+    if (isDelivery && deliveryFee > 0 && (rawTotal - (subtotal - discount)).abs() < 0.01) {
+      return subtotal - discount + deliveryFee;
+    }
+    return rawTotal > 0 ? rawTotal : subtotal - discount + (isDelivery ? deliveryFee : 0.0);
+  }
+
+  static const Set<String> _billableStatuses = {
+    'delivered',
+    'paid',
+    'completed',
+    'collected',
+    'done',
+    'served',
+    'settled',
+    'closed',
+    'pickedup',
+    'picked_up',
+    'pickedUp',
+  };
+
+  static bool _isBillableOrder(Map<String, dynamic> data) {
+    final status = (data['status'] ?? data['orderStatus'] ?? '').toString().toLowerCase().trim();
+    return _billableStatuses.contains(status) ||
+        (data['isExchange'] == true && status == 'preparing');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2734,7 +2778,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         for (var doc in orders) {
           final data = doc.data();
           if (data['status'] == 'cancelled') continue;
-          totalRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+          totalRevenue += _extractOrderTotal(data);
           activeOrders++;
         }
 
@@ -2794,7 +2838,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             final data = doc.data();
             final status = (data['status'] as String?)?.toLowerCase() ?? '';
             if (completedStatuses.contains(status)) {
-              return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+              return sum + _extractOrderTotal(data);
             }
             return sum;
           },
@@ -2939,7 +2983,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                 'served'
               };
               if (!completedStatuses.contains(status)) return sum;
-              return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+              return sum + _extractOrderTotal(data);
             });
 
             double growth = 0;
@@ -3333,13 +3377,43 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   };
                   if (!completedStatuses.contains(status)) continue;
 
-                  final method =
-                      (data['paymentMethod'] as String?)?.toLowerCase() ??
-                          'unknown';
-                  final amount = (data['totalAmount'] as num?)?.toDouble() ?? 0;
-
-                  methodCounts[method] = (methodCounts[method] ?? 0) + amount;
-                  totalRev += amount;
+                  final rawPayments = data['payments'];
+                  if (rawPayments is List && rawPayments.isNotEmpty) {
+                    for (var p in rawPayments) {
+                      if (p is Map) {
+                        var m = (p['method'] ?? p['paymentMethod'] ?? 'other')
+                            .toString()
+                            .toLowerCase()
+                            .trim();
+                        if (m == 'wallet_points' ||
+                            m == 'points' ||
+                            m == 'loyalty') {
+                          m = 'points';
+                        }
+                        final pAmt = (p['amount'] as num?)?.toDouble() ??
+                            (p['appliedAmount'] as num?)?.toDouble() ??
+                            0;
+                        if (pAmt > 0) {
+                          methodCounts[m] = (methodCounts[m] ?? 0) + pAmt;
+                          totalRev += pAmt;
+                        }
+                      }
+                    }
+                  } else {
+                    var method =
+                        (data['paymentMethod'] as String?)?.toLowerCase() ??
+                            'unknown';
+                    if (method == 'wallet_points' || method == 'loyalty') {
+                      method = 'points';
+                    }
+                    final amount =
+                        (data['totalAmount'] as num?)?.toDouble() ?? 0;
+                    if (amount > 0) {
+                      methodCounts[method] =
+                          (methodCounts[method] ?? 0) + amount;
+                      totalRev += amount;
+                    }
+                  }
                 }
 
                 if (totalRev == 0) {
@@ -3492,6 +3566,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         return Colors.blue.shade400;
       case 'online':
         return Colors.purple.shade400;
+      case 'points':
+      case 'wallet':
+      case 'points / wallet':
+      case 'wallet_points':
+        return const Color(0xFFF59E0B);
       default:
         return Colors.grey.shade400;
     }
@@ -5407,40 +5486,59 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final effectiveBranchIds =
           branchFilter.getFilterBranchIds(userScope.branchIds);
 
-      Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+      // Filter by branch with chunking to protect against Firestore arrayContainsAny > 10
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> orders = [];
+      final baseQuery = FirebaseFirestore.instance
           .collection('Orders')
           .where('timestamp',
               isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
           .where('timestamp',
               isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end));
 
-      // Filter by branch
-      if (effectiveBranchIds.isNotEmpty) {
-        if (effectiveBranchIds.length == 1) {
-          query =
-              query.where('branchIds', arrayContains: effectiveBranchIds.first);
-        } else {
-          query =
-              query.where('branchIds', arrayContainsAny: effectiveBranchIds);
+      if (effectiveBranchIds.isEmpty) {
+        var q = baseQuery;
+        if (reportOrderType != 'all') {
+          q = q.where('Order_type', isEqualTo: reportOrderType);
+        }
+        final snap = await q.orderBy('timestamp', descending: true).get();
+        orders = snap.docs;
+      } else if (effectiveBranchIds.length == 1) {
+        var q = baseQuery.where('branchIds', arrayContains: effectiveBranchIds.first);
+        if (reportOrderType != 'all') {
+          q = q.where('Order_type', isEqualTo: reportOrderType);
+        }
+        final snap = await q.orderBy('timestamp', descending: true).get();
+        orders = snap.docs;
+      } else {
+        final Set<String> seenIds = {};
+        for (var i = 0; i < effectiveBranchIds.length; i += 10) {
+          final chunk = effectiveBranchIds.sublist(
+            i,
+            (i + 10).clamp(0, effectiveBranchIds.length),
+          );
+          var q = baseQuery.where('branchIds', arrayContainsAny: chunk);
+          if (reportOrderType != 'all') {
+            q = q.where('Order_type', isEqualTo: reportOrderType);
+          }
+          final snap = await q.orderBy('timestamp', descending: true).get();
+          for (final doc in snap.docs) {
+            if (seenIds.add(doc.id)) {
+              orders.add(doc);
+            }
+          }
         }
       }
 
-      query = query.orderBy('timestamp', descending: true);
-
-      if (reportOrderType != 'all') {
-        query = query.where('Order_type', isEqualTo: reportOrderType);
-      }
-
-      final ordersSnapshot = await query.get();
-      final orders = ordersSnapshot.docs;
+      // Filter only billable orders for revenue and item counts
+      final billableOrders = orders.where((doc) => _isBillableOrder(doc.data())).toList();
 
       // Calculate KPIs
-      final totalOrders = orders.length;
-      final totalRevenue = orders.fold<double>(
+      final totalOrders = billableOrders.length;
+      final totalRevenue = billableOrders.fold<double>(
         0,
         (sum, doc) {
           final data = doc.data();
-          return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+          return sum + _extractOrderTotal(data);
         },
       );
       final avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0.0;
@@ -5452,7 +5550,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
           <String, double>{}; // Revenue at original prices
       final itemHasDiscount =
           <String, bool>{}; // Track if item ever had discounts
-      for (var doc in orders) {
+      for (var doc in billableOrders) {
         final data = doc.data();
         final items = List<Map<String, dynamic>>.from(data['items'] ?? []);
         for (var item in items) {
@@ -5763,32 +5861,48 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final effectiveBranchIds =
           branchFilter.getFilterBranchIds(userScope.branchIds);
 
-      Query<Map<String, dynamic>> query = FirebaseFirestore.instance
+      // Filter by branch with chunking to protect against Firestore arrayContainsAny > 10
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> orders = [];
+      final baseQuery = FirebaseFirestore.instance
           .collection('Orders')
           .where('timestamp',
               isGreaterThanOrEqualTo: Timestamp.fromDate(reportDateRange.start))
           .where('timestamp',
               isLessThanOrEqualTo: Timestamp.fromDate(reportDateRange.end));
 
-      // Filter by branch
-      if (effectiveBranchIds.isNotEmpty) {
-        if (effectiveBranchIds.length == 1) {
-          query =
-              query.where('branchIds', arrayContains: effectiveBranchIds.first);
-        } else {
-          query =
-              query.where('branchIds', arrayContainsAny: effectiveBranchIds);
+      if (effectiveBranchIds.isEmpty) {
+        var q = baseQuery;
+        if (reportOrderType != 'all') {
+          q = q.where('Order_type', isEqualTo: reportOrderType);
+        }
+        final snap = await q.orderBy('timestamp', descending: true).get();
+        orders = snap.docs;
+      } else if (effectiveBranchIds.length == 1) {
+        var q = baseQuery.where('branchIds', arrayContains: effectiveBranchIds.first);
+        if (reportOrderType != 'all') {
+          q = q.where('Order_type', isEqualTo: reportOrderType);
+        }
+        final snap = await q.orderBy('timestamp', descending: true).get();
+        orders = snap.docs;
+      } else {
+        final Set<String> seenIds = {};
+        for (var i = 0; i < effectiveBranchIds.length; i += 10) {
+          final chunk = effectiveBranchIds.sublist(
+            i,
+            (i + 10).clamp(0, effectiveBranchIds.length),
+          );
+          var q = baseQuery.where('branchIds', arrayContainsAny: chunk);
+          if (reportOrderType != 'all') {
+            q = q.where('Order_type', isEqualTo: reportOrderType);
+          }
+          final snap = await q.orderBy('timestamp', descending: true).get();
+          for (final doc in snap.docs) {
+            if (seenIds.add(doc.id)) {
+              orders.add(doc);
+            }
+          }
         }
       }
-
-      query = query.orderBy('timestamp', descending: true);
-
-      if (reportOrderType != 'all') {
-        query = query.where('Order_type', isEqualTo: reportOrderType);
-      }
-
-      final ordersSnapshot = await query.get();
-      final orders = ordersSnapshot.docs;
 
       // Create Excel workbook
       final excelFile = excel_lib.Excel.createExcel();
@@ -5796,13 +5910,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       // ===== Summary Sheet =====
       final summarySheet = excelFile['Summary'];
 
+      // Filter billable orders
+      final billableOrders = orders.where((doc) => _isBillableOrder(doc.data())).toList();
+
       // Calculate KPIs
-      final totalOrders = orders.length;
-      final totalRevenue = orders.fold<double>(
+      final totalOrders = billableOrders.length;
+      final totalRevenue = billableOrders.fold<double>(
         0,
         (sum, doc) {
           final data = doc.data();
-          return sum + ((data['totalAmount'] as num?)?.toDouble() ?? 0);
+          return sum + _extractOrderTotal(data);
         },
       );
       final avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0.0;

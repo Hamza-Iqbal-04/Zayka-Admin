@@ -170,6 +170,35 @@ class DashboardStatsModel {
     final hourlyList = hourlyMap.values.toList()..sort((a, b) => a.hour.compareTo(b.hour));
     final first = statsList.first;
 
+    final itemQuantities = <String, double>{};
+    for (final stats in statsList) {
+      final bs = stats.bestSeller.trim();
+      if (bs.isNotEmpty && bs != 'No sales' && bs.contains(' x')) {
+        final lastXIndex = bs.lastIndexOf(' x');
+        final name = bs.substring(0, lastXIndex).trim();
+        final qtyStr = bs.substring(lastXIndex + 2).trim();
+        final qty = double.tryParse(qtyStr) ?? 1.0;
+        if (name.isNotEmpty) {
+          itemQuantities[name] = (itemQuantities[name] ?? 0) + qty;
+        }
+      }
+    }
+
+    String mergedBestSeller = 'No sales';
+    double maxQty = 0;
+    for (final entry in itemQuantities.entries) {
+      if (entry.value > maxQty) {
+        maxQty = entry.value;
+        final formattedQty = entry.value % 1 == 0
+            ? entry.value.toInt().toString()
+            : entry.value.toStringAsFixed(2);
+        mergedBestSeller = '${entry.key} x$formattedQty';
+      }
+    }
+    if (mergedBestSeller == 'No sales' && first.bestSeller != 'No sales') {
+      mergedBestSeller = first.bestSeller;
+    }
+
     return DashboardStatsModel(
       branchId: 'merged',
       dateStr: first.dateStr,
@@ -181,7 +210,7 @@ class DashboardStatsModel {
       takeawayOrders: takeawayOrders,
       walkInOrders: walkInOrders,
       onlineOrders: onlineOrders,
-      bestSeller: first.bestSeller,
+      bestSeller: mergedBestSeller,
       hourlyData: hourlyList,
       aggregatorSummary: AggregatorSummary(
         orderCount: aggTotalOrders,

@@ -65,10 +65,27 @@ class PosOrderLifecycle {
         normalizedStatus == AppConstants.statusRefunded) {
       return stageCancelled;
     }
+
+    final rawItems = data['items'] ?? data['orderItems'];
+    if (rawItems is Iterable && rawItems.isNotEmpty) {
+      final itemsList = rawItems.whereType<Map>().toList();
+      if (itemsList.isNotEmpty && itemsList.every(isItemCancelled)) {
+        return stageCancelled;
+      }
+    }
     final rawOrderStage = data['orderStatus']?.toString();
     final hasActiveKitchenStage = rawOrderStage == AppConstants.statusPending ||
                                   rawOrderStage == AppConstants.statusPreparing ||
                                   rawOrderStage == AppConstants.statusPrepared;
+
+    // Active delivery transit stages: food is physically in transit and must
+    // not be prematurely closed by a financial 'paid' write. Without this
+    // guard, an in-transit delivery order with status='paid' would return
+    // stageCompleted, erasing it from the KDS and blocking rider delivery updates.
+    final hasActiveDeliveryTransitStage =
+        rawOrderStage == AppConstants.statusRiderAssigned ||
+        rawOrderStage == AppConstants.statusPickedUp ||
+        rawOrderStage == AppConstants.statusNeedsAssignment;
 
     // If the food has physically left the restaurant, forcefully return completed stage.
     // This fixes KDS issues where a rider marks an order pickedUp or delivered, but 
@@ -83,10 +100,11 @@ class PosOrderLifecycle {
         rawStatus == 'closed' ||
         normalizedStatus == AppConstants.statusPaid) {
       
-      // KDS Safeguard: If the kitchen is still actively preparing the order, DO NOT forcefully
-      // override the stage to completed, as that will cause the ticket to instantly vanish
-      // from the KDS screen, leaving the kitchen blind.
-      if (hasActiveKitchenStage) {
+      // KDS Safeguard: If the kitchen is still actively preparing the order, OR the
+      // food is in transit to the customer (rider_assigned/pickedUp), do NOT forcefully
+      // override the stage to completed. This keeps KDS tickets visible and allows the
+      // rider app to progress the order through to delivered.
+      if (hasActiveKitchenStage || hasActiveDeliveryTransitStage) {
         return normalizeOrderStage(rawOrderStage);
       }
       return stageCompleted;
@@ -99,6 +117,15 @@ class PosOrderLifecycle {
   }
 
   static String paymentStatusFromData(Map<String, dynamic> data) {
+    // Financial Invariant: If an order has a non-zero paid amount and the total exceeds
+    // the paid amount by more than 1 cent (e.g. after adding an add-on round or partial payment),
+    // the order has an unpaid outstanding balance and CANNOT be considered fully paid.
+    final total = totalAmountFromData(data);
+    final paid = paidAmountFromData(data);
+    if (paid > 0 && total > paid + 0.01) {
+      return paymentUnpaid;
+    }
+
     final explicit = data['paymentStatus']?.toString().toLowerCase();
     if (explicit == paymentPaid ||
         explicit == paymentUnpaid ||
@@ -133,6 +160,23 @@ class PosOrderLifecycle {
 
   static bool isCancelled(Map<String, dynamic> data) {
     return stageFromData(data) == stageCancelled;
+  }
+
+  static bool isItemCancelled(dynamic rawItem) {
+    if (rawItem is! Map) return false;
+    final item = Map<String, dynamic>.from(rawItem);
+    if (item['isCancelled'] == true || item['isVoided'] == true) return true;
+    final status =
+        (item['status'] ?? item['itemStatus'])?.toString().trim().toLowerCase();
+    if (status == 'cancelled' ||
+        status == 'canceled' ||
+        status == 'void' ||
+        status == 'voided' ||
+        status == 'rejected') {
+      return true;
+    }
+    if (item['cancelledAt'] != null) return true;
+    return false;
   }
 
   static double outstandingAmount(Map<String, dynamic> data) {
@@ -202,8 +246,21 @@ class PosOrderLifecycle {
   }
 
   static bool shouldFinalizeOnPayment(Map<String, dynamic> data) {
-    final stage = stageFromData(data);
+    final rawStatus = data['status']?.toString().trim().toLowerCase() ?? '';
+    final normalizedStatus =
+        AppConstants.normalizeStatus(data['status']?.toString()).toLowerCase();
     final orderType = orderTypeFromData(data);
+
+    if (orderType == AppConstants.orderTypeDelivery) {
+      // For delivery orders:
+      // Mid-flight payment at pending/preparing/prepared/rider_assigned/pickedUp
+      // must NEVER finalize/close the order! Only when the food has physically
+      // been delivered at the doorstep (status == delivered) does payment finalize the delivery.
+      return normalizedStatus == AppConstants.statusDelivered ||
+          rawStatus == AppConstants.statusDelivered;
+    }
+
+    final stage = stageFromData(data);
 
     if (stage == stageCompleted || stage == stageCancelled) {
       return false;
@@ -223,11 +280,21 @@ class PosOrderLifecycle {
       case AppConstants.orderTypeHomeVisit:
       case AppConstants.orderTypePrescription:
         return stage == AppConstants.statusPrepared;
-      case AppConstants.orderTypeDelivery:
-        return stage == AppConstants.statusDelivered;
       default:
         return false;
     }
+  }
+
+  /// Returns true if the order is a delivery order that has been paid upfront or mid-flight.
+  static bool isDeliveryPrepaid(Map<String, dynamic> data) {
+    if (!AppConstants.isDeliveryOrder(orderTypeFromData(data))) return false;
+    return isPaymentCaptured(data);
+  }
+
+  /// Returns true if the order is a delivery order that requires Cash on Delivery collection at doorstep.
+  static bool isDeliveryCashOnDelivery(Map<String, dynamic> data) {
+    if (!AppConstants.isDeliveryOrder(orderTypeFromData(data))) return false;
+    return !isPaymentCaptured(data);
   }
 
   static bool shouldAutoCompleteOnKitchenUpdate(
@@ -426,10 +493,86 @@ class PosOrderLifecycle {
     return wholeSeconds;
   }
 
+  /// Resolves the scheduled fulfillment or event time from the order data, if present.
+  static DateTime? scheduledTimeFromData(Map<String, dynamic> data) {
+    const directFields = [
+      'scheduledFor',
+      'scheduledTime',
+      'scheduledAt',
+      'eventDate',
+      'eventTimestamp',
+      'scheduledPickupTime',
+      'scheduledDeliveryTime',
+      'bookingDate',
+      'reservationDate',
+    ];
+
+    for (final field in directFields) {
+      final val = data[field];
+      final dt = _parseDateTime(val);
+      if (dt != null) {
+        final timeStr = data['eventTime']?.toString() ??
+            data['scheduledTimeString']?.toString() ??
+            data['bookingTime']?.toString();
+        if (timeStr != null && timeStr.trim().isNotEmpty) {
+          final combined = _combineDateAndTime(dt, timeStr);
+          if (combined != null) return combined;
+        }
+        return dt;
+      }
+    }
+
+    for (final field in ['deliveryTime', 'pickupTime']) {
+      final val = data[field];
+      final dt = _parseDateTime(val);
+      if (dt != null) return dt;
+    }
+
+    return null;
+  }
+
+  static DateTime? _combineDateAndTime(DateTime date, String timeStr) {
+    try {
+      final clean = timeStr.trim().toLowerCase();
+      final isPm = clean.contains('pm');
+      final isAm = clean.contains('am');
+      final numbersPart = clean.replaceAll(RegExp(r'[a-z]'), '').trim();
+      final parts = numbersPart.split(':');
+      if (parts.isEmpty) return date;
+      var hours = int.tryParse(parts[0].trim()) ?? 0;
+      final minutes = parts.length > 1 ? (int.tryParse(parts[1].trim()) ?? 0) : 0;
+      if (isPm && hours < 12) hours += 12;
+      if (isAm && hours == 12) hours = 0;
+      return DateTime(date.year, date.month, date.day, hours, minutes);
+    } catch (_) {
+      return date;
+    }
+  }
+
+  /// Checks whether an order is due for kitchen preparation based on its scheduled
+  /// time and a preparation lead-time window.
+  /// Instant/immediate orders have no scheduled time and are always due (`true`).
+  /// Future scheduled/bulk orders are due only when `now >= scheduledTime - prepWindow`.
+  static bool isDueForKitchen(
+    Map<String, dynamic> data, {
+    DateTime? now,
+    Duration prepWindow = const Duration(minutes: 60),
+  }) {
+    final scheduled = scheduledTimeFromData(data);
+    if (scheduled == null) return true;
+
+    final current = now ?? DateTime.now();
+    final threshold = scheduled.subtract(prepWindow);
+    return !current.isBefore(threshold);
+  }
+
   static bool shouldAutoAcceptPending(
     Map<String, dynamic> data, {
     DateTime? now,
   }) {
+    if (!isDueForKitchen(data, now: now)) {
+      return false;
+    }
     final remaining = kitchenResponseTimeRemaining(data, now: now);
     return requiresChefDecision(data) &&
         remaining != null &&
@@ -643,8 +786,36 @@ class PosOrderLifecycle {
           'state': 'success',
         };
       case AppConstants.orderTypeDelivery:
+        final riderId = (data['riderId'] ??
+                data['assignedRiderId'] ??
+                data['driverId'] ??
+                '')
+            .toString()
+            .trim();
+        final deliveryRiderMode = (data['deliveryRiderMode'] ??
+                data['aggregatorRiderMode'] ??
+                data['riderMode'] ??
+                data['fulfillmentMode'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        final usesAggregatorRider = data['usingAggregatorRider'] == true ||
+            deliveryRiderMode == 'aggregator' ||
+            deliveryRiderMode == '3pl' ||
+            (data['isAggregatorOrder'] == true &&
+                data['deliveryByAggregator'] != false);
+        if (riderId.isEmpty && !usesAggregatorRider) {
+          return {
+            'label': 'AWAITING RIDER',
+            'nextStatus': '',
+            'state': 'disabled',
+          };
+        }
         return {
-          'label': 'HAND TO RIDER',
+          'label': usesAggregatorRider
+              ? 'HAND TO AGGREGATOR RIDER'
+              : 'HAND TO RIDER',
           'nextStatus': AppConstants.statusPickedUp,
           'state': 'success',
         };
@@ -654,46 +825,34 @@ class PosOrderLifecycle {
       case AppConstants.orderTypeJobCard:
       case AppConstants.orderTypeHomeVisit:
       case AppConstants.orderTypePrescription:
-        if (isPaid) {
+        final isPrepaid =
+            isPaid || AppConstants.isPrepaidPayment(paymentMethod);
+        if (!isPrepaid) {
           return {
-            'label': 'HAND OFF ORDER',
+            'label': 'AWAITING PAYMENT',
             'nextStatus': AppConstants.statusPaid,
-            'state': 'success',
-          };
-        }
-        if (lastActivityAt(data) != null && staleElapsedMinutes(data) > 15) {
-          return {
-            'label': 'PAYMENT OVERDUE',
-            'nextStatus': '',
-            'state': 'danger',
+            'state': 'disabled',
           };
         }
         return {
-          'label': 'AWAITING PAYMENT',
-          'nextStatus': '',
-          'state': 'disabled',
+          'label': 'HAND OFF ORDER',
+          'nextStatus': AppConstants.statusPaid,
+          'state': 'success',
         };
       case AppConstants.orderTypePickup:
         final isPrepaid =
             isPaid || AppConstants.isPrepaidPayment(paymentMethod);
-        if (isPrepaid) {
+        if (!isPrepaid) {
           return {
-            'label': 'MARK COLLECTED',
+            'label': 'AWAITING PAYMENT',
             'nextStatus': AppConstants.statusCollected,
-            'state': 'success',
-          };
-        }
-        if (lastActivityAt(data) != null && staleElapsedMinutes(data) > 15) {
-          return {
-            'label': 'PAYMENT OVERDUE',
-            'nextStatus': '',
-            'state': 'danger',
+            'state': 'disabled',
           };
         }
         return {
-          'label': 'AWAITING PAYMENT',
-          'nextStatus': '',
-          'state': 'disabled',
+          'label': 'HAND OFF ORDER',
+          'nextStatus': AppConstants.statusCollected,
+          'state': 'success',
         };
       default:
         return null;

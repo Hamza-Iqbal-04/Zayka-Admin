@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
 
+import '../settings/rider_assignment_config_service.dart';
+
 class OrderMutationService {
   OrderMutationService({FirebaseFunctions? functions})
       : _functions =
@@ -100,17 +102,25 @@ class OrderMutationService {
     required String action,
     required String orderId,
     String? riderId,
+    String? branchId,
     bool forceAssign = false,
+    RiderAssignmentConfig? config,
   }) async {
     try {
+      final cleanBranchId = branchId?.trim();
+      final cfg = config ?? await RiderAssignmentConfigService().getConfig(branchId: cleanBranchId);
       final callable = _functions.httpsCallable('riderAssignmentAction');
-      final response = await callable.call({
+      final payload = {
         'action': action,
         'orderId': orderId,
+        if (cleanBranchId != null && cleanBranchId.isNotEmpty) 'branchId': cleanBranchId,
+        if (cleanBranchId != null && cleanBranchId.isNotEmpty) 'branchIds': [cleanBranchId],
         if (riderId != null && riderId.trim().isNotEmpty)
           'riderId': riderId.trim(),
         if (forceAssign) 'forceAssign': true,
-      }).timeout(const Duration(seconds: 30));
+        ...cfg.toJson(branchId: cleanBranchId),
+      };
+      final response = await callable.call(payload).timeout(const Duration(seconds: 30));
       return Map<String, dynamic>.from(response.data as Map);
     } on TimeoutException {
       throw Exception('Rider assignment timed out. Refresh and try again.');

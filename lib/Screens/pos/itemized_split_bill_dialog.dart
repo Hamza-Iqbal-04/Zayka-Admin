@@ -327,10 +327,24 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   }
 
   String _formatWalletPhoneInput(String value) {
-    final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.isEmpty) return '+';
-    final cappedDigits = digits.length > 15 ? digits.substring(0, 15) : digits;
-    return '+$cappedDigits';
+    final digits = value.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (digits.isEmpty) return '';
+    return digits.length > 16 ? digits.substring(0, 16) : digits;
+  }
+
+  String get _normalizedWalletPhone {
+    final raw = _walletPhoneController.text.trim();
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length == 8) {
+      return '+974$digits';
+    } else if (digits.length == 11 && digits.startsWith('974')) {
+      return '+$digits';
+    } else if (raw.startsWith('+')) {
+      return raw;
+    } else if (digits.isNotEmpty) {
+      return '+$digits';
+    }
+    return '';
   }
 
   void _setWalletPhoneText(String text) {
@@ -432,37 +446,90 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
 
   static double _round(double v) => double.parse(v.toStringAsFixed(2));
 
+  Future<void> _handleDismissAttempt() async {
+    if (_isProcessing) return;
+    if (_collectedPayments.isNotEmpty) {
+      final shouldClose = await _confirmDismissIfPaymentsCollected();
+      if (!shouldClose || !mounted) return;
+    }
+    Navigator.of(context).pop();
+  }
+
+  Future<bool> _confirmDismissIfPaymentsCollected() async {
+    final paidCount = _collectedPayments.length;
+    final paidSum = _paidTotal();
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 28),
+            SizedBox(width: 10),
+            Text('Discard Partial Split Payments?'),
+          ],
+        ),
+        content: Text(
+          'You have collected $paidCount payment(s) totalling ${AppConstants.currencySymbol}${paidSum.toStringAsFixed(2)}. '
+          'Exiting now will cancel this split transaction and release all recorded holds. Are you sure you want to exit?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Continue Splitting'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Discard & Exit', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    return result ?? false;
+  }
+
   // ─────────────────── Build ───────────────────
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(16),
-      child: Container(
-        // ISSUE #3 FIX: responsive width for smaller tablets
-        width: MediaQuery.of(context).size.width < 1040
-            ? MediaQuery.of(context).size.width - 32
-            : 1000,
-        height: MediaQuery.of(context).size.height * 0.88,
-        decoration: BoxDecoration(
-          color: _surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: _border),
-          boxShadow: _colors.panelShadow(blur: 40, y: 18),
-        ),
-        child: Column(
-          children: [
-            _buildHeader(),
-            _buildStepIndicator(),
-            Expanded(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
-                child: _buildCurrentStep(),
+    return PopScope(
+      canPop: !_isProcessing && _collectedPayments.isEmpty,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) return;
+        final nav = Navigator.of(context);
+        final shouldClose = await _confirmDismissIfPaymentsCollected();
+        if (shouldClose && mounted) {
+          nav.pop();
+        }
+      },
+      child: Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(16),
+        child: Container(
+          // ISSUE #3 FIX: responsive width for smaller tablets
+          width: MediaQuery.of(context).size.width < 1040
+              ? MediaQuery.of(context).size.width - 32
+              : 1000,
+          height: MediaQuery.of(context).size.height * 0.88,
+          decoration: BoxDecoration(
+            color: _surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: _border),
+            boxShadow: _colors.panelShadow(blur: 40, y: 18),
+          ),
+          child: Column(
+            children: [
+              _buildHeader(),
+              _buildStepIndicator(),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 300),
+                  child: _buildCurrentStep(),
+                ),
               ),
-            ),
-            _buildFooter(),
-          ],
+              _buildFooter(),
+            ],
+          ),
         ),
       ),
     );
@@ -510,7 +577,7 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             ),
           ),
           IconButton(
-            onPressed: _isProcessing ? null : () => Navigator.pop(context),
+            onPressed: _isProcessing ? null : _handleDismissAttempt,
             icon: Icon(Icons.close, color: _textMuted),
           ),
         ],
@@ -1960,7 +2027,12 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
             ],
             decoration: const InputDecoration(
               labelText: 'Phone number',
-              hintText: '+',
+              hintText: '55123456',
+              suffixText: '+974',
+              suffixStyle: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
               isDense: true,
               prefixIcon: Icon(Icons.phone_outlined, size: 18),
             ),
@@ -2301,7 +2373,9 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
         final hold = await _walletService.createRedemptionHold(
           operationId:
               'wallet_hold_itemized_${DateTime.now().microsecondsSinceEpoch}_${person.id}',
-          phone: _walletPhoneController.text.trim(),
+          phone: _normalizedWalletPhone.isNotEmpty
+              ? _normalizedWalletPhone
+              : _walletPhoneController.text.trim(),
           name: _walletNameController.text.trim().isEmpty
               ? balance.displayName
               : _walletNameController.text.trim(),
@@ -2561,8 +2635,8 @@ class _ItemizedSplitBillDialogState extends State<ItemizedSplitBillDialog>
   }
 
   Future<void> _loadWalletBalance({bool automatic = false}) async {
-    final phone = _walletPhoneController.text.trim();
-    if (phone.length < 7) {
+    final phone = _normalizedWalletPhone;
+    if (phone.length < 8) {
       if (!automatic) {
         setState(() => _walletError = 'Enter a valid customer phone number.');
       }

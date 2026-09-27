@@ -25,6 +25,132 @@ class BulkOrderService {
 
   final FirebaseFirestore _db = FirebaseFirestore.instance;
 
+  // ── Operation Locks (Prevents concurrent duplicate requests on network lag) ──
+  final Set<String> _activeOperationKeys = <String>{};
+
+  bool _tryAcquireLock(String key) {
+    if (_activeOperationKeys.contains(key)) return false;
+    _activeOperationKeys.add(key);
+    return true;
+  }
+
+  void _releaseLock(String key) {
+    _activeOperationKeys.remove(key);
+  }
+
+  // ── Audit Logs Subcollection ────────────────────────────────────────────────
+  Future<void> _logReservationAuditRecord({
+    required String branchId,
+    required String action,
+    required String actor,
+    required Map<String, dynamic> details,
+  }) async {
+    try {
+      final cleanBranchId = branchId.trim();
+      if (cleanBranchId.isEmpty) return;
+      await _db
+          .collection(_branchCollection)
+          .doc(cleanBranchId)
+          .collection('reservation_audit_logs')
+          .add({
+        'action': action,
+        'actor': actor,
+        'timestamp': FieldValue.serverTimestamp(),
+        'details': details,
+      });
+    } catch (e) {
+      debugPrint('BulkOrderService: Failed to log reservation audit record: $e');
+    }
+  }
+
+  /// Commits batched writes in chunks of at most [chunkSize] operations (default 400),
+  /// strictly honoring Cloud Firestore's 500-operation limit per WriteBatch.
+  Future<void> _commitBatchChunks(List<void Function(WriteBatch batch)> operations) async {
+    const chunkSize = 400;
+    for (var i = 0; i < operations.length; i += chunkSize) {
+      final batch = _db.batch();
+      final end = (i + chunkSize < operations.length) ? i + chunkSize : operations.length;
+      for (var j = i; j < end; j++) {
+        operations[j](batch);
+      }
+      await batch.commit();
+    }
+  }
+
+  /// Stream recent reservation audit logs for a branch (newest first).
+  Stream<List<Map<String, dynamic>>> streamReservationAuditLogs(String branchId) {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return Stream.value([]);
+    return _db
+        .collection(_branchCollection)
+        .doc(cleanBranchId)
+        .collection('reservation_audit_logs')
+        .orderBy('timestamp', descending: true)
+        .limit(20)
+        .snapshots()
+        .map((snap) => snap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList());
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
+    return null;
+  }
+
+  /// Background Auto-Sanitize Job:
+  /// Periodically auto-reconciles stock locks for a branch if not sanitized within [cooldownHours].
+  /// Silently cleans orphan locks and past-due confirmed reservations without blocking UI.
+  Future<bool> autoSanitizeBranchReservations(String branchId, {int cooldownHours = 6}) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return false;
+
+    try {
+      final branchSnap = await _branchRef(cleanBranchId).get();
+      final data = branchSnap.data() ?? {};
+      final lastSanitize = _safeDate(data['lastAutoSanitizeAt']);
+
+      if (lastSanitize != null) {
+        final hoursSince = TimeUtils.nowQatar().difference(lastSanitize).inHours;
+        if (hoursSince < cooldownHours) {
+          return false; // Skip, recently sanitized
+        }
+      }
+
+      // 1. Release past-due confirmed orders
+      final releasedPastDue = await releaseAllStalePastDueReservations(
+        branchId: cleanBranchId,
+        actor: 'AutoSanitizeJob',
+      );
+
+      // 2. Recalculate ground-truth locks
+      final result = await recalculateBranchReservations(cleanBranchId);
+
+      // 3. Mark lastAutoSanitizeAt
+      await _branchRef(cleanBranchId).set({
+        'lastAutoSanitizeAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      final cleanedDocs = (result['cleanedIngredientDocsCount'] as int?) ?? 0;
+      if (releasedPastDue > 0 || cleanedDocs > 0) {
+        await _logReservationAuditRecord(
+          branchId: cleanBranchId,
+          action: 'auto_sanitize_rebuild',
+          actor: 'System AutoSanitizeJob',
+          details: {
+            'releasedPastDueOrders': releasedPastDue,
+            'cleanedIngredientDocsCount': cleanedDocs,
+            'reservedIngredientsCount': result['reservedIngredientsCount'],
+          },
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('BulkOrderService: autoSanitizeBranchReservations error: $e');
+      return false;
+    }
+  }
+
   // ── Collection Refs ─────────────────────────────────────────────────────────
 
   CollectionReference<Map<String, dynamic>> _bulkOrdersRef(String branchId) =>
@@ -161,7 +287,7 @@ class BulkOrderService {
         );
       }
 
-      final List<Future<void>> _futures = [];
+      final List<Future<void>> futures = [];
 
       for (final ri in rawIngredients) {
         if (ri is! Map) continue;
@@ -175,7 +301,7 @@ class BulkOrderService {
         final String recipeUnit = (line['unit'] ?? '').toString().trim();
         final String ingName = (line['ingredientName'] ?? '').toString().trim();
 
-        _futures.add(() async {
+        futures.add(() async {
           // Fetch ingredient to get canonical unit + perishable info
           final ingSnap =
               await _db.collection(_ingredientsCollection).doc(ingId).get();
@@ -222,7 +348,7 @@ class BulkOrderService {
           }
         }());
       }
-      await Future.wait(_futures);
+      await Future.wait(futures);
     }
 
     // Classify each ingredient as immediate or deferred
@@ -522,95 +648,102 @@ class BulkOrderService {
     required List<BulkOrderLineItem> lineItems,
     required DateTime eventDate,
   }) async {
-    if (branchId.trim().isEmpty) {
-      throw ArgumentError('Branch is required.');
+    final opKey = 'confirm_${branchId}_$orderId';
+    if (!_tryAcquireLock(opKey)) {
+      throw StateError('An operation is already in progress for this order. Please wait.');
     }
-    if (orderId.trim().isEmpty) {
-      throw ArgumentError('Bulk order ID is required.');
-    }
-    final now = TimeUtils.nowQatar();
-    if (eventDate.isBefore(DateTime(now.year, now.month, now.day))) {
-      throw ArgumentError('Past event orders cannot be confirmed.');
-    }
-    final bomResult = await _computeIngredientBom(
-      lineItems,
-      branchId,
-      orderId: orderId,
-      eventDate: eventDate,
-    );
-    final reservations = bomResult.reservations;
-    final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
-    final procurement = bomResult.procurement;
-    // Pre-flight stock check removed to avoid race conditions.
-    // The stock is safely checked inside the transaction below.
-
-    final orderRef = _bulkOrdersRef(branchId).doc(orderId);
-    final branchRef = _branchRef(branchId);
-
-    await _db.runTransaction<void>((txn) async {
-      final orderSnap = await txn.get(orderRef);
-      if (!orderSnap.exists) {
-        throw StateError('Bulk order no longer exists.');
+    try {
+      if (branchId.trim().isEmpty) {
+        throw ArgumentError('Branch is required.');
       }
-      final order = BulkOrder.fromFirestore(orderSnap);
-      if (order.isConfirmed) return;
-      if (order.isFulfilled) {
-        throw StateError('This bulk order is already fulfilled.');
+      if (orderId.trim().isEmpty) {
+        throw ArgumentError('Bulk order ID is required.');
       }
-      if (order.isCancelled) {
-        throw StateError('Cancelled bulk orders cannot be confirmed.');
+      final now = TimeUtils.nowQatar();
+      if (eventDate.isBefore(DateTime(now.year, now.month, now.day))) {
+        throw ArgumentError('Past event orders cannot be confirmed.');
       }
-      final branchSnap = await txn.get(branchRef);
-      await _assertImmediateReservationsAvailableInTransaction(
-        txn: txn,
-        branchId: branchId,
-        branchSnap: branchSnap,
-        requested: flatMap,
+      final bomResult = await _computeIngredientBom(
+        lineItems,
+        branchId,
+        orderId: orderId,
+        eventDate: eventDate,
       );
+      final reservations = bomResult.reservations;
+      final flatMap = bomResult.flatMap; // Only immediate (non-deferred) items
+      final procurement = bomResult.procurement;
 
-      // Update order: status = confirmed, attach ingredient reservations + procurement
-      txn.update(orderRef, {
-        'status': BulkOrderStatus.confirmed.firestoreValue,
-        'confirmedAt': FieldValue.serverTimestamp(),
-        'ingredientReservations': reservations.map((e) => e.toMap()).toList(),
-        'procurementSchedule': procurement.map((e) => e.toMap()).toList(),
-        'confirmationStatus': 'confirmed',
-        'confirmationError': FieldValue.delete(),
-        'lastUpdated': FieldValue.serverTimestamp(),
+      final orderRef = _bulkOrdersRef(branchId).doc(orderId);
+      final branchRef = _branchRef(branchId);
+
+      await _db.runTransaction<void>((txn) async {
+        final orderSnap = await txn.get(orderRef);
+        if (!orderSnap.exists) {
+          throw StateError('Bulk order no longer exists.');
+        }
+        final order = BulkOrder.fromFirestore(orderSnap);
+        if (order.isConfirmed) return;
+        if (order.isFulfilled) {
+          throw StateError('This bulk order is already fulfilled.');
+        }
+        if (order.isCancelled) {
+          throw StateError('Cancelled bulk orders cannot be confirmed.');
+        }
+        final branchSnap = await txn.get(branchRef);
+        await _assertImmediateReservationsAvailableInTransaction(
+          txn: txn,
+          branchId: branchId,
+          branchSnap: branchSnap,
+          requested: flatMap,
+        );
+
+        final totalAmount =
+            lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
+        txn.update(orderRef, {
+          'lineItems': lineItems.map((e) => e.toMap()).toList(),
+          'totalAmount': totalAmount,
+          'status': BulkOrderStatus.confirmed.firestoreValue,
+          'confirmedAt': FieldValue.serverTimestamp(),
+          'ingredientReservations': reservations.map((e) => e.toMap()).toList(),
+          'procurementSchedule': procurement.map((e) => e.toMap()).toList(),
+          'confirmationStatus': 'confirmed',
+          'confirmationError': FieldValue.delete(),
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+
+        for (final entry in flatMap.entries) {
+          txn.update(branchRef, {
+            'bulkIngredientReservations.${entry.key}':
+                FieldValue.increment(entry.value),
+          });
+        }
       });
 
-      // Merge ONLY immediate reserved quantities into Branch.bulkIngredientReservations
-      // Deferred (perishable far-event) items are NOT locked — they go to procurement schedule
-      for (final entry in flatMap.entries) {
-        txn.update(branchRef, {
-          'bulkIngredientReservations.${entry.key}':
-              FieldValue.increment(entry.value),
-        });
+      try {
+        final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+        if (snap.exists) {
+          final updatedOrder = BulkOrder.fromFirestore(snap);
+          await ReservationService().syncBulkOrderReservation(
+            branchId: branchId,
+            bulkOrderId: orderId,
+            tableId: updatedOrder.tableId,
+            tableName: updatedOrder.tableName,
+            customerName: updatedOrder.customerName,
+            customerPhone: updatedOrder.customerPhone,
+            partySize: updatedOrder.partySize,
+            eventDate: updatedOrder.eventDate,
+            bulkOrderStatus: updatedOrder.status,
+            createdBy: updatedOrder.createdBy,
+          );
+        }
+      } catch (e) {
+        debugPrint('Failed to sync reservation for bulk order $orderId on confirmation: $e');
       }
-    });
 
-    try {
-      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
-      if (snap.exists) {
-        final updatedOrder = BulkOrder.fromFirestore(snap);
-        await ReservationService().syncBulkOrderReservation(
-          branchId: branchId,
-          bulkOrderId: orderId,
-          tableId: updatedOrder.tableId,
-          tableName: updatedOrder.tableName,
-          customerName: updatedOrder.customerName,
-          customerPhone: updatedOrder.customerPhone,
-          partySize: updatedOrder.partySize,
-          eventDate: updatedOrder.eventDate,
-          bulkOrderStatus: updatedOrder.status,
-          createdBy: updatedOrder.createdBy,
-        );
-      }
-    } catch (e) {
-      debugPrint('Failed to sync reservation for bulk order $orderId on confirmation: $e');
+      return reservations;
+    } finally {
+      _releaseLock(opKey);
     }
-
-    return reservations;
   }
 
   Future<void> markConfirmationFailed({
@@ -651,6 +784,17 @@ class BulkOrderService {
         throw StateError('Fulfilled bulk orders cannot be cancelled directly from the event panel. Cancel the associated kitchen/POS ticket instead.');
       }
 
+      // PRE-READ all menu items referenced in line items before ANY writes
+      // to strictly satisfy Firestore requirement: all reads must precede writes.
+      final menuItemSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final line in order.lineItems) {
+        if (line.menuItemId.isNotEmpty && !menuItemSnaps.containsKey(line.menuItemId)) {
+          menuItemSnaps[line.menuItemId] = await txn.get(
+            _db.collection(_menuItemsCollection).doc(line.menuItemId),
+          );
+        }
+      }
+
       // Only release immediate (non-deferred) reservations — deferred items
       // were never locked in branch stock. Prefer the live document value so
       // stale UI snapshots cannot double-release the wrong quantities.
@@ -671,7 +815,7 @@ class BulkOrderService {
       for (final res in immediateReservations) {
         if (res.totalQty <= 0) continue;
         final current = currentRes[res.ingredientId] ?? 0.0;
-        final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
+        final newValue = double.parse((current - res.totalQty).clamp(0.0, double.infinity).toStringAsFixed(4));
         updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
       }
 
@@ -705,7 +849,7 @@ class BulkOrderService {
         ]),
       });
 
-      // Release any pre-made dish portions linked to this bulk order
+      // Release pre-made dish portions linked to this bulk order using preloaded snapshots
       for (final line in order.lineItems) {
         if (line.menuItemId.isNotEmpty) {
           await DishStockService.releaseBulkOrderPortions(
@@ -713,6 +857,7 @@ class BulkOrderService {
             menuItemId: line.menuItemId,
             branchId: branchId,
             bulkOrderId: orderId,
+            preloadedSnap: menuItemSnaps[line.menuItemId],
           );
         }
       }
@@ -777,27 +922,41 @@ class BulkOrderService {
         final order = BulkOrder.fromFirestore(orderSnap);
         if (order.isCancelled) return;
 
-        // Release any remaining immediate ingredient reservations
-        final immediateReservations =
-            order.ingredientReservations.where((r) => !r.isDeferred).toList();
-        final branchData = branchSnap.data() ?? {};
-        final rawRes = branchData['bulkIngredientReservations'];
-        final currentRes = (rawRes is Map)
-            ? rawRes
-                .cast<String, dynamic>()
-                .map((k, v) => MapEntry(k, _safeDouble(v)))
-            : <String, double>{};
-
-        final updates = <String, dynamic>{};
-        for (final res in immediateReservations) {
-          if (res.totalQty <= 0) continue;
-          final current = currentRes[res.ingredientId] ?? 0.0;
-          final newValue = (current - res.totalQty).clamp(0.0, double.infinity);
-          updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
+        // PRE-READ all menu items referenced in line items before ANY writes
+        // to strictly satisfy Firestore requirement: all reads must precede writes.
+        final menuItemSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+        for (final line in order.lineItems) {
+          if (line.menuItemId.isNotEmpty && !menuItemSnaps.containsKey(line.menuItemId)) {
+            menuItemSnaps[line.menuItemId] = await txn.get(
+              _db.collection(_menuItemsCollection).doc(line.menuItemId),
+            );
+          }
         }
 
-        if (updates.isNotEmpty) {
-          txn.update(branchRef, updates);
+        // Only release immediate ingredient reservations if NOT already fulfilled!
+        // When an order was fulfilled into a POS order, its reservations were already released.
+        if (!order.isFulfilled) {
+          final immediateReservations =
+              order.ingredientReservations.where((r) => !r.isDeferred).toList();
+          final branchData = branchSnap.data() ?? {};
+          final rawRes = branchData['bulkIngredientReservations'];
+          final currentRes = (rawRes is Map)
+              ? rawRes
+                  .cast<String, dynamic>()
+                  .map((k, v) => MapEntry(k, _safeDouble(v)))
+              : <String, double>{};
+
+          final updates = <String, dynamic>{};
+          for (final res in immediateReservations) {
+            if (res.totalQty <= 0) continue;
+            final current = currentRes[res.ingredientId] ?? 0.0;
+            final newValue = double.parse((current - res.totalQty).clamp(0.0, double.infinity).toStringAsFixed(4));
+            updates['bulkIngredientReservations.${res.ingredientId}'] = newValue;
+          }
+
+          if (updates.isNotEmpty) {
+            txn.update(branchRef, updates);
+          }
         }
 
         final now = TimeUtils.nowQatar();
@@ -830,7 +989,7 @@ class BulkOrderService {
           ]),
         });
 
-        // Release any pre-made dish portions linked to this bulk order
+        // Release any pre-made dish portions linked to this bulk order using preloaded snapshots
         for (final line in order.lineItems) {
           if (line.menuItemId.isNotEmpty) {
             await DishStockService.releaseBulkOrderPortions(
@@ -838,6 +997,7 @@ class BulkOrderService {
               menuItemId: line.menuItemId,
               branchId: cleanBranchId,
               bulkOrderId: cleanBulkOrderId,
+              preloadedSnap: menuItemSnaps[line.menuItemId],
             );
           }
         }
@@ -985,6 +1145,8 @@ class BulkOrderService {
         ),
         'bulkOrderId': orderId,
         'eventName': bulkOrder.eventName,
+        'eventDate': Timestamp.fromDate(bulkOrder.eventDate),
+        'scheduledFor': Timestamp.fromDate(bulkOrder.eventDate),
       },
       branchId: branchId,
       operationId: operationId,
@@ -1005,12 +1167,32 @@ class BulkOrderService {
       }
     }
 
+    final branchRef = _db.collection(_branchCollection).doc(branchId);
     await _db.runTransaction((txn) async {
       final liveSnap = await txn.get(orderRef);
+      final branchSnap = await txn.get(branchRef);
       if (!liveSnap.exists) return;
       final live = BulkOrder.fromFirestore(liveSnap);
       if (live.isFulfilled) return;
-      final branchRef = _branchRef(branchId);
+
+      final branchData = branchSnap.data() ?? <String, dynamic>{};
+      final rawRes = branchData['bulkIngredientReservations'];
+      final currentRes = (rawRes is Map)
+          ? rawRes
+              .cast<String, dynamic>()
+              .map((k, v) => MapEntry(k, _safeDouble(v)))
+          : <String, double>{};
+
+      final branchUpdates = <String, dynamic>{};
+      for (final reservation in live.immediateReservations) {
+        if (reservation.totalQty <= 0) continue;
+        final current = currentRes[reservation.ingredientId] ?? 0.0;
+        final newVal = double.parse(
+          (current - reservation.totalQty).clamp(0.0, double.infinity).toStringAsFixed(4),
+        );
+        branchUpdates['bulkIngredientReservations.${reservation.ingredientId}'] = newVal;
+      }
+
       final updates = <String, dynamic>{
         'status': BulkOrderStatus.fulfilled.firestoreValue,
         'fulfilledAt': FieldValue.serverTimestamp(),
@@ -1018,11 +1200,8 @@ class BulkOrderService {
         'lastUpdated': FieldValue.serverTimestamp(),
       };
       txn.update(orderRef, updates);
-      for (final reservation in live.immediateReservations) {
-        txn.update(branchRef, {
-          'bulkIngredientReservations.${reservation.ingredientId}':
-              FieldValue.increment(-reservation.totalQty),
-        });
+      if (branchUpdates.isNotEmpty) {
+        txn.update(branchRef, branchUpdates);
       }
     });
 
@@ -1082,161 +1261,170 @@ class BulkOrderService {
     required List<BulkIngredientReservation> oldReservations,
     required bool isConfirmed,
   }) async {
-    _validateBulkInput(
-      branchId: branchId,
-      eventName: eventName,
-      customerName: customerName,
-      partySize: partySize,
-      eventDate: eventDate,
-      lineItems: lineItems,
-      advanceDeposit: advanceDeposit,
-    );
-    final totalAmount =
-        lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
-    if (advanceDeposit > totalAmount + 0.01) {
-      throw ArgumentError('Advance deposit cannot exceed the event total.');
+    final opKey = 'update_${branchId}_$orderId';
+    if (!_tryAcquireLock(opKey)) {
+      throw StateError(
+          'An update operation is already in progress for this order. Please wait.');
     }
-
-    // Pre-compute new BOM outside the transaction (needs async Firestore reads)
-    List<BulkIngredientReservation> newReservations = [];
-    Map<String, double> newFlatMap = {};
-    List<BulkProcurementItem> newProcurement = [];
-    if (isConfirmed) {
-      final bomResult = await _computeIngredientBom(
-        lineItems,
-        branchId,
-        eventDate: eventDate,
-        oldReservations: oldReservations,
-      );
-      newReservations = bomResult.reservations;
-      newFlatMap = bomResult.flatMap; // Only immediate
-      newProcurement = bomResult.procurement;
-      await _assertImmediateReservationsAvailable(
+    try {
+      _validateBulkInput(
         branchId: branchId,
-        requested: newFlatMap,
-        oldReservations: oldReservations,
+        eventName: eventName,
+        customerName: customerName,
+        partySize: partySize,
+        eventDate: eventDate,
+        lineItems: lineItems,
+        advanceDeposit: advanceDeposit,
       );
-    }
-
-    // Atomically: release old immediate reservations + apply new immediate ones
-    await _db.runTransaction((txn) async {
-      final orderRef = _bulkOrdersRef(branchId).doc(orderId);
-      final branchRef = _branchRef(branchId);
-      final reservationUpdates = <String, dynamic>{};
-      final orderSnap = await txn.get(orderRef);
-      if (!orderSnap.exists) {
-        throw StateError('Bulk order no longer exists.');
-      }
-      final liveOrder = BulkOrder.fromFirestore(orderSnap);
-      if (liveOrder.isFulfilled || liveOrder.isCancelled) {
-        throw StateError(
-            'Fulfilled or cancelled bulk orders cannot be edited.');
+      final totalAmount =
+          lineItems.fold<double>(0.0, (acc, item) => acc + item.subtotal);
+      if (advanceDeposit > totalAmount + 0.01) {
+        throw ArgumentError('Advance deposit cannot exceed the event total.');
       }
 
+      // Pre-compute new BOM outside the transaction (needs async Firestore reads)
+      List<BulkIngredientReservation> newReservations = [];
+      Map<String, double> newFlatMap = {};
+      List<BulkProcurementItem> newProcurement = [];
       if (isConfirmed) {
-        final branchSnap = await txn.get(branchRef);
-        if (_reservationFingerprint(liveOrder.ingredientReservations) !=
-            _reservationFingerprint(oldReservations)) {
-          throw StateError(
-            'This bulk order changed on another device. Refresh and try again.',
-          );
-        }
-        await _assertImmediateReservationsAvailableInTransaction(
-          txn: txn,
-          branchId: branchId,
-          branchSnap: branchSnap,
-          requested: newFlatMap,
-          oldReservations: liveOrder.ingredientReservations,
+        final bomResult = await _computeIngredientBom(
+          lineItems,
+          branchId,
+          eventDate: eventDate,
+          oldReservations: oldReservations,
         );
-        final branchData = branchSnap.data() ?? {};
-        final rawRes = branchData['bulkIngredientReservations'];
-        final currentRes = (rawRes is Map)
-            ? rawRes
-                .cast<String, dynamic>()
-                .map((k, v) => MapEntry(k, _safeDouble(v)))
-            : <String, double>{};
-
-        // Decrement live old immediate reservations first (clamped to 0).
-        for (final res
-            in liveOrder.ingredientReservations.where((r) => !r.isDeferred)) {
-          if (res.totalQty <= 0) continue;
-          final current = currentRes[res.ingredientId] ?? 0.0;
-          reservationUpdates['bulkIngredientReservations.${res.ingredientId}'] =
-              (current - res.totalQty).clamp(0.0, double.infinity);
-        }
-
-        // Apply new immediate reservations on top
-        for (final entry in newFlatMap.entries) {
-          final afterRelease =
-              (reservationUpdates['bulkIngredientReservations.${entry.key}']
-                      as double?) ??
-                  (currentRes[entry.key] ?? 0.0);
-          reservationUpdates['bulkIngredientReservations.${entry.key}'] =
-              afterRelease + entry.value;
-        }
+        newReservations = bomResult.reservations;
+        newFlatMap = bomResult.flatMap; // Only immediate
+        newProcurement = bomResult.procurement;
+        await _assertImmediateReservationsAvailable(
+          branchId: branchId,
+          requested: newFlatMap,
+          oldReservations: oldReservations,
+        );
       }
 
-      txn.update(orderRef, {
-        'eventName': eventName,
-        'customerName': customerName,
-        'customerPhone': customerPhone,
-        'partySize': partySize,
-        'eventDate': Timestamp.fromDate(eventDate),
-        'tableId': tableId,
-        'tableName': tableName,
-        'notes': notes,
-        'lineItems': lineItems.map((e) => e.toMap()).toList(),
-        'totalAmount': totalAmount,
-        'advanceDeposit':
-            liveOrder.isConfirmed ? liveOrder.advanceDeposit : advanceDeposit,
-        'paidAmount':
-            liveOrder.isConfirmed ? liveOrder.paidAmount : advanceDeposit,
-        'balanceDue': double.parse(
-          (totalAmount -
-                  (liveOrder.isConfirmed
-                      ? liveOrder.paidAmount
-                      : advanceDeposit))
-              .clamp(0.0, double.infinity)
-              .toStringAsFixed(2),
-        ),
-        'paymentStatus': _paymentStatusFor(
-          totalAmount: totalAmount,
-          paidAmount:
+      // Atomically: release old immediate reservations + apply new immediate ones
+      await _db.runTransaction((txn) async {
+        final orderRef = _bulkOrdersRef(branchId).doc(orderId);
+        final branchRef = _branchRef(branchId);
+        final reservationUpdates = <String, dynamic>{};
+        final orderSnap = await txn.get(orderRef);
+        if (!orderSnap.exists) {
+          throw StateError('Bulk order no longer exists.');
+        }
+        final liveOrder = BulkOrder.fromFirestore(orderSnap);
+        if (liveOrder.isFulfilled || liveOrder.isCancelled) {
+          throw StateError(
+              'Fulfilled or cancelled bulk orders cannot be edited.');
+        }
+
+        if (isConfirmed) {
+          final branchSnap = await txn.get(branchRef);
+          if (_reservationFingerprint(liveOrder.ingredientReservations) !=
+              _reservationFingerprint(oldReservations)) {
+            throw StateError(
+              'This bulk order changed on another device. Refresh and try again.',
+            );
+          }
+          await _assertImmediateReservationsAvailableInTransaction(
+            txn: txn,
+            branchId: branchId,
+            branchSnap: branchSnap,
+            requested: newFlatMap,
+            oldReservations: liveOrder.ingredientReservations,
+          );
+          final branchData = branchSnap.data() ?? {};
+          final rawRes = branchData['bulkIngredientReservations'];
+          final currentRes = (rawRes is Map)
+              ? rawRes
+                  .cast<String, dynamic>()
+                  .map((k, v) => MapEntry(k, _safeDouble(v)))
+              : <String, double>{};
+
+          // Decrement live old immediate reservations first (clamped to 0).
+          for (final res
+              in liveOrder.ingredientReservations.where((r) => !r.isDeferred)) {
+            if (res.totalQty <= 0) continue;
+            final current = currentRes[res.ingredientId] ?? 0.0;
+            reservationUpdates['bulkIngredientReservations.${res.ingredientId}'] =
+                (current - res.totalQty).clamp(0.0, double.infinity);
+          }
+
+          // Apply new immediate reservations on top
+          for (final entry in newFlatMap.entries) {
+            final afterRelease =
+                (reservationUpdates['bulkIngredientReservations.${entry.key}']
+                        as double?) ??
+                    (currentRes[entry.key] ?? 0.0);
+            reservationUpdates['bulkIngredientReservations.${entry.key}'] =
+                afterRelease + entry.value;
+          }
+        }
+
+        txn.update(orderRef, {
+          'eventName': eventName,
+          'customerName': customerName,
+          'customerPhone': customerPhone,
+          'partySize': partySize,
+          'eventDate': Timestamp.fromDate(eventDate),
+          'tableId': tableId,
+          'tableName': tableName,
+          'notes': notes,
+          'lineItems': lineItems.map((e) => e.toMap()).toList(),
+          'totalAmount': totalAmount,
+          'advanceDeposit':
+              liveOrder.isConfirmed ? liveOrder.advanceDeposit : advanceDeposit,
+          'paidAmount':
               liveOrder.isConfirmed ? liveOrder.paidAmount : advanceDeposit,
-        ),
-        'ingredientReservations':
-            newReservations.map((e) => e.toMap()).toList(),
-        'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
-        'lastUpdated': FieldValue.serverTimestamp(),
+          'balanceDue': double.parse(
+            (totalAmount -
+                    (liveOrder.isConfirmed
+                        ? liveOrder.paidAmount
+                        : advanceDeposit))
+                .clamp(0.0, double.infinity)
+                .toStringAsFixed(2),
+          ),
+          'paymentStatus': _paymentStatusFor(
+            totalAmount: totalAmount,
+            paidAmount:
+                liveOrder.isConfirmed ? liveOrder.paidAmount : advanceDeposit,
+          ),
+          'ingredientReservations':
+              newReservations.map((e) => e.toMap()).toList(),
+          'procurementSchedule': newProcurement.map((e) => e.toMap()).toList(),
+          'lastUpdated': FieldValue.serverTimestamp(),
+        });
+
+        if (reservationUpdates.isNotEmpty) {
+          txn.update(branchRef, reservationUpdates);
+        }
       });
 
-      if (reservationUpdates.isNotEmpty) {
-        txn.update(branchRef, reservationUpdates);
+      try {
+        final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
+        if (snap.exists) {
+          final updatedOrder = BulkOrder.fromFirestore(snap);
+          await ReservationService().syncBulkOrderReservation(
+            branchId: branchId,
+            bulkOrderId: orderId,
+            tableId: updatedOrder.tableId,
+            tableName: updatedOrder.tableName,
+            customerName: updatedOrder.customerName,
+            customerPhone: updatedOrder.customerPhone,
+            partySize: updatedOrder.partySize,
+            eventDate: updatedOrder.eventDate,
+            bulkOrderStatus: updatedOrder.status,
+            createdBy: updatedOrder.createdBy,
+          );
+        }
+      } catch (e) {
+        debugPrint('Failed to sync reservation for bulk order $orderId on update: $e');
       }
-    });
 
-    try {
-      final snap = await _bulkOrdersRef(branchId).doc(orderId).get();
-      if (snap.exists) {
-        final updatedOrder = BulkOrder.fromFirestore(snap);
-        await ReservationService().syncBulkOrderReservation(
-          branchId: branchId,
-          bulkOrderId: orderId,
-          tableId: updatedOrder.tableId,
-          tableName: updatedOrder.tableName,
-          customerName: updatedOrder.customerName,
-          customerPhone: updatedOrder.customerPhone,
-          partySize: updatedOrder.partySize,
-          eventDate: updatedOrder.eventDate,
-          bulkOrderStatus: updatedOrder.status,
-          createdBy: updatedOrder.createdBy,
-        );
-      }
-    } catch (e) {
-      debugPrint('Failed to sync reservation for bulk order $orderId on update: $e');
+      return newReservations;
+    } finally {
+      _releaseLock(opKey);
     }
-
-    return newReservations;
   }
 
   // ── Update Advance Deposit ───────────────────────────────────────────────────
@@ -1447,6 +1635,547 @@ class BulkOrderService {
             currentVal + procItem.totalQty,
       });
     });
+  }
+
+  // ── Reservation Audit & Unlock Recovery Engine ────────────────────────────────
+
+  /// Audits branch ingredient reservations against true ground-truth derived
+  /// from active confirmed bulk orders AND pending stock transfers.
+  Future<Map<String, dynamic>> auditBranchReservations(String branchId) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) {
+      throw ArgumentError('Branch ID is required.');
+    }
+
+    final branchSnap = await _branchRef(cleanBranchId).get();
+    final rawBranchRes = branchSnap.data()?['bulkIngredientReservations'];
+    final currentStored = (rawBranchRes is Map)
+        ? rawBranchRes
+            .cast<String, dynamic>()
+            .map((k, v) => MapEntry(k, _safeDouble(v)))
+        : <String, double>{};
+
+    final confirmedOrdersSnap = await _bulkOrdersRef(cleanBranchId)
+        .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
+        .get();
+
+    final calculatedGroundTruth = <String, double>{};
+    final orderSummaries = <Map<String, dynamic>>[];
+
+    for (final doc in confirmedOrdersSnap.docs) {
+      final order = BulkOrder.fromFirestore(doc);
+      if (!order.isConfirmed) continue;
+
+      final immediateRes = order.immediateReservations;
+      orderSummaries.add({
+        'id': order.id,
+        'eventName': order.eventName,
+        'customerName': order.customerName,
+        'eventDate': order.eventDate,
+        'eventDateDisplay': order.eventDateDisplay,
+        'daysUntilEvent': order.daysUntilEvent,
+        'needsManagerReview': order.needsManagerReview,
+        'advanceDeposit': order.advanceDeposit,
+        'totalAmount': order.totalAmount,
+        'reservations': immediateRes
+            .map((r) => {
+                  'ingredientId': r.ingredientId,
+                  'ingredientName': r.ingredientName,
+                  'qty': r.totalQty,
+                  'unit': r.unit,
+                })
+            .toList(),
+      });
+
+      for (final r in immediateRes) {
+        if (r.ingredientId.isEmpty || r.totalQty <= 0) continue;
+        calculatedGroundTruth.update(
+          r.ingredientId,
+          (val) => double.parse((val + r.totalQty).toStringAsFixed(4)),
+          ifAbsent: () => double.parse(r.totalQty.toStringAsFixed(4)),
+        );
+      }
+    }
+
+    // Ground-truth pending transfer reservations from canonical 'stock_transfers' collection
+    final pendingTransfersSnap = await _db
+        .collection(AppConstants.collectionStockTransfers)
+        .where('sourceBranchId', isEqualTo: cleanBranchId)
+        .where('status', isEqualTo: AppConstants.transferStatusPending)
+        .get();
+
+    final groundTruthTransferReservations = <String, double>{};
+    for (final doc in pendingTransfersSnap.docs) {
+      final data = doc.data();
+      final items = data['items'];
+      if (items is List) {
+        for (final item in items) {
+          if (item is! Map) continue;
+          final itemType =
+              (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+          if (itemType != AppConstants.transferItemTypeIngredient &&
+              !item.containsKey('ingredientId')) {
+            continue;
+          }
+          final ingId = (item['ingredientId'] ?? '').toString().trim();
+          final qty = _safeDouble(item['quantity']);
+          if (ingId.isNotEmpty && qty > 0) {
+            groundTruthTransferReservations.update(
+              ingId,
+              (v) => double.parse((v + qty).toStringAsFixed(4)),
+              ifAbsent: () => double.parse(qty.toStringAsFixed(4)),
+            );
+          }
+        }
+      }
+    }
+
+    // Audit Ingredient document-level branchReservedStocks against pending transfers
+    final ingredientsSnap = await _db
+        .collection(_ingredientsCollection)
+        .where('branchIds', arrayContains: cleanBranchId)
+        .get();
+
+    final ingDocReservations = <String, Map<String, dynamic>>{};
+    final ingDocDiscrepancies = <String, Map<String, dynamic>>{};
+    for (final doc in ingredientsSnap.docs) {
+      final data = doc.data();
+      final name = (data['name'] ?? doc.id).toString();
+      final unit = (data['unit'] ?? '').toString();
+      final rawReserved = (data['branchReservedStocks'] as Map?) ?? {};
+      final double val = _safeDouble(rawReserved[cleanBranchId]);
+      final double targetTransfer = groundTruthTransferReservations[doc.id] ?? 0.0;
+
+      if (val > 0) {
+        ingDocReservations[doc.id] = {
+          'id': doc.id,
+          'name': name,
+          'unit': unit,
+          'reservedStock': val,
+          'expectedTransferReserved': targetTransfer,
+        };
+      }
+
+      if ((val - targetTransfer).abs() > 0.0001) {
+        ingDocDiscrepancies[doc.id] = {
+          'id': doc.id,
+          'name': name,
+          'unit': unit,
+          'storedDocReserved': val,
+          'expectedTransferReserved': targetTransfer,
+          'discrepancy': val - targetTransfer,
+          'isPhantom': val > targetTransfer,
+        };
+      }
+    }
+
+    final mismatches = <String, Map<String, dynamic>>{};
+    final allKeys = {...currentStored.keys, ...calculatedGroundTruth.keys};
+    for (final key in allKeys) {
+      final stored = currentStored[key] ?? 0.0;
+      final calculated = calculatedGroundTruth[key] ?? 0.0;
+      if ((stored - calculated).abs() > 0.0001) {
+        mismatches[key] = {
+          'storedInBranch': stored,
+          'trueGroundTruth': calculated,
+          'discrepancy': stored - calculated,
+          'isPhantomLock': stored > calculated,
+        };
+      }
+    }
+
+    final hasDiscrepancy = mismatches.isNotEmpty || ingDocDiscrepancies.isNotEmpty;
+
+    return {
+      'storedInBranch': currentStored,
+      'calculatedGroundTruth': calculatedGroundTruth,
+      'mismatches': mismatches,
+      'hasDiscrepancy': hasDiscrepancy,
+      'confirmedOrders': orderSummaries,
+      'totalConfirmedOrders': orderSummaries.length,
+      'ingDocReservations': ingDocReservations,
+      'ingDocDiscrepancies': ingDocDiscrepancies,
+    };
+  }
+
+  /// Transaction-safe master recalculation of all system ingredient reservations for a branch.
+  /// 1. Scans active confirmed bulk orders and overwrites `Branch.bulkIngredientReservations`.
+  /// 2. Scans pending transfers from `stock_transfers` and updates `Ingredients.branchReservedStocks.$branchId`.
+  /// 3. Releases orphan pre-made dish portions on `menu_items`.
+  /// 4. Cleans any orphan/phantom reserved numbers on ingredient documents via chunked batches.
+  Future<Map<String, dynamic>> recalculateBranchReservations(String branchId) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) {
+      throw ArgumentError('Branch ID is required.');
+    }
+
+    final opKey = 'recalculate_$cleanBranchId';
+    if (!_tryAcquireLock(opKey)) {
+      debugPrint('BulkOrderService: recalculateBranchReservations already running for $cleanBranchId');
+      return {
+        'scannedOrders': 0,
+        'cleanedIngredientDocsCount': 0,
+        'reservedIngredientsCount': 0,
+        'skipped': true,
+      };
+    }
+
+    try {
+      // 1. Calculate ground-truth bulk order reservations
+      final confirmedOrdersSnap = await _bulkOrdersRef(cleanBranchId)
+          .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
+          .get();
+
+      final groundTruthBulkReservations = <String, double>{};
+      final activeBulkOrderIds = <String>{};
+      int scannedCount = 0;
+
+      for (final doc in confirmedOrdersSnap.docs) {
+        final order = BulkOrder.fromFirestore(doc);
+        if (!order.isConfirmed) continue;
+        scannedCount++;
+        activeBulkOrderIds.add(order.id);
+
+        for (final reservation in order.immediateReservations) {
+          if (reservation.ingredientId.isEmpty || reservation.totalQty <= 0) continue;
+          groundTruthBulkReservations.update(
+            reservation.ingredientId,
+            (val) => double.parse((val + reservation.totalQty).toStringAsFixed(4)),
+            ifAbsent: () => double.parse(reservation.totalQty.toStringAsFixed(4)),
+          );
+        }
+      }
+
+      // 2. Calculate ground-truth pending transfer reservations from canonical 'stock_transfers'
+      final pendingTransfersSnap = await _db
+          .collection(AppConstants.collectionStockTransfers)
+          .where('sourceBranchId', isEqualTo: cleanBranchId)
+          .where('status', isEqualTo: AppConstants.transferStatusPending)
+          .get();
+
+      final groundTruthTransferReservations = <String, double>{};
+      for (final doc in pendingTransfersSnap.docs) {
+        final data = doc.data();
+        final items = data['items'];
+        if (items is List) {
+          for (final item in items) {
+            if (item is! Map) continue;
+            final itemType =
+                (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+            if (itemType != AppConstants.transferItemTypeIngredient &&
+                !item.containsKey('ingredientId')) {
+              continue;
+            }
+            final ingId = (item['ingredientId'] ?? '').toString().trim();
+            final qty = _safeDouble(item['quantity']);
+            if (ingId.isNotEmpty && qty > 0) {
+              groundTruthTransferReservations.update(
+                ingId,
+                (v) => double.parse((v + qty).toStringAsFixed(4)),
+                ifAbsent: () => double.parse(qty.toStringAsFixed(4)),
+              );
+            }
+          }
+        }
+      }
+
+      // 3. Release any orphan pre-made dish portions on menu_items
+      await DishStockService.releaseBulkOrderPortionsForBranch(
+        branchId: cleanBranchId,
+        activeBulkOrderIds: activeBulkOrderIds,
+      );
+
+      // 4. Update Branch document bulkIngredientReservations
+      final branchRef = _branchRef(cleanBranchId);
+      await _db.runTransaction((txn) async {
+        final branchSnap = await txn.get(branchRef);
+        if (branchSnap.exists) {
+          txn.update(branchRef, {
+            'bulkIngredientReservations': groundTruthBulkReservations,
+            'lastReservationSyncAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
+
+      // 5. Update Ingredients documents branchReservedStocks using chunked batch commits
+      final ingredientsSnap = await _db
+          .collection(_ingredientsCollection)
+          .where('branchIds', arrayContains: cleanBranchId)
+          .get();
+
+      final updateOps = <void Function(WriteBatch batch)>[];
+      for (final doc in ingredientsSnap.docs) {
+        final data = doc.data();
+        final Map rawReservedMap = (data['branchReservedStocks'] as Map?) ?? {};
+        final double currentReserved = _safeDouble(rawReservedMap[cleanBranchId]);
+        final double targetReserved = groundTruthTransferReservations[doc.id] ?? 0.0;
+
+        if ((currentReserved - targetReserved).abs() > 0.0001) {
+          updateOps.add((batch) {
+            batch.update(doc.reference, {
+              'branchReservedStocks.$cleanBranchId': targetReserved,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          });
+        }
+      }
+
+      if (updateOps.isNotEmpty) {
+        await _commitBatchChunks(updateOps);
+      }
+
+      await _logReservationAuditRecord(
+        branchId: cleanBranchId,
+        action: 'recalculate_and_sync',
+        actor: 'Staff / Admin',
+        details: {
+          'scannedConfirmedOrders': scannedCount,
+          'cleanedIngredientDocsCount': updateOps.length,
+          'bulkReservationsCount': groundTruthBulkReservations.length,
+          'transferReservationsCount': groundTruthTransferReservations.length,
+        },
+      );
+
+      return {
+        'scannedOrders': scannedCount,
+        'pendingTransfersCount': pendingTransfersSnap.docs.length,
+        'reservedIngredientsCount': groundTruthBulkReservations.length,
+        'cleanedIngredientDocsCount': updateOps.length,
+        'reservations': groundTruthBulkReservations,
+        'transferReservations': groundTruthTransferReservations,
+      };
+    } finally {
+      _releaseLock(opKey);
+    }
+  }
+
+  /// Nuclear Option: Force clears ALL system bulk order ingredient and dish reservations for a branch to 0.0.
+  /// 1. Cancels active confirmed bulk orders with audit reason so they do not immediately resurrect on next sync.
+  /// 2. Releases all pre-made dish portions from menu_items.
+  /// 3. Clears `Branch.bulkIngredientReservations` to `{}`.
+  /// 4. Synchronizes `Ingredients.branchReservedStocks.$branchId` to pending transfers only (clearing orphan locks while preserving CK transfers).
+  Future<int> forceClearAllSystemReservations(String branchId) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return 0;
+
+    final opKey = 'force_clear_$cleanBranchId';
+    if (!_tryAcquireLock(opKey)) {
+      debugPrint('BulkOrderService: forceClearAllSystemReservations already running for $cleanBranchId');
+      return 0;
+    }
+
+    try {
+      // 1. Cancel active confirmed bulk orders to prevent them from immediately re-locking on next auto-sanitize
+      final confirmedSnap = await _bulkOrdersRef(cleanBranchId)
+          .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
+          .get();
+
+      for (final doc in confirmedSnap.docs) {
+        try {
+          final order = BulkOrder.fromFirestore(doc);
+          await cancelBulkOrder(
+            branchId: cleanBranchId,
+            orderId: order.id,
+            ingredientReservations: order.ingredientReservations,
+            cancelledBy: 'Admin',
+            reason: 'Emergency force reset of all branch reservations',
+          );
+        } catch (e) {
+          debugPrint('BulkOrderService: forceClear error cancelling order ${doc.id}: $e');
+        }
+      }
+
+      // 2. Release all pre-made dish portions across all menu items for this branch
+      await DishStockService.releaseBulkOrderPortionsForBranch(
+        branchId: cleanBranchId,
+      );
+
+      // 3. Reset Branch doc bulkIngredientReservations
+      final branchRef = _branchRef(cleanBranchId);
+      await _db.runTransaction((txn) async {
+        final snap = await txn.get(branchRef);
+        if (snap.exists) {
+          txn.update(branchRef, {
+            'bulkIngredientReservations': <String, double>{},
+            'lastReservationSyncAt': FieldValue.serverTimestamp(),
+          });
+        }
+      });
+
+      // 4. Preserve real pending transfers from 'stock_transfers'
+      final pendingTransfersSnap = await _db
+          .collection(AppConstants.collectionStockTransfers)
+          .where('sourceBranchId', isEqualTo: cleanBranchId)
+          .where('status', isEqualTo: AppConstants.transferStatusPending)
+          .get();
+
+      final groundTruthTransferReservations = <String, double>{};
+      for (final doc in pendingTransfersSnap.docs) {
+        final data = doc.data();
+        final items = data['items'];
+        if (items is List) {
+          for (final item in items) {
+            if (item is! Map) continue;
+            final itemType =
+                (item['itemType'] ?? AppConstants.transferItemTypeIngredient).toString();
+            if (itemType != AppConstants.transferItemTypeIngredient &&
+                !item.containsKey('ingredientId')) {
+              continue;
+            }
+            final ingId = (item['ingredientId'] ?? '').toString().trim();
+            final qty = _safeDouble(item['quantity']);
+            if (ingId.isNotEmpty && qty > 0) {
+              groundTruthTransferReservations.update(
+                ingId,
+                (v) => double.parse((v + qty).toStringAsFixed(4)),
+                ifAbsent: () => double.parse(qty.toStringAsFixed(4)),
+              );
+            }
+          }
+        }
+      }
+
+      // 5. Reset orphan branchReservedStocks on Ingredients using chunked batch commits
+      final ingredientsSnap = await _db
+          .collection(_ingredientsCollection)
+          .where('branchIds', arrayContains: cleanBranchId)
+          .get();
+
+      final updateOps = <void Function(WriteBatch batch)>[];
+      for (final doc in ingredientsSnap.docs) {
+        final data = doc.data();
+        final Map rawReservedMap = (data['branchReservedStocks'] as Map?) ?? {};
+        final double currentReserved = _safeDouble(rawReservedMap[cleanBranchId]);
+        final double targetReserved = groundTruthTransferReservations[doc.id] ?? 0.0;
+
+        if ((currentReserved - targetReserved).abs() > 0.0001) {
+          updateOps.add((batch) {
+            batch.update(doc.reference, {
+              'branchReservedStocks.$cleanBranchId': targetReserved,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          });
+        }
+      }
+
+      if (updateOps.isNotEmpty) {
+        await _commitBatchChunks(updateOps);
+      }
+
+      await _logReservationAuditRecord(
+        branchId: cleanBranchId,
+        action: 'force_clear_all_reservations',
+        actor: 'Admin',
+        details: {
+          'cancelledConfirmedOrdersCount': confirmedSnap.docs.length,
+          'cleanedIngredientDocsCount': updateOps.length,
+          'activeTransfersPreservedCount': groundTruthTransferReservations.length,
+        },
+      );
+
+      return updateOps.length;
+    } finally {
+      _releaseLock(opKey);
+    }
+  }
+
+  /// Force unlocks ingredient reservations for a specific bulk order.
+  /// Cancels the order, logs an audit trail entry, and rebuilds branch locks.
+  Future<void> forceUnlockBulkOrder({
+    required String branchId,
+    required String bulkOrderId,
+    required String unlockedBy,
+    String? reason,
+  }) async {
+    final cleanBranchId = branchId.trim();
+    final cleanOrderId = bulkOrderId.trim();
+    if (cleanBranchId.isEmpty || cleanOrderId.isEmpty) {
+      throw ArgumentError('Branch ID and Bulk Order ID are required.');
+    }
+
+    final opKey = 'force_unlock_${cleanBranchId}_$cleanOrderId';
+    if (!_tryAcquireLock(opKey)) {
+      throw StateError('An unlock operation is already in progress for this order.');
+    }
+
+    try {
+      final orderRef = _bulkOrdersRef(cleanBranchId).doc(cleanOrderId);
+      final snap = await orderRef.get();
+      if (!snap.exists) {
+        throw StateError('Bulk order no longer exists.');
+      }
+      final order = BulkOrder.fromFirestore(snap);
+
+      await cancelBulkOrder(
+        branchId: cleanBranchId,
+        orderId: cleanOrderId,
+        ingredientReservations: order.ingredientReservations,
+        cancelledBy: unlockedBy,
+        reason: reason ?? 'Admin force unlocked ingredient reservation',
+      );
+
+      // Guaranteed cleanup rebuild
+      await recalculateBranchReservations(cleanBranchId);
+    } finally {
+      _releaseLock(opKey);
+    }
+  }
+
+  /// Batch releases all stale confirmed bulk orders whose event date is past due.
+  Future<int> releaseAllStalePastDueReservations({
+    required String branchId,
+    required String actor,
+  }) async {
+    final cleanBranchId = branchId.trim();
+    if (cleanBranchId.isEmpty) return 0;
+
+    final opKey = 'release_stale_$cleanBranchId';
+    if (!_tryAcquireLock(opKey)) {
+      debugPrint('BulkOrderService: releaseAllStalePastDueReservations already running for $cleanBranchId');
+      return 0;
+    }
+
+    try {
+      final now = TimeUtils.nowQatar();
+      final today = DateTime(now.year, now.month, now.day);
+
+      final snap = await _bulkOrdersRef(cleanBranchId)
+          .where('status', isEqualTo: BulkOrderStatus.confirmed.firestoreValue)
+          .get();
+
+      int releasedCount = 0;
+      for (final doc in snap.docs) {
+        final order = BulkOrder.fromFirestore(doc);
+        final eventDay = DateTime(
+          order.eventDate.year,
+          order.eventDate.month,
+          order.eventDate.day,
+        );
+        // Corrected comparison: release if event date is before today,
+        // perfectly aligning with BulkOrder.needsManagerReview.
+        if (eventDay.isBefore(today)) {
+          try {
+            await cancelBulkOrder(
+              branchId: cleanBranchId,
+              orderId: order.id,
+              ingredientReservations: order.ingredientReservations,
+              cancelledBy: actor,
+              reason: 'Auto-released stale past-due bulk order reservation',
+            );
+            releasedCount++;
+          } catch (e) {
+            debugPrint('BulkOrderService: Error releasing stale order ${order.id}: $e');
+          }
+        }
+      }
+
+      if (releasedCount > 0) {
+        await recalculateBranchReservations(cleanBranchId);
+      }
+      return releasedCount;
+    } finally {
+      _releaseLock(opKey);
+    }
   }
 }
 

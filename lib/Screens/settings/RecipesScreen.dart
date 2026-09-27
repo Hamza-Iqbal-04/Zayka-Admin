@@ -902,13 +902,17 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
       initialChildSize: 0.95,
       maxChildSize: 0.97,
       minChildSize: 0.5,
-      builder: (ctx, scrollCtrl) => Container(
-        decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF121212)
-              : Colors.white,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
+      builder: (ctx, scrollCtrl) => Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 800),
+          child: Container(
+            decoration: BoxDecoration(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xFF121212)
+                  : Colors.white,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
         child: Column(
           children: [
             // Handle
@@ -1276,7 +1280,9 @@ class _RecipeFormSheetState extends State<_RecipeFormSheet> {
           ],
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 
   // ─── MENU ITEM PICKER ─────────────────────────────────────────────────────
@@ -2270,13 +2276,17 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
     final surfaceColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
     final textColor = isDark ? Colors.white : Colors.black87;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 20),
-      height: MediaQuery.of(context).size.height * 0.7,
-      decoration: BoxDecoration(
-        color: surfaceColor,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 20),
+          height: MediaQuery.of(context).size.height * 0.7,
+          decoration: BoxDecoration(
+            color: surfaceColor,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
       child: Column(
         children: [
           Container(
@@ -2400,6 +2410,8 @@ class _MenuItemPickerSheetState extends State<_MenuItemPickerSheet> {
           ),
         ],
       ),
-    );
+    ),
+  ),
+);
   }
 }

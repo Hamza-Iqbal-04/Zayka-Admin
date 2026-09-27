@@ -1088,14 +1088,6 @@ class _OrderCardState extends State<_OrderCard> {
           onPressed: () async {
             await widget.onStatusChange(
                 widget.order.id, AppConstants.statusPreparing);
-
-            // ✅ FIX: Explicitly start auto-assignment for delivery orders
-            // This ensures the workflow is triggered immediately
-            if (isDelivery && requiresOwnRider) {
-              await RiderAssignmentService.autoAssignRider(
-                orderId: widget.order.id,
-              );
-            }
           },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green,
@@ -1165,10 +1157,7 @@ class _OrderCardState extends State<_OrderCard> {
               ),
             ),
           );
-        } else if (isPickup) {
-          // PICKUP: Check payment method
-          // - Prepaid (online payment): Prepared → Collected
-          // - Cash on pickup: Prepared → Paid
+        } else if (isPickup || isTakeaway) {
           final String paymentMethod =
               (data['payment_method'] ?? data['paymentMethod'] ?? '')
                   .toString()
@@ -1178,9 +1167,10 @@ class _OrderCardState extends State<_OrderCard> {
               paymentMethod == 'prepaid' ||
               paymentMethod == 'apple_pay' ||
               paymentMethod == 'google_pay';
+          final bool isPaid = data['isPaid'] == true ||
+              (data['paymentStatus']?.toString().toLowerCase() == 'paid');
 
-          if (isPrepaid) {
-            // Prepaid pickup: Just mark as collected
+          if (isPrepaid || isPaid) {
             buttons.add(
               ElevatedButton.icon(
                 icon: const Icon(Icons.shopping_bag_outlined, size: 16),
@@ -1197,8 +1187,9 @@ class _OrderCardState extends State<_OrderCard> {
                 ),
               ),
             );
-          } else {
-            // Cash on pickup: Need to collect payment
+          }
+
+          if (!isPrepaid && !isPaid) {
             buttons.add(
               ElevatedButton.icon(
                 icon: const Icon(Icons.payments, size: 16),
@@ -1216,24 +1207,6 @@ class _OrderCardState extends State<_OrderCard> {
               ),
             );
           }
-        } else if (isTakeaway) {
-          // TAKEAWAY: Prepared → Paid
-          buttons.add(
-            ElevatedButton.icon(
-              icon: const Icon(Icons.payments, size: 16),
-              label: const Text('Mark Paid'),
-              onPressed: () => widget.onStatusChange(
-                  widget.order.id, AppConstants.statusPaid),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blue.shade700,
-                foregroundColor: Colors.white,
-                padding: btnPadding,
-                minimumSize: btnMinSize,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
-            ),
-          );
         }
       }
 
@@ -1832,11 +1805,20 @@ class _OrderCardState extends State<_OrderCard> {
         OrderNumberHelper.getDisplayNumber(data, orderId: widget.order.id);
     final double subtotal = SafeFirestoreValue.number(data['subtotal']);
     final double deliveryFee = SafeFirestoreValue.number(
-      data['riderPaymentAmount'] ??
-          data['deliveryFee'] ??
-          data['deliveryCharge'],
+      data['deliveryFee'] ??
+          data['deliveryCharge'] ??
+          data['riderPaymentAmount'] ??
+          data['delivery'] ??
+          LiveOrderReadModel.mapFrom(data['deliveryAddress'])['fee'],
     );
-    final double totalAmount = orderModel.totalAmount;
+    final double storedTotal = orderModel.totalAmount;
+    final bool isDeliveryOrderType = AppConstants.isDeliveryOrder(orderTypeLower);
+    final double discount = SafeFirestoreValue.number(data['discount']);
+    final double totalAmount = (isDeliveryOrderType &&
+            deliveryFee > 0 &&
+            (storedTotal - (subtotal - discount)).abs() < 0.01)
+        ? subtotal - discount + deliveryFee
+        : (storedTotal > 0 ? storedTotal : subtotal - discount + (isDeliveryOrderType ? deliveryFee : 0.0));
     final aggregatorCharge = _safeMobileAggregatorCharge(
       data,
       source: 'OrdersScreen.card.${widget.order.id}',
@@ -1866,14 +1848,18 @@ class _OrderCardState extends State<_OrderCard> {
     final showBranchBadge = branchId != null && userScope.branchIds.length > 1;
 
     // --- PAYMENT METHOD DETECTION ---
+    final bool isPaid = data['isPaid'] == true ||
+        (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
+        (status == AppConstants.statusPaid);
     final String paymentMethod =
         (data['payment_method'] ?? data['paymentMethod'] ?? '')
             .toString()
             .toLowerCase();
-    final bool isCashPayment = paymentMethod == 'cash' ||
-        paymentMethod == 'cod' ||
-        paymentMethod == 'cash_on_delivery' ||
-        paymentMethod.isEmpty; // Treat empty as cash for safety
+    final bool isCashPayment = !isPaid &&
+        (paymentMethod == 'cash' ||
+            paymentMethod == 'cod' ||
+            paymentMethod == 'cash_on_delivery' ||
+            paymentMethod.isEmpty);
 
     // --- BANNER LOGIC ---
     Color? bannerColor;
@@ -1921,23 +1907,33 @@ class _OrderCardState extends State<_OrderCard> {
       bannerIcon = Icons.hourglass_top_rounded;
       showBanner = true;
     }
-    // Priority 4: Cash payment (only for active orders that need payment collection)
+    // Priority 5: Cash / COD payment (only for active orders that need payment collection)
     else if (isCashPayment &&
         !LiveOrderReadModel.isTerminalStatus(status) &&
         status != AppConstants.statusCancelled) {
-      bannerColor = Colors.orange.shade700;
-      bannerText = '💵 CASH PAYMENT';
+      bannerColor = Colors.amber.shade800;
+      bannerText = isDeliveryOrderType ? '💵 CASH ON DELIVERY (COD)' : '💵 CASH PAYMENT';
       bannerIcon = Icons.attach_money;
       showBanner = true;
     }
-    // Priority 5: Auto-assigning rider (delivery orders searching for riders)
+    // Priority 6: Prepaid delivery order
+    else if (isDeliveryOrderType &&
+        isPaid &&
+        !LiveOrderReadModel.isTerminalStatus(status) &&
+        status != AppConstants.statusCancelled) {
+      bannerColor = Colors.green.shade700;
+      bannerText = '✅ PREPAID DELIVERY';
+      bannerIcon = Icons.check_circle_outline;
+      showBanner = true;
+    }
+    // Priority 7: Auto-assigning rider (delivery orders searching for riders)
     else if (isAutoAssigning) {
       bannerColor = Colors.blue.shade600;
       bannerText = '🔍 FINDING RIDER...';
       bannerIcon = Icons.delivery_dining;
       showBanner = true;
     }
-    // Priority 6: Needs manual assignment (auto-assignment failed)
+    // Priority 8: Needs manual assignment (auto-assignment failed)
     else if (needsManualAssignment) {
       bannerColor = Colors.deepOrange.shade600;
       bannerText = '⚠️ NEEDS RIDER ASSIGNMENT';
@@ -2858,11 +2854,7 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           icon: const Icon(Icons.check, size: 16),
           label: const Text('Accept Order'),
           onPressed: () async {
-            // ✅ Bug #13 fix: trigger auto-assignment after accepting delivery orders
             await updateOrderStatus(orderId, AppConstants.statusPreparing);
-            if (isDelivery && requiresOwnRider && mounted) {
-              await RiderAssignmentService.autoAssignRider(orderId: orderId);
-            }
           },
           style: ElevatedButton.styleFrom(
             backgroundColor: Colors.green,
@@ -3421,7 +3413,15 @@ class _OrderPopupDialogState extends State<_OrderPopupDialog> {
           data['deliveryFee'] ??
           data['deliveryCharge'],
     );
-    final double totalAmount = orderModel.totalAmount;
+    final double storedTotal = orderModel.totalAmount;
+    final double discount = SafeFirestoreValue.number(data['discount']);
+    final bool isDeliveryOrderType = AppConstants.isDeliveryOrder(
+        data['Order_type'] ?? data['orderType']);
+    final double totalAmount = (isDeliveryOrderType &&
+            deliveryFee > 0 &&
+            (storedTotal - (subtotal - discount)).abs() < 0.01)
+        ? subtotal - discount + deliveryFee
+        : (storedTotal > 0 ? storedTotal : subtotal - discount + (isDeliveryOrderType ? deliveryFee : 0.0));
     final String orderType =
         SafeFirestoreValue.text(data['Order_type'], fallback: 'delivery');
     final aggregatorCharge = _safeMobileAggregatorCharge(

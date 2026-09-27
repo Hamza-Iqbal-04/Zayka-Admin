@@ -430,17 +430,17 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (confirmed != true || !mounted) return;
 
-    _showLoadingDialog(context, 'Writing off stock...');
-
     setState(() {
       _busyKeys.add(busyKey);
     });
+
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
           ? widget.userScope.userIdentifier
           : (widget.userScope.userEmail.isNotEmpty
               ? widget.userScope.userEmail
               : 'system');
+
       final alreadyHandled = isMissingExpiry
           ? await service.resolveExpiryReviewStock(
               ingredientId: row['ingredientId']?.toString() ?? '',
@@ -467,11 +467,12 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
               recordedByEmail: widget.userScope.userEmail,
               recordedByUid: widget.userScope.userIdentifier,
             );
+
       if (!mounted) return;
       setState(() {
         _completedKeys.add(busyKey);
       });
-      Navigator.of(context).pop();
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -486,7 +487,6 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
       );
     } catch (error) {
       if (!mounted) return;
-      Navigator.of(context).pop();
       setState(() {
         _completedKeys.remove(busyKey);
       });
@@ -525,34 +525,35 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
     );
     if (selected == null || !mounted) return;
 
-    _showLoadingDialog(context, 'Assigning expiry date...');
-
     setState(() {
       _busyKeys.add(busyKey);
     });
+
     try {
       final recorder = widget.userScope.userIdentifier.isNotEmpty
           ? widget.userScope.userIdentifier
           : (widget.userScope.userEmail.isNotEmpty
               ? widget.userScope.userEmail
               : 'system');
+
       final alreadyHandled = await service.resolveExpiryReviewStock(
         ingredientId: row['ingredientId']?.toString() ?? '',
         branchId: row['branchId']?.toString() ?? '',
         batchId: row['batchId']?.toString() ?? '',
         action: 'assign_expiry',
-        expiryDate:
-            DateTime(selected.year, selected.month, selected.day, 23, 59, 59),
+        expiryDate: DateTime(
+            selected.year, selected.month, selected.day, 23, 59, 59),
         recordedBy: recorder,
         recordedByName: widget.userScope.displayName,
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
+
       if (!mounted) return;
       setState(() {
         _completedKeys.add(busyKey);
       });
-      Navigator.of(context).pop();
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -565,7 +566,6 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
       );
     } catch (error) {
       if (!mounted) return;
-      Navigator.of(context).pop();
       setState(() {
         _completedKeys.remove(busyKey);
       });
@@ -579,27 +579,6 @@ class _ExpiredStockReviewPanelState extends State<ExpiredStockReviewPanel> {
         setState(() => _busyKeys.remove(busyKey));
       }
     }
-  }
-
-  void _showLoadingDialog(BuildContext context, String message) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(width: 16),
-              Expanded(child: Text(message)),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   String _busyKey(Map<String, dynamic> row) {

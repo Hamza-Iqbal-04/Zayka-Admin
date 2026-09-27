@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../core/branch_query_snapshot_helper.dart';
+import '../../Widgets/TimeUtils.dart';
 import 'hr_safety.dart';
 
 Stream<T> _shareStream<T>(Stream<T> stream) {
@@ -210,11 +211,15 @@ class LeaveBalance {
   final int emergencyUsed;
   final int totalApproved;
   final int totalPending;
+  final int pendingAnnual;
+  final int pendingSick;
+  final int pendingUnpaid;
+  final int pendingEmergency;
   final int annualQuota;
   final int sickQuota;
 
-  int get annualRemaining => (annualQuota - annualUsed - totalPending).clamp(0, annualQuota);
-  int get sickRemaining => (sickQuota - sickUsed - totalPending).clamp(0, sickQuota);
+  int get annualRemaining => (annualQuota - annualUsed - pendingAnnual).clamp(0, annualQuota);
+  int get sickRemaining => (sickQuota - sickUsed - pendingSick).clamp(0, sickQuota);
 
   const LeaveBalance({
     required this.staffId,
@@ -224,6 +229,10 @@ class LeaveBalance {
     required this.emergencyUsed,
     required this.totalApproved,
     required this.totalPending,
+    this.pendingAnnual = 0,
+    this.pendingSick = 0,
+    this.pendingUnpaid = 0,
+    this.pendingEmergency = 0,
     this.annualQuota = 30,
     this.sickQuota = 14,
   });
@@ -332,24 +341,37 @@ class LeaveManagementService {
 
     // ── 5. Quota enforcement (best-effort pre-check, outside transaction) ────────
     if (isPaid) {
-      final balance = await getStaffLeaveBalance(
-        staffId,
-        start.year,
-        weekendDays: weekendDays,
-      );
-      if (leaveType == LeaveType.annual &&
-          (balance.annualUsed + balance.totalPending + totalDays) > annualQuota) {
-        throw Exception(
-            'Annual Leave quota exceeded ($annualQuota days/year). '
-            'Already used: ${balance.annualUsed} day(s), Pending: ${balance.totalPending} day(s). '
-            'Remaining: ${(annualQuota - balance.annualUsed - balance.totalPending).clamp(0, annualQuota)} day(s).');
-      }
-      if (leaveType == LeaveType.sick &&
-          (balance.sickUsed + balance.totalPending + totalDays) > sickQuota) {
-        throw Exception(
-            'Sick Leave quota exceeded ($sickQuota days/year). '
-            'Already used: ${balance.sickUsed} day(s), Pending: ${balance.totalPending} day(s). '
-            'Remaining: ${(sickQuota - balance.sickUsed - balance.totalPending).clamp(0, sickQuota)} day(s).');
+      final years = <int>{start.year, end.year};
+      for (final y in years) {
+        final yearStart = start.year == y ? start : DateTime(y, 1, 1);
+        final yearEnd = end.year == y ? end : DateTime(y, 12, 31);
+        final yearDays = _countWorkingDays(yearStart, yearEnd, weekendDays);
+        if (yearDays <= 0) continue;
+
+        final balance = await getStaffLeaveBalance(
+          staffId,
+          y,
+          weekendDays: weekendDays,
+          annualQuota: annualQuota,
+          sickQuota: sickQuota,
+        );
+
+        if (leaveType == LeaveType.annual &&
+            (balance.annualUsed + balance.pendingAnnual + yearDays) > annualQuota) {
+          final remaining = (annualQuota - balance.annualUsed - balance.pendingAnnual).clamp(0, annualQuota);
+          throw Exception(
+              'Annual Leave quota exceeded for $y ($annualQuota days/year). '
+              'Requested for $y: $yearDays day(s), Used: ${balance.annualUsed} day(s), Pending: ${balance.pendingAnnual} day(s). '
+              'Remaining in $y: $remaining day(s).');
+        }
+        if (leaveType == LeaveType.sick &&
+            (balance.sickUsed + balance.pendingSick + yearDays) > sickQuota) {
+          final remaining = (sickQuota - balance.sickUsed - balance.pendingSick).clamp(0, sickQuota);
+          throw Exception(
+              'Sick Leave quota exceeded for $y ($sickQuota days/year). '
+              'Requested for $y: $yearDays day(s), Used: ${balance.sickUsed} day(s), Pending: ${balance.pendingSick} day(s). '
+              'Remaining in $y: $remaining day(s).');
+        }
       }
     }
 
@@ -665,8 +687,26 @@ class LeaveManagementService {
         }
         final status = HrSafety.normalizeStatus(d['status']);
         if (status == 'approved_leave' || status == 'unpaid_leave') {
-          tx.delete(att.reference);
-          deletedRecords++;
+          final recordDate = LeaveRequest._parseNullableDate(d['date']);
+          final nowQatar = TimeUtils.nowQatar();
+          final today = DateTime(nowQatar.year, nowQatar.month, nowQatar.day);
+          final isPastOrToday = recordDate != null && !recordDate.isAfter(today);
+          if (isPastOrToday) {
+            tx.update(att.reference, {
+              'status': 'cancelled_leave_review',
+              'requiresReview': true,
+              'leaveRequestId': FieldValue.delete(),
+              'leaveType': FieldValue.delete(),
+              'leaveCancelledAt': FieldValue.serverTimestamp(),
+              'leaveCancelledBy': cancelledBy,
+              'note': 'Leave cancelled by $cancelledBy; flagged for manager review before payroll.',
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            cleanedRecords++;
+          } else {
+            tx.delete(att.reference);
+            deletedRecords++;
+          }
         } else {
           tx.update(att.reference, {
             'leaveRequestId': FieldValue.delete(),
@@ -773,8 +813,11 @@ class LeaveManagementService {
       ],
       int annualQuota = 30,
       int sickQuota = 14,
-      }) async {
-    final startLimit = '${year - 1}-12-01';
+  }) async {
+    // [Pass 3 Fix: Cross-Year Multi-Month Leave Boundary]
+    // Include leaves starting up to 6 months prior to account for extended leaves
+    // (e.g. 60-day maternity or extended sick leaves starting in Oct/Nov) that overlap into this year.
+    final startLimit = '${year - 1}-06-01';
     final endLimit = '${year + 1}-01-31';
 
     late List<DocumentSnapshot> docs;
@@ -796,6 +839,7 @@ class LeaveManagementService {
 
     int annualUsed = 0, sickUsed = 0, unpaidUsed = 0, emergencyUsed = 0;
     int totalApproved = 0, totalPending = 0;
+    int pendingAnnual = 0, pendingSick = 0, pendingUnpaid = 0, pendingEmergency = 0;
 
     for (final doc in docs) {
       final req = LeaveRequest.tryFromFirestore(doc);
@@ -834,6 +878,22 @@ class LeaveManagementService {
         }
       } else if (req.status == LeaveStatus.pending) {
         totalPending += daysInYear;
+        switch (req.leaveType) {
+          case LeaveType.annual:
+            pendingAnnual += daysInYear;
+            break;
+          case LeaveType.sick:
+            pendingSick += daysInYear;
+            break;
+          case LeaveType.unpaid:
+            pendingUnpaid += daysInYear;
+            break;
+          case LeaveType.emergency:
+            pendingEmergency += daysInYear;
+            break;
+          default:
+            break;
+        }
       }
     }
 
@@ -845,6 +905,10 @@ class LeaveManagementService {
       emergencyUsed: emergencyUsed,
       totalApproved: totalApproved,
       totalPending: totalPending,
+      pendingAnnual: pendingAnnual,
+      pendingSick: pendingSick,
+      pendingUnpaid: pendingUnpaid,
+      pendingEmergency: pendingEmergency,
       annualQuota: annualQuota,
       sickQuota: sickQuota,
     );

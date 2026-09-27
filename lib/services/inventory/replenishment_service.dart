@@ -281,9 +281,15 @@ class ReplenishmentService {
           if (!needsReorder) continue;
 
           final suggestedQty = breakdown.reorderSuggestion;
-          if (suggestedQty <= 0 && breakdown.status != StockStatus.outOfStock) {
+          if (suggestedQty <= 0 &&
+              breakdown.status != StockStatus.outOfStock &&
+              breakdown.reorderPoint <= 0) {
             continue;
           }
+
+          final effectiveSuggested = suggestedQty > 0
+              ? suggestedQty
+              : (breakdown.reorderPoint > 0 ? breakdown.reorderPoint : 1.0);
 
           suggestions.add(ReorderSuggestion(
             ingredientId: ing.id,
@@ -294,11 +300,8 @@ class ReplenishmentService {
             currentAvailable: breakdown.available,
             parLevel: breakdown.parLevel,
             reorderPoint: breakdown.reorderPoint,
-            suggestedQuantity:
-                suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint,
-            estimatedCost:
-                (suggestedQty > 0 ? suggestedQty : breakdown.reorderPoint) *
-                    ing.costPerUnit,
+            suggestedQuantity: effectiveSuggested,
+            estimatedCost: effectiveSuggested * ing.costPerUnit,
             currentStatus: breakdown.status,
           ));
         }

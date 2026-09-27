@@ -13,19 +13,24 @@ class FinancialStatementSnapshot {
   final ProfitLossSnapshot incomeStatement;
   final CashFlowStatement cashFlow;
   final BalanceSheetStatement balanceSheet;
+  final String? errorMessage;
 
   const FinancialStatementSnapshot({
     required this.incomeStatement,
     required this.cashFlow,
     required this.balanceSheet,
+    this.errorMessage,
   });
 
-  factory FinancialStatementSnapshot.empty() {
+  bool get hasError => errorMessage != null;
+
+  factory FinancialStatementSnapshot.empty({String? errorMessage}) {
     final cashFlow = CashFlowStatement.empty();
     return FinancialStatementSnapshot(
-      incomeStatement: ProfitLossSnapshot.empty(),
+      incomeStatement: ProfitLossSnapshot.empty(errorMessage: errorMessage),
       cashFlow: cashFlow,
       balanceSheet: BalanceSheetStatement.empty(),
+      errorMessage: errorMessage,
     );
   }
 }
@@ -54,6 +59,7 @@ class CashFlowStatement {
   final double aggregatorReceivableCreated;
   final int cashCollectionOrderCount;
   final int expensePaymentCount;
+  final double reconciliationDiscrepancy;
 
   const CashFlowStatement({
     required this.beginningCashBalance,
@@ -79,6 +85,7 @@ class CashFlowStatement {
     required this.aggregatorReceivableCreated,
     required this.cashCollectionOrderCount,
     required this.expensePaymentCount,
+    this.reconciliationDiscrepancy = 0,
   });
 
   factory CashFlowStatement.empty() => const CashFlowStatement(
@@ -105,6 +112,7 @@ class CashFlowStatement {
         aggregatorReceivableCreated: 0,
         cashCollectionOrderCount: 0,
         expensePaymentCount: 0,
+        reconciliationDiscrepancy: 0,
       );
 }
 
@@ -285,7 +293,9 @@ class FinancialStatementService {
       return snapshot;
     } catch (e, st) {
       debugPrint('FinancialStatementService error: $e\n$st');
-      return FinancialStatementSnapshot.empty();
+      return FinancialStatementSnapshot.empty(
+        errorMessage: 'Failed to generate financial statements: $e',
+      );
     }
   }
 
@@ -376,9 +386,13 @@ class FinancialStatementService {
     final outflow = _roundMoney(paidOperating + paidSupplier + paidPayroll);
     final netOperations = _roundMoney(inflow - outflow);
     const investing = 0.0;
-    final statementNetChange = _roundMoney(endingCash - beginningCash);
-    final financing = _roundMoney(statementNetChange - netOperations);
+    // Genuine financing activities (equity injections or loans, 0 unless documented)
+    const financing = 0.0;
     final netChange = _roundMoney(netOperations + investing + financing);
+    final statementNetChange = _roundMoney(endingCash - beginningCash);
+    // Discrepancy between actual cash balance movements and operating cash flows.
+    // Preserving this honestly prevents masking cash errors or theft with fictional financing entries.
+    final reconciliationDiscrepancy = _roundMoney(statementNetChange - netChange);
 
     return CashFlowStatement(
       beginningCashBalance: _roundMoney(beginningCash),
@@ -404,6 +418,7 @@ class FinancialStatementService {
       aggregatorReceivableCreated: _roundMoney(aggregatorReceivableCreated),
       cashCollectionOrderCount: cashCollectionOrderCount,
       expensePaymentCount: expensePaymentCount,
+      reconciliationDiscrepancy: reconciliationDiscrepancy,
     );
   }
 
@@ -674,10 +689,10 @@ class FinancialStatementService {
       // = cumulative net income of all *prior* completed months.
       final currentMonthStart = DateTime(asOf.year, asOf.month, 1);
 
-      // Use the earliest order or a reasonable business start date to avoid
-      // scanning infinitely. Look back at most 24 months for performance.
+      // Look back through business history (up to 10 years) rather than truncating at 24 months,
+      // ensuring long-running businesses accurately accumulate historical equity.
       final lookbackStart = DateTime(
-        currentMonthStart.year - 2,
+        currentMonthStart.year - 10,
         currentMonthStart.month,
         1,
       );
@@ -1657,6 +1672,8 @@ class FinancialStatementService {
     }
   }
 
+  bool isRevenueOrder(Map<String, dynamic> data) => _isRevenueOrder(data);
+
   bool _isRevenueOrder(Map<String, dynamic> data) {
     final status = _status(data);
     const billableStatuses = {
@@ -1668,6 +1685,9 @@ class FinancialStatementService {
       'served',
       'settled',
       'closed',
+      'pickedup',
+      'picked_up',
+      'pickedUp',
     };
     return billableStatuses.contains(status) ||
         (data['isExchange'] == true && status == AppConstants.statusPreparing);
@@ -2003,6 +2023,7 @@ class FinancialStatementService {
     'aggregatorReceivableCreated': cf.aggregatorReceivableCreated,
     'cashCollectionOrderCount': cf.cashCollectionOrderCount,
     'expensePaymentCount': cf.expensePaymentCount,
+    'reconciliationDiscrepancy': cf.reconciliationDiscrepancy,
   };
 
   CashFlowStatement cashFlowFromMap(Map<String, dynamic> map) => CashFlowStatement(
@@ -2029,6 +2050,7 @@ class FinancialStatementService {
     aggregatorReceivableCreated: (map['aggregatorReceivableCreated'] as num?)?.toDouble() ?? 0,
     cashCollectionOrderCount: (map['cashCollectionOrderCount'] as num?)?.toInt() ?? 0,
     expensePaymentCount: (map['expensePaymentCount'] as num?)?.toInt() ?? 0,
+    reconciliationDiscrepancy: (map['reconciliationDiscrepancy'] as num?)?.toDouble() ?? 0,
   );
 
   Map<String, dynamic> balanceSheetToMap(BalanceSheetStatement bs) => {

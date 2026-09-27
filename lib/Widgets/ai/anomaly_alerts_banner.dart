@@ -5,10 +5,12 @@ import '../../Widgets/BranchFilterService.dart';
 import '../../main.dart'; // UserScopeService
 
 class AnomalyAlertsBanner extends StatefulWidget {
+  final List<String>? branchIds;
   final EdgeInsets? margin;
 
   const AnomalyAlertsBanner({
     super.key,
+    this.branchIds,
     this.margin,
   });
 
@@ -25,11 +27,30 @@ class _AnomalyAlertsBannerState extends State<AnomalyAlertsBanner> {
     });
   }
 
+  @override
+  void didUpdateWidget(covariant AnomalyAlertsBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((widget.branchIds?.join(',') ?? '') !=
+        (oldWidget.branchIds?.join(',') ?? '')) {
+      _fetchAnomalies();
+    }
+  }
+
   void _fetchAnomalies() {
-    final userScope = Provider.of<UserScopeService>(context, listen: false);
-    final branchFilter = Provider.of<BranchFilterService>(context, listen: false);
-    final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
-    Provider.of<AIInsightsService>(context, listen: false).detectAnomalies(branchIds);
+    if (!mounted) return;
+    List<String> targetIds;
+    if (widget.branchIds != null && widget.branchIds!.isNotEmpty) {
+      targetIds = widget.branchIds!;
+    } else {
+      final userScope = Provider.of<UserScopeService>(context, listen: false);
+      final branchFilter =
+          Provider.of<BranchFilterService>(context, listen: false);
+      targetIds = branchFilter.getFilterBranchIds(userScope.branchIds);
+    }
+    if (targetIds.isNotEmpty) {
+      Provider.of<AIInsightsService>(context, listen: false)
+          .detectAnomalies(targetIds);
+    }
   }
 
   @override

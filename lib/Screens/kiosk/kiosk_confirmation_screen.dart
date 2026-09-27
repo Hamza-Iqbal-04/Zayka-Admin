@@ -1,13 +1,16 @@
 // lib/Screens/kiosk/kiosk_confirmation_screen.dart
-// Order success screen with animated checkmark, order number, and auto-return countdown.
+// McDonald's standard order confirmation & pickup token screen.
+// Differentiates Paid Here (dispatched to KDS) vs Pay at Counter (awaiting cashier tender).
 
 import 'dart:async';
-
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../../Widgets/PrintingService.dart';
+import '../../constants.dart';
 import '../../providers/customer_kiosk_provider.dart';
 import '../../services/kiosk/customer_kiosk_service.dart';
-import 'package:provider/provider.dart';
 
 class KioskConfirmationScreen extends StatefulWidget {
   final KioskSettings settings;
@@ -33,6 +36,7 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
 
   Timer? _countdownTimer;
   int _countdown = 15;
+  bool _isPrinting = false;
 
   @override
   void initState() {
@@ -55,11 +59,34 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
     );
 
     _checkController.forward();
-    Future.delayed(const Duration(milliseconds: 300), () {
+    Future.delayed(const Duration(milliseconds: 250), () {
       if (mounted) _fadeController.forward();
     });
 
     _startCountdown();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoPrintReceipt();
+    });
+  }
+
+  void _autoPrintReceipt() async {
+    final kiosk = context.read<CustomerKioskProvider>();
+    final orderId = kiosk.lastOrderId;
+    if (orderId == null || orderId.isEmpty) return;
+
+    setState(() => _isPrinting = true);
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(orderId)
+          .get();
+      if (!doc.exists || !mounted) return;
+      await PrintingService.printReceipt(context, doc);
+    } catch (e) {
+      debugPrint('⚠️ Kiosk auto-print receipt skipped: $e');
+    } finally {
+      if (mounted) setState(() => _isPrinting = false);
+    }
   }
 
   @override
@@ -84,228 +111,330 @@ class _KioskConfirmationScreenState extends State<KioskConfirmationScreen>
     });
   }
 
-  void _orderMore(BuildContext context) {
-    _countdownTimer?.cancel();
-    context.read<CustomerKioskProvider>().goToPage(KioskPage.menu);
-  }
-
   @override
   Widget build(BuildContext context) {
     final kiosk = context.watch<CustomerKioskProvider>();
     final isAr = kiosk.isArabic;
     final orderId = kiosk.lastOrderId ?? '';
+    final isPaidHere = kiosk.paymentChoice == KioskPaymentChoice.payHere;
 
-    return Listener(
-      onPointerDown: (_) => setState(() => _countdown = 15),
-      child: Container(
-        width: double.infinity,
-        height: double.infinity,
-        decoration: const BoxDecoration(
-          color: Color(0xFFF9FAFB),
-        ),
-        child: Directionality(
-          textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+    return Directionality(
+      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF1E1E1E), // Deep QSR Charcoal
+        body: Listener(
+          onPointerDown: (_) => setState(() => _countdown = 15),
           child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: FadeTransition(
-                opacity: _fadeAnim,
-                child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  // ── Animated check ──
-                  ScaleTransition(
-                    scale: _checkAnim,
-                    child: Container(
-                      width: 120,
-                      height: 120,
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF1B5E20), Color(0xFF43A047)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF43A047).withValues(alpha: 0.5),
-                            blurRadius: 40,
-                            spreadRadius: 8,
-                          ),
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.check_rounded,
-                        color: Colors.white,
-                        size: 64,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-
-                  // ── Success title ──
-                  Text(
-                    isAr ? 'تم تأكيد طلبك!' : 'Order Placed!',
-                    style: const TextStyle(
-                      color: Color(0xFF111827),
-                      fontSize: 36,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  Text(
-                    isAr
-                        ? 'تمت معالجة طلبك بنجاح'
-                        : 'Your order is being prepared',
-                    style: const TextStyle(
-                      color: Color(0xFF4B5563),
-                      fontSize: 18,
-                    ),
-                  ),
-                  const SizedBox(height: 36),
-
-                  // ── Order number card ──
-                  Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                          color: const Color(0xFFE5E7EB)),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          isAr ? 'رقم طلبك' : 'Your Order Number',
-                          style: const TextStyle(
-                            color: Color(0xFF4B5563),
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        // Stream the order number from Firestore
-                        StreamBuilder<String?>(
-                          stream: CustomerKioskService.instance
-                              .watchOrderNumber(orderId),
-                          builder: (context, snap) {
-                            final orderNum = snap.data;
-                            return Text(
-                              orderNum != null
-                                  ? '#$orderNum'
-                                  : '...',
-                              style: const TextStyle(
-                                color: Color(0xFF4F8EF7),
-                                fontSize: 52,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 2,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // ── Pay at counter ──
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 24, vertical: 14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFF3E0),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                          color: const Color(0xFFFF9800).withValues(alpha: 0.4)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.point_of_sale_rounded,
-                            color: Color(0xFFFF9800), size: 22),
-                        const SizedBox(width: 12),
-                        Text(
-                          isAr
-                              ? 'يرجى الدفع عند الكاونتر'
-                              : 'Please proceed to the counter to pay',
-                          style: const TextStyle(
-                            color: Color(0xFFFFB74D),
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 40),
-
-                  // ── Action buttons ──
-                  Row(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 620),
+                child: FadeTransition(
+                  opacity: _fadeAnim,
+                  child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      // Order more
-                      GestureDetector(
-                        onTap: () => _orderMore(context),
+                      // ── Icon Animation ──
+                      ScaleTransition(
+                        scale: _checkAnim,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 28, vertical: 14),
+                          width: 110,
+                          height: 110,
                           decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                                color: const Color(0xFFE5E7EB)),
+                            color: isPaidHere
+                                ? const Color(0xFF16A34A)
+                                : const Color(0xFFFFBC0D),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: (isPaidHere
+                                        ? const Color(0xFF16A34A)
+                                        : const Color(0xFFFFBC0D))
+                                    .withValues(alpha: 0.5),
+                                blurRadius: 36,
+                                spreadRadius: 6,
+                              ),
+                            ],
                           ),
-                          child: Text(
-                            isAr ? 'أضف المزيد' : 'Order More',
-                            style: const TextStyle(
-                              color: Color(0xFF111827),
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
+                          child: Center(
+                            child: Icon(
+                              isPaidHere
+                                  ? Icons.check_rounded
+                                  : Icons.point_of_sale_rounded,
+                              color: isPaidHere
+                                  ? Colors.white
+                                  : const Color(0xFF121212),
+                              size: 56,
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 16),
 
-                      // Done / back to attract
-                      GestureDetector(
-                        onTap: widget.onDone,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 28, vertical: 14),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF4F8EF7),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            isAr ? 'تم' : 'Done',
+                      const SizedBox(height: 28),
+
+                      // ── Title & Instructions ──
+                      Text(
+                        isPaidHere
+                            ? (isAr ? 'تم تأكيد ودفع الطلب بنجاح!' : 'Order Confirmed & Paid!')
+                            : (isAr ? 'يرجى الدفع عند الكاونتر' : 'Please Pay at the Front Counter'),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        isPaidHere
+                            ? (isAr
+                                ? 'طلبك يُحضر الآن في المطبخ. تفضل بأخذ إيصالك وانتظر رقمك على شاشة الاستلام.'
+                                : 'Your order is being freshly prepared. Please take your receipt and watch the pickup screen.')
+                            : (isAr
+                                ? 'يرجى إبراز التذكرة أو الرمز للكاشير لإتمام الدفع وسيبدأ المطبخ بتحضير وجبتك.'
+                                : 'Please present this ticket or barcode to the cashier to pay. Food prep starts immediately after payment.'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.75),
+                          fontSize: 16,
+                          height: 1.4,
+                        ),
+                      ),
+
+                      const SizedBox(height: 32),
+
+                      // ── McDonald's Giant Order Ticket Card ──
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(28),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(28),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.3),
+                              blurRadius: 30,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              isAr ? 'رقم طلبك' : 'YOUR ORDER NUMBER',
+                              style: const TextStyle(
+                                color: Color(0xFF6B7280),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.5,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+
+                            // Giant 3-digit order token
+                            StreamBuilder<String?>(
+                              stream: CustomerKioskService.instance
+                                  .watchOrderNumber(orderId),
+                              builder: (context, snap) {
+                                final token = snap.hasData && snap.data != null
+                                    ? OrderNumberHelper.formatKioskToken(snap.data)
+                                    : '#...';
+                                final rawNum = snap.data;
+
+                                return Column(
+                                  children: [
+                                    Text(
+                                      token,
+                                      style: const TextStyle(
+                                        color: Color(0xFFDA291C), // McDonald's Red
+                                        fontSize: 64,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: -1,
+                                      ),
+                                    ),
+                                    if (rawNum != null && rawNum.length > 3)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 4),
+                                        child: Text(
+                                          'Ref: #$rawNum',
+                                          style: const TextStyle(
+                                            color: Color(0xFF9CA3AF),
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                );
+                              },
+                            ),
+
+                            const SizedBox(height: 16),
+                            const Divider(height: 1, color: Color(0xFFE5E7EB)),
+                            const SizedBox(height: 16),
+
+                            // Dining Mode + Payment Status
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      kiosk.orderType == KioskOrderType.dineIn
+                                          ? Icons.restaurant_rounded
+                                          : Icons.shopping_bag_rounded,
+                                      size: 18,
+                                      color: const Color(0xFF374151),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      kiosk.orderType == KioskOrderType.dineIn
+                                          ? (isAr ? 'تناول بالمطعم' : 'Eat In')
+                                          : (isAr ? 'طلب سفري' : 'Take Out'),
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                        color: Color(0xFF374151),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: isPaidHere
+                                        ? const Color(0xFFDCFCE7)
+                                        : const Color(0xFFFEF3C7),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    isPaidHere
+                                        ? (isAr ? 'مدفوع بالبطاقة' : 'PAID AT KIOSK')
+                                        : (isAr ? 'في انتظار الدفع' : 'PAY AT COUNTER'),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      color: isPaidHere
+                                          ? const Color(0xFF166534)
+                                          : const Color(0xFF92400E),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+
+                            const SizedBox(height: 20),
+
+                            // Simulated Barcode graphic for cashier / collection
+                            Container(
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF9FAFB),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: List.generate(
+                                  36,
+                                  (i) => Container(
+                                    margin: const EdgeInsets.symmetric(horizontal: 2),
+                                    width: (i % 3 == 0) ? 3.5 : ((i % 2 == 0) ? 2.0 : 1.5),
+                                    height: 38,
+                                    color: const Color(0xFF1F2937),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              orderId.isNotEmpty ? orderId : 'POS-TICKET-K-042',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF9CA3AF),
+                                letterSpacing: 1.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 28),
+
+                      // ── Receipt Printer Indicator ──
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (_isPrinting)
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFFFFBC0D),
+                              ),
+                            )
+                          else
+                            const Icon(Icons.print_rounded,
+                                color: Color(0xFFFFBC0D), size: 20),
+                          const SizedBox(width: 10),
+                          Text(
+                            _isPrinting
+                                ? (isAr ? 'جاري طباعة الإيصال...' : 'Printing receipt...')
+                                : (isAr
+                                    ? 'يرجى استلام الإيصال المطبوع في الأسفل'
+                                    : 'Please take your printed receipt below'),
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (!_isPrinting) ...[
+                            const SizedBox(width: 8),
+                            IconButton(
+                              tooltip: isAr ? 'إعادة الطباعة' : 'Reprint receipt',
+                              icon: const Icon(Icons.replay_rounded,
+                                  color: Color(0xFFFFBC0D), size: 18),
+                              onPressed: _autoPrintReceipt,
+                            ),
+                          ],
+                        ],
+                      ),
+
+                      const SizedBox(height: 36),
+
+                      // ── Finish & Auto-Return CTA ──
+                      SizedBox(
+                        width: double.infinity,
+                        height: 60,
+                        child: ElevatedButton(
+                          onPressed: widget.onDone,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFFFBC0D), // Gold
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                          ),
+                          child: Text(
+                            isAr
+                                ? 'تم ($_countdownث) • طلب جديد'
+                                : 'DONE (${_countdown}s) • START NEW ORDER',
+                            style: const TextStyle(
+                              color: Color(0xFF121212),
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1,
                             ),
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 28),
-
-                  // ── Countdown ──
-                  Text(
-                    isAr
-                        ? 'سيتم العودة تلقائياً خلال $_countdown ثانية'
-                        : 'Returning to home in $_countdown seconds...',
-                    style: const TextStyle(
-                      color: Color(0xFF9CA3AF),
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
-           ),
           ),
         ),
       ),

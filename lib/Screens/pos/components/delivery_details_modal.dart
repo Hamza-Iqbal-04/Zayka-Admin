@@ -353,7 +353,7 @@ class __DeliveryDetailsDialogContentState
                             : ListView.separated(
                                 itemCount: filtered.length,
                                 separatorBuilder: (_, __) =>
-                                    Divider(height: 1, color: colors.border.withOpacity(0.5)),
+                                    Divider(height: 1, color: colors.border.withValues(alpha: 0.5)),
                                 itemBuilder: (context, idx) {
                                   final item = filtered[idx];
                                   final isSelected = item.dialCode == _selectedCountryCode;
@@ -365,7 +365,7 @@ class __DeliveryDetailsDialogContentState
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     tileColor: isSelected
-                                        ? colors.primary.withOpacity(0.08)
+                                        ? colors.primary.withValues(alpha: 0.08)
                                         : null,
                                     leading: Text(
                                       item.flag,
@@ -1086,156 +1086,157 @@ class __DeliveryDetailsDialogContentState
                                 ),
                               const SizedBox(height: 14),
 
-                              // Building / Suite Field & Delivery Fee Row
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    flex: 3,
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'BUILDING / APT / SUITE',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: 0.8,
-                                            color: colors.textMuted,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 6),
-                                        TextField(
-                                          controller: _suiteController,
-                                          textInputAction: TextInputAction.next,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w600,
-                                            color: colors.textPrimary,
-                                          ),
-                                          decoration: InputDecoration(
-                                            hintText: 'Bldg 12, Apt 4B',
-                                            prefixIcon: Icon(Icons.apartment_outlined,
-                                                color: colors.textMuted, size: 20),
-                                            filled: true,
-                                            fillColor: colors.surfaceSubtle,
-                                            border: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide: BorderSide(color: colors.border),
-                                            ),
-                                            enabledBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide: BorderSide(color: colors.border),
-                                            ),
-                                            focusedBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide:
-                                                  BorderSide(color: colors.primary, width: 2),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    flex: 2,
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'DELIVERY FEE',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w800,
-                                            letterSpacing: 0.8,
-                                            color: colors.textMuted,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 6),
-                                        TextField(
-                                          controller: _feeController,
-                                          keyboardType: const TextInputType.numberWithOptions(
-                                              decimal: true),
-                                          textInputAction: TextInputAction.done,
-                                          onSubmitted: (_) => _onSave(),
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w700,
-                                            color: colors.textPrimary,
-                                          ),
-                                          decoration: InputDecoration(
-                                            hintText: '0.00',
-                                            prefixText: '${AppConstants.currencySymbol} ',
-                                            prefixStyle: TextStyle(
-                                              color: colors.primary,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                            filled: true,
-                                            fillColor: colors.surfaceSubtle,
-                                            border: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide: BorderSide(color: colors.border),
-                                            ),
-                                            enabledBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide: BorderSide(color: colors.border),
-                                            ),
-                                            focusedBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(14),
-                                              borderSide:
-                                                  BorderSide(color: colors.primary, width: 2),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 14),
+                               // Building / Suite Field
+                               Column(
+                                 crossAxisAlignment: CrossAxisAlignment.start,
+                                 children: [
+                                   Text(
+                                     'BUILDING / APT / SUITE',
+                                     style: TextStyle(
+                                       fontSize: 11,
+                                       fontWeight: FontWeight.w800,
+                                       letterSpacing: 0.8,
+                                       color: colors.textMuted,
+                                     ),
+                                   ),
+                                   const SizedBox(height: 6),
+                                   TextField(
+                                     controller: _suiteController,
+                                     textInputAction: TextInputAction.next,
+                                     style: TextStyle(
+                                       fontSize: 14,
+                                       fontWeight: FontWeight.w600,
+                                       color: colors.textPrimary,
+                                     ),
+                                     decoration: InputDecoration(
+                                       hintText: 'Bldg 12, Apt 4B',
+                                       prefixIcon: Icon(Icons.apartment_outlined,
+                                           color: colors.textMuted, size: 20),
+                                       filled: true,
+                                       fillColor: colors.surfaceSubtle,
+                                       border: OutlineInputBorder(
+                                         borderRadius: BorderRadius.circular(14),
+                                         borderSide: BorderSide(color: colors.border),
+                                       ),
+                                       enabledBorder: OutlineInputBorder(
+                                         borderRadius: BorderRadius.circular(14),
+                                         borderSide: BorderSide(color: colors.border),
+                                       ),
+                                       focusedBorder: OutlineInputBorder(
+                                         borderRadius: BorderRadius.circular(14),
+                                         borderSide:
+                                             BorderSide(color: colors.primary, width: 2),
+                                       ),
+                                     ),
+                                   ),
+                                 ],
+                               ),
+                               const SizedBox(height: 14),
 
-                              // Save Address to Customer Profile Switch
-                              InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: () {
-                                  setState(() => _saveToProfile = !_saveToProfile);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: colors.surfaceSubtle,
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(color: colors.border),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Checkbox(
-                                        value: _saveToProfile,
-                                        activeColor: colors.primary,
-                                        onChanged: (val) {
-                                          setState(() => _saveToProfile = val ?? true);
-                                        },
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Expanded(
-                                        child: Text(
-                                          'Save address to customer profile for future orders',
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: colors.textPrimary,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                               // Save Address to Customer Profile Switch
+                               InkWell(
+                                 borderRadius: BorderRadius.circular(12),
+                                 onTap: () {
+                                   setState(() => _saveToProfile = !_saveToProfile);
+                                 },
+                                 child: Container(
+                                   padding: const EdgeInsets.symmetric(
+                                       horizontal: 12, vertical: 8),
+                                   decoration: BoxDecoration(
+                                     color: colors.surfaceSubtle,
+                                     borderRadius: BorderRadius.circular(12),
+                                     border: Border.all(color: colors.border),
+                                   ),
+                                   child: Row(
+                                     children: [
+                                       Checkbox(
+                                         value: _saveToProfile,
+                                         activeColor: colors.primary,
+                                         onChanged: (val) {
+                                           setState(() => _saveToProfile = val ?? true);
+                                         },
+                                       ),
+                                       const SizedBox(width: 4),
+                                       Expanded(
+                                         child: Text(
+                                           'Save address to customer profile for future orders',
+                                           style: TextStyle(
+                                             fontSize: 12.5,
+                                             fontWeight: FontWeight.w600,
+                                             color: colors.textPrimary,
+                                           ),
+                                         ),
+                                       ),
+                                     ],
+                                   ),
+                                 ),
+                               ),
+                             ],
+                           ),
+                         ),
+
+                         // ── DELIVERY FEE (ALWAYS VISIBLE & EDITABLE) ─────────
+                         const SizedBox(height: 16),
+                         Divider(color: colors.border),
+                         const SizedBox(height: 12),
+                         Column(
+                           crossAxisAlignment: CrossAxisAlignment.start,
+                           children: [
+                             Row(
+                               children: [
+                                 Icon(Icons.two_wheeler_rounded,
+                                     size: 16, color: colors.primary),
+                                 const SizedBox(width: 6),
+                                 Text(
+                                   'DELIVERY FEE',
+                                   style: TextStyle(
+                                     fontSize: 11,
+                                     fontWeight: FontWeight.w800,
+                                     letterSpacing: 0.8,
+                                     color: colors.primary,
+                                   ),
+                                 ),
+                               ],
+                             ),
+                             const SizedBox(height: 6),
+                             TextField(
+                               controller: _feeController,
+                               keyboardType: const TextInputType.numberWithOptions(
+                                   decimal: true),
+                               textInputAction: TextInputAction.done,
+                               onSubmitted: (_) => _onSave(),
+                               style: TextStyle(
+                                 fontSize: 15,
+                                 fontWeight: FontWeight.w700,
+                                 color: colors.textPrimary,
+                               ),
+                               decoration: InputDecoration(
+                                 hintText: '0.00',
+                                 prefixText: '${AppConstants.currencySymbol} ',
+                                 prefixStyle: TextStyle(
+                                   color: colors.primary,
+                                   fontWeight: FontWeight.bold,
+                                   fontSize: 15,
+                                 ),
+                                 filled: true,
+                                 fillColor: colors.surfaceSubtle,
+                                 border: OutlineInputBorder(
+                                   borderRadius: BorderRadius.circular(14),
+                                   borderSide: BorderSide(color: colors.border),
+                                 ),
+                                 enabledBorder: OutlineInputBorder(
+                                   borderRadius: BorderRadius.circular(14),
+                                   borderSide: BorderSide(color: colors.border),
+                                 ),
+                                 focusedBorder: OutlineInputBorder(
+                                   borderRadius: BorderRadius.circular(14),
+                                   borderSide:
+                                       BorderSide(color: colors.primary, width: 2),
+                                 ),
+                               ),
+                             ),
+                           ],
+                         ),
                       ],
                     ),
                   ),

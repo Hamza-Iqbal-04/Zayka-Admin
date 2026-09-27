@@ -20,7 +20,8 @@ class BranchQuerySnapshotHelper {
   static void registerTypeRecipes() {
     final dynamic mock = const SafeQuerySnapshot.empty();
     final _ = mock is QuerySnapshot<Map<String, dynamic>>;
-    final __ = mock is SafeQuerySnapshot;
+    final isSafe = mock is SafeQuerySnapshot;
+    assert(isSafe || true);
   }
 
   static List<String> normalizeBranchIds(Iterable<dynamic> ids) {
@@ -109,9 +110,24 @@ class BranchQuerySnapshotHelper {
             ),
             snap.metadata,
           );
-        }).onErrorReturnWith((error, stackTrace) {
-          debugPrint('Branch query chunk failed for $operation: $error');
-          return const SafeQuerySnapshot.empty();
+        }).onErrorResume((error, stackTrace) {
+          debugPrint(
+              'Branch query chunk failed for $operation, falling back to baseQuery with client-side filter: $error');
+          return baseQuery.snapshots().map((snap) {
+            return SafeQuerySnapshot(
+              _filteredSortedDocs(
+                snap.docs,
+                normalized,
+                field,
+                filter,
+                null,
+              ),
+              snap.metadata,
+            );
+          }).onErrorReturnWith((e, st) {
+            debugPrint('Base query fallback also failed for $operation: $e');
+            return const SafeQuerySnapshot.empty();
+          });
         });
       }).toList();
 

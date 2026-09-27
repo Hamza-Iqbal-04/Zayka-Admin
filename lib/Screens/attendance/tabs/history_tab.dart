@@ -6,13 +6,13 @@ import 'package:csv/csv.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 
-import '../../../Widgets/ExportReportDialog.dart';
 import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
 import '../components/attendance_state_view.dart';
 import '../components/attendance_table.dart';
 import '../helpers/attendance_helpers.dart';
+import '../../../theme/app_theme_tokens.dart';
 
 /// History tab displaying historical attendance records with date range filters,
 /// status filtering, CSV export, PDF reporting, and pagination support.
@@ -51,10 +51,14 @@ class HistoryTab extends StatefulWidget {
   State<HistoryTab> createState() => _HistoryTabState();
 }
 
-class _HistoryTabState extends State<HistoryTab> {
+class _HistoryTabState extends State<HistoryTab>
+    with AutomaticKeepAliveClientMixin {
   static const int _kHistoryPageSize = 200;
   bool _exportingCsv = false;
   bool _showingAll = false;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void didUpdateWidget(covariant HistoryTab oldWidget) {
@@ -71,6 +75,7 @@ class _HistoryTabState extends State<HistoryTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -101,41 +106,53 @@ class _HistoryTabState extends State<HistoryTab> {
                   },
                 ),
               ];
-              final exportControls = Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  IconButton(
-                    icon: _exportingCsv
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.download, color: Colors.green),
-                    tooltip: 'Download CSV',
-                    onPressed: _exportingCsv ? null : _downloadCsv,
-                  ),
-                  ElevatedButton.icon(
-                    icon: const Icon(Icons.picture_as_pdf, size: 16),
-                    label: const Text('Export Report'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: widget.primaryColor,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (_) => const ExportReportDialog(
-                          preSelectedSections: {
-                            'staff_summary',
-                            'payroll_summary',
-                          },
+              final exportControls = Tooltip(
+                message: 'Download Attendance Report (CSV)',
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _exportingCsv ? null : _downloadCsv,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: widget.primaryColor.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: widget.primaryColor.withValues(alpha: 0.3),
                         ),
-                      );
-                    },
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _exportingCsv
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: widget.primaryColor,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.download_rounded,
+                                  color: widget.primaryColor,
+                                  size: 20,
+                                ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Download Report',
+                            style: TextStyle(
+                              color: widget.primaryColor,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
+                ),
               );
 
               if (constraints.maxWidth < 760) {
@@ -162,6 +179,9 @@ class _HistoryTabState extends State<HistoryTab> {
         ),
         Expanded(
           child: StreamBuilder<QuerySnapshot>(
+            key: ValueKey(
+              '${widget.startDate.toIso8601String()}_${widget.endDate.toIso8601String()}_${widget.branchIds.join(',')}',
+            ),
             stream: _effectiveStream,
             initialData: widget.initialHistorySnapshot,
             builder: (context, snap) {
@@ -203,43 +223,17 @@ class _HistoryTabState extends State<HistoryTab> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Summary bar
+                  // Summary KPI Row
                   Padding(
                     padding: EdgeInsets.fromLTRB(
                       widget.horizontalPadding,
                       0,
                       widget.horizontalPadding,
-                      12,
+                      16,
                     ),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        _summaryChip(
-                          context,
-                          '${records.length} records',
-                          Icons.list_alt_rounded,
-                          widget.primaryColor,
-                        ),
-                        _summaryChip(
-                          context,
-                          '${records.where((r) => r['status'] == 'late' || r['status'] == 'very_late').length} late',
-                          Icons.timer_off_rounded,
-                          const Color(0xFFF59E0B),
-                        ),
-                        _summaryChip(
-                          context,
-                          '${records.where((r) => r['status'] == 'absent').length} absent',
-                          Icons.person_off_rounded,
-                          const Color(0xFFEF4444),
-                        ),
-                        _summaryChip(
-                          context,
-                          '${records.where((r) => r['status'] == 'approved_leave' || r['status'] == 'unpaid_leave').length} on leave',
-                          Icons.event_note_rounded,
-                          const Color(0xFF0EA5E9),
-                        ),
-                      ],
+                    child: HistoryKpiRow(
+                      records: records,
+                      primaryColor: widget.primaryColor,
                     ),
                   ),
                   Expanded(
@@ -319,6 +313,17 @@ class _HistoryTabState extends State<HistoryTab> {
         records.removeWhere((r) => r['status'] != widget.statusFilter);
       }
 
+      if (records.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No attendance records match the selected status filter.'),
+            ),
+          );
+        }
+        return;
+      }
+
       final rows = <List<dynamic>>[
         [
           'Staff Name',
@@ -330,6 +335,7 @@ class _HistoryTabState extends State<HistoryTab> {
           'Clock Out',
           'Status',
           'Total Hours',
+          'Break Minutes',
           'Late Minutes',
           'Overtime Minutes'
         ],
@@ -338,11 +344,17 @@ class _HistoryTabState extends State<HistoryTab> {
       for (final r in records) {
         final ci = HrSafety.date(r['clockIn']);
         final co = HrSafety.date(r['clockOut']);
+        final rawStatus = HrSafety.text(r['status']);
+        final statusLabel = attendanceStatusLabel[rawStatus] ?? rawStatus.toUpperCase();
+
         double calcHours = 0.0;
         if (ci != null && co != null) {
           calcHours = co.difference(ci).inSeconds / 3600.0;
           if (calcHours < 0) calcHours = 0.0;
         }
+
+        final double totalH = (r['totalHoursWorked'] as num?)?.toDouble() ?? calcHours;
+        final int breakMin = extractAttendanceBreakMinutes(r);
 
         rows.add([
           HrSafety.text(r['staffName']),
@@ -352,8 +364,9 @@ class _HistoryTabState extends State<HistoryTab> {
           HrSafety.text(r['scheduledEnd']),
           ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
           co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
-          HrSafety.text(r['status']),
-          (r['totalHoursWorked'] as num?)?.toDouble() ?? calcHours,
+          statusLabel,
+          totalH > 0 ? totalH.toStringAsFixed(2) : '0.00',
+          HrSafety.integer(breakMin),
           HrSafety.integer(r['lateMinutes']),
           HrSafety.integer(r['overtimeMinutes']),
         ]);
@@ -361,17 +374,20 @@ class _HistoryTabState extends State<HistoryTab> {
 
       final csvData = const ListToCsvConverter().convert(rows);
       final bytes = Uint8List.fromList(utf8.encode(csvData));
+      final startStr = '${widget.startDate.year}-${widget.startDate.month.toString().padLeft(2, '0')}-${widget.startDate.day.toString().padLeft(2, '0')}';
+      final endStr = '${widget.endDate.year}-${widget.endDate.month.toString().padLeft(2, '0')}-${widget.endDate.day.toString().padLeft(2, '0')}';
+      final fileName = 'attendance_report_${startStr}_to_$endStr.csv';
+
       await FileSaver.instance.saveFile(
-        name:
-            'attendance_history_${TimeUtils.nowQatar().millisecondsSinceEpoch}.csv',
+        name: fileName,
         bytes: bytes,
         mimeType: MimeType.csv,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Attendance CSV is ready.'),
-            backgroundColor: Color(0xFF22C55E),
+          SnackBar(
+            content: Text('Attendance report downloaded ($fileName).'),
+            backgroundColor: const Color(0xFF22C55E),
           ),
         );
       }
@@ -398,37 +414,6 @@ class _HistoryTabState extends State<HistoryTab> {
       if (mounted) setState(() => _exportingCsv = false);
     }
   }
-
-  Widget _summaryChip(
-    BuildContext context,
-    String label,
-    IconData icon,
-    Color color,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class DateRangeButton extends StatelessWidget {
@@ -449,11 +434,19 @@ class DateRangeButton extends StatelessWidget {
     final theme = Theme.of(context);
     return InkWell(
       onTap: () async {
+        final now = TimeUtils.nowQatar();
+        final yesterday = DateTime(now.year, now.month, now.day)
+            .subtract(const Duration(days: 1));
+        final initialStart = start.isAfter(yesterday) ? yesterday : start;
+        final initialEnd = end.isAfter(yesterday)
+            ? yesterday
+            : (end.isBefore(initialStart) ? initialStart : end);
+
         final range = await showDateRangePicker(
           context: context,
           firstDate: DateTime(2024),
-          lastDate: TimeUtils.nowQatar(),
-          initialDateRange: DateTimeRange(start: start, end: end),
+          lastDate: yesterday,
+          initialDateRange: DateTimeRange(start: initialStart, end: initialEnd),
           builder: (ctx, child) => Theme(
             data: Theme.of(ctx).copyWith(
               colorScheme:
@@ -598,6 +591,173 @@ class StatusFilterChip extends StatelessWidget {
               Icons.arrow_drop_down,
               size: 16,
               color: selected != null ? Colors.white : Colors.grey,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class HistoryKpiRow extends StatelessWidget {
+  final List<Map<String, dynamic>> records;
+  final Color primaryColor;
+
+  const HistoryKpiRow({
+    super.key,
+    required this.records,
+    required this.primaryColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    double totalHours = 0.0;
+    int lateCount = 0;
+    double overtimeHours = 0.0;
+    int totalBreakMinutes = 0;
+
+    for (final r in records) {
+      final ci = HrSafety.date(r['clockIn']);
+      final co = HrSafety.date(r['clockOut']);
+      final double h = calculateAttendanceHours(
+        storedHours: r['totalHoursWorked'],
+        clockIn: ci,
+        clockOut: co,
+      );
+      totalHours += h;
+
+      final status = r['status'] as String? ?? '';
+      if (status == 'late' || status == 'very_late') {
+        lateCount++;
+      }
+
+      final otMin = (r['overtimeMinutes'] as num?)?.toInt() ?? 0;
+      if (otMin > 0) {
+        overtimeHours += otMin / 60.0;
+      }
+
+      totalBreakMinutes += extractAttendanceBreakMinutes(r);
+    }
+
+    final items = [
+      _kpi(
+        context,
+        'Records in Scope',
+        records.length.toString(),
+        Icons.list_alt_rounded,
+        primaryColor,
+      ),
+      _kpi(
+        context,
+        'Total Hours Worked',
+        totalHours > 0 ? '${totalHours.toStringAsFixed(1)} hrs' : '0 hrs',
+        Icons.access_time_filled_rounded,
+        const Color(0xFF22C55E),
+      ),
+      _kpi(
+        context,
+        'Total Breaks',
+        totalBreakMinutes > 0 ? formatBreakDuration(totalBreakMinutes) : '0m',
+        Icons.coffee_rounded,
+        const Color(0xFFF97316),
+      ),
+      _kpi(
+        context,
+        'Late Occurrences',
+        lateCount.toString(),
+        Icons.timer_off_rounded,
+        const Color(0xFFF59E0B),
+      ),
+      _kpi(
+        context,
+        'Overtime Logged',
+        overtimeHours > 0 ? '${overtimeHours.toStringAsFixed(1)} hrs' : '0 hrs',
+        Icons.more_time_rounded,
+        const Color(0xFF8B5CF6),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 760) {
+          final tileWidth = constraints.maxWidth < 420
+              ? constraints.maxWidth
+              : (constraints.maxWidth - 16) / 2;
+          return Wrap(
+            spacing: 16,
+            runSpacing: 16,
+            children: items
+                .map((item) => SizedBox(width: tileWidth, child: item))
+                .toList(),
+          );
+        }
+
+        return Row(
+          children: [
+            for (int i = 0; i < items.length; i++) ...[
+              Expanded(child: items[i]),
+              if (i != items.length - 1) const SizedBox(width: 16),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _kpi(
+    BuildContext context,
+    String label,
+    String value,
+    IconData icon,
+    Color color,
+  ) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final colors = context.appColors;
+
+    return Semantics(
+      label: '$label: $value',
+      container: true,
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: colors.border),
+        ),
+        child: Stack(
+          children: [
+            Positioned(
+              top: 0,
+              right: 0,
+              child: Icon(
+                icon,
+                color: color.withValues(alpha: isDark ? 0.15 : 0.06),
+                size: 40,
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label.toUpperCase(),
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.5,
+                    color: colors.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w900,
+                    color: color,
+                  ),
+                ),
+              ],
             ),
           ],
         ),

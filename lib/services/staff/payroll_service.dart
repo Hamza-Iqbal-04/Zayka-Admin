@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:crypto/crypto.dart';
@@ -7,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import 'attendance_mutation_service.dart';
 import 'hr_safety.dart';
 import 'payroll_config_service.dart';
 
@@ -20,6 +22,11 @@ double _payrollDoubleFromValue(dynamic value) {
     return parsed != null && parsed.isFinite ? parsed : 0.0;
   }
   return 0.0;
+}
+
+double _sanitizeMoney(double v) {
+  if (!v.isFinite) return 0.0;
+  return double.parse(v.toStringAsFixed(2));
 }
 
 int _payrollIntFromValue(dynamic value, {int fallback = 0}) {
@@ -164,6 +171,21 @@ class PayrollSummary {
   final DateTime? startDate;
   final DateTime? endDate;
 
+  /// Statutory warning under Qatar Labor Law Article 70 (deductions exceed 50% of gross wage)
+  final bool hasDeductionWarning;
+
+  /// Statutory warning under Qatar Minimum Wage Law No. 17 of 2020 (basic wage < QAR 1,000)
+  final bool hasMinWageWarning;
+
+  /// Qatar ID or Resident ID for WPS / SIF bank compliance
+  final String qid;
+
+  /// Bank Name / BIC for WPS payment
+  final String bankName;
+
+  /// IBAN account number for WPS payment
+  final String iban;
+
   const PayrollSummary({
     required this.staffId,
     required this.staffName,
@@ -208,6 +230,11 @@ class PayrollSummary {
     required this.computedAt,
     this.startDate,
     this.endDate,
+    this.hasDeductionWarning = false,
+    this.hasMinWageWarning = false,
+    this.qid = '',
+    this.bankName = '',
+    this.iban = '',
   });
 
   double get totalAllowancePay => housingAllowance + transportAllowance;
@@ -261,6 +288,11 @@ class PayrollSummary {
         'computedAt': Timestamp.fromDate(computedAt),
         'startDate': startDate != null ? Timestamp.fromDate(startDate!) : null,
         'endDate': endDate != null ? Timestamp.fromDate(endDate!) : null,
+        'hasDeductionWarning': hasDeductionWarning,
+        'hasMinWageWarning': hasMinWageWarning,
+        'qid': qid,
+        'bankName': bankName,
+        'iban': iban,
       };
 
   factory PayrollSummary.fromMap(Map<String, dynamic> d) => PayrollSummary(
@@ -326,6 +358,11 @@ class PayrollSummary {
         computedAt: _payrollDateFromValue(d['computedAt']),
         startDate: d['startDate'] != null ? _payrollDateFromValue(d['startDate']) : null,
         endDate: d['endDate'] != null ? _payrollDateFromValue(d['endDate']) : null,
+        hasDeductionWarning: d['hasDeductionWarning'] as bool? ?? false,
+        hasMinWageWarning: d['hasMinWageWarning'] as bool? ?? false,
+        qid: d['qid'] as String? ?? '',
+        bankName: d['bankName'] as String? ?? '',
+        iban: d['iban'] as String? ?? '',
       );
 }
 
@@ -347,6 +384,10 @@ class PayrollRun {
   final double totalDeductions;
   final DateTime? startDate;
   final DateTime? endDate;
+  final String? reopenedBy;
+  final String? reopenReason;
+  final DateTime? reopenedAt;
+  final int revision;
 
   const PayrollRun({
     required this.id,
@@ -366,7 +407,18 @@ class PayrollRun {
     this.totalDeductions = 0,
     this.startDate,
     this.endDate,
+    this.reopenedBy,
+    this.reopenReason,
+    this.reopenedAt,
+    this.revision = 1,
   });
+
+  bool get isReopened {
+    final s = status.toLowerCase().trim();
+    return s == 'reopened' || s == 'unlocked';
+  }
+
+  bool get isPaid => status.toLowerCase().trim() == 'paid';
 
   double get adjustedTotalNetPay {
     double total = totalNetPay;
@@ -418,10 +470,16 @@ class PayrollRun {
       corrections: parsedCorrections,
       configSnapshot: (d['configSnapshot'] as Map<String, dynamic>?) ?? {},
       totalNetPay: _payrollDoubleFromValue(d['totalNetPay']),
-      totalGrossPay: computedGross > 0 ? computedGross : storedGross,
+      totalGrossPay: storedGross > 0 ? storedGross : computedGross,
       totalDeductions: _payrollDoubleFromValue(d['totalDeductions']),
       startDate: d['startDate'] != null ? _payrollDateFromValue(d['startDate']) : null,
       endDate: d['endDate'] != null ? _payrollDateFromValue(d['endDate']) : null,
+      reopenedBy: d['reopenedBy'] as String? ?? d['unlockedBy'] as String?,
+      reopenReason: d['reopenReason'] as String? ?? d['unlockReason'] as String?,
+      reopenedAt: d['reopenedAt'] != null
+          ? _payrollDateFromValue(d['reopenedAt'])
+          : (d['unlockedAt'] != null ? _payrollDateFromValue(d['unlockedAt']) : null),
+      revision: _payrollIntFromValue(d['revision'], fallback: 1),
     );
   }
 
@@ -435,6 +493,10 @@ class PayrollRun {
     double? totalDeductions,
     DateTime? startDate,
     DateTime? endDate,
+    String? reopenedBy,
+    String? reopenReason,
+    DateTime? reopenedAt,
+    int? revision,
   }) {
     return PayrollRun(
       id: id,
@@ -454,6 +516,10 @@ class PayrollRun {
       totalDeductions: totalDeductions ?? this.totalDeductions,
       startDate: startDate ?? this.startDate,
       endDate: endDate ?? this.endDate,
+      reopenedBy: reopenedBy ?? this.reopenedBy,
+      reopenReason: reopenReason ?? this.reopenReason,
+      reopenedAt: reopenedAt ?? this.reopenedAt,
+      revision: revision ?? this.revision,
     );
   }
 
@@ -654,20 +720,29 @@ class PayrollComputeResult {
 
 class PayrollService {
   final FirebaseFirestore _db;
-  static bool _saveInProgress = false;
-  PayrollService({FirebaseFirestore? firestore}) : _db = firestore ?? FirebaseFirestore.instance;
+  final AttendanceMutationService? _mutationService;
+  bool _saveInProgress = false;
+  PayrollService({FirebaseFirestore? firestore, AttendanceMutationService? mutationService})
+      : _db = firestore ?? FirebaseFirestore.instance,
+        _mutationService = mutationService;
   static const String payrollFeatureDisabledMessage =
       'Payroll salary expenses require both Payroll and Attendance to be enabled for this tier.';
 
   static const Set<String> _presentStatuses = {
     'present', 'early', 'late', 'very_late', 'overtime', 'regularized',
     'unscheduled_present',
-    'auto_closed',
     'approved_leave', // Paid leave — treated as present, no deduction
   };
+  static Set<String> get presentStatuses => Set.unmodifiable(_presentStatuses);
   static const Set<String> _lateStatuses = {'late', 'very_late'};
   static const Set<String> _partialStatuses = {'partial_shift', 'early_leave'};
   static const int _standardDayMinutes = 480;
+  /// Overtime trigger in the payroll _compute fallback path.
+  /// Must match the default value of `overtime_trigger_minutes` in the
+  /// attendance config (staff_service) so both subsystems agree on when
+  /// overtime starts. Only used when stored overtimeMinutes == 0 AND we are
+  /// falling back to recomputing from raw timestamps.
+  static const int _overtimeTriggerFallbackMinutes = 10;
 
   Future<void> _assertPayrollExpenseCreationEnabled() async {
     await HrSafety.requirePayrollEnabled(
@@ -767,7 +842,7 @@ class PayrollService {
           final sid = data['staffId'] as String? ?? '';
           if (sid.isEmpty) continue;
           if (result.containsKey(sid)) continue; // already have the most recent
-          final salary = _doubleFromValue(
+          final salary = _payrollDoubleFromValue(
             data['salary'] ?? data['monthlySalary'],
           );
           result[sid] = salary;
@@ -785,7 +860,7 @@ class PayrollService {
       final doc = staffDocsById[sid];
       if (doc == null || !doc.exists) continue;
       final data = doc.data() as Map<String, dynamic>? ?? {};
-      result[sid] = _doubleFromValue(data['salary']);
+      result[sid] = _payrollDoubleFromValue(data['salary']);
     }
     return result;
   }
@@ -810,7 +885,7 @@ class PayrollService {
           final snapshot = snap.docs.first.data();
           if (snapshot.containsKey('salary') ||
               snapshot.containsKey('monthlySalary')) {
-            return _doubleFromValue(
+            return _payrollDoubleFromValue(
                 snapshot['salary'] ?? snapshot['monthlySalary']);
           }
         }
@@ -840,7 +915,7 @@ class PayrollService {
           if (snapshot != null &&
               (snapshot.containsKey('salary') ||
                   snapshot.containsKey('monthlySalary'))) {
-            return _doubleFromValue(
+            return _payrollDoubleFromValue(
                 snapshot['salary'] ?? snapshot['monthlySalary']);
           }
         } else {
@@ -876,11 +951,18 @@ class PayrollService {
     List<String> staffBranchIds = [];
     DateTime? joiningDate;
     DateTime? createdAt;
+    String qid = '';
+    String bankName = '';
+    String iban = '';
     final staffDoc = await _db.collection('staff').doc(staffId).get();
     if (staffDoc.exists) {
       final data = staffDoc.data() ?? {};
       joiningDate = _nullableDateFromValue(data['joiningDate']);
       createdAt = _nullableDateFromValue(data['createdAt']);
+      qid = data['qid']?.toString().trim() ?? '';
+      bankName = data['bankName']?.toString().trim() ?? '';
+      iban = data['iban']?.toString().trim() ??
+          (data['bankAccount']?.toString().trim() ?? '');
       if (records.isEmpty) {
         staffBranchIds = _payrollBranchIdsFromValue(data['branchIds']);
       }
@@ -925,6 +1007,9 @@ class PayrollService {
       shifts: staffShifts,
       joiningDate: joiningDate,
       createdAt: createdAt,
+      qid: qid,
+      bankName: bankName,
+      iban: iban,
     );
   }
 
@@ -1042,7 +1127,11 @@ class PayrollService {
         final status = runData['status']?.toString().toLowerCase().trim() ?? '';
         runStatuses[runDoc.id] = status;
 
-        if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
+        if (status == 'cancelled' ||
+            status == 'voided' ||
+            status == 'deleted' ||
+            status == 'reopened' ||
+            status == 'unlocked') {
           continue;
         }
         final runScopeKey = runData['scopeKey']?.toString() ??
@@ -1090,7 +1179,10 @@ class PayrollService {
                 .collection('summaries')
                 .get();
             summariesList = subSnap.docs.map((d) => d.data()).toList();
-          } catch (_) {}
+          } catch (e) {
+            debugPrint(
+                '⚠️ [Payroll] Error loading subcollection summaries for run ${runDoc.id}: $e');
+          }
         }
         for (final summary in summariesList) {
           final staffId = summary['staffId']?.toString() ?? '';
@@ -1114,8 +1206,12 @@ class PayrollService {
         final lockRunId = data['payrollRunId']?.toString().trim() ?? '';
         if (lockRunId.isNotEmpty && lockRunId != existingRunId) {
           final status = runStatuses[lockRunId]?.toLowerCase().trim() ?? '';
-          if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
-            // Dynamic unlock: this run is cancelled/inactive, allow this attendance record
+          if (status == 'cancelled' ||
+              status == 'voided' ||
+              status == 'deleted' ||
+              status == 'reopened' ||
+              status == 'unlocked') {
+            // Dynamic unlock: this run is cancelled/inactive/reopened, allow this attendance record
             data['payrollLocked'] = false;
             data['payrollRunId'] = null;
           } else {
@@ -1207,7 +1303,7 @@ class PayrollService {
       );
       // Use pre-fetched salary; fall back to current staff doc salary.
       final salary =
-          resolvedSalaries[sid] ?? _doubleFromValue(sd['salary']);
+          resolvedSalaries[sid] ?? _payrollDoubleFromValue(sd['salary']);
 
       summaries.add(_compute(
         staffId: sid,
@@ -1223,6 +1319,10 @@ class PayrollService {
         shifts: shiftsByStaff[sid] ?? const [],
         joiningDate: _nullableDateFromValue(sd['joiningDate']),
         createdAt: _nullableDateFromValue(sd['createdAt']),
+        qid: sd['qid']?.toString().trim() ?? '',
+        bankName: sd['bankName']?.toString().trim() ?? '',
+        iban: sd['iban']?.toString().trim() ??
+            (sd['bankAccount']?.toString().trim() ?? ''),
       ));
     }
     summaries.sort((a, b) => a.staffName.compareTo(b.staffName));
@@ -1309,10 +1409,43 @@ class PayrollService {
 
       final runAtTime = DateTime.now();
 
+      // In production runtime, route to server-authoritative finalizePayrollRun
+      if (_mutationService != null || !kDebugMode) {
+        try {
+          final res = await (_mutationService ?? AttendanceMutationService()).finalizePayrollRun(
+            startDate: DateFormat('yyyy-MM-dd').format(startDate),
+            endDate: DateFormat('yyyy-MM-dd').format(endDate),
+            branchIds: normalizedBranchIds,
+            summaries: summaries.map((s) => s.toMap()).toList(),
+            configSnapshot: defaultConfigMap,
+            existingRunId: existingRunId,
+            forceRegenerate: forceRegenerate,
+          );
+          final finalizedRunId = res['runDocId']?.toString() ?? runDocId;
+          debugPrint('✅ [Payroll] Finalized via Cloud Function: $finalizedRunId');
+          return finalizedRunId;
+        } catch (e) {
+          if (e.toString().contains('already approved and locked') ||
+              e.toString().contains('already locked by run') ||
+              e.toString().contains('Cannot finalize payroll') ||
+              e.toString().contains('authorization') ||
+              e.toString().contains('permission')) {
+            rethrow;
+          }
+          debugPrint('ℹ️ [Payroll] Fallback to direct transaction commit: $e');
+        }
+      }
+
       await _db.runTransaction((transaction) async {
         final existingRun = await transaction.get(docRef);
         final existingRunData = existingRun.data();
-        if (existingRun.exists && !forceRegenerate) {
+        final existingStatus =
+            existingRunData?['status']?.toString().toLowerCase().trim() ?? '';
+        final isReopenedOrVoid = existingStatus == 'reopened' ||
+            existingStatus == 'unlocked' ||
+            existingStatus == 'cancelled' ||
+            existingStatus == 'voided';
+        if (existingRun.exists && !forceRegenerate && !isReopenedOrVoid) {
           throw Exception(
               'This payroll period is already approved and locked. Add an adjustment instead of regenerating the run.');
         }
@@ -1348,7 +1481,9 @@ class PayrollService {
               previewData['status']?.toString().toLowerCase().trim() ?? '';
           if (previewStatus == 'cancelled' ||
               previewStatus == 'voided' ||
-              previewStatus == 'deleted') {
+              previewStatus == 'deleted' ||
+              previewStatus == 'reopened' ||
+              previewStatus == 'unlocked') {
             continue;
           }
 
@@ -1478,6 +1613,9 @@ class PayrollService {
                   return map;
                 }).toList(),
           'status': 'approved',
+          'isLocked': true,
+          'lockedAt': FieldValue.serverTimestamp(),
+          'lockedBy': runBy,
           'configSnapshot': defaultConfigMap,
           'configSnapshotsByBranch': configSnapshotsByBranch,
           'linkedExpenseId': linkedExpenseId,
@@ -1485,6 +1623,9 @@ class PayrollService {
         };
         if (!existingRun.exists) {
           runData['createdAt'] = FieldValue.serverTimestamp();
+          runData['revision'] = 1;
+        } else {
+          runData['revision'] = FieldValue.increment(1);
         }
 
         final generatedExpenseData = _buildLinkedPayrollExpenseData(
@@ -1535,14 +1676,37 @@ class PayrollService {
         runAtTime: runAtTime,
       );
 
-      await _lockAttendanceForPayrollRun(
-        runId: runDocId,
-        startDate: startDate,
-        endDate: endDate,
-        scopeKey: scopeKey,
-        runBy: runBy,
-        summaries: summaries,
-      );
+      // HIGH-2: Wrap attendance locking outside the transaction in try/catch.
+      // A partial lock is non-fatal; the payroll run itself is already committed.
+      // The attendanceLockStatus field lets reconciliation processes detect and retry.
+      try {
+        await _lockAttendanceForPayrollRun(
+          runId: runDocId,
+          startDate: startDate,
+          endDate: endDate,
+          scopeKey: scopeKey,
+          runBy: runBy,
+          summaries: summaries,
+        );
+        await _db.collection('payroll_runs').doc(runDocId).update({
+          'attendanceLockStatus': 'complete',
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      } catch (lockError) {
+        debugPrint('⚠️ [Payroll] Attendance locking incomplete: $lockError');
+        try {
+          await _db.collection('payroll_runs').doc(runDocId).update({
+            'attendanceLockStatus': 'partial',
+            'attendanceLockError': lockError.toString().substring(
+              0,
+              lockError.toString().length.clamp(0, 500),
+            ),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        } catch (_) {
+          // Best-effort status update — do not surface to user
+        }
+      }
       await _auditPayrollEvent(
         type: 'payroll_run_saved',
         runId: runDocId,
@@ -1573,6 +1737,20 @@ class PayrollService {
   }) async {
     final summariesRef =
         _db.collection('payroll_runs').doc(runId).collection('summaries');
+
+    // Prune orphaned subcollection docs from prior runs (e.g. if roster changed upon recalculation)
+    try {
+      final existingDocs = await summariesRef.get();
+      final newStaffIds = summaries.map((s) => s.staffId).toSet();
+      for (final doc in existingDocs.docs) {
+        if (!newStaffIds.contains(doc.id)) {
+          await doc.reference.delete();
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Payroll] Error pruning subcollection summaries: $e');
+    }
+
     for (var i = 0; i < summaries.length; i += 400) {
       final batch = _db.batch();
       final chunk =
@@ -1925,6 +2103,26 @@ class PayrollService {
           _assertLinkedExpenseMutableForAdjustment(expData);
         }
 
+        final staffData = _staffSummaryForAdjustment(data, staffId);
+        final staffBaseNet = _payrollDoubleFromValue(staffData['netPay']);
+
+        // Calculate current net pay for this staff member including prior adjustments
+        double currentStaffNet = staffBaseNet;
+        for (final a in list) {
+          final amt = _payrollDoubleFromValue(a['amount']);
+          if (a['type'] == 'bonus') {
+            currentStaffNet += amt;
+          } else if (a['type'] == 'deduction') {
+            currentStaffNet -= amt;
+          }
+        }
+
+        if (type == 'deduction' && amount > currentStaffNet) {
+          throw StateError(
+            'Deduction amount ($amount) cannot exceed staff member\'s net pay ($currentStaffNet).',
+          );
+        }
+
         list.add({
           'id': adjustmentId,
           'operationId': adjustmentId,
@@ -1939,6 +2137,8 @@ class PayrollService {
         newAdjMap[staffId] = list;
 
         double adjustedTotal = (data['totalNetPay'] as num?)?.toDouble() ?? 0;
+        // CRIT-A: Guard against NaN/Infinity/negative corruption on base total
+        if (!adjustedTotal.isFinite || adjustedTotal < 0) adjustedTotal = 0;
         for (final l in newAdjMap.values) {
           if (l is List) {
             for (final a in l) {
@@ -1948,6 +2148,12 @@ class PayrollService {
               }
             }
           }
+        }
+
+        if (adjustedTotal < 0) {
+          throw StateError(
+            'Adjustments would result in a negative payroll total ($adjustedTotal). Deduction cannot exceed net pay.',
+          );
         }
 
         tx.update(docRef, {
@@ -1961,16 +2167,16 @@ class PayrollService {
           final payments = expData['paymentHistory'] as List? ?? const [];
           final paidAmount = payments.fold<double>(0.0, (runningSum, raw) {
             if (raw is! Map) return runningSum;
-            return runningSum + _doubleFromValue(raw['amount']);
+            return runningSum + _payrollDoubleFromValue(raw['amount']);
           });
           final balanceDue = (adjustedTotal - paidAmount)
               .clamp(0.0, double.infinity)
               .toDouble();
           tx.update(expRef, {
             'amount': adjustedTotal,
-            'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
+            'basePayrollAmount': _payrollDoubleFromValue(data['totalNetPay']),
             'payrollBreakdown.adjustedNetPay': adjustedTotal,
-            'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
+            'payrollBreakdown.netPay': _payrollDoubleFromValue(data['totalNetPay']),
             'status': balanceDue <= 0.01 ? 'completed' : 'active',
             'frequency': 'oneTime',
             'lastPaidDate': expData['lastPaidDate'],
@@ -2068,6 +2274,8 @@ class PayrollService {
         newAdjMap[staffId] = list;
 
         double adjustedTotal = (data['totalNetPay'] as num?)?.toDouble() ?? 0;
+        // CRIT-A: Guard against NaN/Infinity/negative corruption on base total
+        if (!adjustedTotal.isFinite || adjustedTotal < 0) adjustedTotal = 0;
         for (final l in newAdjMap.values) {
           if (l is List) {
             for (final a in l) {
@@ -2103,16 +2311,16 @@ class PayrollService {
           final payments = expData['paymentHistory'] as List? ?? const [];
           final paidAmount = payments.fold<double>(0.0, (runningSum, raw) {
             if (raw is! Map) return runningSum;
-            return runningSum + _doubleFromValue(raw['amount']);
+            return runningSum + _payrollDoubleFromValue(raw['amount']);
           });
           final balanceDue = (adjustedTotal - paidAmount)
               .clamp(0.0, double.infinity)
               .toDouble();
           tx.update(expRef, {
             'amount': adjustedTotal,
-            'basePayrollAmount': _doubleFromValue(data['totalNetPay']),
+            'basePayrollAmount': _payrollDoubleFromValue(data['totalNetPay']),
             'payrollBreakdown.adjustedNetPay': adjustedTotal,
-            'payrollBreakdown.netPay': _doubleFromValue(data['totalNetPay']),
+            'payrollBreakdown.netPay': _payrollDoubleFromValue(data['totalNetPay']),
             'status': balanceDue <= 0.01 ? 'completed' : 'active',
             'frequency': 'oneTime',
             'lastPaidDate': expData['lastPaidDate'],
@@ -2165,7 +2373,13 @@ class PayrollService {
 
     final deterministicDoc =
         await _db.collection('payroll_runs').doc(deterministicId).get();
-    if (deterministicDoc.exists) return deterministicDoc.id;
+    if (deterministicDoc.exists) {
+      final status =
+          deterministicDoc.data()?['status']?.toString().toLowerCase().trim() ?? '';
+      if (status != 'cancelled' && status != 'voided' && status != 'deleted') {
+        return deterministicDoc.id;
+      }
+    }
 
     try {
       final snap = await _db
@@ -2175,7 +2389,7 @@ class PayrollService {
       for (final doc in snap.docs) {
         final data = doc.data();
         final status = data['status']?.toString().toLowerCase().trim() ?? '';
-        if (status == 'cancelled' || status == 'voided') continue;
+        if (status == 'cancelled' || status == 'voided' || status == 'deleted') continue;
 
         DateTime runStart;
         DateTime runEnd;
@@ -2222,31 +2436,32 @@ class PayrollService {
     // existing All-Branches run covering the same period.
 
     try {
-      final startYear = startDate.year;
-      final endYear = endDate.year;
       final List<QueryDocumentSnapshot<Map<String, dynamic>>> snapDocs = [];
-
-      final startSnap = await _db
-          .collection('payroll_runs')
-          .where('year', isEqualTo: startYear)
-          .get();
-      snapDocs.addAll(startSnap.docs);
-
-      if (endYear != startYear) {
-        final endSnap = await _db
+      final seen = <String>{};
+      var cur = DateTime(startDate.year, startDate.month, 1);
+      final limit = DateTime(endDate.year, endDate.month + 1, 1);
+      while (cur.isBefore(limit)) {
+        final monthSnap = await _db
             .collection('payroll_runs')
-            .where('year', isEqualTo: endYear)
+            .where('year', isEqualTo: cur.year)
+            .where('month', isEqualTo: cur.month)
             .get();
-        final seen = snapDocs.map((d) => d.id).toSet();
-        for (final d in endSnap.docs) {
+        for (final d in monthSnap.docs) {
           if (seen.add(d.id)) snapDocs.add(d);
         }
+        cur = DateTime(cur.year, cur.month + 1, 1);
       }
 
       for (final doc in snapDocs) {
         final data = doc.data();
         final status = data['status']?.toString().toLowerCase().trim() ?? '';
-        if (status == 'cancelled' || status == 'voided' || status == 'deleted') continue;
+        if (status == 'cancelled' ||
+            status == 'voided' ||
+            status == 'deleted' ||
+            status == 'reopened' ||
+            status == 'unlocked') {
+          continue;
+        }
         final runBranches = _normalizeBranchIds(_payrollBranchIdsFromValue(data['branchIds']));
         // All-Branches (normalized.isEmpty) overlaps with any run.
         // A per-branch run also overlaps with an existing All-Branches run (runBranches.isEmpty).
@@ -2298,24 +2513,57 @@ class PayrollService {
     required String reason,
   }) async {
     await ConnectionUtils.requireOnline(action: 'delete payroll runs');
-    await _assertPayrollExpenseCreationEnabled();
-    if (runId.trim().isEmpty) {
+    final cleanRunId = runId.trim();
+    if (cleanRunId.isEmpty) {
       throw Exception('Payroll run reference is missing.');
     }
     final normalizedReason =
         reason.trim().isEmpty ? 'Payroll run was cancelled.' : reason.trim();
-    final docRef = _db.collection('payroll_runs').doc(runId);
+
+    // 1. Primary authoritative path: Cloud Function delegation
+    final mutationService = _mutationService ?? AttendanceMutationService();
+    try {
+      await mutationService.cancelPayrollRun(
+        runId: cleanRunId,
+        reason: normalizedReason,
+      );
+      return;
+    } catch (e) {
+      debugPrint('⚠️ [PayrollService.cancelPayrollRun] Cloud Function delegation failed, evaluating fallback: $e');
+      final msg = e.toString().toLowerCase();
+      // If it's a definitive business rule exception, surface it directly
+      if (msg.contains('disbursement') ||
+          msg.contains('recorded payment') ||
+          msg.contains('unauthorized') ||
+          msg.contains('permission-denied')) {
+        rethrow;
+      }
+      // Otherwise, gracefully fall back to client-side Firestore transaction
+    }
+
+    final docRef = _db.collection('payroll_runs').doc(cleanRunId);
     List<PayrollSummary> summariesToUnlock = [];
+    bool requiresManagerReview = false;
+    bool alreadyCancelled = false;
+
     await _db.runTransaction((transaction) async {
       final docSnap = await transaction.get(docRef);
-      if (!docSnap.exists) return;
-      final data = docSnap.data() ?? const <String, dynamic>{};
+      if (!docSnap.exists) {
+        throw Exception('Payroll run $cleanRunId does not exist.');
+      }
+      final rawData = docSnap.data();
+      final data = (rawData != null)
+          ? Map<String, dynamic>.from(rawData)
+          : <String, dynamic>{};
       final currentStatus = HrSafety.normalizeStatus(data['status']);
-      if (_isPayrollRunTerminal(currentStatus)) return;
-      final linkedExpenseId =
-          (data['linkedExpenseId'] as String?)?.trim().isNotEmpty == true
-              ? (data['linkedExpenseId'] as String).trim()
-              : 'payroll_$runId';
+      if (_isPayrollRunTerminal(currentStatus)) {
+        alreadyCancelled = true;
+        return; // Idempotent success
+      }
+      final rawExpenseId = (data['linkedExpenseId'] as String?)?.trim();
+      final linkedExpenseId = (rawExpenseId != null && rawExpenseId.isNotEmpty)
+          ? rawExpenseId
+          : PayrollService.buildPayrollExpenseId(cleanRunId);
       final expenseRef = _db.collection('expenses').doc(linkedExpenseId);
       final expenseSnap = await transaction.get(expenseRef);
 
@@ -2338,13 +2586,17 @@ class PayrollService {
             SetOptions(merge: true));
         return;
       }
-      final expenseData = expenseSnap.data() ?? const <String, dynamic>{};
+      final rawExpData = expenseSnap.data();
+      final expenseData = (rawExpData != null)
+          ? Map<String, dynamic>.from(rawExpData)
+          : <String, dynamic>{};
       final paymentHistory = expenseData['paymentHistory'] as List? ?? const [];
       final paidTotal = paymentHistory.fold<double>(0.0, (total, raw) {
         if (raw is! Map) return total;
         return total + _payrollDoubleFromValue(raw['amount']);
       });
       if (paidTotal > 0.01) {
+        requiresManagerReview = true;
         transaction.set(
             docRef,
             {
@@ -2406,15 +2658,159 @@ class PayrollService {
           SetOptions(merge: true));
     });
 
-    if (summariesToUnlock.isNotEmpty) {
-      await _unlockAttendanceForPayrollRun(summaries: summariesToUnlock);
+    if (!alreadyCancelled) {
+      // CRITICAL AUDIT FIX: Never unlock attendance for runs requiring manager review or with recorded disbursements!
+      if (!requiresManagerReview) {
+        await _unlockAttendanceForPayrollRun(
+          summaries: summariesToUnlock,
+          runId: cleanRunId,
+        );
+      }
+      await _auditPayrollEvent(
+        type: requiresManagerReview
+            ? 'payroll_cancellation_manager_review_required'
+            : 'payroll_run_cancelled',
+        runId: cleanRunId,
+        actor: cancelledBy,
+        data: {
+          'reason': normalizedReason,
+          'attendanceUnlocked': !requiresManagerReview,
+        },
+      );
     }
-    await _auditPayrollEvent(
-      type: 'payroll_run_cancelled',
-      runId: runId,
-      actor: cancelledBy,
-      data: {'reason': normalizedReason},
-    );
+  }
+
+  /// Unlocks an approved, un-disbursed payroll run and re-opens attendance records for edits/recalculation.
+  Future<void> unlockPayrollRun({
+    required String runId,
+    required String unlockedBy,
+    required String reason,
+  }) async {
+    final cleanRunId = runId.trim();
+    if (cleanRunId.isEmpty) {
+      throw Exception('Payroll run ID is required to unlock.');
+    }
+    final normalizedReason = reason.trim();
+    if (normalizedReason.isEmpty) {
+      throw Exception(
+          'A mandatory reason is required to unlock an approved payroll run.');
+    }
+
+    // 1. Primary authoritative path: Cloud Function delegation
+    final mutationService = _mutationService ?? AttendanceMutationService();
+    try {
+      await mutationService.unlockPayrollRun(
+        runId: cleanRunId,
+        reason: normalizedReason,
+      );
+      return;
+    } catch (e) {
+      debugPrint('⚠️ [PayrollService.unlockPayrollRun] Cloud Function delegation failed, evaluating fallback: $e');
+      final msg = e.toString().toLowerCase();
+      // If it's a definitive business rule exception, surface it directly
+      if (msg.contains('disbursement') ||
+          msg.contains('recorded disbursement') ||
+          msg.contains('payment') ||
+          msg.contains('unauthorized') ||
+          msg.contains('permission-denied') ||
+          msg.contains('already reopened') ||
+          msg.contains('already unlocked')) {
+        rethrow;
+      }
+      // Otherwise, gracefully fall back to client-side Firestore transaction
+    }
+
+    final docRef = _db.collection('payroll_runs').doc(cleanRunId);
+    List<PayrollSummary> summariesToUnlock = [];
+    bool alreadyUnlocked = false;
+
+    await _db.runTransaction((transaction) async {
+      final docSnap = await transaction.get(docRef);
+      if (!docSnap.exists) {
+        throw Exception('Payroll run $cleanRunId does not exist.');
+      }
+      final rawData = docSnap.data();
+      final data = (rawData != null)
+          ? Map<String, dynamic>.from(rawData)
+          : <String, dynamic>{};
+      final status = HrSafety.normalizeStatus(data['status']);
+      if (status == 'cancelled' || status == 'voided' || status == 'deleted') {
+        throw Exception('Cannot unlock a cancelled or voided payroll run.');
+      }
+      if (status == 'reopened' || status == 'unlocked') {
+        alreadyUnlocked = true;
+        return; // Idempotent success
+      }
+
+      final rawExpenseId = (data['linkedExpenseId'] as String?)?.trim();
+      final expenseId = (rawExpenseId != null && rawExpenseId.isNotEmpty)
+          ? rawExpenseId
+          : PayrollService.buildPayrollExpenseId(cleanRunId);
+      final expenseRef = _db.collection('expenses').doc(expenseId);
+      final expenseSnap = await transaction.get(expenseRef);
+      final rawExpData = expenseSnap.data();
+      final expenseData = (expenseSnap.exists && rawExpData != null)
+          ? Map<String, dynamic>.from(rawExpData)
+          : null;
+
+      if (_expenseHasPaymentHistory(expenseData)) {
+        throw Exception(
+          'Cannot unlock a payroll run with recorded disbursements or payments. '
+          'To maintain accounting reconciliation, process an adjustment via Payroll Corrections or void existing payments first.',
+        );
+      }
+
+      final runObj = PayrollRun.tryFromFirestore(docSnap);
+      if (runObj != null) {
+        summariesToUnlock = runObj.summaries;
+      }
+
+      transaction.set(
+        docRef,
+        {
+          'status': 'reopened',
+          'isLocked': false,
+          'unlockedAt': FieldValue.serverTimestamp(),
+          'unlockedBy': unlockedBy,
+          'unlockReason': normalizedReason,
+          'reopenedAt': FieldValue.serverTimestamp(),
+          'reopenedBy': unlockedBy,
+          'reopenReason': normalizedReason,
+          'revision': FieldValue.increment(1),
+          'attendanceLockStatus': 'unlocked',
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+
+      if (expenseSnap.exists) {
+        transaction.set(
+          expenseRef,
+          {
+            'status': 'reopened',
+            'payableStatus': 'reopened',
+            'reopenedAt': FieldValue.serverTimestamp(),
+            'reopenedBy': unlockedBy,
+            'reopenReason': normalizedReason,
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+      }
+    });
+
+    if (!alreadyUnlocked) {
+      await _unlockAttendanceForPayrollRun(
+        summaries: summariesToUnlock,
+        runId: cleanRunId,
+      );
+      await _auditPayrollEvent(
+        type: 'payroll_run_unlocked',
+        runId: cleanRunId,
+        actor: unlockedBy,
+        data: {'reason': normalizedReason},
+      );
+    }
   }
 
   bool _payrollRunAllowsAdjustmentOrCorrection(String status) {
@@ -2458,18 +2854,14 @@ class PayrollService {
   ) {
     final summaries = _payrollMapListFromValue(runData['summaries']);
     for (final summary in summaries) {
-      if (summary['staffId']?.toString() == staffId) {
+      if (summary['staffId']?.toString() == staffId ||
+          summary['staffEmail']?.toString() == staffId) {
         return summary;
       }
     }
-    return {
-      'staffId': staffId,
-      'staffName': staffId,
-      'staffEmail': '',
-      'staffRole': '',
-      'netPay': 0.0,
-      'branchIds': runData['branchIds'],
-    };
+    throw ArgumentError(
+      'Staff member $staffId is not included in this payroll run.',
+    );
   }
 
   Map<String, dynamic> _buildPayrollCorrectionSummary({
@@ -2737,6 +3129,7 @@ class PayrollService {
 
   Future<void> _unlockAttendanceForPayrollRun({
     required List<PayrollSummary> summaries,
+    String? runId,
   }) async {
     final docIds = <String>{};
     for (final summary in summaries) {
@@ -2745,28 +3138,105 @@ class PayrollService {
         if (id.isNotEmpty) docIds.add(id);
       }
     }
+    // Fallback: If snapshots were stripped (e.g. runs > 80 staff) or not available in root doc,
+    // query attendance records directly by payrollRunId to ensure 100% attendance restoration.
+    if (runId != null && runId.isNotEmpty) {
+      try {
+        final lockedSnaps = await _db
+            .collection('attendance')
+            .where('payrollRunId', isEqualTo: runId)
+            .get();
+        for (final doc in lockedSnaps.docs) {
+          docIds.add(doc.id);
+        }
+      } catch (e) {
+        debugPrint(
+            '⚠️ [Payroll] Error querying locked attendance by payrollRunId $runId: $e');
+      }
+    }
     if (docIds.isEmpty) return;
 
     final ids = docIds.toList()..sort();
-    for (var i = 0; i < ids.length; i += 450) {
+    for (var i = 0; i < ids.length; i += 30) {
+      final chunk = ids.sublist(i, (i + 30).clamp(0, ids.length));
       final batch = _db.batch();
-      final chunk = ids.sublist(i, (i + 450).clamp(0, ids.length));
-      for (final id in chunk) {
-        batch.set(
-          _db.collection('attendance').doc(id),
-          {
-            'payrollLocked': false,
-            'payrollRunId': null,
-            'payrollPeriodKey': null,
-            'payrollScopeKey': null,
-            'payrollLockedAt': null,
-            'payrollLockedBy': null,
-            'lastUpdated': FieldValue.serverTimestamp(),
-          },
-          SetOptions(merge: true),
-        );
+      var count = 0;
+
+      if (runId != null && runId.isNotEmpty) {
+        List<DocumentSnapshot<Map<String, dynamic>>> snaps = [];
+        try {
+          snaps = await Future.wait(
+            chunk.map((id) => _db.collection('attendance').doc(id).get()),
+          );
+        } catch (e) {
+          debugPrint('⚠️ [Payroll] Error fetching attendance chunk for unlock: $e');
+        }
+        for (final doc in snaps) {
+          if (!doc.exists) continue;
+          final rawData = doc.data();
+          final currentRunId = (rawData != null)
+              ? rawData['payrollRunId']?.toString().trim()
+              : null;
+          if (currentRunId == null || currentRunId == runId) {
+            batch.set(
+              doc.reference,
+              {
+                'payrollLocked': false,
+                'payrollRunId': null,
+                'payrollPeriodKey': null,
+                'payrollScopeKey': null,
+                'payrollLockedAt': null,
+                'payrollLockedBy': null,
+                'lastUpdated': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true),
+            );
+            count++;
+          }
+        }
+      } else {
+        for (final id in chunk) {
+          batch.set(
+            _db.collection('attendance').doc(id),
+            {
+              'payrollLocked': false,
+              'payrollRunId': null,
+              'payrollPeriodKey': null,
+              'payrollScopeKey': null,
+              'payrollLockedAt': null,
+              'payrollLockedBy': null,
+              'lastUpdated': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true),
+          );
+          count++;
+        }
       }
-      await batch.commit();
+      if (count > 0) {
+        try {
+          await batch.commit();
+        } catch (e) {
+          debugPrint('⚠️ [Payroll] Batch commit failed unlocking attendance chunk ($e), attempting individual doc updates:');
+          for (final id in chunk) {
+            try {
+              await _db.collection('attendance').doc(id).set(
+                {
+                  'payrollLocked': false,
+                  'payrollRunId': null,
+                  'payrollPeriodKey': null,
+                  'payrollScopeKey': null,
+                  'payrollLockedAt': null,
+                  'payrollLockedBy': null,
+                  'lastUpdated': FieldValue.serverTimestamp(),
+                },
+                SetOptions(merge: true),
+              );
+            } catch (singleErr) {
+              debugPrint('⚠️ [Payroll] Could not unlock single attendance doc $id: $singleErr');
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2889,10 +3359,12 @@ class PayrollService {
       // ─────────────────────────────────────────────────────────────────────
 
       if (run == null) {
+        final configService = PayrollConfigService();
+        await configService.load();
         final computeResult = await computeForBranch(
           startDate: DateTime(year, month, 1),
           endDate: DateTime(year, month + 1, 0),
-          config: PayrollConfigService(),
+          config: configService,
           branchIds: normalizedBranchIds,
         );
         final payableSummaries = computeResult.summaries.where((summary) {
@@ -3007,6 +3479,9 @@ class PayrollService {
     List<Map<String, dynamic>> shifts = const [],
     DateTime? joiningDate,
     DateTime? createdAt,
+    String qid = '',
+    String bankName = '',
+    String iban = '',
   }) {
     final periodEnd = DateTime(endDate.year, endDate.month, endDate.day, 23, 59, 59, 999);
     final employeeStartDate = joiningDate ?? createdAt ?? DateTime(1970, 1, 1);
@@ -3015,6 +3490,8 @@ class PayrollService {
 
     // Case 1: Employee was hired/registered AFTER the payroll period
     if (employeeStartDate.isAfter(periodEnd)) {
+      final minWageThreshold =
+          config.enableMinimumWage ? config.minimumWageFloor : 1000.0;
       return PayrollSummary(
         staffId: staffId,
         staffName: staffName,
@@ -3058,6 +3535,11 @@ class PayrollService {
         computedAt: TimeUtils.nowQatar(),
         startDate: startDate,
         endDate: endDate,
+        hasDeductionWarning: false,
+        hasMinWageWarning: salary > 0 && salary < minWageThreshold,
+        qid: qid,
+        bankName: bankName,
+        iban: iban,
       );
     }
 
@@ -3070,18 +3552,21 @@ class PayrollService {
     final startD = dateOnly(startDate);
     final endD = dateOnly(endDate);
 
+    final safeSalary = salary.isFinite && salary >= 0 ? salary : 0.0;
+
     for (var d = startD; !d.isAfter(endD); d = DateTime(d.year, d.month, d.day + 1)) {
       calendarDaysInPeriod++;
       if (!d.isBefore(dateOnly(employeeStartDate))) {
         activeDaysInPeriod++;
         final daysInMonth = DateTime(d.year, d.month + 1, 0).day;
-        proratedSalary += salary / daysInMonth;
+        final safeDaysInMonth = daysInMonth > 0 ? daysInMonth : 30;
+        proratedSalary += safeSalary / safeDaysInMonth;
       }
     }
 
     final workingDays =
         config.workingDaysPerMonth > 0 ? config.workingDaysPerMonth : 26;
-    final dailyRate = salary / workingDays;
+    final dailyRate = safeSalary / workingDays;
     final hourlyRate = dailyRate / 8.0;
 
     int presentDays = 0, absentDays = 0, lateDays = 0, overtimeDays = 0;
@@ -3115,9 +3600,9 @@ class PayrollService {
     final hasAnyWorkShifts = workShiftsByWeekday.isNotEmpty;
 
     if (hasAnyWorkShifts) {
-      final now = TimeUtils.nowQatar();
+      final yesterdayQatar = TimeUtils.nowQatar().subtract(const Duration(days: 1));
       final minDate = employeeStartDate.isAfter(startDate) ? employeeStartDate : startDate;
-      final maxDate = endDate.isAfter(now) ? now : endDate;
+      final maxDate = endDate.isAfter(yesterdayQatar) ? yesterdayQatar : endDate;
 
       final minD = dateOnly(minDate);
       final maxD = dateOnly(maxDate);
@@ -3153,7 +3638,7 @@ class PayrollService {
       double dayHours = 0.0;
       int dayLate = 0, dayOvertime = 0, dayEarly = 0;
 
-      String bestStatus = 'absent';
+      String bestStatus = '';
       int statusPriority(String s) {
         if (_presentStatuses.contains(s)) return 5;
         if (s == 'unpaid_leave') {
@@ -3183,10 +3668,12 @@ class PayrollService {
           cOut = DateTime.tryParse(r['clockOut'] as String);
         }
 
-        double calcHours = 0.0;
-        if (cIn != null && cOut != null) {
-           calcHours = cOut.difference(cIn).inSeconds / 3600.0;
-           if (calcHours < 0) calcHours = 0.0;
+        double calcHours = _payrollDoubleFromValue(r['totalHoursWorked']);
+        if (calcHours <= 0.0 && cIn != null && cOut != null) {
+          final rawHours = cOut.difference(cIn).inSeconds / 3600.0;
+          final breakMinutes = _payrollIntFromValue(r['totalBreakMinutes']);
+          final netHours = rawHours - (breakMinutes / 60.0);
+          calcHours = netHours < 0 ? 0.0 : netHours;
         }
 
         int calcLate = _payrollIntFromValue(r['lateMinutes']);
@@ -3196,7 +3683,7 @@ class PayrollService {
         final schedStartStr = r['scheduledStart'] as String? ?? '';
         final schedEndStr = r['scheduledEnd'] as String? ?? '';
 
-        if (schedStartStr.isNotEmpty && cIn != null) {
+        if (calcLate == 0 && schedStartStr.isNotEmpty && cIn != null) {
           final parts = schedStartStr.split(':');
           if (parts.length >= 2) {
              final h = int.tryParse(parts[0]) ?? 0;
@@ -3211,19 +3698,51 @@ class PayrollService {
           }
         }
 
-        if (schedEndStr.isNotEmpty && cOut != null) {
-          final parts = schedEndStr.split(':');
-          if (parts.length >= 2) {
-             final h = int.tryParse(parts[0]) ?? 0;
-             final m = int.tryParse(parts[1]) ?? 0;
-             final schedEnd = DateTime(cOut.year, cOut.month, cOut.day, h, m);
+        if (calcEarly == 0 && calcOvertime == 0 && schedEndStr.isNotEmpty && cIn != null && cOut != null) {
+          final endParts = schedEndStr.split(':');
+          if (endParts.length >= 2) {
+             final endH = int.tryParse(endParts[0]) ?? 0;
+             final endM = int.tryParse(endParts[1]) ?? 0;
+             var schedEnd = DateTime(cIn.year, cIn.month, cIn.day, endH, endM);
+             if (schedStartStr.isNotEmpty) {
+               final startParts = schedStartStr.split(':');
+               if (startParts.length >= 2) {
+                 final startH = int.tryParse(startParts[0]) ?? 0;
+                 final startM = int.tryParse(startParts[1]) ?? 0;
+                 if (endH < startH || (endH == startH && endM < startM)) {
+                   schedEnd = schedEnd.add(const Duration(days: 1));
+                 }
+               }
+             }
              final diff = cOut.difference(schedEnd).inMinutes;
              if (diff < 0) {
                 calcEarly = diff.abs();
                 calcOvertime = 0;
-             } else if (diff > 10) { // Default overtime trigger
+             } else if (diff > _overtimeTriggerFallbackMinutes) {
                 calcEarly = 0;
-                calcOvertime = diff - 10;
+                if (schedStartStr.isNotEmpty) {
+                  final startParts = schedStartStr.split(':');
+                  if (startParts.length >= 2) {
+                    final startH = int.tryParse(startParts[0]) ?? 0;
+                    final startM = int.tryParse(startParts[1]) ?? 0;
+                    var schedStart = DateTime(cIn.year, cIn.month, cIn.day, startH, startM);
+                    if (schedEnd.isBefore(schedStart)) {
+                      schedStart = schedStart.subtract(const Duration(days: 1));
+                    }
+                    final scheduledDuration = schedEnd.difference(schedStart).inMinutes;
+                    final actualWorkedMinutes = (calcHours * 60).round();
+                    final netExcess = actualWorkedMinutes - scheduledDuration;
+                    if (netExcess > 0) {
+                      calcOvertime = math.min(diff - _overtimeTriggerFallbackMinutes, netExcess);
+                    } else {
+                      calcOvertime = 0;
+                    }
+                  } else {
+                    calcOvertime = diff - _overtimeTriggerFallbackMinutes;
+                  }
+                } else {
+                  calcOvertime = diff - _overtimeTriggerFallbackMinutes;
+                }
              } else {
                 calcEarly = 0;
                 calcOvertime = 0;
@@ -3231,10 +3750,12 @@ class PayrollService {
           }
         }
 
-        dayHours += calcHours;
-        dayLate += calcLate;
-        dayOvertime += calcOvertime;
-        dayEarly += calcEarly;
+        if (status != 'rejected') {
+          dayHours += calcHours;
+          dayLate += calcLate;
+          dayOvertime += calcOvertime;
+          dayEarly += calcEarly;
+        }
 
         r['totalHoursWorked'] = calcHours;
         r['lateMinutes'] = calcLate;
@@ -3246,17 +3767,18 @@ class PayrollService {
         }
       }
 
-      // Safeguard daily sums against duplicate record glitches or split shifts
-      dayHours = dayHours.clamp(0.0, 16.0);
+      if (bestStatus.isEmpty) bestStatus = 'absent';
+
+      // MED-6: Safeguard daily sums against duplicate record glitches or split shifts.
+      // Use config.maxHoursPerDay (default 16) so this respects user settings.
+      // Clamp between 8 and 24 to protect against misconfiguration.
+      final maxDailyHours = config.maxHoursPerDay.clamp(8, 24).toDouble();
+      dayHours = dayHours.clamp(0.0, maxDailyHours);
       dayLate = dayLate.clamp(0, 480);
       dayOvertime = dayOvertime.clamp(0, 480);
       dayEarly = dayEarly.clamp(0, 480);
 
-      totalHoursWorked += dayHours;
-      totalLateMinutes += dayLate;
-      totalOvertimeMinutes += dayOvertime;
-      totalEarlyLeaveMinutes += dayEarly;
-
+      bool shouldAccumulateHoursAndDeductions = false;
       if (bestStatus == 'approved_leave') {
         // Paid leave: count as present, no deduction
         presentDays++;
@@ -3270,6 +3792,7 @@ class PayrollService {
         if (_lateStatuses.contains(bestStatus)) lateDays++;
         if (bestStatus == 'overtime') overtimeDays++;
         if (bestStatus == 'regularized') regularizedDays++;
+        shouldAccumulateHoursAndDeductions = true;
       } else if (bestStatus == 'absent') {
         absentDays++;
       } else if (_partialStatuses.contains(bestStatus)) {
@@ -3279,13 +3802,28 @@ class PayrollService {
         // records separately. These are already covered by partialDeduction
         // and must not be double-counted in earlyLeaveDeduction.
         partialShiftEarlyLeaveMinutes += dayEarly;
+        shouldAccumulateHoursAndDeductions = true;
       } else if (bestStatus == 'rejected') {
         rejectedDays++;
       } else if (bestStatus == 'suspicious') {
-        // [BUG-1 FIX] Count suspicious records as present (hours already capped
-        // at clockOut time) but increment suspiciousDays for audit visibility.
-        presentDays++;
-        suspiciousDays++;
+        // Unapproved suspicious attendance cannot be paid as present
+        final isApproved = dateEntries.any((r) =>
+            r['isApproved'] == true || r['approved'] == true);
+        if (isApproved) {
+          presentDays++;
+          suspiciousDays++;
+          shouldAccumulateHoursAndDeductions = true;
+        } else {
+          suspiciousDays++;
+          absentDays++;
+        }
+      }
+
+      if (shouldAccumulateHoursAndDeductions) {
+        totalHoursWorked += dayHours;
+        totalLateMinutes += dayLate;
+        totalOvertimeMinutes += dayOvertime;
+        totalEarlyLeaveMinutes += dayEarly;
       }
     }
 
@@ -3376,13 +3914,22 @@ class PayrollService {
       }
     }
 
+    final totalGrossEarnings = grossWithAllowances + overtimePay;
+    // Qatar Labor Law Article 70: deductions shall not exceed 50% of the wage
+    final hasDeductionWarning =
+        totalDeductions > (totalGrossEarnings * 0.50) && totalDeductions > 0;
+    // Qatar Law No. 17 of 2020: Minimum wage is QAR 1,000 / month
+    final minWageThreshold =
+        config.enableMinimumWage ? config.minimumWageFloor : 1000.0;
+    final hasMinWageWarning = safeSalary > 0 && safeSalary < minWageThreshold;
+
     return PayrollSummary(
       staffId: staffId,
       staffName: staffName,
       staffEmail: staffEmail,
       staffRole: staffRole,
-      monthlySalary: salary,
-      hasSalaryWarning: salary == 0 || employeeStartDate.isAfter(periodEnd),
+      monthlySalary: _sanitizeMoney(safeSalary),
+      hasSalaryWarning: safeSalary == 0 || employeeStartDate.isAfter(periodEnd),
       presentDays: presentDays,
       absentDays: absentDays,
       lateDays: lateDays,
@@ -3393,25 +3940,25 @@ class PayrollService {
       suspiciousDays: suspiciousDays, // [BUG-1 FIX]
       approvedLeaveDays: approvedLeaveDays,
       unpaidLeaveDays: unpaidLeaveDays,
-      totalHoursWorked: totalHoursWorked,
+      totalHoursWorked: _sanitizeMoney(totalHoursWorked),
       totalLateMinutes: totalLateMinutes,
       totalOvertimeMinutes: totalOvertimeMinutes,
       totalEarlyLeaveMinutes: totalEarlyLeaveMinutes,
-      dailyRate: dailyRate,
-      hourlyRate: hourlyRate,
-      grossBasePay: grossBasePay,
-      overtimePay: overtimePay,
-      absentDeduction: absentDeduction,
-      partialDeduction: partialDeduction,
-      lateDeduction: lateDeduction,
-      earlyLeaveDeduction: earlyLeaveDeduction,
-      totalDeductions: totalDeductions,
-      netPay: rawNetPay,
-      housingAllowance: housingAllowancePay,
-      transportAllowance: transportAllowancePay,
-      monthlyHousingAllowance: config.housingAllowance,
-      monthlyTransportAllowance: config.transportAllowance,
-      allowanceProrationFactor: effectiveAllowanceProration, // [BUG-3 FIX]
+      dailyRate: _sanitizeMoney(dailyRate),
+      hourlyRate: _sanitizeMoney(hourlyRate),
+      grossBasePay: _sanitizeMoney(grossBasePay),
+      overtimePay: _sanitizeMoney(overtimePay),
+      absentDeduction: _sanitizeMoney(absentDeduction),
+      partialDeduction: _sanitizeMoney(partialDeduction),
+      lateDeduction: _sanitizeMoney(lateDeduction),
+      earlyLeaveDeduction: _sanitizeMoney(earlyLeaveDeduction),
+      totalDeductions: _sanitizeMoney(totalDeductions),
+      netPay: _sanitizeMoney(rawNetPay),
+      housingAllowance: _sanitizeMoney(housingAllowancePay),
+      transportAllowance: _sanitizeMoney(transportAllowancePay),
+      monthlyHousingAllowance: _sanitizeMoney(config.housingAllowance),
+      monthlyTransportAllowance: _sanitizeMoney(config.transportAllowance),
+      allowanceProrationFactor: effectiveAllowanceProration.isFinite ? effectiveAllowanceProration : 0.0, // [BUG-3 FIX]
       attendanceSnapshot: _buildAttendanceSnapshot(mutableRecords),
       currency: config.currency,
       branchIds: branchIds,
@@ -3420,6 +3967,11 @@ class PayrollService {
       computedAt: TimeUtils.nowQatar(), // [BUG-14 FIX] use Qatar timezone
       startDate: startDate,
       endDate: endDate,
+      hasDeductionWarning: hasDeductionWarning,
+      hasMinWageWarning: hasMinWageWarning,
+      qid: qid,
+      bankName: bankName,
+      iban: iban,
     );
   }
 
@@ -3439,6 +3991,9 @@ class PayrollService {
     List<Map<String, dynamic>> shifts = const [],
     DateTime? joiningDate,
     DateTime? createdAt,
+    String qid = '',
+    String bankName = '',
+    String iban = '',
   }) {
     return _compute(
       staffId: staffId,
@@ -3454,6 +4009,9 @@ class PayrollService {
       shifts: shifts,
       joiningDate: joiningDate,
       createdAt: createdAt,
+      qid: qid,
+      bankName: bankName,
+      iban: iban,
     );
   }
 
@@ -3504,12 +4062,24 @@ class PayrollService {
     }
   }
 
-  Future<PayrollConfigData?> _fetchPayrollConfigDoc(String docId) async {
+  // HIGH-1: Cache config doc reads per branch with a 5-minute TTL to prevent N+1 Firestore reads
+  static final Map<String, _PayrollConfigDocCacheEntry> _configDocCache = {};
+
+  Future<PayrollConfigData?> _fetchPayrollConfigDoc(String docId, {bool forceRefresh = false}) async {
+    final cached = _configDocCache[docId];
+    if (!forceRefresh && cached != null && !cached.isExpired) {
+      return cached.data;
+    }
     try {
       final snap = await _db.collection('payroll_config').doc(docId).get();
       final data = snap.data();
-      if (!snap.exists || data == null) return null;
-      return PayrollConfigData.fromMap(data);
+      if (!snap.exists || data == null) {
+        _configDocCache[docId] = _PayrollConfigDocCacheEntry(null, DateTime.now());
+        return null;
+      }
+      final parsed = PayrollConfigData.fromMap(data);
+      _configDocCache[docId] = _PayrollConfigDocCacheEntry(parsed, DateTime.now());
+      return parsed;
     } catch (_) {
       return null;
     }
@@ -3655,22 +4225,16 @@ class PayrollService {
     double baseTotal,
     Map<String, List<Map<String, dynamic>>> adjustments,
   ) {
-    double adjusted = baseTotal;
+    // CRIT-A: Always start from a valid, finite, non-negative base
+    double adjusted = baseTotal.isFinite && baseTotal >= 0 ? baseTotal : 0;
     for (final list in adjustments.values) {
       for (final adjustment in list) {
         final amount = (adjustment['amount'] as num?)?.toDouble() ?? 0.0;
+        if (!amount.isFinite) continue; // skip corrupt adjustment entries
         adjusted += adjustment['type'] == 'bonus' ? amount : -amount;
       }
     }
     return adjusted < 0 ? 0.0 : adjusted;
-  }
-
-  static double _doubleFromValue(dynamic value) {
-    if (value is num) return value.toDouble();
-    if (value is String) {
-      return double.tryParse(value.replaceAll(',', '').trim()) ?? 0.0;
-    }
-    return 0.0;
   }
 
   static String buildPayrollRunId({
@@ -3679,9 +4243,15 @@ class PayrollService {
     required Iterable<String> branchIds,
   }) {
     final scopeKey = buildScopeKey(branchIds);
-    final startStr = DateFormat('yyyyMMdd').format(startDate);
-    final endStr = DateFormat('yyyyMMdd').format(endDate);
+    final qatarStart = TimeUtils.getRestaurantTime(startDate);
+    final qatarEnd = TimeUtils.getRestaurantTime(endDate);
+    final startStr = DateFormat('yyyyMMdd').format(qatarStart);
+    final endStr = DateFormat('yyyyMMdd').format(qatarEnd);
     return 'payroll_${startStr}_${endStr}_${_safeDocSegment(scopeKey)}';
+  }
+
+  static String buildPayrollExpenseId(String runId) {
+    return 'payroll_${runId.trim()}';
   }
 
   static String _safeDocSegment(String value) {
@@ -3704,3 +4274,11 @@ class PayrollService {
       ..sort();
   }
 }
+
+class _PayrollConfigDocCacheEntry {
+  final PayrollConfigData? data;
+  final DateTime cachedAt;
+  _PayrollConfigDocCacheEntry(this.data, this.cachedAt);
+  bool get isExpired => DateTime.now().difference(cachedAt).inMinutes >= 5;
+}
+

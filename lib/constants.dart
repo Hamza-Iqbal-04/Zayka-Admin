@@ -129,7 +129,7 @@ class AppConstants {
   // Stock Transfers (Central Kitchen)
   static const String collectionStockTransfers = 'stock_transfers';
 
-  static const int assignmentTimeoutSeconds = 120;
+  static const int assignmentTimeoutSeconds = 45;
   static const int maxTriedRiders = 5;
   static const int maxSearchRetries = 5;
 
@@ -194,6 +194,7 @@ class AppConstants {
   static const String orderSourceQr = 'qr_table';
   static const String orderSourceApp = 'app';
   static const String orderSourceWebsite = 'website';
+  static const String orderSourceKiosk = 'kiosk';
 
   /// Normalize order type for consistent comparison
   /// Handles variations like 'dine-in', 'dine_in', 'DineIn', 'Dine In', etc.
@@ -318,7 +319,8 @@ class AppConstants {
   /// Get status display text (human readable)
   static String getStatusDisplayText(String? status, {String? orderType}) {
     if (status == null) return '';
-    switch (status.toLowerCase()) {
+    final statusLower = status.toLowerCase();
+    switch (statusLower) {
       case 'pending':
         return 'PENDING';
       case 'preparing':
@@ -332,11 +334,13 @@ class AppConstants {
       case 'collected':
         return 'COLLECTED';
       case 'needs_rider_assignment':
+        if (orderType != null && !isDeliveryOrder(orderType)) {
+          return 'PREPARED';
+        }
         return 'NEEDS RIDER';
       case 'rider_assigned':
         return 'RIDER ASSIGNED';
       case 'pickedup':
-        return 'PICKED UP';
       case 'pickedUp':
         return 'PICKED UP';
       case 'delivered':
@@ -475,5 +479,17 @@ class OrderNumberHelper {
     final dailyOrderNumber = data['dailyOrderNumber'];
     return dailyOrderNumber == null ||
         dailyOrderNumber.toString().trim().isEmpty;
+  }
+
+  /// Format a short, customer-friendly pickup token (e.g. #042) for kiosk screens and slips.
+  static String formatKioskToken(dynamic rawOrderNumber) {
+    if (rawOrderNumber == null) return '...';
+    final s = rawOrderNumber.toString().replaceAll('#', '').trim();
+    if (s.isEmpty) return '...';
+    // If it's a long sequence like 202692642, extract the sequence suffix (up to 3 digits)
+    if (s.length > 3) {
+      return '#${s.substring(s.length - 3)}';
+    }
+    return '#${s.padLeft(3, '0')}';
   }
 }

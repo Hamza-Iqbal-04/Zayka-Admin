@@ -10,7 +10,6 @@ import '../../Widgets/TimeUtils.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
-  final IngredientService _ingredientService = IngredientService();
 
   CollectionReference<Map<String, dynamic>> get _wasteCol =>
       _db.collection(AppConstants.collectionWasteEntries);

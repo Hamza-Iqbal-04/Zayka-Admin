@@ -73,6 +73,7 @@ class AIInsightsService extends ChangeNotifier {
   DateTime? trendingCacheExpiry;
   // In-memory guard: remembers which branch key is already loaded
   String? _trendingLoadedForBranchKey;
+  String? _briefingLoadedForBranchKey;
 
   // Budget/Cache indicators
   bool isFromCache = false;
@@ -112,12 +113,15 @@ class AIInsightsService extends ChangeNotifier {
       return; // Prevent concurrent calls
     }
 
-    // Daily cache guard: skip if already fetched today (unless force-refreshing)
-    if (_isSameDay(briefingLastUpdated) && !_forceRefreshBriefing) {
+    final normalizedBranchIds = branchIds.toSet().toList()..sort();
+    final cacheKeyBase = normalizedBranchIds.join(',');
+
+    // Daily cache guard: skip if already fetched today for THIS branch selection (unless force-refreshing)
+    if (_briefingLoadedForBranchKey == cacheKeyBase &&
+        _isSameDay(briefingLastUpdated) &&
+        !_forceRefreshBriefing) {
       return;
     }
-
-    final normalizedBranchIds = branchIds.toSet().toList()..sort();
 
     isBriefingLoading = true;
     isAnomalyLoading = true;
@@ -126,7 +130,6 @@ class AIInsightsService extends ChangeNotifier {
     Future.microtask(() => notifyListeners());
 
     final today = DateTime.now().toIso8601String().split('T')[0];
-    final cacheKeyBase = normalizedBranchIds.join(',');
 
     // 1. Check Cache (skip if force-refreshing)
     if (!_forceRefreshBriefing) {
@@ -136,6 +139,7 @@ class AIInsightsService extends ChangeNotifier {
         _parseAndApplyUnifiedResponse(cached);
         isFromCache = true;
         briefingLastUpdated ??= DateTime.now();
+        _briefingLoadedForBranchKey = cacheKeyBase;
         isBriefingLoading = false;
         isAnomalyLoading = false;
         Future.microtask(() => notifyListeners());
@@ -154,20 +158,27 @@ class AIInsightsService extends ChangeNotifier {
           dataFetcher.calculateBusinessHealthMetrics(yesterday, history);
 
       if (yesterday['orders'] == 0) {
-        briefingText = "No orders recorded yesterday. A quiet day!";
+        briefingText = normalizedBranchIds.length > 1
+            ? "No orders recorded across branches yesterday."
+            : "No orders recorded yesterday. A quiet day!";
         anomalyAlerts = [];
         return;
       }
 
       // 3. Terse Prompt Generation
+      final scopeDescription = normalizedBranchIds.length > 1
+          ? "Combined Multi-Branch (${normalizedBranchIds.length} branches)"
+          : "Branch ${normalizedBranchIds.first}";
+
       final prompt = '''
 Persona: Calm, professional restaurant operations manager in Qatar.
 Today: ${DateTime.now().toIso8601String().split('T')[0]}.
+Scope: $scopeDescription.
 Data: Orders: ${yesterday['orders']}, Revenue: ${yesterday['revenue']} QAR, Top: ${yesterday['topItems']}.
 Health: Trend ${health['revenueChangePercent'].toStringAsFixed(3)}% vs 7-day avg. Outliers: ${health['outliers']}.
 
 Task: Write two sections.
-### Briefing: A concise operational summary of yesterday in under 45 words.
+### Briefing: A concise operational summary of yesterday in under 45 words${normalizedBranchIds.length > 1 ? " covering all branches" : ""}.
 ### Alerts: List detected outliers or critical issues. Format each line exactly as:
 - Type | Severity | Title | Description | Action
 
@@ -202,6 +213,7 @@ Rules:
       briefingError = e.toString();
     } finally {
       briefingLastUpdated = DateTime.now();
+      _briefingLoadedForBranchKey = cacheKeyBase;
       isBriefingLoading = false;
       isAnomalyLoading = false;
       Future.microtask(() => notifyListeners());

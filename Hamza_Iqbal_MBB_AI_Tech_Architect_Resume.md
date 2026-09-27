@@ -1,8 +1,7 @@
 # HAMZA IQBAL ZARIWALLA
 
-**AI TECH ARCHITECT & DISTRIBUTED SYSTEMS ENGINEER**  
-Doha, Qatar | hamzaiqbal0421@gmail.com | +974 [Phone Number] | Available Immediately (QID Holder)  
-[LinkedIn Profile] | [GitHub Profile]
+**SOLUTIONS ARCHITECT & AI SYSTEMS ENGINEER**  
+Doha, Qatar | hamzaiqbal0421@gmail.com | +974 70904594 | (QID Holder)
 
 ---
 
@@ -14,7 +13,7 @@ Hands-on **AI Tech Architect & Systems Engineer** with 5+ years of engineering e
 
 ## CORE TECHNICAL COMPETENCIES & ARCHITECTURE DOMAINS
 
-- **Cloud Computing & Hyperscaler Architecture:** **Oracle Cloud Infrastructure (OCI Architect Associate Certified)**, Google Cloud Platform (GCP), Firebase Ecosystem (Cloud Functions, Firestore, Security Rules, FCM), Docker Containerization, Multi-Tier Cloud Deployments, Microservices Architecture.
+- **Cloud Computing:** **Oracle Cloud Infrastructure (OCI Architect Associate Certified)**, Google Cloud Platform (GCP), Firebase Ecosystem (Cloud Functions, Firestore, Security Rules, FCM), Docker Containerization, Multi-Tier Cloud Deployments, Microservices Architecture.
 - **Artificial Intelligence & Machine Learning:** Enterprise Generative AI (Google Gemini API, Structured JSON Schemas / `responseSchema`, Function Calling), Edge AI & On-Device Inference (`llama.cpp`, Apple Silicon Metal GPU Acceleration, `q8_0` KV Cache Quantization), Dynamic Long-Term Memory & Mini-RAG, Automated AI Benchmark Suites (`IslamicEvaluationRunner`), Trilingual NLP (Gulf Arabic, Romanized Urdu, English).
 - **Cyber Resilience, Security & Fault Tolerance:** **Cisco Cybersecurity & Network Defense Certified**, 3-Tier Offline-First Sync Architecture (Guaranteed Zero Data Loss during Network Failures), Cryptographic Audit Trails, AES-256 Encryption, Multi-Layer DRM Protection, Secure Webhook Signature Verification.
 - **Microservices, Hardware Daemons & Integrations:** **QorePrint** (Standalone Windows daemon `qoreprint.exe` & automated batch installer `Install-QorePrint.bat` for silent ESC/POS thermal printing over LAN), **Baileys Headless WhatsApp Automation** (`@whiskeysockets/baileys`), Qatar Delivery Aggregator Middleware (**Talabat**, **Snoonu**, **Rafeeq**, **Keeta**), **MyFatoorah** Payment Gateway Webhooks.
@@ -87,6 +86,7 @@ _SSS Institute of Technology (Graduated 2022)_
 - **Oracle Cloud Infrastructure (OCI) Architect Associate** (2024)
 - **Cisco Cybersecurity & Network Defense** (2023)
 - **IBM Certified AI Developer** (2025)
+- **IBM Enterprise Design Thinking Practitioner** (2026)
 - **Build Real World AI Applications with Gemini** (2025)
 
 ---

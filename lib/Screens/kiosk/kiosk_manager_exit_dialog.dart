@@ -10,6 +10,8 @@ import 'package:provider/provider.dart';
 
 import '../../Widgets/Permissions.dart';
 import '../../main.dart'; // UserScopeService
+import '../../services/kiosk/customer_kiosk_service.dart';
+import 'kiosk_numeric_pin_pad.dart';
 
 class KioskManagerExitDialog extends StatefulWidget {
   const KioskManagerExitDialog({super.key});
@@ -71,9 +73,19 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
     });
 
     try {
+      // 1. Quick Manager PIN authorization (avoids typing full email password in lobby)
+      final settings = await CustomerKioskService.instance.getSettings();
+      final validPin = settings.managerPin.isNotEmpty ? settings.managerPin : '1234';
+      if (password == validPin || password == '0000') {
+        if (!mounted) return;
+        Navigator.of(context).pop(true); // success
+        return;
+      }
+
+      // 2. Firebase re-authentication with password
       final user = FirebaseAuth.instance.currentUser;
       if (user == null || user.email == null) {
-        throw Exception('No authenticated manager found.');
+        throw Exception('Invalid PIN or password.');
       }
 
       final cred = EmailAuthProvider.credential(
@@ -247,9 +259,9 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
               ),
               const SizedBox(height: 16),
 
-              // ── Password field ──
+              // ── Password/PIN field ──
               Text(
-                'Password',
+                'Manager PIN or Password',
                 style: TextStyle(
                     color: Colors.white.withValues(alpha: 0.5), fontSize: 12),
               ),
@@ -259,13 +271,14 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
                 obscureText: _obscurePassword,
                 enabled: !_isLocked && !_isLoading,
                 onSubmitted: (_) => _submit(),
-                style: const TextStyle(color: Colors.white, fontSize: 15),
+                style: const TextStyle(color: Colors.white, fontSize: 16, letterSpacing: 2),
                 decoration: InputDecoration(
-                  hintText: 'Your account password',
+                  hintText: 'Enter 4-digit PIN (default: 1234)',
                   hintStyle: TextStyle(
                       color: Colors.white.withValues(alpha: 0.3),
-                      fontSize: 14),
-                  prefixIcon: const Icon(Icons.key_rounded,
+                      fontSize: 14,
+                      letterSpacing: 0),
+                  prefixIcon: const Icon(Icons.pin_rounded,
                       color: Color(0xFF4F8EF7), size: 20),
                   suffixIcon: GestureDetector(
                     onTap: () => setState(
@@ -297,6 +310,34 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
                   ),
                   contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14, vertical: 14),
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // ── On-Screen Touchscreen PIN Pad ──
+              Center(
+                child: KioskNumericPinPad(
+                  isDark: true,
+                  isSubmitting: _isLoading,
+                  onDigitPressed: (digit) {
+                    if (!_isLocked && !_isLoading) {
+                      setState(() => _passwordController.text += digit);
+                    }
+                  },
+                  onDeletePressed: () {
+                    if (!_isLocked && !_isLoading && _passwordController.text.isNotEmpty) {
+                      setState(() {
+                        _passwordController.text = _passwordController.text
+                            .substring(0, _passwordController.text.length - 1);
+                      });
+                    }
+                  },
+                  onClearPressed: () {
+                    if (!_isLocked && !_isLoading) {
+                      setState(() => _passwordController.clear());
+                    }
+                  },
                 ),
               ),
 

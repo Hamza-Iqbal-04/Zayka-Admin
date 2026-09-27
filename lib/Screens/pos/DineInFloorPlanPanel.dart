@@ -24,6 +24,7 @@ import 'GenerateQrDialog.dart';
 import 'TableOrdersDialog.dart';
 import 'QrBillRequestDialog.dart';
 import 'force_clear_pin_dialog.dart';
+import 'components/reserved_table_action_dialog.dart';
 
 // F10 FIX: File-level singleton so _FullScreenFloorPlanTable doesn't create
 // a new ReservationService() per table per build (50 tables = 50 objects).
@@ -678,6 +679,12 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                                 ordersStreamHealthy,
                                             isEditMode: _isEditMode,
                                             branchId: currentBranchId,
+                                            onSeatReservation: (hold) {
+                                              _handleSeatReservation(
+                                                  context,
+                                                  hold,
+                                                  currentBranchId);
+                                            },
                                             onSelect: (tableId, tableName) {
                                               if (_isEditMode) {
                                                 _showEditTableDialog(
@@ -860,6 +867,41 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     }
   }
 
+  Future<void> _handleSeatReservation(
+      BuildContext context, TableReservation hold, String branchId) async {
+    final userScope = context.read<UserScopeService>();
+    final pos = context.read<PosService>();
+    pos.setCustomer(hold.customerName, phone: hold.customerPhone);
+    pos.setSelectedReservationId(hold.id);
+    unawaited(pos.switchToTable(
+      hold.tableId,
+      hold.tableName,
+      guestCount: hold.partySize,
+      branchIds: [branchId],
+    ));
+    widget.onSwitchToPos();
+
+    unawaited(_sharedReservationService.seatReservation(
+      branchId: branchId,
+      reservationId: hold.id,
+      tableId: hold.tableId,
+      handledBy: userScope.userIdentifier.isNotEmpty
+          ? userScope.userIdentifier
+          : 'Staff',
+    ).then((result) {
+      if (result.status != ReservationStatus.seated && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(result.message),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }).catchError((e) {
+      debugPrint('⚠️ [DineInFloorPlanPanel] Background seatReservation error: $e');
+    }));
+  }
+
   Future<void> _handleTableSelect(
       BuildContext context, String tableId, String tableName, String branchId,
       {int? maxSeats}) async {
@@ -922,38 +964,33 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
 
     if (confirmed == true && context.mounted) {
       final pos = context.read<PosService>();
-      try {
-        await pos.seatTableDirectFirestore(
-          branchId: branchId,
-          tableId: tableId,
-          tableName: tableName,
-          guestCount: guestCount,
-          allowReservedOverride: true,
-        );
-      } catch (e) {
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(PosService.displayTableActionError(e)),
-            backgroundColor: Colors.orange,
-            duration: const Duration(seconds: 3),
-          ),
-        );
-        return;
-      }
+      pos.setCustomer('Walk-in Customer', phone: '');
+      pos.setSelectedReservationId(null);
 
-      // H3 FIX: Use switchToTable for atomic clear+load (no empty-cart flash)
-      await pos.switchToTable(tableId, tableName,
-          guestCount: guestCount, branchIds: [branchId]);
+      // Instant switch: 0ms delay for cashier
+      unawaited(pos.switchToTable(tableId, tableName,
+          guestCount: guestCount, branchIds: [branchId]));
       widget.onSwitchToPos();
+
+      // Perform backend seating hold asynchronously in the background
+      unawaited(pos.seatTableDirectFirestore(
+        branchId: branchId,
+        tableId: tableId,
+        tableName: tableName,
+        guestCount: guestCount,
+        allowReservedOverride: true,
+      ).catchError((e) {
+        debugPrint(
+            '⚠️ [DineInFloorPlanPanel] Background seatTableDirectFirestore non-fatal: $e');
+        return <String, dynamic>{};
+      }));
     }
   }
 
   void _handleOccupiedTableTap(
       BuildContext context, String tableId, String tableName, String branchId) {
     final pos = context.read<PosService>();
-    // H3 FIX: Use switchToTable for atomic clear+load (no empty-cart flash)
-    pos.switchToTable(tableId, tableName, branchIds: [branchId]);
+    unawaited(pos.switchToTable(tableId, tableName, branchIds: [branchId]));
     widget.onSwitchToPos();
   }
 
@@ -1618,6 +1655,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
   final bool orderStreamHealthy;
   final bool isEditMode;
   final String branchId;
+  final void Function(TableReservation hold)? onSeatReservation;
   final void Function(String tableId, String tableName) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTap;
   final void Function(String tableId, String tableName)? onLongPress;
@@ -1632,6 +1670,7 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
     required this.orderStreamHealthy,
     required this.isEditMode,
     required this.branchId,
+    this.onSeatReservation,
     required this.onSelect,
     required this.onOccupiedTap,
     this.onLongPress,
@@ -1877,52 +1916,44 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                 tableId: tableId,
               );
               if (!context.mounted) return;
-              if (hold == null && !isOccupiedByOrder) {
+              if (hold == null && !isOccupiedByOrder && tableStatus != 'reserved') {
                 onSelect(tableId, tableName);
                 return;
               }
-              final proceed = await showDialog<bool>(
+
+              final action = await showReservedTableActionDialog(
                 context: context,
-                builder: (ctx) => AlertDialog(
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20)),
-                  title: Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded,
-                          color: Colors.orange[800]),
-                      const SizedBox(width: 8),
-                      Text('Table Reserved',
-                          style:
-                              GoogleFonts.outfit(fontWeight: FontWeight.bold)),
-                    ],
-                  ),
-                  content: Text(
-                      hold == null
-                          ? 'Table $tableName was marked reserved, but the reservation hold is no longer active.\n\nUse the table now?'
-                          : 'Table $tableName is held for ${hold.customerName} at ${hold.timeDisplay}.\n\nUse it anyway?',
-                      style: GoogleFonts.inter()),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: Text('Cancel',
-                          style: TextStyle(color: Colors.grey[600])),
-                    ),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          foregroundColor: Colors.white),
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Use Table'),
-                    ),
-                  ],
-                ),
+                tableName: tableName,
+                hold: hold,
               );
-              if (proceed == true) {
-                if (isOccupiedByOrder || tableStatus == 'occupied') {
-                  onOccupiedTap(tableId, tableName);
-                } else {
-                  onSelect(tableId, tableName);
+              if (action == null || !context.mounted) return;
+
+              if (action == ReservedTableAction.seatReservation) {
+                if (hold != null) {
+                  onSeatReservation?.call(hold);
                 }
+              } else if (action == ReservedTableAction.seatWalkInCancelReservation) {
+                if (hold != null) {
+                  final userScope = context.read<UserScopeService>();
+                  unawaited(_sharedReservationService.cancelReservation(
+                    branchId: branchId,
+                    reservationId: hold.id,
+                    tableId: tableId,
+                    handledBy: userScope.userIdentifier.isNotEmpty
+                        ? userScope.userIdentifier
+                        : 'Staff',
+                  ));
+                }
+                if (!context.mounted) return;
+                final pos = context.read<PosService>();
+                pos.setCustomer('Walk-in Customer', phone: '');
+                pos.setSelectedReservationId(null);
+                onSelect(tableId, tableName);
+              } else if (action == ReservedTableAction.seatWalkInKeepReservation) {
+                final pos = context.read<PosService>();
+                pos.setCustomer('Walk-in Customer', phone: '');
+                pos.setSelectedReservationId(null);
+                onSelect(tableId, tableName);
               }
             } else if (isReservationOccupied && !isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);
@@ -2151,8 +2182,10 @@ class _FullScreenFloorPlanTable extends StatelessWidget {
                                   .toList(growable: false);
 
                               if (activeDocs.isNotEmpty && context.mounted) {
-                                PrintingService.printReceipt(
-                                    context, activeDocs.first);
+                                for (final doc in activeDocs) {
+                                  await PrintingService.printReceipt(
+                                      context, doc);
+                                }
                               } else if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(

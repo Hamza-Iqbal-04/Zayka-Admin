@@ -3,8 +3,11 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Screens/core/ConnectionUtils.dart';
+import '../../Widgets/TimeUtils.dart';
+import '../../utils/perishable_batch_utils.dart';
 import '../../utils/safe_firestore_value.dart';
 import 'offline_inventory_queue.dart';
+import 'dish_stock_service.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// PRODUCTION SERVICE
@@ -29,6 +32,9 @@ class ProductionService {
   CollectionReference<Map<String, dynamic>> get _movementsCol =>
       _db.collection(AppConstants.collectionStockMovements);
 
+  CollectionReference<Map<String, dynamic>> get _menuItemsCol =>
+      _db.collection(AppConstants.collectionMenuItems);
+
   // ─── BATCH LIFECYCLE ──────────────────────────────────────────────────────
 
   /// Create a new production batch (planned status).
@@ -42,10 +48,12 @@ class ProductionService {
     double expectedYield = 0.0,
     String? notes,
   }) async {
-    if (inputs.isEmpty)
+    if (inputs.isEmpty) {
       throw Exception('Production batch must have at least one input');
-    if (outputs.isEmpty)
+    }
+    if (outputs.isEmpty) {
       throw Exception('Production batch must have at least one output');
+    }
     if (!await ConnectionUtils.hasInternetConnection()) {
       return OfflineInventoryQueue.queueOperation(
         type: 'production.create_batch',
@@ -189,12 +197,14 @@ class ProductionService {
       final branchId = branchIds.first;
       final batchNumber = batchData['batchNumber'] as String? ?? '';
 
-      // ── READ all ingredient docs first (Firestore transaction rule) ──
+      // ── READ all ingredient and dish docs first (Firestore transaction rule) ──
       final ingredientSnaps =
+          <String, DocumentSnapshot<Map<String, dynamic>>>{};
+      final menuItemSnaps =
           <String, DocumentSnapshot<Map<String, dynamic>>>{};
 
       for (final input in actualInputs) {
-        final ingId = (input['ingredientId'] ?? '').toString();
+        final ingId = (input['ingredientId'] ?? '').toString().trim();
         if (ingId.isNotEmpty && !ingredientSnaps.containsKey(ingId)) {
           ingredientSnaps[ingId] =
               await transaction.get(_ingredientsCol.doc(ingId));
@@ -203,11 +213,18 @@ class ProductionService {
 
       for (final output in actualOutputs) {
         final itemType = (output['itemType'] ?? 'ingredient').toString();
+        final itemId = (output['itemId'] ?? '').toString().trim();
+        if (itemId.isEmpty) continue;
+
         if (itemType == 'ingredient') {
-          final ingId = (output['itemId'] ?? '').toString();
-          if (ingId.isNotEmpty && !ingredientSnaps.containsKey(ingId)) {
-            ingredientSnaps[ingId] =
-                await transaction.get(_ingredientsCol.doc(ingId));
+          if (!ingredientSnaps.containsKey(itemId)) {
+            ingredientSnaps[itemId] =
+                await transaction.get(_ingredientsCol.doc(itemId));
+          }
+        } else if (itemType == 'dish' || itemType == 'menu_item') {
+          if (!menuItemSnaps.containsKey(itemId)) {
+            menuItemSnaps[itemId] =
+                await transaction.get(_menuItemsCol.doc(itemId));
           }
         }
       }
@@ -226,12 +243,34 @@ class ProductionService {
         final branchStocks =
             ingData['branchStocks'] as Map<String, dynamic>? ?? {};
         final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0;
-        final newStock = max(0.0, currentStock - qty);
 
-        transaction.update(_ingredientsCol.doc(ingId), {
-          'branchStocks.$branchId': newStock,
+        double effectiveDeduction = qty;
+        var batchAllocations = <Map<String, dynamic>>[];
+        final updateData = <String, dynamic>{
           'updatedAt': FieldValue.serverTimestamp(),
-        });
+        };
+
+        if (ingData['isPerishable'] == true) {
+          final batches = PerishableBatchUtils.batchesForBranch(ingData, branchId);
+          final mutation = PerishableBatchUtils.consumeFifo(
+            batches,
+            quantity: qty,
+            includeExpired: false,
+            includeUnknown: false,
+          );
+          if (mutation.appliedQuantity + 0.0001 < qty) {
+            throw Exception(
+              'Cannot complete production: insufficient unexpired usable stock for "${ingData['name'] ?? ingId}". Requested: $qty, Available usable: ${mutation.appliedQuantity}.',
+            );
+          }
+          effectiveDeduction = mutation.appliedQuantity;
+          updateData['branchExpiryBatches.$branchId'] = mutation.batches;
+          batchAllocations = mutation.allocations;
+        }
+
+        final newStock = max(0.0, currentStock - effectiveDeduction);
+        updateData['branchStocks.$branchId'] = newStock;
+        transaction.update(_ingredientsCol.doc(ingId), updateData);
 
         // Log movement
         final movRef = _movementsCol.doc();
@@ -240,56 +279,114 @@ class ProductionService {
           'ingredientId': ingId,
           'ingredientName': (ingData['name'] ?? '').toString(),
           'movementType': 'production_consumption',
-          'quantity': -qty,
+          'quantity': -effectiveDeduction,
           'balanceBefore': currentStock,
           'balanceAfter': newStock,
           'referenceId': batchId,
           'reason': 'Production batch $batchNumber — raw material consumed',
+          if (batchAllocations.isNotEmpty)
+            'batchAllocations': batchAllocations,
           'recordedBy': completedBy,
           'createdAt': FieldValue.serverTimestamp(),
         });
       }
 
-      // ── CREDIT finished goods (outputs) ──
+      // ── CREDIT finished goods (outputs: ingredients or dishes) ──
       for (final output in actualOutputs) {
         final itemType = (output['itemType'] ?? 'ingredient').toString();
-        if (itemType != 'ingredient')
-          continue; // Only ingredient outputs adjust stock
-
-        final ingId = (output['itemId'] ?? '').toString();
-        if (ingId.isEmpty) continue;
+        final itemId = (output['itemId'] ?? '').toString().trim();
+        if (itemId.isEmpty) continue;
         final qty = (output['actualQuantity'] as num?)?.toDouble() ?? 0;
         if (qty <= 0) continue;
 
-        final ingSnap = ingredientSnaps[ingId];
-        if (ingSnap == null || !ingSnap.exists) continue;
+        if (itemType == 'ingredient') {
+          final ingSnap = ingredientSnaps[itemId];
+          if (ingSnap == null || !ingSnap.exists) continue;
 
-        final ingData = ingSnap.data()!;
-        final branchStocks =
-            ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-        final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0;
-        final newStock = currentStock + qty;
+          final ingData = ingSnap.data()!;
+          final branchStocks =
+              ingData['branchStocks'] as Map<String, dynamic>? ?? {};
+          final currentStock =
+              (branchStocks[branchId] as num?)?.toDouble() ?? 0;
+          final newStock = currentStock + qty;
 
-        transaction.update(_ingredientsCol.doc(ingId), {
-          'branchStocks.$branchId': newStock,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
+          final updateData = <String, dynamic>{
+            'branchStocks.$branchId': newStock,
+            'updatedAt': FieldValue.serverTimestamp(),
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ingData['isPerishable'] == true) {
+            final shelfLife =
+                (ingData['shelfLifeDays'] as num?)?.toInt() ?? 3;
+            final expiryDate = DateTime.now().add(Duration(days: shelfLife));
+            final mutation = PerishableBatchUtils.addBatch(
+              PerishableBatchUtils.batchesForBranch(ingData, branchId),
+              quantity: qty,
+              branchId: branchId,
+              unit: (ingData['unit'] ?? '').toString(),
+              costPerUnit: (ingData['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              receivedAt: TimeUtils.nowQatar(),
+              sourceType: 'production_output',
+              sourceId: batchId,
+              expiryDate: expiryDate,
+              shelfLifeDaysSnapshot: shelfLife,
+            );
+            updateData['branchExpiryBatches.$branchId'] = mutation.batches;
+            batchAllocations = mutation.allocations;
+          }
 
-        // Log movement
-        final movRef = _movementsCol.doc();
-        transaction.set(movRef, {
-          'branchIds': [branchId],
-          'ingredientId': ingId,
-          'ingredientName': (ingData['name'] ?? '').toString(),
-          'movementType': 'production_output',
-          'quantity': qty,
-          'balanceBefore': currentStock,
-          'balanceAfter': newStock,
-          'referenceId': batchId,
-          'reason': 'Production batch $batchNumber — finished goods produced',
-          'recordedBy': completedBy,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+          transaction.update(_ingredientsCol.doc(itemId), updateData);
+
+          // Log movement
+          final movRef = _movementsCol.doc();
+          transaction.set(movRef, {
+            'branchIds': [branchId],
+            'ingredientId': itemId,
+            'ingredientName': (ingData['name'] ?? '').toString(),
+            'movementType': 'production_output',
+            'quantity': qty,
+            'balanceBefore': currentStock,
+            'balanceAfter': newStock,
+            'referenceId': batchId,
+            'reason':
+                'Production batch $batchNumber — finished goods produced',
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
+            'recordedBy': completedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        } else if (itemType == 'dish' || itemType == 'menu_item') {
+          final menuSnap = menuItemSnaps[itemId];
+          final menuData = menuSnap?.data() ?? {};
+          final currentStock =
+              DishStockService.getSellableStockFromData(menuData, branchId);
+          final newStock = currentStock + qty;
+
+          transaction.update(_menuItemsCol.doc(itemId), {
+            'branchPortionStocks.$branchId.${DishStockService.purposePosOrOnline}':
+                FieldValue.increment(qty),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+
+          final movRef = _movementsCol.doc();
+          transaction.set(movRef, {
+            'branchIds': [branchId],
+            'menuItemId': itemId,
+            'ingredientName':
+                (menuData['name'] ?? output['itemName'] ?? itemId).toString(),
+            'movementType': 'production_output',
+            'itemType': AppConstants.transferItemTypeDish,
+            'quantity': qty,
+            'unit': (output['unit'] ?? 'portions').toString(),
+            'balanceBefore': currentStock,
+            'balanceAfter': newStock,
+            'referenceId': batchId,
+            'reason':
+                'Production batch $batchNumber — finished dish portions produced',
+            'recordedBy': completedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
 
       // ── UPDATE batch document ──

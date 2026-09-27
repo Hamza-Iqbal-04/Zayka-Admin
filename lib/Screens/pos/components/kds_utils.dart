@@ -2,9 +2,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../../../../Widgets/TimeUtils.dart';
 import '../../../../../services/aggregators/aggregator_service.dart';
+import '../../../../services/pos/pos_order_lifecycle.dart';
 
 class KdsData {
   const KdsData._();
+
+  static bool isItemCancelled(dynamic rawItem) =>
+      PosOrderLifecycle.isItemCancelled(rawItem);
 
   static List<Map<String, dynamic>> mapList(dynamic value) {
     final Iterable<dynamic> rows;
@@ -101,5 +105,61 @@ class KdsData {
   static String source(Map<String, dynamic> data) {
     final source = AggregatorService.sourceFromOrder(data);
     return source.isNotEmpty ? source : (data['source']?.toString() ?? 'app');
+  }
+
+  static bool isItemForStation(Map<String, dynamic> item, String station) {
+    if (station == 'All Stations' || station == 'All') return true;
+    final itemStation = (item['station'] ?? item['kitchenStation'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    final target = station.toLowerCase().trim();
+    if (itemStation.isNotEmpty &&
+        (itemStation == target || itemStation.contains(target))) {
+      return true;
+    }
+    final category = (item['category'] ?? item['categoryName'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+    if (target == 'bar') {
+      return category.contains('beverage') ||
+          category.contains('drink') ||
+          category.contains('juice') ||
+          category.contains('bar') ||
+          category.contains('cocktail') ||
+          category.contains('mocktail') ||
+          category.contains('coffee') ||
+          category.contains('tea');
+    }
+    if (target == 'grill') {
+      return category.contains('grill') ||
+          category.contains('bbq') ||
+          category.contains('tandoor') ||
+          category.contains('kebab') ||
+          category.contains('steak');
+    }
+    if (target == 'pantry') {
+      return category.contains('salad') ||
+          category.contains('dessert') ||
+          category.contains('pantry') ||
+          category.contains('cold') ||
+          category.contains('appetizer');
+    }
+    if (target == 'kitchen') {
+      return !category.contains('beverage') &&
+          !category.contains('drink') &&
+          !category.contains('juice') &&
+          !category.contains('cocktail') &&
+          !category.contains('mocktail');
+    }
+    return true;
+  }
+
+  static bool isOrderForStation(Map<String, dynamic> data, String station) {
+    if (station == 'All Stations' || station == 'All') return true;
+    final items = mapList(data['items'] ?? data['orderItems']);
+    if (items.isEmpty) return true;
+    return items.any((item) => isItemForStation(item, station));
   }
 }

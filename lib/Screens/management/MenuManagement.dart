@@ -29,7 +29,6 @@ import '../inventory/bulk_upload_studio.dart';
 import '../../services/inventory/bulk_import_service.dart';
 import '../../Widgets/BranchFilterService.dart';
 import '../../services/aggregators/aggregator_controls_service.dart';
-import '../../Widgets/Permissions.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -107,9 +106,6 @@ class _InventoryScreenState extends State<InventoryScreen>
       return const MenuManagementScreenLarge();
     }
 
-    final userScope = context.watch<UserScopeService>();
-    final canManageMenu = userScope.can(Permissions.canManageInventory);
-
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
@@ -143,7 +139,7 @@ class _InventoryScreenState extends State<InventoryScreen>
               tooltip: 'Push Catalog to Aggregators',
             ),
           ),
-          if (canManageMenu)
+          if (!_showAiTrendingTab || _tabController.index != 2)
             Container(
               margin: const EdgeInsets.only(right: 16),
               decoration: BoxDecoration(
@@ -2863,240 +2859,274 @@ class _CategoryDialogState extends State<_CategoryDialog> {
     final userScope = context.watch<UserScopeService>();
     final isSuperAdmin = userScope.isSuperAdmin;
 
-    return Dialog(
-      insetPadding: const EdgeInsets.all(20),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: SingleChildScrollView(
+    final isLarge = ResponsiveHelper.isLargeWorkspace(context);
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final safeHeight = screenHeight -
+        MediaQuery.paddingOf(context).vertical -
+        viewInsets.bottom -
+        (isLarge ? 64 : 48);
+
+    final maxDialogHeight = isLarge
+        ? safeHeight.clamp(400.0, 920.0)
+        : safeHeight.clamp(360.0, 850.0);
+    final maxDialogWidth = isLarge ? 640.0 : 600.0;
+
+    return SafeArea(
+      child: Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         child: Container(
-          padding: const EdgeInsets.all(24),
-          width: double.maxFinite,
+          width: maxDialogWidth,
+          constraints: BoxConstraints(
+            maxWidth: maxDialogWidth,
+            maxHeight: maxDialogHeight,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    _isEdit ? 'Edit Category' : 'Add Category',
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF8AB4F8),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    onPressed: () => Navigator.of(context).pop(),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              Form(
-                key: _formKey,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 16, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _buildSectionHeader(
-                        'Basic Information', Icons.info_outline),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Category Name *',
-                        border: OutlineInputBorder(),
-                        filled: true,
-                        fillColor: Colors.white,
+                    Text(
+                      _isEdit ? 'Edit Category' : 'Add Category',
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF8AB4F8),
                       ),
-                      validator: (val) =>
-                          val!.isEmpty ? 'Name is required' : null,
                     ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _nameArController,
-                      decoration: const InputDecoration(
-                        labelText: 'Category Name (Arabic)',
-                        border: OutlineInputBorder(),
-                        filled: true,
-                        fillColor: Colors.white,
-                      ),
-                      textDirection: TextDirection.rtl,
-                      keyboardType: TextInputType.text,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _sortOrderController,
-                      decoration: const InputDecoration(
-                        labelText: 'Sort Order',
-                        border: OutlineInputBorder(),
-                        filled: true,
-                        fillColor: Colors.white,
-                        helperText: 'Lower numbers appear first',
-                      ),
-                      keyboardType: TextInputType.number,
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSectionHeader('Media', Icons.image),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            controller: _imageUrlController,
-                            decoration: const InputDecoration(
-                              labelText: 'Image URL',
-                              border: OutlineInputBorder(),
-                              filled: true,
-                              fillColor: Colors.white,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        ElevatedButton.icon(
-                          onPressed: _isLoading ? null : _uploadMenuImage,
-                          icon: const Icon(Icons.cloud_upload, size: 18),
-                          label: const Text('Upload'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF8AB4F8),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
-                    const SizedBox(height: 12),
-                    if (isSuperAdmin)
-                      MultiBranchSelector(
-                        selectedIds: _selectedBranchIds,
-                        onChanged: (selected) {
-                          setState(() => _selectedBranchIds = selected);
-                        },
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: Colors.blue[50],
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: Colors.blue[100]!),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.business,
-                                color: Colors.blue[600], size: 20),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Auto-assigned Branch',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.blue[800],
-                                    ),
-                                  ),
-                                  Text(
-                                    _firstScopedBranch(userScope) != null
-                                        ? _firstScopedBranch(userScope)!
-                                        : 'Not assigned',
-                                    style: TextStyle(
-                                      color: Colors.blue[600],
-                                      fontSize: 14,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    const SizedBox(height: 24),
-                    _buildSectionHeader('Status', Icons.power_settings_new),
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.grey[50],
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.grey[300]!),
-                      ),
-                      child: SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          'Active Category',
-                          style: TextStyle(fontWeight: FontWeight.w500),
-                        ),
-                        subtitle: Text(
-                          _isActive
-                              ? 'Category is visible to customers'
-                              : 'Category is hidden from customers',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey[600],
-                          ),
-                        ),
-                        value: _isActive,
-                        onChanged: (value) => setState(() => _isActive = value),
-                        activeColor: Colors.green,
-                        secondary: Icon(
-                          _isActive
-                              ? Icons.check_circle
-                              : Icons.radio_button_unchecked,
-                          color: _isActive ? Colors.green : Colors.grey,
-                        ),
-                      ),
+                    IconButton(
+                      icon: const Icon(Icons.close, size: 20),
+                      onPressed: () => Navigator.of(context).pop(),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed:
-                          _isLoading ? null : () => Navigator.of(context).pop(),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.grey[700],
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+              const Divider(height: 1),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildSectionHeader(
+                            'Basic Information', Icons.info_outline),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _nameController,
+                          decoration: const InputDecoration(
+                            labelText: 'Category Name *',
+                            border: OutlineInputBorder(),
+                            filled: true,
+                            fillColor: Colors.white,
+                          ),
+                          validator: (val) =>
+                              val!.isEmpty ? 'Name is required' : null,
                         ),
-                      ),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isLoading ? null : _saveCategory,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFF8AB4F8),
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _nameArController,
+                          decoration: const InputDecoration(
+                            labelText: 'Category Name (Arabic)',
+                            border: OutlineInputBorder(),
+                            filled: true,
+                            fillColor: Colors.white,
+                          ),
+                          textDirection: TextDirection.rtl,
+                          keyboardType: TextInputType.text,
                         ),
-                      ),
-                      child: _isLoading
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                valueColor:
-                                    AlwaysStoppedAnimation(Colors.white),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _sortOrderController,
+                          decoration: const InputDecoration(
+                            labelText: 'Sort Order',
+                            border: OutlineInputBorder(),
+                            filled: true,
+                            fillColor: Colors.white,
+                            helperText: 'Lower numbers appear first',
+                          ),
+                          keyboardType: TextInputType.number,
+                        ),
+                        const SizedBox(height: 16),
+                        _buildSectionHeader('Media', Icons.image),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _imageUrlController,
+                                decoration: const InputDecoration(
+                                  labelText: 'Image URL',
+                                  border: OutlineInputBorder(),
+                                  filled: true,
+                                  fillColor: Colors.white,
+                                ),
                               ),
-                            )
-                          : Text(_isEdit ? 'Update Category' : 'Add Category'),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton.icon(
+                              onPressed: _isLoading ? null : _uploadMenuImage,
+                              icon: const Icon(Icons.cloud_upload, size: 18),
+                              label: const Text('Upload'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF8AB4F8),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 16, vertical: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        _buildSectionHeader(
+                            'Branch Availability', Icons.business),
+                        const SizedBox(height: 12),
+                        if (isSuperAdmin)
+                          MultiBranchSelector(
+                            selectedIds: _selectedBranchIds,
+                            shrinkWrap: true,
+                            onChanged: (selected) {
+                              setState(() => _selectedBranchIds = selected);
+                            },
+                          )
+                        else
+                          Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: Colors.blue[50],
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: Colors.blue[100]!),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.business,
+                                    color: Colors.blue[600], size: 20),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Auto-assigned Branch',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.blue[800],
+                                        ),
+                                      ),
+                                      Text(
+                                        _firstScopedBranch(userScope) != null
+                                            ? _firstScopedBranch(userScope)!
+                                            : 'Not assigned',
+                                        style: TextStyle(
+                                          color: Colors.blue[600],
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        const SizedBox(height: 16),
+                        _buildSectionHeader('Status', Icons.power_settings_new),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: Colors.grey[50],
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey[300]!),
+                          ),
+                          child: SwitchListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text(
+                              'Active Category',
+                              style: TextStyle(fontWeight: FontWeight.w500),
+                            ),
+                            subtitle: Text(
+                              _isActive
+                                  ? 'Category is visible to customers'
+                                  : 'Category is hidden from customers',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey[600],
+                              ),
+                            ),
+                            value: _isActive,
+                            onChanged: (value) =>
+                                setState(() => _isActive = value),
+                            activeColor: Colors.green,
+                            secondary: Icon(
+                              _isActive
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                              color: _isActive ? Colors.green : Colors.grey,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                     ),
                   ),
-                ],
+                ),
+              ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed:
+                            _isLoading ? null : () => Navigator.of(context).pop(),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.grey[700],
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isLoading ? null : _saveCategory,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF8AB4F8),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                        child: _isLoading
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  valueColor:
+                                      AlwaysStoppedAnimation(Colors.white),
+                                ),
+                              )
+                            : Text(_isEdit ? 'Update Category' : 'Add Category'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

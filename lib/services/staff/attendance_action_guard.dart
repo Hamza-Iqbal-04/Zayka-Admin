@@ -158,6 +158,14 @@ class AttendanceActionGuard {
         );
       }
 
+      // [P0 FIX: Approved Leave Collision & Quota Theft Guard]
+      if (status == 'approved_leave' || status == 'unpaid_leave') {
+        return AttendanceGuardResult.blocked(
+          'Staff member has an approved leave record for this date. Cancel or regularize leave before recording attendance.',
+          reason: 'attendance_leave_collision',
+        );
+      }
+
       if (allowedStatuses != null &&
           allowedStatuses.isNotEmpty &&
           !allowedStatuses.contains(status)) {
@@ -175,9 +183,9 @@ class AttendanceActionGuard {
           reason: 'attendance_session_not_open',
         );
       }
-      if (requireClockInMissing && hasClockIn) {
+      if (requireClockInMissing && hasClockIn && !hasClockOut) {
         return AttendanceGuardResult.blocked(
-          'This staff member already has a clock-in for this record.',
+          'This staff member already has an active clock-in for this record.',
           reason: 'attendance_already_clocked_in',
         );
       }
@@ -371,7 +379,13 @@ class AttendanceActionGuard {
       for (final doc in snap.docs) {
         final data = doc.data();
         final status = data['status']?.toString().toLowerCase().trim() ?? '';
-        if (status == 'cancelled' || status == 'voided' || status == 'deleted') continue;
+        if (status == 'cancelled' ||
+            status == 'voided' ||
+            status == 'deleted' ||
+            status == 'reopened' ||
+            status == 'unlocked') {
+          continue;
+        }
         final runBranches = data['branchIds'];
         if (runBranches is List) {
           if (runBranches.map((b) => b.toString().trim()).contains(cleanBranchId)) {

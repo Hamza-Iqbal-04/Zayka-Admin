@@ -100,9 +100,10 @@ class _BatchExpiryManagementDialogState
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(
+        constraints: BoxConstraints(
           maxWidth: 920,
-          maxHeight: 840,
+          maxHeight:
+              (MediaQuery.sizeOf(context).height * 0.85).clamp(400.0, 800.0),
         ),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
@@ -124,28 +125,102 @@ class _BatchExpiryManagementDialogState
               final branchStock = ingredient.getStock(_selectedBranchId);
               final stats = PerishableBatchUtils.stats(branches);
 
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+              return Stack(
                 children: [
-                  _buildHeader(context, ingredient, isDark),
-                  const Divider(height: 1),
-                  if (!ingredient.isPerishable)
-                    _buildNonPerishableWarning(context, ingredient, isDark)
-                  else ...[
-                    _buildBranchSelectorAndAddButton(context, ingredient, isDark),
-                    _buildKpiSummaryCards(context, ingredient, branchStock, stats, isDark),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: _buildBatchesList(
-                        context,
-                        ingredient,
-                        branches,
-                        isDark,
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildHeader(context, ingredient, isDark),
+                      if (_isActionBusy)
+                        LinearProgressIndicator(
+                          color: Theme.of(context).colorScheme.primary,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .primary
+                              .withOpacity(0.15),
+                          minHeight: 3,
+                        )
+                      else
+                        const Divider(height: 1),
+                      if (!ingredient.isPerishable)
+                        _buildNonPerishableWarning(context, ingredient, isDark)
+                      else ...[
+                        _buildBranchSelectorAndAddButton(
+                            context, ingredient, isDark),
+                        _buildKpiSummaryCards(
+                            context, ingredient, branchStock, stats, isDark),
+                        const SizedBox(height: 8),
+                        Expanded(
+                          child: _buildBatchesList(
+                            context,
+                            ingredient,
+                            branches,
+                            isDark,
+                          ),
+                        ),
+                      ],
+                      const Divider(height: 1),
+                      _buildFooter(context, isDark),
+                    ],
+                  ),
+                  if (_isActionBusy)
+                    Positioned.fill(
+                      child: Container(
+                        color: (isDark ? Colors.black : Colors.white)
+                            .withOpacity(0.5),
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 24, vertical: 18),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF303134)
+                                  : Colors.white,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isDark
+                                    ? const Color(0xFF424448)
+                                    : Colors.black.withOpacity(0.08),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.15),
+                                  blurRadius: 24,
+                                  spreadRadius: 2,
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 22,
+                                  height: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .primary,
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Text(
+                                  'Updating Batch & Expiry Records…',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: Theme.of(context)
+                                        .textTheme
+                                        .bodyLarge
+                                        ?.color,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ],
-                  const Divider(height: 1),
-                  _buildFooter(context, isDark),
                 ],
               );
             },
@@ -630,7 +705,7 @@ class _BatchExpiryManagementDialogState
 
     // Expiry Status Analysis
     final now = TimeUtils.nowQatar();
-    final isExpired = expiryDate != null && expiryDate.isBefore(now);
+    final isExpired = expiryDate != null && PerishableBatchUtils.isExpired(expiryDate, now: now);
     final daysToExpiry = expiryDate?.difference(now).inDays;
     final isExpiringSoon = !isExpired && daysToExpiry != null && daysToExpiry <= 3;
     final isUnknown = expiryDate == null;
@@ -665,6 +740,9 @@ class _BatchExpiryManagementDialogState
       statusIcon = Icons.check_circle_outline;
     }
 
+    final vendorBatchNumber =
+        (batch['vendorBatchNumber'] ?? batch['lotNumber'])?.toString().trim();
+
     return Container(
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF282A2D) : Colors.white,
@@ -689,59 +767,93 @@ class _BatchExpiryManagementDialogState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Batch / Lot Tag
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isDark ? Colors.white10 : const Color(0xFFF1F3F4),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Icon(Icons.qr_code_2_outlined,
-                        size: 14, color: Theme.of(context).hintColor),
-                    const SizedBox(width: 5),
-                    Text(
-                      batchId,
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                        color: Theme.of(context).textTheme.bodyLarge?.color,
+                    // Batch / Lot Tag
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: isDark ? Colors.white10 : const Color(0xFFF1F3F4),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.qr_code_2_outlined,
+                              size: 14, color: Theme.of(context).hintColor),
+                          const SizedBox(width: 5),
+                          Text(
+                            batchId,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                              color: Theme.of(context).textTheme.bodyLarge?.color,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (vendorBatchNumber != null && vendorBatchNumber.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.blue.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.blue.withValues(alpha: 0.3)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.inventory_2_outlined,
+                                size: 13, color: Colors.blue.shade700),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Lot: $vendorBatchNumber',
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                                color: Colors.blue.shade700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    // Status Badge
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: badgeBg,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: badgeFg.withValues(alpha: 0.25)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(statusIcon, size: 12, color: badgeFg),
+                          const SizedBox(width: 4),
+                          Text(
+                            statusText,
+                            style: TextStyle(
+                              color: badgeFg,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              // Status Badge
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: badgeBg,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: badgeFg.withValues(alpha: 0.25)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(statusIcon, size: 12, color: badgeFg),
-                    const SizedBox(width: 4),
-                    Text(
-                      statusText,
-                      style: TextStyle(
-                        color: badgeFg,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Spacer(),
+              const SizedBox(width: 12),
               // Quantity & Total Value
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -766,37 +878,47 @@ class _BatchExpiryManagementDialogState
             ],
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(Icons.calendar_today_outlined,
-                  size: 13, color: Theme.of(context).hintColor),
-              const SizedBox(width: 5),
-              Text(
-                expiryDate != null
-                    ? 'Use by: ${DateFormat('dd MMM yyyy').format(expiryDate)}'
-                    : 'Expiry: Unknown / Not Set',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isExpired
-                      ? Colors.red.shade700
-                      : (isExpiringSoon ? Colors.orange.shade800 : null),
-                ),
-              ),
-              const SizedBox(width: 16),
-              if (receivedAt != null) ...[
-                Icon(Icons.local_shipping_outlined,
-                    size: 13, color: Theme.of(context).hintColor),
-                const SizedBox(width: 5),
-                Text(
-                  'Received: ${DateFormat('dd MMM yyyy').format(receivedAt)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).hintColor,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.calendar_today_outlined,
+                      size: 13, color: Theme.of(context).hintColor),
+                  const SizedBox(width: 5),
+                  Text(
+                    expiryDate != null
+                        ? 'Use by: ${DateFormat('dd MMM yyyy').format(expiryDate)}'
+                        : 'Expiry: Unknown / Not Set',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isExpired
+                          ? Colors.red.shade700
+                          : (isExpiringSoon ? Colors.orange.shade800 : null),
+                    ),
                   ),
+                ],
+              ),
+              if (receivedAt != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.local_shipping_outlined,
+                        size: 13, color: Theme.of(context).hintColor),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Received: ${DateFormat('dd MMM yyyy').format(receivedAt)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).hintColor,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 16),
-              ],
               Text(
                 'Source: $sourceType${sourceId?.isNotEmpty == true ? " ($sourceId)" : ""}',
                 style: TextStyle(
@@ -808,66 +930,74 @@ class _BatchExpiryManagementDialogState
           ),
           const SizedBox(height: 12),
           // Action Buttons Row
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              OutlinedButton.icon(
-                onPressed: _isActionBusy
-                    ? null
-                    : () => _openEditExpiryModal(
-                          context,
-                          ingredient: ingredient,
-                          batchId: batchId,
-                          currentExpiry: expiryDate,
-                        ),
-                icon: const Icon(Icons.edit_calendar, size: 14),
-                label: Text(
-                  isUnknown ? 'Set Expiry Date' : 'Edit Expiry Date',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  side: BorderSide(color: Theme.of(context).dividerColor),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
-              ),
-              const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: _isActionBusy
-                    ? null
-                    : () => _openWriteOffModal(
-                          context,
-                          ingredient: ingredient,
-                          batchId: batchId,
-                          maxQuantity: qty,
-                          unitCost: unitCost,
-                          isExpired: isExpired,
-                        ),
-                icon: Icon(
-                  Icons.delete_outline,
-                  size: 14,
-                  color: isExpired ? Colors.red.shade600 : Colors.orange.shade700,
-                ),
-                label: Text(
-                  'Write-Off / Waste',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: isExpired ? Colors.red.shade700 : Colors.orange.shade800,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _isActionBusy
+                        ? null
+                        : () => _openEditExpiryModal(
+                              context,
+                              ingredient: ingredient,
+                              batchId: batchId,
+                              currentExpiry: expiryDate,
+                            ),
+                    icon: const Icon(Icons.edit_calendar, size: 14),
+                    label: Text(
+                      isUnknown ? 'Set Expiry Date' : 'Edit Expiry Date',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      side: BorderSide(color: Theme.of(context).dividerColor),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
                   ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  side: BorderSide(
-                    color: isExpired
-                        ? Colors.red.withValues(alpha: 0.3)
-                        : Colors.orange.withValues(alpha: 0.3),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: _isActionBusy
+                        ? null
+                        : () => _openWriteOffModal(
+                              context,
+                              ingredient: ingredient,
+                              batchId: batchId,
+                              maxQuantity: qty,
+                              unitCost: unitCost,
+                              isExpired: isExpired,
+                            ),
+                    icon: Icon(
+                      Icons.delete_outline,
+                      size: 14,
+                      color: isExpired ? Colors.red.shade600 : Colors.orange.shade700,
+                    ),
+                    label: Text(
+                      'Write-Off / Waste',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isExpired ? Colors.red.shade700 : Colors.orange.shade800,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      side: BorderSide(
+                        color: isExpired
+                            ? Colors.red.withValues(alpha: 0.3)
+                            : Colors.orange.withValues(alpha: 0.3),
+                      ),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8)),
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8)),
-                ),
+                ],
               ),
-              const Spacer(),
               if (auditLogs.isNotEmpty)
                 TextButton.icon(
                   onPressed: () => _openAuditLogsModal(context, batchId, auditLogs),
@@ -913,6 +1043,7 @@ class _BatchExpiryManagementDialogState
       context: context,
       barrierDismissible: false,
       builder: (modalCtx) {
+        bool isSaving = false;
         return StatefulBuilder(
           builder: (context, setModalState) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -975,19 +1106,21 @@ class _BatchExpiryManagementDialogState
                             ),
                           ),
                           ElevatedButton.icon(
-                            onPressed: () async {
-                              final picked = await showDatePicker(
-                                context: context,
-                                initialDate: selectedDate,
-                                firstDate: DateTime(2020),
-                                lastDate: DateTime(2035),
-                              );
-                              if (picked != null) {
-                                setModalState(() {
-                                  selectedDate = picked;
-                                });
-                              }
-                            },
+                            onPressed: isSaving
+                                ? null
+                                : () async {
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: selectedDate,
+                                      firstDate: DateTime(2020),
+                                      lastDate: DateTime(2035),
+                                    );
+                                    if (picked != null) {
+                                      setModalState(() {
+                                        selectedDate = DateTime(picked.year, picked.month, picked.day, 23, 59, 59, 999);
+                                      });
+                                    }
+                                  },
                             icon: const Icon(Icons.calendar_month, size: 14),
                             label: const Text('Pick Date'),
                             style: ElevatedButton.styleFrom(
@@ -1032,11 +1165,13 @@ class _BatchExpiryManagementDialogState
                           items: reasonOptions.map((r) {
                             return DropdownMenuItem(value: r, child: Text(r));
                           }).toList(),
-                          onChanged: (v) {
-                            if (v != null) {
-                              setModalState(() => selectedReason = v);
-                            }
-                          },
+                          onChanged: isSaving
+                              ? null
+                              : (v) {
+                                  if (v != null) {
+                                    setModalState(() => selectedReason = v);
+                                  }
+                                },
                         ),
                       ),
                     ),
@@ -1044,6 +1179,7 @@ class _BatchExpiryManagementDialogState
                     // Optional Notes
                     TextField(
                       controller: notesController,
+                      enabled: !isSaving,
                       decoration: InputDecoration(
                         labelText: 'Additional Notes (Optional)',
                         labelStyle: const TextStyle(fontSize: 12),
@@ -1067,26 +1203,53 @@ class _BatchExpiryManagementDialogState
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(modalCtx).pop(),
+                  onPressed: isSaving ? null : () => Navigator.of(modalCtx).pop(),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: () async {
-                    Navigator.of(modalCtx).pop();
-                    await _executeExpiryUpdate(
-                      ingredientId: ingredient.id,
-                      branchId: _selectedBranchId,
-                      batchId: batchId,
-                      newDate: selectedDate,
-                      reason: selectedReason,
-                      notes: notesController.text.trim(),
-                    );
-                  },
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          setModalState(() => isSaving = true);
+                          try {
+                            await _executeExpiryUpdate(
+                              ingredientId: ingredient.id,
+                              branchId: _selectedBranchId,
+                              batchId: batchId,
+                              newDate: selectedDate,
+                              reason: selectedReason,
+                              notes: notesController.text.trim(),
+                            );
+                            if (modalCtx.mounted) {
+                              Navigator.of(modalCtx).pop();
+                            }
+                          } catch (_) {
+                            if (modalCtx.mounted) {
+                              setModalState(() => isSaving = false);
+                            }
+                          }
+                        },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Theme.of(context).primaryColor,
                     foregroundColor: Colors.white,
                   ),
-                  child: const Text('Save Expiry Date'),
+                  child: isSaving
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            Text('Saving…'),
+                          ],
+                        )
+                      : const Text('Save Expiry Date'),
                 ),
               ],
             );
@@ -1118,6 +1281,9 @@ class _BatchExpiryManagementDialogState
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
+
+      // Brief delay to allow Firestore stream to push updated document before clearing loading state
+      await Future.delayed(const Duration(milliseconds: 1000));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1152,8 +1318,10 @@ class _BatchExpiryManagementDialogState
     required double unitCost,
     required bool isExpired,
   }) {
-    final qtyController =
-        TextEditingController(text: maxQuantity.toStringAsFixed(2));
+    final initialQtyStr = maxQuantity < 0.1
+        ? maxQuantity.toStringAsFixed(4).replaceAll(RegExp(r'\.?0+$'), '')
+        : maxQuantity.toStringAsFixed(2);
+    final qtyController = TextEditingController(text: initialQtyStr);
     String selectedReason =
         isExpired ? 'Expired / Past Use-By Date' : 'Spoiled / Degraded Quality';
     final reasonOptions = [
@@ -1169,6 +1337,7 @@ class _BatchExpiryManagementDialogState
       context: context,
       barrierDismissible: false,
       builder: (modalCtx) {
+        bool isSaving = false;
         return StatefulBuilder(
           builder: (context, setModalState) {
             final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1204,10 +1373,11 @@ class _BatchExpiryManagementDialogState
                     const SizedBox(height: 16),
                     TextField(
                       controller: qtyController,
+                      enabled: !isSaving,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
                         labelText: 'Disposal Quantity (${ingredient.unit})',
-                        helperText: 'Available in lot: ${maxQuantity.toStringAsFixed(2)} ${ingredient.unit}',
+                        helperText: 'Available in lot: ${UnitUtils.formatQuantity(maxQuantity, ingredient.unit)}',
                         border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(8)),
                         isDense: true,
@@ -1271,17 +1441,20 @@ class _BatchExpiryManagementDialogState
                           items: reasonOptions.map((r) {
                             return DropdownMenuItem(value: r, child: Text(r));
                           }).toList(),
-                          onChanged: (v) {
-                            if (v != null) {
-                              setModalState(() => selectedReason = v);
-                            }
-                          },
+                          onChanged: isSaving
+                              ? null
+                              : (v) {
+                                  if (v != null) {
+                                    setModalState(() => selectedReason = v);
+                                  }
+                                },
                         ),
                       ),
                     ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: notesController,
+                      enabled: !isSaving,
                       decoration: InputDecoration(
                         labelText: 'Disposal Notes',
                         labelStyle: const TextStyle(fontSize: 12),
@@ -1297,28 +1470,55 @@ class _BatchExpiryManagementDialogState
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(modalCtx).pop(),
+                  onPressed: isSaving ? null : () => Navigator.of(modalCtx).pop(),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: enteredQty <= 0 || enteredQty > maxQuantity + 0.0001
+                  onPressed: enteredQty <= 0 ||
+                          enteredQty > maxQuantity + 1e-6 ||
+                          isSaving
                       ? null
                       : () async {
-                          Navigator.of(modalCtx).pop();
-                          await _executeWriteOff(
-                            ingredientId: ingredient.id,
-                            branchId: _selectedBranchId,
-                            batchId: batchId,
-                            qty: min(enteredQty, maxQuantity),
-                            reason: selectedReason,
-                            notes: notesController.text.trim(),
-                          );
+                          setModalState(() => isSaving = true);
+                          try {
+                            await _executeWriteOff(
+                              ingredientId: ingredient.id,
+                              branchId: _selectedBranchId,
+                              batchId: batchId,
+                              qty: min(enteredQty, maxQuantity),
+                              reason: selectedReason,
+                              notes: notesController.text.trim(),
+                            );
+                            if (modalCtx.mounted) {
+                              Navigator.of(modalCtx).pop();
+                            }
+                          } catch (_) {
+                            if (modalCtx.mounted) {
+                              setModalState(() => isSaving = false);
+                            }
+                          }
                         },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.red.shade700,
                     foregroundColor: Colors.white,
                   ),
-                  child: const Text('Confirm Disposal'),
+                  child: isSaving
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            Text('Disposing…'),
+                          ],
+                        )
+                      : const Text('Confirm Disposal'),
                 ),
               ],
             );
@@ -1350,6 +1550,9 @@ class _BatchExpiryManagementDialogState
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
+
+      // Brief delay to allow Firestore stream to push updated document before clearing loading state
+      await Future.delayed(const Duration(milliseconds: 1000));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1387,6 +1590,7 @@ class _BatchExpiryManagementDialogState
     final sourceController = TextEditingController();
     final notesController = TextEditingController();
 
+    bool isSaving = false;
     DateTime selectedExpiry = now.add(Duration(
         days: ingredient.shelfLifeDays != null && ingredient.shelfLifeDays! > 0
             ? ingredient.shelfLifeDays!
@@ -1430,6 +1634,7 @@ class _BatchExpiryManagementDialogState
                       const SizedBox(height: 16),
                       TextField(
                         controller: batchIdController,
+                        enabled: !isSaving,
                         decoration: InputDecoration(
                           labelText: 'Lot / Batch Number',
                           border: OutlineInputBorder(
@@ -1446,6 +1651,7 @@ class _BatchExpiryManagementDialogState
                           Expanded(
                             child: TextField(
                               controller: qtyController,
+                              enabled: !isSaving,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                       decimal: true),
@@ -1463,6 +1669,7 @@ class _BatchExpiryManagementDialogState
                           Expanded(
                             child: TextField(
                               controller: costController,
+                              enabled: !isSaving,
                               keyboardType:
                                   const TextInputType.numberWithOptions(
                                       decimal: true),
@@ -1510,17 +1717,19 @@ class _BatchExpiryManagementDialogState
                               ),
                             ),
                             ElevatedButton.icon(
-                              onPressed: () async {
-                                final picked = await showDatePicker(
-                                  context: context,
-                                  initialDate: selectedExpiry,
-                                  firstDate: DateTime(2020),
-                                  lastDate: DateTime(2035),
-                                );
-                                if (picked != null) {
-                                  setModalState(() => selectedExpiry = picked);
-                                }
-                              },
+                              onPressed: isSaving
+                                  ? null
+                                  : () async {
+                                      final picked = await showDatePicker(
+                                        context: context,
+                                        initialDate: selectedExpiry,
+                                        firstDate: DateTime(2020),
+                                        lastDate: DateTime(2035),
+                                      );
+                                      if (picked != null) {
+                                        setModalState(() => selectedExpiry = DateTime(picked.year, picked.month, picked.day, 23, 59, 59, 999));
+                                      }
+                                    },
                               icon: const Icon(Icons.calendar_month, size: 14),
                               label: const Text('Pick Expiry'),
                               style: ElevatedButton.styleFrom(
@@ -1536,6 +1745,7 @@ class _BatchExpiryManagementDialogState
                       const SizedBox(height: 12),
                       TextField(
                         controller: sourceController,
+                        enabled: !isSaving,
                         decoration: InputDecoration(
                           labelText: 'Source / Invoice / PO Reference (Optional)',
                           hintText: 'e.g. PO-2026-089 or Vendor Invoice #',
@@ -1550,6 +1760,7 @@ class _BatchExpiryManagementDialogState
                       const SizedBox(height: 12),
                       TextField(
                         controller: notesController,
+                        enabled: !isSaving,
                         decoration: InputDecoration(
                           labelText: 'Receiving Notes (Optional)',
                           border: OutlineInputBorder(
@@ -1565,41 +1776,68 @@ class _BatchExpiryManagementDialogState
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.of(modalCtx).pop(),
+                  onPressed: isSaving ? null : () => Navigator.of(modalCtx).pop(),
                   child: const Text('Cancel'),
                 ),
                 ElevatedButton(
-                  onPressed: () async {
-                    final qty = double.tryParse(qtyController.text.trim()) ?? 0.0;
-                    if (qty <= 0) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Please enter a valid quantity greater than zero.'),
-                          backgroundColor: Colors.red,
-                        ),
-                      );
-                      return;
-                    }
-                    final cost = double.tryParse(costController.text.trim()) ??
-                        ingredient.costPerUnit;
+                  onPressed: isSaving
+                      ? null
+                      : () async {
+                          final qty = double.tryParse(qtyController.text.trim()) ?? 0.0;
+                          if (qty <= 0) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Please enter a valid quantity greater than zero.'),
+                                backgroundColor: Colors.red,
+                              ),
+                            );
+                            return;
+                          }
+                          final cost = double.tryParse(costController.text.trim()) ??
+                              ingredient.costPerUnit;
 
-                    Navigator.of(modalCtx).pop();
-                    await _executeAddBatch(
-                      ingredientId: ingredient.id,
-                      branchId: _selectedBranchId,
-                      batchId: batchIdController.text.trim(),
-                      quantity: qty,
-                      expiryDate: selectedExpiry,
-                      costPerUnit: cost,
-                      sourceId: sourceController.text.trim(),
-                      notes: notesController.text.trim(),
-                    );
-                  },
+                          setModalState(() => isSaving = true);
+                          try {
+                            await _executeAddBatch(
+                              ingredientId: ingredient.id,
+                              branchId: _selectedBranchId,
+                              batchId: batchIdController.text.trim(),
+                              quantity: qty,
+                              expiryDate: selectedExpiry,
+                              costPerUnit: cost,
+                              sourceId: sourceController.text.trim(),
+                              notes: notesController.text.trim(),
+                            );
+                            if (modalCtx.mounted) {
+                              Navigator.of(modalCtx).pop();
+                            }
+                          } catch (_) {
+                            if (modalCtx.mounted) {
+                              setModalState(() => isSaving = false);
+                            }
+                          }
+                        },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.teal.shade700,
                     foregroundColor: Colors.white,
                   ),
-                  child: const Text('Add Batch'),
+                  child: isSaving
+                      ? const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(width: 8),
+                            Text('Receiving…'),
+                          ],
+                        )
+                      : const Text('Add Batch'),
                 ),
               ],
             );
@@ -1637,6 +1875,9 @@ class _BatchExpiryManagementDialogState
         recordedByEmail: widget.userScope.userEmail,
         recordedByUid: widget.userScope.userIdentifier,
       );
+
+      // Brief delay to allow Firestore stream to push updated document before clearing loading state
+      await Future.delayed(const Duration(milliseconds: 1000));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

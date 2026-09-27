@@ -774,6 +774,7 @@ class _WasteEntryScreenState extends State<WasteEntryScreen> {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    if (_isSaving) return;
     // FIX H13: guard against invisible waste entries (no branch)
     if (branchIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(

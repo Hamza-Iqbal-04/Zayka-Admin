@@ -5,6 +5,7 @@ import '../../Models/IngredientModel.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../pos/bulk_order_service.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import 'inventory_branch_query_helper.dart';
 import 'package:rxdart/rxdart.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
@@ -277,6 +278,7 @@ class ReplenishmentService {
     await doc.set({
       'orderNumber': orderNumber,
       'branchId': branchId,
+      'branchIds': [branchId],
       'branchName': branchName,
       'targetSourceId': targetSourceId,
       'targetSourceName': targetSourceName,
@@ -353,17 +355,23 @@ class ReplenishmentService {
   /// Stream branch orders for a specific branch.
   Stream<List<Map<String, dynamic>>> streamBranchOrders({
     required String branchId,
+    List<String>? branchIds,
     String? statusFilter,
+    bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
-        _branchOrdersCol.where('branchId', isEqualTo: branchId);
+    final targetBranchIds = branchIds ?? (branchId.trim().isNotEmpty ? [branchId.trim()] : const <String>[]);
+    Query<Map<String, dynamic>> baseQuery = _branchOrdersCol;
 
     if (statusFilter != null && statusFilter.isNotEmpty) {
-      q = q.where('status', isEqualTo: statusFilter);
+      baseQuery = baseQuery.where('status', isEqualTo: statusFilter);
     }
 
-    return q.snapshots().map((snap) {
-      final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: baseQuery,
+      branchIds: targetBranchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final list = docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
         final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
         final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
@@ -487,9 +495,10 @@ class ReplenishmentService {
   Future<String> _generateOrderNumber(String branchId) async {
     final now = DateTime.now();
     final prefix = 'BO-${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final snap = await _branchOrdersCol
-        .where('branchId', isEqualTo: branchId)
-        .get();
-    return '$prefix-${(snap.docs.length + 1).toString().padLeft(3, '0')}';
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: _branchOrdersCol,
+      branchIds: [branchId],
+    );
+    return '$prefix-${(docs.length + 1).toString().padLeft(3, '0')}';
   }
 }

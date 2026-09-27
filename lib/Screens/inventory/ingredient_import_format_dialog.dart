@@ -191,9 +191,12 @@ class _IngredientImportDialogState extends State<_IngredientImportDialog> {
         ],
       ),
       content: SizedBox(
-        width: 760,
+        width: (MediaQuery.sizeOf(context).width - 48).clamp(320.0, 760.0),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 620),
+          constraints: BoxConstraints(
+            maxHeight:
+                (MediaQuery.sizeOf(context).height * 0.82).clamp(350.0, 620.0),
+          ),
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

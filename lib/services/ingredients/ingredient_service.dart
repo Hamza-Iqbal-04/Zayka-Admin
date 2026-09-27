@@ -574,6 +574,7 @@ class IngredientService {
 
         if (actualDelta > 0) {
           final receivedAt = TimeUtils.nowQatar();
+          final fallbackExp = _safeDate(ingData['expiryDate']);
           final batchMutation = PerishableBatchUtils.addBatch(
             existingBatches,
             quantity: actualDelta,
@@ -586,10 +587,21 @@ class IngredientService {
                 : movementType,
             sourceId: referenceId,
             expiryDate: expiryDate,
+            fallbackExpiryDate: fallbackExp,
             shelfLifeDaysSnapshot: _safeInt(ingData['shelfLifeDays']),
           );
           updates['branchExpiryBatches.$targetBranch'] = batchMutation.batches;
           batchAllocations = batchMutation.allocations;
+
+          if (ingData['expiryDate'] == null) {
+            for (final b in batchMutation.batches) {
+              final d = _safeDate(b['expiryDate']);
+              if (d != null) {
+                updates['expiryDate'] = Timestamp.fromDate(d);
+                break;
+              }
+            }
+          }
         } else if (actualDelta < 0) {
           final batchMutation = PerishableBatchUtils.consumeFifo(
             existingBatches,
@@ -671,6 +683,15 @@ class IngredientService {
       DateTime? oldExpiryDate;
       var found = false;
       final updatedBatches = <Map<String, dynamic>>[];
+      final normalizedExpiry = DateTime(
+        newExpiryDate.year,
+        newExpiryDate.month,
+        newExpiryDate.day,
+        23,
+        59,
+        59,
+        999,
+      );
 
       for (final rawBatch in existingBatches) {
         final b = Map<String, dynamic>.from(rawBatch);
@@ -679,13 +700,13 @@ class IngredientService {
           oldExpiryDate = b['expiryDate'] is Timestamp
               ? (b['expiryDate'] as Timestamp).toDate()
               : (b['expiryDate'] is DateTime ? b['expiryDate'] as DateTime : null);
-          b['expiryDate'] = Timestamp.fromDate(newExpiryDate);
+          b['expiryDate'] = Timestamp.fromDate(normalizedExpiry);
 
-          // Update batch status based on new expiry date
+          // Update batch status based on normalized expiry date
           final now = TimeUtils.nowQatar();
-          if (newExpiryDate.isBefore(now)) {
+          if (normalizedExpiry.isBefore(now)) {
             b['status'] = PerishableBatchUtils.statusExpired;
-          } else if (newExpiryDate.isBefore(now.add(const Duration(days: 3)))) {
+          } else if (normalizedExpiry.isBefore(now.add(const Duration(days: 3)))) {
             b['status'] = 'expiring_soon';
           } else {
             b['status'] = PerishableBatchUtils.statusActive;
@@ -700,7 +721,7 @@ class IngredientService {
             'action': 'expiry_date_updated',
             if (oldExpiryDate != null)
               'oldExpiryDate': Timestamp.fromDate(oldExpiryDate),
-            'newExpiryDate': Timestamp.fromDate(newExpiryDate),
+            'newExpiryDate': Timestamp.fromDate(normalizedExpiry),
             'reason': reason.trim(),
             if (notes?.trim().isNotEmpty == true) 'notes': notes!.trim(),
             'changedAt': Timestamp.fromDate(DateTime.now()),
@@ -712,7 +733,31 @@ class IngredientService {
       }
 
       if (!found) {
-        throw Exception('Batch $cleanBatchId not found for branch $cleanBranchId');
+        final branchStocks =
+            Map<String, dynamic>.from(ingData['branchStocks'] as Map? ?? {});
+        final stock = _safeStockDouble(branchStocks[cleanBranchId]);
+        final newBatch = <String, dynamic>{
+          'batchId': cleanBatchId,
+          'quantity': stock > 0 ? stock : 1.0,
+          'initialQuantity': stock > 0 ? stock : 1.0,
+          'expiryDate': Timestamp.fromDate(normalizedExpiry),
+          'receivedAt': Timestamp.fromDate(DateTime.now()),
+          'sourceType': 'manual_expiry_assignment',
+          'unit': (ingData['unit'] ?? '').toString(),
+          'costPerUnit': _safeDouble(ingData['costPerUnit']),
+          'status': PerishableBatchUtils.statusActive,
+          'auditLog': [
+            {
+              'action': 'expiry_date_assigned',
+              'newExpiryDate': Timestamp.fromDate(normalizedExpiry),
+              'reason': reason.trim(),
+              if (notes?.trim().isNotEmpty == true) 'notes': notes!.trim(),
+              'changedAt': Timestamp.fromDate(DateTime.now()),
+              'changedBy': recordedByName ?? recordedBy,
+            }
+          ],
+        };
+        updatedBatches.add(newBatch);
       }
 
       // Re-sort batches in FEFO order (First Expired, First Out)
@@ -733,8 +778,7 @@ class IngredientService {
 
       final updates = <String, dynamic>{
         'branchExpiryBatches.$cleanBranchId': formatted,
-        if (earliestExpiry != null)
-          'expiryDate': Timestamp.fromDate(earliestExpiry),
+        'expiryDate': Timestamp.fromDate(earliestExpiry ?? normalizedExpiry),
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       };
 
@@ -815,6 +859,16 @@ class IngredientService {
           : _safeDouble(ingData['costPerUnit']);
       final shelfLife = _safeInt(ingData['shelfLifeDays']);
 
+      final normalizedExpiry = DateTime(
+        expiryDate.year,
+        expiryDate.month,
+        expiryDate.day,
+        23,
+        59,
+        59,
+        999,
+      );
+
       final mutation = PerishableBatchUtils.addBatch(
         existingBatches,
         quantity: quantity,
@@ -824,7 +878,7 @@ class IngredientService {
         receivedAt: TimeUtils.nowQatar(),
         sourceType: sourceType ?? 'manual_receiving',
         sourceId: sourceId,
-        expiryDate: expiryDate,
+        expiryDate: normalizedExpiry,
         shelfLifeDaysSnapshot: shelfLife,
         batchId: batchId?.trim().isNotEmpty == true ? batchId!.trim() : null,
       );
@@ -924,7 +978,15 @@ class IngredientService {
 
       var found = false;
       double deductedQty = 0.0;
-      double batchCost = _safeDouble(ingData['costPerUnit']);
+      double batchCost = _safeDouble(ingData['costPerUnit']) > 0
+          ? _safeDouble(ingData['costPerUnit'])
+          : (_safeDouble(ingData['unitCost']) > 0
+              ? _safeDouble(ingData['unitCost'])
+              : (_safeDouble(ingData['cost']) > 0
+                  ? _safeDouble(ingData['cost'])
+                  : (_safeDouble(ingData['costPrice']) > 0
+                      ? _safeDouble(ingData['costPrice'])
+                      : _safeDouble(ingData['purchasePrice']))));
       DateTime? batchExpiry;
       final updatedBatches = <Map<String, dynamic>>[];
 
@@ -933,9 +995,14 @@ class IngredientService {
         if ((b['batchId'] ?? '').toString().trim() == cleanBatchId) {
           found = true;
           final currentBatchQty = _safeDouble(b['quantity']);
-          batchCost = _safeDouble(b['costPerUnit']) > 0
+          final rawBUnitCost = _safeDouble(b['costPerUnit']) > 0
               ? _safeDouble(b['costPerUnit'])
-              : batchCost;
+              : (_safeDouble(b['unitCost']) > 0
+                  ? _safeDouble(b['unitCost'])
+                  : _safeDouble(b['cost']));
+          if (rawBUnitCost > 0) {
+            batchCost = rawBUnitCost;
+          }
           batchExpiry = b['expiryDate'] is Timestamp
               ? (b['expiryDate'] as Timestamp).toDate()
               : (b['expiryDate'] is DateTime ? b['expiryDate'] as DateTime : null);
@@ -945,7 +1012,7 @@ class IngredientService {
               : currentBatchQty;
 
           final remainingQty = currentBatchQty - deductedQty;
-          if (remainingQty > 0.0001) {
+          if (remainingQty > 1e-6) {
             b['quantity'] = remainingQty;
             updatedBatches.add(b);
           }
@@ -988,23 +1055,36 @@ class IngredientService {
 
       final totalLoss = deductedQty * batchCost;
       final ingredientName = ingData['name'] as String? ?? '';
+      final nowTimestamp = Timestamp.fromDate(DateTime.now());
 
       // Log waste entry doc
       final wasteDoc = _db.collection(AppConstants.collectionWasteEntries).doc();
       tx.set(wasteDoc, {
+        'operationId': wasteDoc.id,
         'wasteId': wasteDoc.id,
-        'branchId': cleanBranchId,
+        'itemType': 'ingredient',
+        'itemId': cleanIngredientId,
         'ingredientId': cleanIngredientId,
         'ingredientName': ingredientName,
+        'branchId': cleanBranchId,
+        'branchIds': [cleanBranchId],
+        'targetBranch': cleanBranchId,
         'batchId': cleanBatchId,
         'quantity': deductedQty,
+        'actualDeducted': min(currentStock, deductedQty),
         'unit': (ingData['unit'] ?? '').toString(),
         'unitCost': batchCost,
         'totalCost': totalLoss,
+        'estimatedLoss': totalLoss,
         'reason': reason,
+        'reasonNote': notes?.trim() ?? '',
         if (notes?.trim().isNotEmpty == true) 'notes': notes!.trim(),
         'sourceType': 'batch_writeoff',
-        'createdAt': Timestamp.fromDate(DateTime.now()),
+        'sourceScreen': 'inventory_batch_management',
+        'inventoryDeducted': true,
+        'wasteDate': nowTimestamp,
+        'createdAt': nowTimestamp,
+        'updatedAt': nowTimestamp,
         ..._actorFields(
           recordedBy: recordedBy,
           recordedByName: recordedByName,
@@ -1352,6 +1432,13 @@ class IngredientService {
   static int? _safeInt(dynamic value) {
     if (value is num) return value.toInt();
     if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  static DateTime? _safeDate(dynamic value) {
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is String) return DateTime.tryParse(value);
     return null;
   }
 }

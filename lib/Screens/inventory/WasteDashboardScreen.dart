@@ -1307,7 +1307,6 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
     );
     if (confirmed != true) return;
     if (!mounted) return;
-    _showLoadingDialog(context, 'Writing off expired stock...');
 
     setState(() => _writeOffBusyKeys.add(busyKey));
     try {
@@ -1327,7 +1326,6 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         recordedByUid: userScope.userIdentifier,
       );
       if (!mounted) return;
-      Navigator.of(context).pop(); // dismiss loading dialog
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -1341,7 +1339,6 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      Navigator.of(context).pop(); // dismiss loading dialog
       showAppErrorDialog(
         context,
         Exception(WasteService.displayError(e)),
@@ -1351,25 +1348,6 @@ class _WasteDashboardScreenState extends State<WasteDashboardScreen> {
         setState(() => _writeOffBusyKeys.remove(busyKey));
       }
     }
-  }
-
-  void _showLoadingDialog(BuildContext context, String message) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(color: _WColors.primary(context)),
-              const SizedBox(width: 16),
-              Expanded(child: Text(message)),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   double _sumLoss(List<Map<String, dynamic>> entries) {

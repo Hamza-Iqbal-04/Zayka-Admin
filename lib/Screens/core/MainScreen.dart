@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -157,6 +158,9 @@ class _HomeScreenState extends State<HomeScreen> {
   CriticalModalService? _criticalModalService;
   bool _closingWarningDeferred = false;
   final Set<String> _deferredCkAlertIds = <String>{};
+
+  // ── Large Workspace App Bar Horizontal Scroll Controller ──
+  final ScrollController _largeAppBarScrollController = ScrollController();
 
   // ── Draggable AI Button position ──
   final double _fabX =
@@ -702,6 +706,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _largeAppBarScrollController.dispose();
     _closingPopupSub?.cancel();
     _ckAlertSub?.cancel();
     _stopOperationalListeners(useContextFallback: false);
@@ -1263,8 +1268,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildRestaurantToggle(RestaurantStatusService statusService) {
-    final userScope = context.read<UserScopeService>();
+    final userScope = context.watch<UserScopeService>();
+    final branchFilter = context.watch<BranchFilterService>();
+    final currentBranchId =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
     final hasMultipleBranches = userScope.branchIds.length > 1;
+
+    // Ensure statusService is initialized for the active branch if one is selected
+    if (currentBranchId != null && statusService.restaurantId != currentBranchId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          statusService.initialize(
+            currentBranchId,
+            restaurantName: branchFilter.getBranchName(currentBranchId),
+          );
+        }
+      });
+    }
 
     return Stack(
       alignment: Alignment.center,
@@ -1288,8 +1308,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           )
-        else if (hasMultipleBranches)
-          // SuperAdmin with multiple branches: Show selector button
+        else if (hasMultipleBranches && currentBranchId == null)
+          // SuperAdmin with multiple branches and "All Branches" selected: Show selector button
           GestureDetector(
             onTap: _showBranchSelectorForToggle,
             child: Container(
@@ -1323,7 +1343,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           )
         else
-          // Single branch: Show normal Switch toggle
+          // Specific branch selected (or single branch): Show functional Switch toggle
           Switch(
             value: statusService.isOpen,
             onChanged: (newValue) {
@@ -1353,6 +1373,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showStatusChangeConfirmation(bool newValue) {
     final statusService = context.read<RestaurantStatusService>();
+    final userScope = context.read<UserScopeService>();
+    final actorName = userScope.displayName.trim().isNotEmpty
+        ? userScope.displayName.trim()
+        : (userScope.userEmail.trim().isNotEmpty ? userScope.userEmail.trim() : 'Admin');
 
     if (newValue == true && !statusService.isScheduleOpen) {
       showDialog(
@@ -1389,7 +1413,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () async {
                 Navigator.pop(context);
                 try {
-                  await statusService.toggleRestaurantStatus(true);
+                  await statusService.toggleRestaurantStatus(true,
+                      actorName: actorName);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
@@ -1438,7 +1463,8 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () async {
                 Navigator.pop(context);
                 try {
-                  await statusService.toggleRestaurantStatus(false);
+                  await statusService.toggleRestaurantStatus(false,
+                      actorName: actorName);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(
@@ -1496,7 +1522,8 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () async {
               Navigator.of(dialogContext).pop();
               try {
-                await statusService.toggleRestaurantStatus(newValue);
+                await statusService.toggleRestaurantStatus(newValue,
+                    actorName: actorName);
 
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -2224,9 +2251,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_featureRequirementAllows(FeatureAccessMatrix.forTab(
           AppTab.centralKitchen,
         )))
-          _CKAlertBanner(onNavigateToCK: () {
-            _navigateToTab(AppTab.centralKitchen);
-          }),
+          const _CKAlertBanner(),
         Expanded(
           child: Center(
             child: _screens[_currentIndex],
@@ -2245,11 +2270,33 @@ class _HomeScreenState extends State<HomeScreen> {
             backgroundColor: colors.pageBackground,
             appBar: PreferredSize(
               preferredSize: const Size.fromHeight(72),
-              child: _buildAppBar(
-                'Zayka Sales Portal',
-                statusService,
-                isMobile: false,
-                backgroundColor: colors.surface,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  return ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      dragDevices: {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                        PointerDeviceKind.stylus,
+                      },
+                    ),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: SizedBox(
+                        width: math.max(constraints.maxWidth, 720.0),
+                        height: 72,
+                        child: _buildAppBar(
+                          'Zayka Sales Portal',
+                          statusService,
+                          isMobile: false,
+                          backgroundColor: colors.surface,
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
             body: mainBody,
@@ -2304,14 +2351,44 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(shellRadius),
-                          child: PreferredSize(
-                            preferredSize: Size.fromHeight(appBarHeight),
-                            child: _buildAppBar(
-                              appBarTitle,
-                              statusService,
-                              isMobile: false,
-                              backgroundColor: Colors.transparent,
-                            ),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final minContentWidth = _getAppBarMinContentWidth(
+                                context,
+                                appBarTitle,
+                                featureService,
+                              );
+                              final contentWidth = math.max(
+                                constraints.maxWidth,
+                                minContentWidth,
+                              );
+                              return ScrollConfiguration(
+                                behavior:
+                                    ScrollConfiguration.of(context).copyWith(
+                                  dragDevices: {
+                                    PointerDeviceKind.touch,
+                                    PointerDeviceKind.mouse,
+                                    PointerDeviceKind.trackpad,
+                                    PointerDeviceKind.stylus,
+                                  },
+                                ),
+                                child: SingleChildScrollView(
+                                  controller: _largeAppBarScrollController,
+                                  scrollDirection: Axis.horizontal,
+                                  physics: const BouncingScrollPhysics(),
+                                  child: SizedBox(
+                                    width: contentWidth,
+                                    height: appBarHeight,
+                                    child: _buildAppBar(
+                                      appBarTitle,
+                                      statusService,
+                                      isMobile: false,
+                                      backgroundColor: Colors.transparent,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ),
@@ -2873,15 +2950,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     switch (title) {
       case 'Attendance':
-        return [
-          buildIconAction(
-            icon: Icons.download_rounded,
-            tooltip: 'Export Attendance',
-            onTap: () => _showExportReport(preSelectedSections: {'attendance'}),
-          ),
-        ];
       case 'Payroll':
-        return [];
       default:
         return [];
     }
@@ -3308,6 +3377,57 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  double _getAppBarMinContentWidth(
+    BuildContext context,
+    String appBarTitle,
+    AppFeatureService featureService,
+  ) {
+    final userScope = context.read<UserScopeService>();
+    final branchFilter = context.read<BranchFilterService>();
+    final canAskQore = const FeatureAccessRequirement(
+      label: 'Ask Qore',
+      anyOf: [FeatureKey('ai', 'ask_qore')],
+    ).allowsOperational(featureService);
+    final canUseAttendanceClock = FeatureAccessMatrix.forTab(AppTab.attendance)
+        .allows(featureService, isDevAdmin: false);
+
+    double width = 320; // Title, subtitle, padding
+    if (_showDashboardReturn && appBarTitle != 'Dashboard') width += 170;
+
+    // Screen specific action buttons / search bars
+    if (appBarTitle == 'Dashboard') width += 60;
+    if (appBarTitle == 'Inventory') width += 460;
+    if (appBarTitle == 'Staff Management') width += 150;
+    if (appBarTitle == 'Orders') width += 320;
+    if (appBarTitle == 'Procurement') width += 420;
+    if (appBarTitle == 'Riders') width += 390;
+    if (appBarTitle == 'Assignments') width += 260;
+    if (appBarTitle == 'Suppliers') width += 540;
+    if (appBarTitle == 'Expenses') width += 560;
+    if (appBarTitle == 'Promotions') width += 80;
+    if (appBarTitle == 'Customer Outreach') width += 80;
+    if (appBarTitle == 'Central Kitchen') width += 400;
+    if (appBarTitle.contains('Report') || appBarTitle == 'Analytics') width += 80;
+
+    // Global trailing controls
+    if (_hasPosAndKdsAccess) width += 160;
+    if (_currentTabIsPosOrKds) width += 50;
+    width += 52; // Notifications
+    if (canAskQore) width += 50;
+    if (canUseAttendanceClock) width += 140;
+    if (userScope.role != 'sales' &&
+        userScope.role != 'sales_agent' &&
+        appBarTitle != 'App Control' &&
+        appBarTitle != 'Client Onboarding') {
+      width += 170; // Branch selector
+      if (branchFilter.effectiveSelectedBranchId(userScope.branchIds) != null) {
+        width += 120; // Restaurant toggle
+        width += 140; // Aggregator dropdown
+      }
+    }
+    return math.max(width, 1100.0);
+  }
+
   PreferredSizeWidget _buildAppBar(
       String appBarTitle, RestaurantStatusService statusService,
       {bool isMobile = true, Color? backgroundColor}) {
@@ -3400,7 +3520,8 @@ class _HomeScreenState extends State<HomeScreen> {
             appBarTitle == 'Promotions' ||
             appBarTitle == 'Customer Outreach' ||
             appBarTitle == 'Central Kitchen' ||
-            appBarTitle == 'Staff Management') ...[
+            appBarTitle == 'Staff Management' ||
+            appBarTitle == 'Attendance') ...[
           if (appBarTitle == 'Dashboard')
             IconButton(
               onPressed: () => _showExportReport(),
@@ -3625,6 +3746,15 @@ class _HomeScreenState extends State<HomeScreen> {
               context: context,
             ),
           ],
+          if (appBarTitle == 'Attendance')
+            _buildAppBarIconAction(
+              onPressed: () => _showExportReport(
+                preSelectedSections: {'attendance'},
+              ),
+              icon: Icons.download_rounded,
+              tooltip: 'Export Report',
+              context: context,
+            ),
           Container(
             height: 24,
             width: 1,
@@ -4639,8 +4769,7 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _CKAlertBanner extends StatelessWidget {
-  final VoidCallback onNavigateToCK;
-  const _CKAlertBanner({required this.onNavigateToCK});
+  const _CKAlertBanner();
 
   @override
   Widget build(BuildContext context) {
@@ -4711,26 +4840,16 @@ class _CKAlertBanner extends StatelessWidget {
             ),
           ),
           TextButton(
-            onPressed: () {
-              ckAlerts.dismissAlert(alert.id);
-              onNavigateToCK();
-            },
+            onPressed: () => ckAlerts.dismissAlert(alert.id),
             style: TextButton.styleFrom(
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              backgroundColor: Colors.white.withOpacity(0.15),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              backgroundColor: Colors.white.withOpacity(0.18),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(8)),
             ),
-            child: const Text('View',
+            child: const Text('Dismiss',
                 style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
-          ),
-          const SizedBox(width: 4),
-          IconButton(
-            onPressed: () => ckAlerts.dismissAlert(alert.id),
-            icon: const Icon(Icons.close, color: Colors.white, size: 16),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
           ),
           if (ckAlerts.alertCount > 1)
             Container(
@@ -5321,9 +5440,15 @@ class _BranchStatusToggleSheetState extends State<_BranchStatusToggleSheet> {
     setState(() => _togglingIds.add(branchId));
 
     try {
+      final userScope = context.read<UserScopeService>();
+      final actorName = userScope.displayName.trim().isNotEmpty
+          ? userScope.displayName.trim()
+          : (userScope.userEmail.trim().isNotEmpty ? userScope.userEmail.trim() : 'Admin');
+
       await RestaurantStatusService.setBranchOpenStatus(
         branchId: branchId,
         isOpen: newStatus,
+        actorName: actorName,
       );
 
       setState(() {

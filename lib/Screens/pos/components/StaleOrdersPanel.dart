@@ -12,7 +12,7 @@ import '../../../services/pos/pos_order_lifecycle.dart';
 import '../../../services/pos/pos_service.dart';
 import '../../../services/pos/stale_order_resolution_service.dart';
 import '../../core/ConnectionUtils.dart';
-import '../force_clear_pin_dialog.dart';
+
 
 void showStaleOrdersPanel(
   BuildContext context, {
@@ -326,9 +326,9 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(
-            child: Text(
-              'Error loading stale orders: ${snapshot.error}',
-              style: const TextStyle(color: Colors.red),
+            child: const Text(
+              'Error loading stale orders. Please check your connection.',
+              style: TextStyle(color: Colors.red),
             ),
           );
         }
@@ -702,91 +702,6 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
     );
   }
 
-  Future<void> _handleForceClearTable(
-    BuildContext context, {
-    required String tableId,
-    required String tableName,
-  }) async {
-    // Bug 4 fix: show a user-visible error instead of silently returning
-    // when branchIds is empty — the manager needs feedback to understand why
-    // the action failed so they can resolve it from the floor plan.
-    if (widget.branchIds.isEmpty) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Branch information is missing. Open the table from the Floor Plan to force clear it.',
-            ),
-            backgroundColor: Colors.red,
-            behavior: SnackBarBehavior.floating,
-            duration: Duration(seconds: 5),
-          ),
-        );
-      }
-      return;
-    }
-    final primaryBranchId = widget.branchIds.first;
-
-    final pin = await showForceClearPinDialog(
-      context,
-      tableName: tableName.isNotEmpty ? tableName : 'Table $tableId',
-      message:
-          'This will close all stuck orders, QR sessions, and service requests on table $tableName. Use only when the table cannot be cleared normally.',
-    );
-
-    if (pin == null || pin.isEmpty) return;
-
-    if (!context.mounted) return;
-    final posService = context.read<PosService>();
-    final userScope = context.read<UserScopeService>();
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
-
-    setState(() => _isProcessing = true);
-
-    try {
-      final result = await posService.forceClearTable(
-        branchId: primaryBranchId,
-        tableId: tableId,
-        tableName: tableName,
-        userScope: userScope,
-        managerPin: pin,
-        reason: 'Force cleared via Stale Orders Panel',
-      );
-
-      if (context.mounted) {
-        scaffoldMessenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              'Table cleared successfully (${result.ordersClosed} order(s), ${result.qrSessionsClosed} QR session(s) closed).',
-            ),
-            backgroundColor: Colors.green,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Force Clear Failed'),
-            content: Text(e.toString()),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('OK'),
-              )
-            ],
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _isProcessing = false);
-      }
-    }
-  }
-
   Widget _buildOrderCard(
     BuildContext context, {
     required String orderId,
@@ -1006,39 +921,6 @@ class _StaleOrdersPanelState extends State<StaleOrdersPanel>
                       ),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-
-                // Force Clear Table button (for dine-in tables)
-                if (isDineIn && tableId.isNotEmpty) ...[
-                  Tooltip(
-                    message: isManager ? 'Force clear table & close all stuck items' : 'Manager access required',
-                    child: OutlinedButton.icon(
-                      onPressed: isManager
-                          ? () => _handleForceClearTable(
-                                context,
-                                tableId: tableId,
-                                tableName: tableName,
-                              )
-                          : null,
-                      icon: const Icon(Icons.cleaning_services_rounded, size: 14),
-                      label: Text(
-                        'Force Clear Table',
-                        style: GoogleFonts.outfit(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11,
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.orange,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        side: const BorderSide(color: Colors.orange),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),
                         ),

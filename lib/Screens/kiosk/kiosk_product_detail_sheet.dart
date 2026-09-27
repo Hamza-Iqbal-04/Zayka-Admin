@@ -1,5 +1,7 @@
 // lib/Screens/kiosk/kiosk_product_detail_sheet.dart
-// Product detail bottom sheet with addons, quantity stepper, notes, and add to cart.
+// Universal Restaurant Product Customization Sheet:
+// Dynamically renders the restaurant's actual database dish variants & addons,
+// dietary information, special kitchen cooking instructions, and quantity controls.
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -28,9 +30,13 @@ class KioskProductDetailSheet extends StatefulWidget {
 
 class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   int _qty = 1;
-  String _notes = '';
   final Map<int, int> _addonCounts = {};
+  final Set<String> _removedIngredients = {};
   final TextEditingController _notesController = TextEditingController();
+
+  KioskComboMealType _comboType = KioskComboMealType.none;
+  String? _selectedDrink;
+  String? _selectedSide;
 
   bool get isAr => widget.isAr;
   KioskMenuItem get item => widget.item;
@@ -38,17 +44,32 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   String get displayName =>
       isAr && item.nameAr.isNotEmpty ? item.nameAr : item.name;
 
-  String get displayDesc =>
-      isAr && item.descriptionAr.isNotEmpty ? item.descriptionAr : item.description;
+  String get displayDesc => isAr && item.descriptionAr.isNotEmpty
+      ? item.descriptionAr
+      : item.description;
+
+  double get comboPriceAddition {
+    switch (_comboType) {
+      case KioskComboMealType.mediumMeal:
+        return item.mediumMealPriceAddition;
+      case KioskComboMealType.largeMeal:
+        return item.largeMealPriceAddition;
+      case KioskComboMealType.none:
+        return 0.0;
+    }
+  }
 
   double get addonTotal => _addonCounts.entries.fold(0.0, (acc, entry) {
         if (entry.value <= 0) return acc;
         final addon = item.addons[entry.key];
-        final price = ((addon['price'] ?? addon['variantprice'] ?? addon['amount']) as num?)?.toDouble() ?? 0.0;
+        final rawPrice = addon['price'] ?? addon['variantprice'] ?? addon['amount'];
+        final price = (rawPrice is num)
+            ? rawPrice.toDouble()
+            : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
         return acc + (price * entry.value);
       });
 
-  double get unitPrice => item.price + addonTotal;
+  double get unitPrice => item.price + comboPriceAddition + addonTotal;
   double get total => unitPrice * _qty;
 
   @override
@@ -57,9 +78,22 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
     super.dispose();
   }
 
-  void _incrementAddon(int index) {
+  void _toggleRemoval(String ingredient) {
     setState(() {
-      _addonCounts[index] = (_addonCounts[index] ?? 0) + 1;
+      if (_removedIngredients.contains(ingredient)) {
+        _removedIngredients.remove(ingredient);
+      } else {
+        _removedIngredients.add(ingredient);
+      }
+    });
+  }
+
+  void _incrementAddon(int index, int maxQty) {
+    setState(() {
+      final current = _addonCounts[index] ?? 0;
+      if (current < maxQty) {
+        _addonCounts[index] = current + 1;
+      }
     });
   }
 
@@ -75,26 +109,18 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
   }
 
   void _addToCart(BuildContext context) {
-    final selectedAddons = _addonCounts.entries.where((e) => e.value > 0).map((entry) {
+    final selectedAddons =
+        _addonCounts.entries.where((e) => e.value > 0).map((entry) {
       final i = entry.key;
       final count = entry.value;
       final raw = item.addons[i];
       final addonName = isAr && (raw['name_ar']?.toString().isNotEmpty == true)
           ? raw['name_ar'].toString()
-          : raw['name']?.toString() ?? '';
+          : raw['name']?.toString() ?? 'Addon';
       final rawPrice = raw['price'] ?? raw['variantprice'] ?? raw['amount'];
       final price = rawPrice is num
           ? rawPrice.toDouble()
           : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
-
-      final rawIngredients = raw['ingredients'];
-      List<Map<String, dynamic>>? ingList;
-      if (rawIngredients is Iterable) {
-        ingList = rawIngredients
-            .whereType<Map>()
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-      }
 
       return PosAddon(
         name: addonName,
@@ -103,9 +129,6 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
         id: raw['id']?.toString(),
         recipeId: raw['recipeId']?.toString(),
         ingredientId: raw['ingredientId']?.toString(),
-        ingredientQuantity: ((raw['ingredientQuantity'] ?? raw['quantity'] ?? raw['qty']) as num?)?.toDouble(),
-        ingredientUnit: (raw['ingredientUnit'] ?? raw['unit'])?.toString(),
-        ingredients: ingList,
       );
     }).toList();
 
@@ -118,35 +141,36 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
       categoryId: item.categoryId,
       categoryName: item.categoryName,
       quantity: _qty,
-      notes: _notes.trim(),
+      notes: _notesController.text.trim(),
       addons: selectedAddons,
       dishCost: item.dishCost,
+      comboType: _comboType,
+      comboPriceAddition: comboPriceAddition,
+      selectedDrink: _selectedDrink,
+      selectedSide: _selectedSide,
+      removedIngredients: _removedIngredients.toList(),
     );
 
     context.read<CustomerKioskProvider>().addItem(cartItem);
-
-    // Show brief success feedback then close
     Navigator.of(context).pop();
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
+        duration: const Duration(seconds: 2),
+        backgroundColor: const Color(0xFF1E1E1E),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         content: Row(
           children: [
             const Icon(Icons.check_circle_rounded,
-                color: Colors.white, size: 20),
-            const SizedBox(width: 10),
+                color: Color(0xFFFFBC0D), size: 22),
+            const SizedBox(width: 12),
             Text(
-              isAr ? 'تمت الإضافة إلى الطلب' : 'Added to your order!',
-              style: const TextStyle(
-                  color: Colors.white, fontWeight: FontWeight.w700),
+              isAr ? 'تمت الإضافة إلى طلبك!' : 'Added to your order!',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
             ),
           ],
         ),
-        backgroundColor: const Color(0xFF2E7D32),
-        duration: const Duration(milliseconds: 1500),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        margin: const EdgeInsets.all(16),
       ),
     );
   }
@@ -157,428 +181,873 @@ class _KioskProductDetailSheetState extends State<KioskProductDetailSheet> {
 
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
-      child: DraggableScrollableSheet(
-        initialChildSize: 0.85,
-        minChildSize: 0.5,
-        maxChildSize: 0.95,
-        snap: true,
-        builder: (context, scrollController) {
-          return Container(
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-            ),
-            child: Column(
-              children: [
-                // ── Drag handle ──
-                const SizedBox(height: 12),
-                Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE5E7EB),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+      child: Container(
+        height: MediaQuery.of(context).size.height * 0.88,
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+        ),
+        child: Column(
+          children: [
+            // ── Drag Handle ──
+            Center(
+              child: Container(
+                margin: const EdgeInsets.only(top: 12),
+                width: 48,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE5E7EB),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(height: 4),
+              ),
+            ),
 
-                // ── Scrollable content ──
-                Expanded(
-                  child: ListView(
-                    controller: scrollController,
-                    padding: EdgeInsets.zero,
-                    children: [
-                      // ── Hero image ──
-                      ClipRRect(
-                        borderRadius: const BorderRadius.vertical(
-                            top: Radius.circular(28)),
-                        child: KioskImageCacheManager.cachedImage(
-                          url: item.imageUrl,
-                          height: 240,
-                          fit: BoxFit.cover,
+            // ── Scrollable Customization Content ──
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(28, 16, 28, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Header with Image and Details
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Image
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: SizedBox(
+                            width: 130,
+                            height: 130,
+                            child: item.imageUrl != null &&
+                                    item.imageUrl!.isNotEmpty
+                                ? KioskImageCacheManager.cachedImage(
+                                    url: item.imageUrl,
+                                    fit: BoxFit.cover,
+                                  )
+                                : Container(
+                                    color: const Color(0xFFF3F4F6),
+                                    child: const Center(
+                                      child: Icon(Icons.restaurant_rounded,
+                                          size: 48, color: Color(0xFF9CA3AF)),
+                                    ),
+                                  ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 20),
 
-                      Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          crossAxisAlignment: isAr
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.start,
-                          children: [
-                            // ── Name ──
-                            Text(
-                              displayName,
-                              textAlign: isAr ? TextAlign.right : TextAlign.left,
-                              style: const TextStyle(
-                                color: Color(0xFF111827),
-                                fontSize: 24,
-                                fontWeight: FontWeight.w900,
+                        // Title, Calories, Price, Dietary Badges
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                displayName,
+                                style: const TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFF111827),
+                                ),
                               ),
-                            ),
-
-                            // ── Description ──
-                            if (displayDesc.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                children: [
+                                  if (item.calories.isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFEF3C7),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Text(
+                                        '🔥 ${item.calories}',
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
+                                          color: Color(0xFFB45309),
+                                        ),
+                                      ),
+                                    ),
+                                  if (item.isVegetarian) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFDCFCE7),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.eco_rounded,
+                                              size: 13, color: Color(0xFF16A34A)),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            isAr ? 'نباتي' : 'Veg',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                              color: Color(0xFF15803D),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  if (item.isSpicy) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFFEE2E2),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.whatshot_rounded,
+                                              size: 13, color: Color(0xFFDC2626)),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            isAr ? 'حار' : 'Spicy',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                              color: Color(0xFFB91C1C),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
                               const SizedBox(height: 8),
                               Text(
-                                displayDesc,
-                                textAlign: isAr ? TextAlign.right : TextAlign.left,
+                                '$currency ${item.price.toStringAsFixed(2)}',
                                 style: const TextStyle(
-                                  color: Color(0xFF4B5563),
-                                  fontSize: 14,
-                                  height: 1.4,
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w900,
+                                  color: Color(0xFFDA291C),
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      ],
+                    ),
 
-                            const SizedBox(height: 20),
+                    if (displayDesc.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        displayDesc,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: Color(0xFF6B7280),
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
 
-                            // ── Base price ──
-                            Text(
-                              '$currency ${item.price.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                color: Color(0xFF4F8EF7),
-                                fontSize: 20,
-                                fontWeight: FontWeight.w900,
+                    const SizedBox(height: 24),
+                    const Divider(height: 1, color: Color(0xFFE5E7EB)),
+                    const SizedBox(height: 24),
+
+                    // ── Make It A Meal Combo Options (if enabled for item) ──
+                    _buildMealComboSection(context),
+
+                    // ── Actual Database Dish Addons & Variants ──
+                    if (item.addons.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          Container(
+                            width: 4,
+                            height: 20,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFBC0D),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            isAr ? 'خيارات وإضافات' : 'ADD-ONS & EXTRAS',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                              color: Color(0xFF111827),
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        isAr
+                            ? 'اختر الإضافات المناسبة لوجبتك'
+                            : 'Customize your dish with our authentic add-ons',
+                        style: const TextStyle(
+                            fontSize: 13, color: Color(0xFF6B7280)),
+                      ),
+                      const SizedBox(height: 16),
+                      ListView.separated(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: item.addons.length,
+                        separatorBuilder: (_, __) =>
+                            const SizedBox(height: 10),
+                        itemBuilder: (context, index) {
+                          final addon = item.addons[index];
+                          final addonName = isAr &&
+                                  (addon['name_ar']?.toString().isNotEmpty ==
+                                      true)
+                              ? addon['name_ar'].toString()
+                              : addon['name']?.toString() ?? 'Addon';
+                          final rawPrice = addon['price'] ??
+                              addon['variantprice'] ??
+                              addon['amount'];
+                          final price = rawPrice is num
+                              ? rawPrice.toDouble()
+                              : (double.tryParse(rawPrice?.toString() ?? '') ?? 0.0);
+                          final rawMax = addon['maxQuantity'] ??
+                              addon['maxCount'] ??
+                              addon['max'];
+                          final maxQty = rawMax is num
+                              ? rawMax.toInt()
+                              : (int.tryParse(rawMax?.toString() ?? '') ?? 10);
+
+                          final count = _addonCounts[index] ?? 0;
+                          final isSelected = count > 0;
+
+                          return AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 12),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? const Color(0xFFFFBC0D).withValues(alpha: 0.08)
+                                  : const Color(0xFFF9FAFB),
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isSelected
+                                    ? const Color(0xFFFFBC0D)
+                                    : const Color(0xFFE5E7EB),
+                                width: isSelected ? 2 : 1,
                               ),
                             ),
-
-                            // ── Addons ──
-                            if (item.hasAddons) ...[
-                              const SizedBox(height: 24),
-                              Text(
-                                isAr ? 'الإضافات والخيارات' : 'Variants & Add-ons',
-                                style: const TextStyle(
-                                  color: Color(0xFF111827),
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              ...item.addons.asMap().entries.map((entry) {
-                                final i = entry.key;
-                                final addon = entry.value;
-                                final addonName = isAr &&
-                                        (addon['name_ar']?.toString().isNotEmpty == true)
-                                    ? addon['name_ar'].toString()
-                                    : addon['name']?.toString() ?? '';
-                                final addonPrice =
-                                    ((addon['price'] ?? addon['variantprice'] ?? addon['amount']) as num?)?.toDouble() ?? 0.0;
-                                final count = _addonCounts[i] ?? 0;
-                                final selected = count > 0;
-
-                                return Container(
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: selected
-                                        ? const Color(0xFF4F8EF7).withValues(alpha: 0.12)
-                                        : const Color(0xFFF9FAFB),
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: selected
-                                          ? const Color(0xFF4F8EF7)
-                                          : const Color(0xFFE5E7EB),
-                                      width: selected ? 1.8 : 1,
-                                    ),
-                                  ),
-                                  child: Row(
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: isAr
-                                              ? CrossAxisAlignment.end
-                                              : CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              addonName,
-                                              style: TextStyle(
-                                                color: selected
-                                                    ? const Color(0xFF1E40AF)
-                                                    : const Color(0xFF111827),
-                                                fontSize: 15,
-                                                fontWeight: selected
-                                                    ? FontWeight.w800
-                                                    : FontWeight.w600,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              '+$currency ${addonPrice.toStringAsFixed(2)} each',
-                                              style: const TextStyle(
-                                                color: Color(0xFF4F8EF7),
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ],
+                                      Text(
+                                        addonName,
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: isSelected
+                                              ? FontWeight.w900
+                                              : FontWeight.w700,
+                                          color: const Color(0xFF111827),
                                         ),
                                       ),
-                                      // Stepper
-                                      Container(
-                                        decoration: BoxDecoration(
-                                          color: Colors.white,
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: selected
-                                                ? const Color(0xFF4F8EF7)
-                                                : const Color(0xFFE5E7EB),
-                                          ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            IconButton(
-                                              icon: const Icon(Icons.remove, size: 16),
-                                              constraints: const BoxConstraints(
-                                                  minWidth: 32, minHeight: 32),
-                                              padding: EdgeInsets.zero,
-                                              onPressed: count > 0
-                                                  ? () => _decrementAddon(i)
-                                                  : null,
-                                            ),
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6),
-                                              child: Text(
-                                                '$count',
-                                                style: TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w900,
-                                                  color: selected
-                                                      ? const Color(0xFF4F8EF7)
-                                                      : Colors.grey,
-                                                ),
-                                              ),
-                                            ),
-                                            IconButton(
-                                              icon: const Icon(Icons.add, size: 16),
-                                              constraints: const BoxConstraints(
-                                                  minWidth: 32, minHeight: 32),
-                                              padding: EdgeInsets.zero,
-                                              onPressed: () => _incrementAddon(i),
-                                            ),
-                                          ],
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        price > 0
+                                            ? '+$currency ${price.toStringAsFixed(2)}'
+                                            : (isAr ? 'مجاناً' : 'Free'),
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w800,
+                                          color: isSelected
+                                              ? const Color(0xFFD97706)
+                                              : const Color(0xFF6B7280),
                                         ),
                                       ),
                                     ],
                                   ),
-                                );
-                              }),
-                            ],
-
-                            // ── Special notes ──
-                            const SizedBox(height: 20),
-                            Text(
-                              isAr ? 'ملاحظات خاصة' : 'Special Notes',
-                              style: const TextStyle(
-                                color: Color(0xFF111827),
-                                fontSize: 17,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            TextField(
-                              controller: _notesController,
-                              onChanged: (v) => setState(() => _notes = v),
-                              maxLength: 140,
-                              maxLines: 2,
-                              textAlign: isAr ? TextAlign.right : TextAlign.left,
-                              style: const TextStyle(
-                                  color: Color(0xFF111827), fontSize: 14),
-                              decoration: InputDecoration(
-                                hintText: isAr
-                                    ? 'مثال: بدون بصل'
-                                    : 'e.g. No onions, extra sauce',
-                                hintStyle: const TextStyle(
-                                    color: Color(0xFF9CA3AF)),
-                                filled: true,
-                                fillColor: const Color(0xFFF9FAFB),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(
-                                      color: Color(0xFFE5E7EB)),
                                 ),
-                                enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(
-                                      color: Color(0xFFE5E7EB)),
-                                ),
-                                focusedBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(
-                                      color: Color(0xFF4F8EF7), width: 1.5),
-                                ),
-                                counterStyle: const TextStyle(
-                                    color: Color(0xFF9CA3AF)),
-                              ),
-                            ),
-
-                            // ── Qty stepper ──
-                            const SizedBox(height: 20),
-                            Row(
-                              children: [
-                                Text(
-                                  isAr ? 'الكمية' : 'Quantity',
-                                  style: const TextStyle(
-                                    color: Color(0xFF111827),
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w800,
+                                // Stepper
+                                Container(
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                        color: const Color(0xFFE5E7EB)),
                                   ),
-                                ),
-                                const Spacer(),
-                                _QtyStepper(
-                                  qty: _qty,
-                                  onMinus: () {
-                                    if (_qty > 1) setState(() => _qty--);
-                                  },
-                                  onPlus: () {
-                                    if (_qty < 99) setState(() => _qty++);
-                                  },
+                                  child: Row(
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(Icons.remove_rounded,
+                                            size: 20),
+                                        color: const Color(0xFF374151),
+                                        onPressed: count > 0
+                                            ? () => _decrementAddon(index)
+                                            : null,
+                                      ),
+                                      Container(
+                                        constraints:
+                                            const BoxConstraints(minWidth: 28),
+                                        child: Text(
+                                          '$count',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w900,
+                                            color: isSelected
+                                                ? const Color(0xFF111827)
+                                                : const Color(0xFF9CA3AF),
+                                          ),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.add_rounded,
+                                            size: 20),
+                                        color: const Color(0xFF111827),
+                                        onPressed: count < maxQty
+                                            ? () => _incrementAddon(index, maxQty)
+                                            : null,
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
-
-                            const SizedBox(height: 30),
-                          ],
-                        ),
+                          );
+                        },
                       ),
+                      const SizedBox(height: 24),
+                      const Divider(height: 1, color: Color(0xFFE5E7EB)),
+                      const SizedBox(height: 24),
                     ],
-                  ),
-                ),
 
-                // ── Add to cart CTA ──
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 58,
-                    child: ElevatedButton(
-                      onPressed: () => _addToCart(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        padding: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
+                    // ── Ingredient Removals (if configured for dish) ──
+                    if (item.removableIngredients.isNotEmpty) ...[
+                      Text(
+                        isAr ? 'استبعاد مكونات' : 'REMOVE INGREDIENTS',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF111827),
+                          letterSpacing: 0.8,
                         ),
                       ),
-                      child: Ink(
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF4F8EF7),
-                          borderRadius: BorderRadius.circular(16),
+                      const SizedBox(height: 4),
+                      Text(
+                        isAr
+                            ? 'انقر على المكون لاستبعاده من الوجبة'
+                            : 'Tap an ingredient to exclude it from your dish',
+                        style: const TextStyle(
+                            fontSize: 13, color: Color(0xFF6B7280)),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: item.removableIngredients.map((ing) {
+                          final isRemoved = _removedIngredients.contains(ing);
+                          return FilterChip(
+                            label: Text(
+                              isRemoved ? 'No $ing ✕' : ing,
+                              style: TextStyle(
+                                color: isRemoved
+                                    ? Colors.white
+                                    : const Color(0xFF374151),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            selected: isRemoved,
+                            selectedColor: const Color(0xFFDA291C),
+                            backgroundColor: const Color(0xFFF3F4F6),
+                            checkmarkColor: Colors.white,
+                            onSelected: (_) => _toggleRemoval(ing),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 24),
+                      const Divider(height: 1, color: Color(0xFFE5E7EB)),
+                      const SizedBox(height: 24),
+                    ],
+
+                    // ── Special Instructions / Kitchen Note ──
+                    Row(
+                      children: [
+                        Container(
+                          width: 4,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2563EB),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
                         ),
-                        child: Container(
-                          alignment: Alignment.center,
+                        const SizedBox(width: 10),
+                        Text(
+                          isAr ? 'ملاحظات خاصة للمطبخ' : 'SPECIAL INSTRUCTIONS',
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                            color: Color(0xFF111827),
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      isAr
+                          ? 'أخبر الطهاة بأي رغبة خاصة بطهي وجبتك'
+                          : 'Any allergies or cooking preferences for our kitchen team?',
+                      style: const TextStyle(
+                          fontSize: 13, color: Color(0xFF6B7280)),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Quick chip templates
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        isAr ? 'قليل الحار' : 'Less Spicy',
+                        isAr ? 'بدون بصل' : 'No Onions',
+                        isAr ? 'الصلصة جانباً' : 'Sauce on side',
+                        isAr ? 'مطبوخ جيداً' : 'Well cooked',
+                        isAr ? 'بدون بهارات حارة' : 'Mild Seasoning',
+                        isAr ? 'مناديل إضافية' : 'Extra Napkins',
+                      ].map((chip) {
+                        return ActionChip(
+                          label: Text(chip),
+                          labelStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF374151),
+                          ),
+                          backgroundColor: const Color(0xFFF3F4F6),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            side: const BorderSide(color: Color(0xFFE5E7EB)),
+                          ),
+                          onPressed: () {
+                            final current = _notesController.text.trim();
+                            if (current.isEmpty) {
+                              _notesController.text = chip;
+                            } else if (!current.contains(chip)) {
+                              _notesController.text = '$current, $chip';
+                            }
+                          },
+                        );
+                      }).toList(),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    TextField(
+                      controller: _notesController,
+                      maxLines: 2,
+                      decoration: InputDecoration(
+                        hintText: isAr
+                            ? 'اكتب ملاحظاتك هنا (مثال: بدون فلفل، صوص إضافي...)'
+                            : 'e.g., Dressing on the side, extra crispy, allergy note...',
+                        hintStyle: const TextStyle(
+                            fontSize: 13, color: Color(0xFF9CA3AF)),
+                        filled: true,
+                        fillColor: const Color(0xFFF9FAFB),
+                        contentPadding: const EdgeInsets.all(14),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFE5E7EB)),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFE5E7EB)),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFFFBC0D), width: 2),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // ── Sticky Bottom Bar ──
+            Container(
+              padding: const EdgeInsets.fromLTRB(28, 16, 28, 24),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black12,
+                    blurRadius: 16,
+                    offset: Offset(0, -4),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  // Quantity Stepper
+                  Container(
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF3F4F6),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.remove_rounded, size: 22),
+                          onPressed: _qty > 1
+                              ? () => setState(() => _qty--)
+                              : null,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
                           child: Text(
-                            isAr
-                                ? 'أضف إلى الطلب — $currency ${total.toStringAsFixed(2)}'
-                                : 'Add to Order — $currency ${total.toStringAsFixed(2)}',
+                            '$_qty',
                             style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 17,
+                              fontSize: 18,
                               fontWeight: FontWeight.w900,
-                              letterSpacing: 0.3,
+                              color: Color(0xFF111827),
                             ),
                           ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.add_rounded, size: 22),
+                          onPressed: () => setState(() => _qty++),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(width: 16),
+
+                  // Add to Order CTA
+                  Expanded(
+                    child: SizedBox(
+                      height: 56,
+                      child: ElevatedButton(
+                        onPressed: () => _addToCart(context),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFFFBC0D), // Gold
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          elevation: 0,
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              isAr ? 'أضف للطلب' : 'ADD TO ORDER',
+                              style: const TextStyle(
+                                color: Color(0xFF121212),
+                                fontSize: 16,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF121212),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '$currency ${total.toStringAsFixed(2)}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-// ── Quantity Stepper ──────────────────────────────────────────────────────────
-
-class _QtyStepper extends StatelessWidget {
-  final int qty;
-  final VoidCallback onMinus;
-  final VoidCallback onPlus;
-
-  const _QtyStepper({
-    required this.qty,
-    required this.onMinus,
-    required this.onPlus,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFF9FAFB),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _StepButton(
-            icon: Icons.remove_rounded,
-            onTap: qty > 1 ? onMinus : null,
-          ),
-          Container(
-            width: 48,
-            alignment: Alignment.center,
-            child: Text(
-              '$qty',
-              style: const TextStyle(
-                color: Color(0xFF111827),
-                fontSize: 18,
-                fontWeight: FontWeight.w800,
+                ],
               ),
             ),
-          ),
-          _StepButton(
-            icon: Icons.add_rounded,
-            onTap: qty < 99 ? onPlus : null,
-            isPrimary: true,
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
-}
 
-class _StepButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool isPrimary;
+  Widget _buildMealComboSection(BuildContext context) {
+    if (!item.comboAvailable) return const SizedBox.shrink();
+    final currency = widget.settings.currency;
 
-  const _StepButton({
-    required this.icon,
-    this.onTap,
-    this.isPrimary = false,
-  });
+    const drinks = [
+      'Coca-Cola',
+      'Sprite',
+      'Fanta',
+      'Diet Coke',
+      'Mineral Water',
+      'Fresh Lemonade',
+    ];
 
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 44,
-        height: 44,
-        decoration: BoxDecoration(
-          color: isPrimary && onTap != null
-              ? const Color(0xFF4F8EF7).withValues(alpha: 0.15)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
+    const sides = [
+      'French Fries',
+      'Masala Fries',
+      'Peri-Peri Wedges',
+      'Coleslaw',
+      'Side Salad',
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 4,
+              height: 20,
+              decoration: BoxDecoration(
+                color: const Color(0xFFDA291C),
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              isAr ? 'اجعلها وجبة كاملة' : 'MAKE IT A MEAL',
+              style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w900,
+                color: Color(0xFF111827),
+                letterSpacing: 0.8,
+              ),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFFCA5A5)),
+              ),
+              child: Text(
+                isAr ? 'وفر أكثر' : 'BEST VALUE',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFFDC2626),
+                ),
+              ),
+            ),
+          ],
         ),
-        child: Icon(
-          icon,
-          color: onTap == null
-              ? const Color(0xFFD1D5DB)
-              : isPrimary
-                  ? const Color(0xFF4F8EF7)
-                  : const Color(0xFF4B5563),
-          size: 22,
+        const SizedBox(height: 6),
+        Text(
+          isAr
+              ? 'اختر حجم الوجبة مع بطاطس ومشروب منعش'
+              : 'Upgrade to a combo meal with hot crispy fries and a chilled drink',
+          style: const TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
+        ),
+        const SizedBox(height: 16),
+
+        // 3 Cards: None / Medium / Large
+        Row(
+          children: [
+            _buildComboSizeCard(
+              title: isAr ? 'ساندويتش' : 'Item Only',
+              subtitle: isAr ? 'بدون وجبة' : 'A La Carte',
+              priceText: isAr ? 'الأساسي' : 'Base',
+              isSelected: _comboType == KioskComboMealType.none,
+              icon: Icons.fastfood_rounded,
+              onTap: () {
+                setState(() {
+                  _comboType = KioskComboMealType.none;
+                  _selectedDrink = null;
+                  _selectedSide = null;
+                });
+              },
+            ),
+            const SizedBox(width: 10),
+            _buildComboSizeCard(
+              title: isAr ? 'وجبة وسط' : 'Medium Meal',
+              subtitle: isAr ? 'بطاطس + مشروب' : 'Fries & Drink',
+              priceText: '+$currency ${item.mediumMealPriceAddition.toStringAsFixed(2)}',
+              isSelected: _comboType == KioskComboMealType.mediumMeal,
+              icon: Icons.lunch_dining_rounded,
+              onTap: () {
+                setState(() {
+                  _comboType = KioskComboMealType.mediumMeal;
+                  _selectedDrink ??= drinks.first;
+                  _selectedSide ??= sides.first;
+                });
+              },
+            ),
+            const SizedBox(width: 10),
+            _buildComboSizeCard(
+              title: isAr ? 'وجبة كبيرة' : 'Large Meal',
+              subtitle: isAr ? 'حجم كبير' : 'Large Meal',
+              priceText: '+$currency ${item.largeMealPriceAddition.toStringAsFixed(2)}',
+              isSelected: _comboType == KioskComboMealType.largeMeal,
+              icon: Icons.local_fire_department_rounded,
+              onTap: () {
+                setState(() {
+                  _comboType = KioskComboMealType.largeMeal;
+                  _selectedDrink ??= drinks.first;
+                  _selectedSide ??= sides.first;
+                });
+              },
+            ),
+          ],
+        ),
+
+        if (_comboType != KioskComboMealType.none) ...[
+          const SizedBox(height: 20),
+          // Drink Selection
+          Text(
+            isAr ? 'اختر المشروب:' : 'Select Your Drink:',
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF374151),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: drinks.map((drink) {
+              final isSel = _selectedDrink == drink;
+              return ChoiceChip(
+                label: Text(drink),
+                selected: isSel,
+                selectedColor: const Color(0xFFFFBC0D),
+                backgroundColor: const Color(0xFFF3F4F6),
+                labelStyle: TextStyle(
+                  color: isSel ? const Color(0xFF111827) : const Color(0xFF4B5563),
+                  fontWeight: isSel ? FontWeight.w900 : FontWeight.w600,
+                  fontSize: 13,
+                ),
+                onSelected: (_) {
+                  setState(() => _selectedDrink = drink);
+                },
+              );
+            }).toList(),
+          ),
+
+          const SizedBox(height: 16),
+          // Side Selection
+          Text(
+            isAr ? 'اختر الطبق الجانبي:' : 'Select Your Side:',
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF374151),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: sides.map((side) {
+              final isSel = _selectedSide == side;
+              return ChoiceChip(
+                label: Text(side),
+                selected: isSel,
+                selectedColor: const Color(0xFFFFBC0D),
+                backgroundColor: const Color(0xFFF3F4F6),
+                labelStyle: TextStyle(
+                  color: isSel ? const Color(0xFF111827) : const Color(0xFF4B5563),
+                  fontWeight: isSel ? FontWeight.w900 : FontWeight.w600,
+                  fontSize: 13,
+                ),
+                onSelected: (_) {
+                  setState(() => _selectedSide = side);
+                },
+              );
+            }).toList(),
+          ),
+        ],
+
+        const SizedBox(height: 24),
+        const Divider(height: 1, color: Color(0xFFE5E7EB)),
+        const SizedBox(height: 24),
+      ],
+    );
+  }
+
+  Widget _buildComboSizeCard({
+    required String title,
+    required String subtitle,
+    required String priceText,
+    required bool isSelected,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? const Color(0xFFFFBC0D).withValues(alpha: 0.12)
+                : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isSelected ? const Color(0xFFFFBC0D) : const Color(0xFFE5E7EB),
+              width: isSelected ? 2.5 : 1,
+            ),
+          ),
+          child: Column(
+            children: [
+              Icon(
+                icon,
+                size: 26,
+                color: isSelected ? const Color(0xFFDA291C) : const Color(0xFF6B7280),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w900 : FontWeight.w700,
+                  color: const Color(0xFF111827),
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF6B7280),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                priceText,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: isSelected ? const Color(0xFFDA291C) : const Color(0xFF374151),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

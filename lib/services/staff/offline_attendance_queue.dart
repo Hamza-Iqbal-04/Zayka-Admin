@@ -13,6 +13,7 @@ class OfflineAttendanceQueue {
   static const skippedStaffInactive = 'skipped_staff_inactive';
   static const skippedPayloadInvalid = 'skipped_payload_invalid';
   static const skippedDuplicateOperation = 'skipped_duplicate_operation';
+  static const skippedPrivilegedOperation = 'skipped_privileged_operation';
 
   static const skippedStatuses = {
     skippedFeatureDisabled,
@@ -21,6 +22,22 @@ class OfflineAttendanceQueue {
     skippedStaffInactive,
     skippedPayloadInvalid,
     skippedDuplicateOperation,
+    skippedPrivilegedOperation,
+  };
+
+  static const privilegedTypes = {
+    'staff.add',
+    'staff.update',
+    'staff.deactivate',
+    'staff.delete',
+    'shift.add',
+    'shift.update',
+    'shift.delete',
+    'attendance.approve_unscheduled',
+    'attendance.reject_unscheduled',
+    'attendance.regularize',
+    'attendance.approve_record',
+    'attendance.mark_absent',
   };
 
   static Future<String> queueOperation({
@@ -31,6 +48,11 @@ class OfflineAttendanceQueue {
     String? description,
     String? idempotencyKey,
   }) async {
+    if (privilegedTypes.contains(type.trim())) {
+      throw UnsupportedError(
+        'Privileged operation "$type" cannot be queued offline. Privileged mutations require online server authorization.',
+      );
+    }
     final normalizedBranches = normalizeBranchIds(branchIds);
     final ref = FirebaseFirestore.instance.collection(collection).doc();
     // [C-4 FIX] Use TimeUtils.nowQatar() so all queue timestamps are in restaurant

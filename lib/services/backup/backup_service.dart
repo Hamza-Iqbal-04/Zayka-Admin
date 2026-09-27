@@ -322,7 +322,7 @@ class BackupService {
       // Apply branch filtering where relevant
       if (branchId != null) {
         if (_kSingleBranchCollections.contains(collectionName)) {
-          query = query.where('branchId', isEqualTo: branchId);
+          query = query.where('branchIds', arrayContains: branchId);
         } else if (_kArrayBranchCollections.contains(collectionName)) {
           query = query.where('branchIds', arrayContains: branchId);
         }
@@ -358,12 +358,12 @@ class BackupService {
           final data = doc.data() as Map<String, dynamic>? ?? {};
           // In-memory branch filter check
           if (branchId != null) {
-            if (_kSingleBranchCollections.contains(collectionName)) {
-              if (data['branchId'] != branchId) continue;
-            } else if (_kArrayBranchCollections.contains(collectionName)) {
-              final branchIds = data['branchIds'];
-              if (branchIds is! List || !branchIds.contains(branchId)) continue;
-            }
+            final rawBranchIds = data['branchIds'];
+            final rawBranchId = data['branchId']?.toString().trim();
+            final List<String> docBranchIds = rawBranchIds is List
+                ? rawBranchIds.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
+                : (rawBranchId != null && rawBranchId.isNotEmpty ? [rawBranchId] : []);
+            if (!docBranchIds.contains(branchId)) continue;
           }
           // In-memory date filter check
           if (dateRangeConfig?.from != null) {

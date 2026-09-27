@@ -3,6 +3,7 @@ import '../../Models/inventory/supplier.dart';
 import '../../Models/inventory/purchase_order.dart';
 import '../../constants.dart';
 import '../core/branch_query_snapshot_helper.dart';
+import '../../utils/unit_utils.dart';
 
 class PurchaseOrderService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -370,9 +371,18 @@ class PurchaseOrderService {
         if (!ingSnap.exists) continue;
         final ing = ingSnap.data()!;
         final targetBranch = branchIds.isNotEmpty ? branchIds.first : 'default';
+        final stockUnit = UnitUtils.normalize(ing['unit']?.toString());
+        final purchaseUnit =
+            UnitUtils.normalize((row['unit'] ?? stockUnit).toString());
+        final conversion = UnitUtils.conversionFactorToStockUnit(
+          purchaseUnit: purchaseUnit,
+          stockUnit: stockUnit,
+        ) ?? 1.0;
+        final stockQty = qty * conversion;
+        final stockUnitCost = conversion > 0 ? (unitCost / conversion) : unitCost;
         final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
         final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-        final newStock = current + qty;
+        final newStock = current + stockQty;
         final shelfLifeDays = (ing['shelfLifeDays'] as num?)?.toInt();
         final expiry = shelfLifeDays != null
             ? Timestamp.fromDate(
@@ -381,7 +391,7 @@ class PurchaseOrderService {
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
-          'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
+          'costPerUnit': stockUnitCost > 0 ? stockUnitCost : (ing['costPerUnit'] ?? 0),
           'updatedAt': Timestamp.fromDate(DateTime.now()),
         };
 
@@ -391,7 +401,9 @@ class PurchaseOrderService {
           List<Map<String, dynamic>> targetBatches = targetBatchesRaw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
           targetBatches.add({
-            'quantity': qty,
+            'quantity': stockQty,
+            'costPerUnit': stockUnitCost,
+            'unit': stockUnit,
             'expiryDate': expiry,
             'poId': 'direct_receive',
           });

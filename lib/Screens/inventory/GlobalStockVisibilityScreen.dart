@@ -207,7 +207,7 @@ class _GlobalStockVisibilityScreenState
                 builder: (context, constraints) {
                   final hasSelection = _selectedIngredientId != null;
                   final useBottomDetail = hasSelection &&
-                      constraints.maxWidth < 760 &&
+                      constraints.maxWidth < 950 &&
                       constraints.maxHeight >= constraints.maxWidth;
                   final bottomDetailHeight = (constraints.maxHeight * 0.56)
                       .clamp(320.0, 520.0)

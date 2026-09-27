@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../../Widgets/AttendanceErrorDialog.dart';
 import '../../../Widgets/TimeUtils.dart';
+import '../../../services/core/branch_query_snapshot_helper.dart';
 import '../../../services/staff/leave_management_service.dart';
 import '../helpers/attendance_helpers.dart';
 
@@ -72,17 +73,20 @@ class _SubmitLeaveFormState extends State<SubmitLeaveForm> {
   }
 
   void _initStaffStream() {
-    Query<Map<String, dynamic>> staffQuery = FirebaseFirestore.instance
+    final baseQuery = FirebaseFirestore.instance
         .collection('staff')
         .where('isActive', isEqualTo: true)
         .orderBy('name');
 
-    if (widget.branchIds.isNotEmpty && widget.branchIds.length <= 10) {
-      staffQuery = staffQuery.where('branchIds', arrayContainsAny: widget.branchIds);
-    }
-    // Limit to 150 documents to keep reads bounded (fixes A-FQ-4)
-    staffQuery = staffQuery.limit(150);
-    _activeStaffStream = shareAttendanceStream(staffQuery.snapshots());
+    final stream = BranchQuerySnapshotHelper.streamByBranches(
+      baseQuery: baseQuery,
+      branchIds: widget.branchIds,
+      isSuperAdmin: widget.branchIds.isEmpty,
+      field: 'branchIds',
+      operation: 'SubmitLeaveForm.staffStream',
+    );
+
+    _activeStaffStream = shareAttendanceStream(stream);
   }
 
   @override

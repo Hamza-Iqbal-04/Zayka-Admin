@@ -18,6 +18,8 @@ import '../../main.dart';
 import '../../constants.dart';
 import '../pos/pos_payment_dialog.dart';
 import '../../services/pos/pos_models.dart';
+import '../../services/pos/pos_order_lifecycle.dart';
+import '../../services/pos/pos_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/integrations/rafeeq_delivery_service.dart';
@@ -927,6 +929,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     if (_hasPendingAction) return;
     final userScope = Provider.of<UserScopeService>(context, listen: false);
     late LiveOrderReadModel latestOrder;
+    late Map<String, dynamic> latestRawData;
     try {
       final fresh = await order.reference.get();
       if (!fresh.exists) {
@@ -934,6 +937,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           'This order is no longer available. Refresh the order list.',
         );
       }
+      latestRawData = fresh.data() is Map
+          ? Map<String, dynamic>.from(fresh.data() as Map)
+          : <String, dynamic>{};
       latestOrder = LiveOrderReadModel.fromSnapshot(fresh);
       LiveOrderReadModel.ensureCanCollectPayment(
         latestOrder,
@@ -955,7 +961,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       ...latestOrder.branchIds,
       if (latestOrder.branchId.isNotEmpty) latestOrder.branchId,
     }.toList(growable: false);
-    final totalAmount = latestOrder.totalAmount;
+
+    // Calculate actual outstanding balance rather than charging grand total on partially paid orders
+    final outstanding = PosOrderLifecycle.outstandingAmount(latestRawData);
+    final totalToCollect =
+        outstanding > 0 ? outstanding : latestOrder.totalAmount;
 
     if (!mounted) return;
     final PosPayment? payment = await showDialog<PosPayment>(
@@ -963,7 +973,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       barrierDismissible: false,
       builder: (ctx) => PosPaymentDialog(
         totalAmount: 0,
-        existingTableTotal: totalAmount,
+        existingTableTotal: totalToCollect,
         existingOrders: [order],
         branchIds: branchIds,
         returnPaymentOnly: true,
@@ -984,7 +994,13 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           ),
         );
 
+        // Re-verify order validity before applying mutation
         final fresh = await order.reference.get();
+        if (!fresh.exists) {
+          throw const LiveOrderSafetyException(
+            'This order is no longer available.',
+          );
+        }
         final freshOrder = LiveOrderReadModel.fromSnapshot(fresh);
         LiveOrderReadModel.ensureCanCollectPayment(
           freshOrder,
@@ -992,18 +1008,98 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
           hasAllBranchAccess: userScope.isSuperAdmin || userScope.isDevAdmin,
         );
         if (!mounted) return;
+
+        // Atomic transaction payment finalization & ledger logging
         await OrderService().markOrderAsPaidWithPayment(
           context,
           order.id,
           payment,
           currentUserEmail: userScope.userEmail,
         );
-        WalletPosPaymentSettlement().capturePaymentEventually(
-          payment: payment,
-          branchId: branchId,
-          orderId: order.id,
-          source: 'orders_screen',
-        );
+
+        // Capture wallet reservation if wallet tender was used
+        if (payment.walletHoldIds.isNotEmpty && branchId.isNotEmpty) {
+          WalletPosPaymentSettlement().capturePaymentEventually(
+            payment: payment,
+            branchId: branchId,
+            orderId: order.id,
+            source: 'orders_screen',
+          );
+        }
+
+        // Read fresh post-payment state for reliable lifecycle completion
+        final postPaymentSnap = await order.reference.get();
+        final postData = postPaymentSnap.data() as Map<String, dynamic>? ?? {};
+        final postOrderType = PosOrderLifecycle.orderTypeFromData(postData);
+        final postStatus = AppConstants.normalizeStatus(
+          postData['status']?.toString(),
+        ).toLowerCase();
+
+        final updates = <String, dynamic>{};
+
+        // Shift session attribution for POS registers & Z-reports
+        try {
+          if (mounted) {
+            final posService = Provider.of<PosService>(context, listen: false);
+            if (posService.registerSessionId != null &&
+                posService.registerSessionId!.isNotEmpty &&
+                postData['registerSessionId'] == null) {
+              updates['registerSessionId'] = posService.registerSessionId;
+            }
+          }
+        } catch (_) {}
+
+        // Resolve stale order flag if present
+        if (postData['staleOrder'] == true) {
+          updates['staleOrder'] = false;
+          updates['staleResolvedAt'] = FieldValue.serverTimestamp();
+          updates['staleResolution'] = 'paid';
+        }
+
+        // Canonical lifecycle completion by order type:
+        // A. Takeaway / Pickup / Walk-in: Prepared food handed off at counter upon payment
+        if ((postOrderType == AppConstants.orderTypeTakeaway ||
+                postOrderType == AppConstants.orderTypePickup ||
+                postOrderType == AppConstants.orderTypeWalkIn) &&
+            postStatus == AppConstants.statusPrepared) {
+          updates['status'] = AppConstants.statusCollected;
+          updates['orderStatus'] = PosOrderLifecycle.stageCompleted;
+          updates['collectedAt'] = FieldValue.serverTimestamp();
+          updates['timestamps.${AppConstants.statusCollected}'] =
+              FieldValue.serverTimestamp();
+        }
+        // B. Dine-In: If food was already served to table, payment finalizes the dine-in visit
+        else if (postOrderType == AppConstants.orderTypeDineIn &&
+            postStatus == AppConstants.statusServed) {
+          updates['status'] = AppConstants.statusPaid;
+          updates['orderStatus'] = PosOrderLifecycle.stageCompleted;
+          updates['timestamps.${AppConstants.statusPaid}'] =
+              FieldValue.serverTimestamp();
+          updates['timestamps.completed'] = FieldValue.serverTimestamp();
+        }
+        // C. Doorstep Delivery: If rider delivered, payment finalizes delivery
+        else if (postOrderType == AppConstants.orderTypeDelivery &&
+            postStatus == AppConstants.statusDelivered) {
+          updates['orderStatus'] = PosOrderLifecycle.stageCompleted;
+          updates['timestamps.completed'] = FieldValue.serverTimestamp();
+        }
+
+        if (updates.isNotEmpty) {
+          await order.reference.update(updates);
+        }
+
+        // If a Dine-In table visit finished, ensure table occupancy is released
+        if (postOrderType == AppConstants.orderTypeDineIn) {
+          final tableId = postData['tableId']?.toString() ?? '';
+          if (tableId.isNotEmpty) {
+            PosService.cleanupTableIfEmpty(
+              branchIds: branchIds,
+              tableId: tableId,
+            ).catchError((e) {
+              debugPrint('⚠️ OrdersScreenLarge: Table cleanup failed: $e');
+            });
+          }
+        }
 
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1013,13 +1109,15 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             ),
           );
         }
-      } catch (e) {
-        debugPrint('Orders payment failed: $e');
-        WalletPosPaymentSettlement().releasePaymentEventually(
-          payment: payment,
-          branchId: branchId,
-          reason: 'orders_payment_failed',
-        );
+      } catch (e, stack) {
+        debugPrint('Orders payment failed: $e\n$stack');
+        if (payment.walletHoldIds.isNotEmpty && branchId.isNotEmpty) {
+          WalletPosPaymentSettlement().releasePaymentEventually(
+            payment: payment,
+            branchId: branchId,
+            reason: 'orders_payment_failed',
+          );
+        }
         if (mounted) {
           showAppErrorDialog(
             context,
@@ -1039,6 +1137,17 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
     final data = _orderDataMap(widget.order.data());
     final orderType =
         (data['Order_type'] ?? data['orderType'] ?? '').toString();
+    final isAlreadyPaid = data['isPaid'] == true ||
+        (data['paymentStatus']?.toString().toLowerCase() == 'paid') ||
+        AppConstants.isPrepaidPayment(data['paymentMethod']?.toString());
+    final normalizedType = AppConstants.normalizeOrderType(orderType);
+    if (newStatus == AppConstants.statusCollected &&
+        !isAlreadyPaid &&
+        (normalizedType == AppConstants.orderTypeTakeaway ||
+            normalizedType == AppConstants.orderTypePickup)) {
+      await _processPayment(widget.order, data);
+      return;
+    }
     final riderId = (data['riderId'] ?? '').toString();
     final aggregatorCharge = _safeOrderAggregatorCharge(
       data,
@@ -1300,9 +1409,11 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         final total = orderModel.totalAmount;
         final subtotal = SafeFirestoreValue.number(data['subtotal']);
         final deliveryFee = SafeFirestoreValue.number(
-          data['riderPaymentAmount'] ??
-              data['deliveryFee'] ??
-              data['deliveryCharge'],
+          data['deliveryFee'] ??
+              data['deliveryCharge'] ??
+              data['riderPaymentAmount'] ??
+              data['delivery'] ??
+              _orderDataMap(data['deliveryAddress'])['fee'],
         );
         final orderType = (data['Order_type'] ?? 'delivery').toString();
         final specialInstructions =
@@ -2066,6 +2177,7 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       if (mounted) NetworkUtils.showNetworkError(context);
       return;
     }
+    if (!mounted) return;
     final userScope = context.read<UserScopeService>();
     try {
       await ref.update({
@@ -2108,7 +2220,8 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
         AppConstants.orderTypePickup;
     final isTakeaway = AppConstants.normalizeOrderType(orderType) ==
         AppConstants.orderTypeTakeaway;
-    final needsManualAssignment = status == AppConstants.statusNeedsAssignment;
+    final needsManualAssignment =
+        status == AppConstants.statusNeedsAssignment && isDelivery;
 
     final actionBtns = _buildActionButtons(data, status, isDelivery, isDineIn,
         isPickup, isTakeaway, riderId, isAutoAssigning, needsManualAssignment);
@@ -2228,18 +2341,6 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
       buttons.add(_actionBtn('Accept Order', Icons.check_circle,
           Theme.of(context).colorScheme.primary, () async {
         await _updateStatus(AppConstants.statusPreparing);
-        if (isDelivery && aggregatorCharge.requiresOwnRider) {
-          try {
-            await RiderAssignmentService.autoAssignRider(
-                orderId: widget.order.id);
-          } catch (e, stack) {
-            LargeScreenErrorState.logTechnical(
-              'OrdersScreenLarge.autoAssignRider.${widget.order.id}',
-              e,
-              stack,
-            );
-          }
-        }
       }, actionKey: 'status:${AppConstants.statusPreparing}'));
     }
 
@@ -2261,21 +2362,16 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
               Colors.green.shade600,
               () => _updateStatus(AppConstants.statusServed),
               actionKey: 'status:${AppConstants.statusServed}'));
-        } else if (isPickup) {
+        } else if (isPickup || isTakeaway) {
           buttons.add(_actionBtn(
               'Collected',
               Icons.shopping_bag_outlined,
               Colors.green.shade700,
-              () => _updateStatus(AppConstants.statusCollected),
+              () => !isAlreadyPaid
+                  ? _processPayment(widget.order, data)
+                  : _updateStatus(AppConstants.statusCollected),
               actionKey: 'status:${AppConstants.statusCollected}'));
-        } else if (isTakeaway) {
-          if (isAlreadyPaid) {
-            buttons.add(_actionBtn(
-                'Collected', Icons.shopping_bag_outlined, Colors.green.shade700,
-                () {
-              _updateStatus(AppConstants.statusCollected);
-            }, actionKey: 'status:${AppConstants.statusCollected}'));
-          } else {
+          if (!isAlreadyPaid) {
             buttons.add(_actionBtn(
                 'Mark Paid', Icons.payments, Colors.blue.shade700, () {
               _processPayment(widget.order, data);
@@ -2301,7 +2397,9 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             () => isDineIn
                 ? _updateStatus(AppConstants.statusServed)
                 : (isPickup
-                    ? _updateStatus(AppConstants.statusCollected)
+                    ? (!isAlreadyPaid
+                        ? _processPayment(widget.order, data)
+                        : _updateStatus(AppConstants.statusCollected))
                     : _processPayment(widget.order, data)),
             actionKey: isDineIn
                 ? 'status:${AppConstants.statusServed}'
@@ -2396,6 +2494,14 @@ class _OrderDetailPanelState extends State<_OrderDetailPanel> {
             Colors.green.shade700,
             () => _updateStatus(AppConstants.statusDelivered),
             actionKey: 'status:${AppConstants.statusDelivered}'));
+      }
+
+      // Record mid-flight payment for active delivery order
+      if (!isAlreadyPaid && !const {'cancelled', 'refunded', 'voided'}.contains(status.toLowerCase())) {
+        buttons.add(_actionBtn(
+            'Record Payment', Icons.payments, Colors.teal.shade700, () {
+          _processPayment(widget.order, data);
+        }, actionKey: 'payment'));
       }
     }
 

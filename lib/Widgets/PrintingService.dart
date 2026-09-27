@@ -13,6 +13,7 @@ import 'TimeUtils.dart';
 import '../constants.dart';
 import '../services/aggregators/aggregator_service.dart';
 import '../services/pos/bulk_order_model.dart';
+import '../services/pos/pos_order_lifecycle.dart';
 import '../services/print/printer_config_service.dart';
 import '../utils/order_address_formatter.dart';
 
@@ -999,8 +1000,12 @@ class PrintingService {
 
             if (isPaid) {
               if (receipt.payments.length > 1 || receipt.isSplitBill) {
+                final displayMethod = (receipt.paymentMethod.isNotEmpty &&
+                        receipt.paymentMethod.toLowerCase() != 'split')
+                    ? receipt.paymentMethod
+                    : 'Split Payment';
                 rows.add(bilingualRow(
-                    'Paid (${receipt.paymentMethod})',
+                    'Paid ($displayMethod)',
                     'المدفوع',
                     money(receipt.amountPaid),
                     bold: true,
@@ -1010,7 +1015,7 @@ class PrintingService {
                       p.label.isNotEmpty ? p.label : p.method;
                   final methodDetail = p.isWallet && p.walletPoints != null
                       ? '${p.method} (${p.walletPoints} pts)'
-                      : (p.label.isNotEmpty ? p.method : '');
+                      : (p.label.isNotEmpty && p.label != p.method ? p.method : '');
                   final displayLabel = methodDetail.isNotEmpty
                       ? '  • $personLabel ($methodDetail)'
                       : '  • $personLabel';
@@ -1065,6 +1070,39 @@ class PrintingService {
                 rows.add(bilingualRow(
                     'Paid so far', 'المدفوع حتى الآن', money(receipt.amountPaid),
                     bold: false));
+                if (receipt.payments.isNotEmpty) {
+                  for (final p in receipt.payments) {
+                    final personLabel =
+                        p.label.isNotEmpty ? p.label : p.method;
+                    final methodDetail = p.isWallet && p.walletPoints != null
+                        ? '${p.method} (${p.walletPoints} pts)'
+                        : (p.label.isNotEmpty && p.label != p.method ? p.method : '');
+                    final displayLabel = methodDetail.isNotEmpty
+                        ? '  • $personLabel ($methodDetail)'
+                        : '  • $personLabel';
+                    final displayAmount = money(p.appliedAmount > 0
+                        ? p.appliedAmount
+                        : p.amount);
+                    rows.add(
+                      pw.Padding(
+                        padding: const pw.EdgeInsets.only(bottom: 1.5),
+                        child: pw.Row(
+                          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                          children: [
+                            pw.Expanded(
+                              child: pw.Text(displayLabel,
+                                  style: fontSmall.copyWith(fontSize: 7.5)),
+                            ),
+                            pw.Text(displayAmount,
+                                style: fontSmall.copyWith(
+                                    fontSize: 7.5,
+                                    fontWeight: pw.FontWeight.bold)),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+                }
               }
             }
             if (receipt.changeDue > 0.01) {
@@ -1088,8 +1126,7 @@ class PrintingService {
 
           pw.Widget splitBox() {
             final hasAssignments = receipt.itemAssignments.isNotEmpty;
-            final isSplitPayments =
-                receipt.isSplitBill && receipt.payments.length > 1;
+            final isSplitPayments = receipt.payments.length > 1 || receipt.isSplitBill;
 
             if (!hasAssignments && !isSplitPayments) {
               return pw.SizedBox.shrink();
@@ -1543,10 +1580,12 @@ class PrintingService {
       order['promoDiscount'],
     ]);
     final deliveryCharge = _firstPositiveDouble([
-      order['riderPaymentAmount'],
-      order['deliveryCharge'],
       order['deliveryFee'],
+      order['deliveryCharge'],
+      order['riderPaymentAmount'],
       order['delivery'],
+      _safeMap(order['deliveryAddress'])['fee'],
+      _safeMap(order['deliveryDetails'])['fee'],
     ]);
     final serviceCharge = _firstPositiveDouble([
       order['serviceCharge'],
@@ -1565,13 +1604,20 @@ class PrintingService {
       order['vatPercent'],
     ]);
     final taxPercent = rawTaxPercent > 0 ? rawTaxPercent : null;
-    final totalAmount = _firstPositiveDouble([
+    final computedTotal =
+        subtotal - discount + taxAmount + deliveryCharge + serviceCharge;
+    final storedTotal = _firstPositiveDouble([
       order['totalAmount'],
       order['grandTotal'],
       order['netAmount'],
       order['total'],
-      subtotal - discount + taxAmount + deliveryCharge + serviceCharge,
     ]);
+    final preFeeBase = subtotal - discount + taxAmount + serviceCharge;
+    final totalAmount = (storedTotal > 0 &&
+            deliveryCharge > 0 &&
+            (storedTotal - preFeeBase).abs() < 0.01)
+        ? computedTotal
+        : (storedTotal > 0 ? storedTotal : computedTotal);
     final amountPaid = _firstPositiveDouble([
       order['amountPaid'],
       order['paymentAppliedAmount'],
@@ -1916,18 +1962,67 @@ class PrintingService {
 
   static List<_ReceiptPayment> _receiptPayments(Map<String, dynamic> order) {
     final payments = <_ReceiptPayment>[];
-    final rawPayments = [
-      ..._safeList(order['payments']),
-      if (_safeList(order['payments']).isEmpty) ..._safeList(order['splits']),
-      if (_safeList(order['payments']).isEmpty)
-        ..._safeList(_safeMap(order['payment'])['splits']),
-      if (_safeList(order['payments']).isEmpty)
-        ..._safeList(_safeMap(order['splitPayment'])['splits']),
+    final rawPayments = <Map<String, dynamic>>[];
+
+    void extractPayments(dynamic source) {
+      if (source == null) return;
+      if (source is Iterable) {
+        for (final item in source) {
+          extractPayments(item);
+        }
+        return;
+      }
+      if (source is Map) {
+        final map = _safeMap(source);
+        if (map.isEmpty) return;
+
+        final nestedSplits = _safeList(map['splits']).isNotEmpty
+            ? _safeList(map['splits'])
+            : (_safeList(map['paymentSplits']).isNotEmpty
+                ? _safeList(map['paymentSplits'])
+                : (_safeList(map['parts']).isNotEmpty
+                    ? _safeList(map['parts'])
+                    : const []));
+
+        if (nestedSplits.isNotEmpty) {
+          for (final split in nestedSplits) {
+            extractPayments(split);
+          }
+        } else {
+          rawPayments.add(map);
+        }
+      }
+    }
+
+    final pList = _safeList(order['payments']);
+    final sList = [
+      ..._safeList(order['splits']),
+      ..._safeList(order['paymentSplits']),
+      ..._safeList(_safeMap(order['payment'])['splits']),
+      ..._safeList(_safeMap(order['payment'])['paymentSplits']),
+      ..._safeList(_safeMap(order['splitPayment'])['splits']),
+      ..._safeList(_safeMap(order['splitPayment'])['paymentSplits']),
     ];
 
-    for (final raw in rawPayments) {
-      final map = _safeMap(raw);
-      if (map.isEmpty) continue;
+    if (pList.isNotEmpty) {
+      final isSingleSummarySplit = pList.length == 1 &&
+          _safeMap(pList.first)['method']?.toString().toLowerCase() == 'split' &&
+          _safeList(_safeMap(pList.first)['splits']).isEmpty &&
+          _safeList(_safeMap(pList.first)['paymentSplits']).isEmpty;
+      if (isSingleSummarySplit && sList.isNotEmpty) {
+        extractPayments(sList);
+      } else {
+        extractPayments(pList);
+      }
+    } else if (sList.isNotEmpty) {
+      extractPayments(sList);
+    } else if (order['payment'] is Map) {
+      extractPayments(order['payment']);
+    } else if (order['splitPayment'] is Map) {
+      extractPayments(order['splitPayment']);
+    }
+
+    for (final map in rawPayments) {
       final amount = _firstPositiveDouble([
         map['amount'],
         map['appliedAmount'],
@@ -1964,7 +2059,7 @@ class PrintingService {
       ]);
 
       payments.add(_ReceiptPayment(
-        method: isWallet && !rawMethod.toLowerCase().contains('wallet')
+        method: isWallet
             ? 'Wallet'
             : _prettyText(rawMethod),
         label: label,
@@ -2302,7 +2397,7 @@ class PrintingService {
   /// Print Kitchen Order Ticket (KOT)
   /// Simplified ticket: items + quantities only, no prices, larger fonts
   static Future<void> printKOT(
-      BuildContext context, DocumentSnapshot orderDoc) async {
+      BuildContext context, DocumentSnapshot orderDoc, {int? targetRound}) async {
     try {
       await _loadAssets();
       pw.Font? regularFont = _cachedRegularFont;
@@ -2313,6 +2408,12 @@ class PrintingService {
       final String dailyOrderNumber =
           OrderNumberHelper.getDisplayNumber(order, orderId: orderDoc.id)
               .replaceAll('#', '');
+
+      final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
+      final int effectiveRound = targetRound != null && targetRound > 1
+          ? targetRound
+          : (docRound > 1 ? docRound : 1);
+      final bool isRoundTicket = effectiveRound > 1 || order['hasActiveAddOns'] == true;
 
       final branchData = await _branchDataForOrder(order);
       final restaurantName = _firstNonEmpty([
@@ -2328,9 +2429,14 @@ class PrintingService {
         order['branchName'],
       ], fallback: '');
 
+      if (!context.mounted) return;
+
+      final roundSuffix = isRoundTicket ? '_R$effectiveRound' : '';
+      final timestampSuffix = '_${DateTime.now().millisecondsSinceEpoch}';
+
       await _dispatchPrintJob(
           context: context,
-          jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT.pdf',
+          jobName: 'Order_${_safeFilePart(dailyOrderNumber)}_KOT$roundSuffix$timestampSuffix.pdf',
           slot: PrinterSlot.kitchen,
           onLayout: (PdfPageFormat format) async {
         final List<dynamic> rawItems = (order['items'] ?? []) as List<dynamic>;
@@ -2339,14 +2445,17 @@ class PrintingService {
 
         // Combine active and cancelled items
         final List<Map<String, dynamic>> combinedItems = [
-          ...rawItems.map((e) =>
-              {...Map<String, dynamic>.from(e as Map), 'isCancelled': false}),
+          ...rawItems.map((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            final bool cancelled = PosOrderLifecycle.isItemCancelled(m);
+            return {...m, 'isCancelled': cancelled};
+          }),
           ...rawCancelled.map((e) =>
               {...Map<String, dynamic>.from(e as Map), 'isCancelled': true}),
         ];
 
         final items = combinedItems.map((m) {
-          final bool isCancelled = m['isCancelled'] == true;
+          final bool isCancelled = PosOrderLifecycle.isItemCancelled(m);
           final String baseName = (m['name'] ?? 'Item').toString();
           final String baseNameAr =
               (m['name_ar'] ?? m['nameAr'] ?? '').toString();
@@ -2384,6 +2493,14 @@ class PrintingService {
             (order['previousTableName'] ?? '').toString();
         final String specialInstructions =
             (order['specialInstructions'] ?? order['notes'] ?? '').toString();
+        final int docRound = (order['addOnRound'] as num?)?.toInt() ?? 1;
+        final int addOnRound = targetRound != null && targetRound > 1
+            ? targetRound
+            : (docRound > 1 ? docRound : 1);
+        final bool hasActiveAddOns = order['hasActiveAddOns'] == true;
+        final bool isAddOnRound = addOnRound > 1 || hasActiveAddOns;
+        final int previousItemCount =
+            (order['previousItemCount'] as num?)?.toInt() ?? 0;
 
         final pdf = pw.Document();
         final pw.TextStyle fontLarge = pw.TextStyle(
@@ -2432,12 +2549,18 @@ class PrintingService {
                       pw.SizedBox(height: 2),
                     ],
                     pw.Center(
-                        child: pw.Text('KITCHEN ORDER TICKET',
+                        child: pw.Text(
+                            isAddOnRound
+                                ? 'KITCHEN ORDER TICKET (ROUND #$addOnRound)'
+                                : 'KITCHEN ORDER TICKET',
                             style: fontLarge.copyWith(
                                 fontSize: 12,
                                 fontWeight: pw.FontWeight.bold))),
                     pw.Center(
-                        child: pw.Text('--- KOT ---',
+                        child: pw.Text(
+                            isAddOnRound
+                                ? '--- ADD-ON KOT (ROUND #$addOnRound) ---'
+                                : '--- KOT ---',
                             style: fontMed.copyWith(fontSize: 9))),
                     pw.SizedBox(height: 5),
                     pw.Divider(thickness: 1.5),
@@ -2469,8 +2592,21 @@ class PrintingService {
                     pw.SizedBox(height: 6),
 
                     // Items - large font, no prices
-                    ...items.map((item) {
-                      return pw.Padding(
+                    ...List.generate(items.length, (index) {
+                      final item = items[index];
+                      final bool isPriorRound = isAddOnRound &&
+                          previousItemCount > 0 &&
+                          index < previousItemCount;
+                      final bool isFirstNewAddon = isAddOnRound &&
+                          ((previousItemCount > 0 && index == previousItemCount) ||
+                              (previousItemCount <= 0 && addOnRound > 1 && index == 0));
+                      final bool isCancelled = item['isCancelled'] == true;
+
+                      final itemNameText = isPriorRound
+                          ? '${item['name']} [PREV ROUND - DO NOT RE-COOK]'
+                          : item['name'].toString();
+
+                      final itemRow = pw.Padding(
                           padding: const pw.EdgeInsets.symmetric(vertical: 3),
                           child: pw.Row(
                               mainAxisAlignment:
@@ -2481,16 +2617,17 @@ class PrintingService {
                                     crossAxisAlignment:
                                         pw.CrossAxisAlignment.start,
                                     children: [
-                                      pw.Text(item['name'].toString(),
+                                      pw.Text(itemNameText,
                                           style: fontLarge.copyWith(
-                                            fontSize: 12,
-                                            decoration: item['isCancelled'] ==
-                                                    true
+                                            fontSize: isPriorRound ? 10 : 12,
+                                            decoration: (isCancelled || isPriorRound)
                                                 ? pw.TextDecoration.lineThrough
                                                 : null,
-                                            color: item['isCancelled'] == true
+                                            color: isCancelled
                                                 ? PdfColors.red
-                                                : PdfColors.black,
+                                                : isPriorRound
+                                                    ? PdfColors.grey700
+                                                    : PdfColors.black,
                                           )),
                                       if (item['name_ar'] != null &&
                                           item['name_ar'].toString().trim().isNotEmpty &&
@@ -2499,14 +2636,15 @@ class PrintingService {
                                         pw.Text(
                                             item['name_ar'].toString(),
                                             style: fontArLarge.copyWith(
-                                                fontSize: 11,
+                                                fontSize: isPriorRound ? 9 : 11,
                                                 decoration:
-                                                    item['isCancelled'] == true
+                                                    (isCancelled || isPriorRound)
                                                         ? pw.TextDecoration.lineThrough
                                                         : null,
-                                                color:
-                                                    item['isCancelled'] == true
-                                                        ? PdfColors.red
+                                                color: isCancelled
+                                                    ? PdfColors.red
+                                                    : isPriorRound
+                                                        ? PdfColors.grey700
                                                         : PdfColors.black),
                                             textDirection:
                                                 pw.TextDirection.rtl),
@@ -2564,9 +2702,41 @@ class PrintingService {
                                 pw.Padding(
                                   padding: const pw.EdgeInsets.only(left: 6),
                                   child: pw.Text('x${item['qty'] ?? 1}',
-                                      style: fontLarge.copyWith(fontSize: 13, fontWeight: pw.FontWeight.bold)),
+                                      style: fontLarge.copyWith(
+                                          fontSize: isPriorRound ? 11 : 13,
+                                          fontWeight: pw.FontWeight.bold,
+                                          color: isPriorRound
+                                              ? PdfColors.grey700
+                                              : PdfColors.black)),
                                 ),
                               ]));
+
+                      if (isFirstNewAddon) {
+                        return pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.SizedBox(height: 5),
+                            pw.Container(
+                              width: double.infinity,
+                              padding: const pw.EdgeInsets.symmetric(
+                                  vertical: 3, horizontal: 4),
+                              color: PdfColors.grey300,
+                              child: pw.Center(
+                                child: pw.Text(
+                                  '*** NEW ITEMS (ROUND #$addOnRound - COOK NOW) ***',
+                                  style: fontMedBold.copyWith(
+                                      fontSize: 9,
+                                      fontWeight: pw.FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                            pw.SizedBox(height: 5),
+                            itemRow,
+                          ],
+                        );
+                      }
+
+                      return itemRow;
                     }),
 
                     pw.SizedBox(height: 8),

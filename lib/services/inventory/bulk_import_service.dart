@@ -10,6 +10,7 @@ import '../../Models/inventory/supplier.dart';
 import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../constants.dart';
+import '../ingredients/ingredient_service.dart';
 
 import 'package:archive/archive.dart';
 
@@ -1447,13 +1448,23 @@ class BulkImportService {
   double _calculateRecipeCost(List<RecipeIngredientLine> lines, List<IngredientModel> ingredients) {
     double total = 0.0;
     for (final line in lines) {
-      if (line.ingredientId.isEmpty) continue;
+      if (line.ingredientId.trim().isEmpty || line.quantity <= 0) continue;
       final ing = ingredients.where((i) => i.id == line.ingredientId).firstOrNull;
       if (ing != null) {
-        total += ing.costPerUnit * line.quantity;
+        double qty = line.quantity;
+        final lineUnit = line.unit.trim();
+        final ingUnit = ing.unit.trim();
+        if (lineUnit.isNotEmpty && ingUnit.isNotEmpty && lineUnit != ingUnit) {
+          final converted = IngredientService.convertUnit(qty, lineUnit, ingUnit);
+          if (converted == null) continue;
+          qty = converted;
+        }
+        if (qty.isFinite && qty > 0) {
+          total += ing.costPerUnit * qty;
+        }
       }
     }
-    return total;
+    return double.parse(total.toStringAsFixed(4));
   }
 
   Map<String, dynamic> _buildNewIngredientData(

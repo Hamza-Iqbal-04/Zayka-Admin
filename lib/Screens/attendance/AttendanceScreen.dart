@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:rxdart/rxdart.dart';
 
 import '../../Widgets/AttendanceErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
@@ -38,19 +39,24 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   late TabController _tabs;
   bool _tabControllerActive = false;
 
-  // Date range for History tab
-  DateTime _historyStart =
-      TimeUtils.nowQatar().subtract(const Duration(days: 6));
-  DateTime _historyEnd = TimeUtils.nowQatar();
+  static DateTime _historyYesterday() {
+    final now = TimeUtils.nowQatar();
+    final today = DateTime(now.year, now.month, now.day);
+    return today.subtract(const Duration(days: 1));
+  }
+
+  // Date range for History tab (strictly up to yesterday — today's live ops are on Today tab)
+  late DateTime _historyStart;
+  late DateTime _historyEnd;
   String? _historyStatusFilter;
 
-  // ── Stable broadcast stream controllers ───────────────────────────────────
+  // ── Stable broadcast / replay stream controllers ──────────────────────────
   // These controllers live for the lifetime of this State to prevent listener
   // churn and memory leaks while underlying Firestore subscriptions are recycled.
-  final _todayCtrl = StreamController<QuerySnapshot>.broadcast();
-  final _pendingCtrl = StreamController<QuerySnapshot>.broadcast();
-  final _staleCtrl = StreamController<List<Map<String, dynamic>>>.broadcast();
-  final _historyCtrl = StreamController<QuerySnapshot>.broadcast();
+  final _todayCtrl = BehaviorSubject<QuerySnapshot>();
+  final _pendingCtrl = BehaviorSubject<QuerySnapshot>();
+  final _staleCtrl = BehaviorSubject<List<Map<String, dynamic>>>();
+  final _historyCtrl = BehaviorSubject<QuerySnapshot>();
 
   // Active Firestore subscriptions (one per logical stream slot)
   StreamSubscription<QuerySnapshot>? _todaySub;
@@ -74,6 +80,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
   @override
   void initState() {
     super.initState();
+    _historyEnd = _historyYesterday();
+    _historyStart = _historyEnd.subtract(const Duration(days: 6));
     _tabs = TabController(length: 4, vsync: this);
     _tabControllerActive = true;
   }
@@ -112,6 +120,14 @@ class _AttendanceScreenState extends State<AttendanceScreen>
       List<String> filterBranchIds,
       String? selectedBranchId,
       StaffService svc) {
+    final yesterday = _historyYesterday();
+    if (end.isAfter(yesterday)) {
+      end = yesterday;
+    }
+    if (start.isAfter(end)) {
+      start = end;
+    }
+
     if (end.isBefore(start)) {
       showAttendanceErrorDialog(
         context,
@@ -132,6 +148,7 @@ class _AttendanceScreenState extends State<AttendanceScreen>
     setState(() {
       _historyStart = start;
       _historyEnd = end;
+      _lastHistorySnapshot = null;
     });
   }
 
@@ -189,8 +206,8 @@ class _AttendanceScreenState extends State<AttendanceScreen>
         !sameCalendarDay(_lastHistoryEnd, _historyEnd);
 
     if (historyChanged) {
-      _lastHistorySnapshot = null;
       _historySub?.cancel();
+      _lastHistorySnapshot = null;
       _historySub = svc
           .getAttendanceByDateRange(
             _historyStart,

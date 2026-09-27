@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:rxdart/rxdart.dart';
@@ -43,12 +44,17 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
   String _filter = 'all';
   String _selectedCategory = 'all';
   bool _isGridView = false;
+  int _pageSize = 25;
+  int _currentPage = 0;
 
   void _onSearchChanged(String v) {
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 250), () {
       if (mounted) {
-        setState(() => _search = v.trim().toLowerCase());
+        setState(() {
+          _search = v.trim().toLowerCase();
+          _currentPage = 0;
+        });
       }
     });
   }
@@ -324,6 +330,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                             _searchController.clear();
                             _filter = 'all';
                             _selectedCategory = 'all';
+                            _currentPage = 0;
                           }),
                           icon: const Icon(Icons.clear),
                           label: const Text('Clear Filters'),
@@ -498,25 +505,35 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           subtitle: 'Estimated cost basis',
         );
 
-        if (constraints.maxWidth < 980) {
-          return Column(
-            children: [
-              Row(children: [card1, const SizedBox(width: 16), card2]),
-              const SizedBox(height: 16),
-              Row(children: [card3, const SizedBox(width: 16), card4]),
-            ],
+        if (constraints.maxWidth < 850) {
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: 860,
+              child: Row(
+                children: [
+                  Expanded(child: card1),
+                  const SizedBox(width: 12),
+                  Expanded(child: card2),
+                  const SizedBox(width: 12),
+                  Expanded(child: card3),
+                  const SizedBox(width: 12),
+                  Expanded(child: card4),
+                ],
+              ),
+            ),
           );
         }
 
         return Row(
           children: [
-            card1,
-            const SizedBox(width: 16),
-            card2,
-            const SizedBox(width: 16),
-            card3,
-            const SizedBox(width: 16),
-            card4,
+            Expanded(child: card1),
+            const SizedBox(width: 12),
+            Expanded(child: card2),
+            const SizedBox(width: 12),
+            Expanded(child: card3),
+            const SizedBox(width: 12),
+            Expanded(child: card4),
           ],
         );
       },
@@ -544,62 +561,73 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         offset: const Offset(0, 12),
       ),
     ];
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(
-          color: cardBg,
-          border: Border.all(
-              color: isDark
-                  ? const Color(0xFF3C4043).withOpacity(0.15)
-                  : iconColor.withOpacity(0.15),
-              width: 1),
-          borderRadius: BorderRadius.circular(24),
-          boxShadow: premiumShadow,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: cardBg,
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF3C4043).withOpacity(0.15)
+              : iconColor.withOpacity(0.15),
+          width: 1,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(title,
-                      style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.color
-                              ?.withOpacity(0.6),
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.5),
-                      overflow: TextOverflow.ellipsis),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.color
+                        ?.withOpacity(0.6),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.5,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                      color: bgColor, borderRadius: BorderRadius.circular(12)),
-                  child: Icon(icon, color: iconColor, size: 20),
+              ),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: bgColor,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-              ],
+                child: Icon(icon, color: iconColor, size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            style: TextStyle(
+              color: Theme.of(context).textTheme.bodyLarge?.color,
+              fontSize: 24,
+              fontWeight: FontWeight.w900,
+              letterSpacing: -0.5,
             ),
-            const SizedBox(height: 16),
-            Text(value,
-                style: TextStyle(
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
-                    fontSize: 30,
-                    fontWeight: FontWeight.w900,
-                    letterSpacing: -1.0),
-                overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 8),
-            Text(subtitle,
-                style: TextStyle(
-                    color: subtitleColor ?? Colors.grey.shade500,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600)),
-          ],
-        ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            style: TextStyle(
+              color: subtitleColor ?? Colors.grey.shade500,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
       ),
     );
   }
@@ -701,7 +729,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             labelFn: (v) => v == 'all'
                 ? 'All Categories'
                 : IngredientModel.categoryLabel(v),
-            onChanged: (v) => setState(() => _selectedCategory = v ?? 'all'),
+            onChanged: (v) => setState(() {
+              _selectedCategory = v ?? 'all';
+              _currentPage = 0;
+            }),
           ),
           const SizedBox(width: 12),
           _buildFilterDropdown(
@@ -715,7 +746,10 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               if (v == 'expiring') return 'Expiring Soon';
               return v;
             },
-            onChanged: (v) => setState(() => _filter = v ?? 'all'),
+            onChanged: (v) => setState(() {
+              _filter = v ?? 'all';
+              _currentPage = 0;
+            }),
           ),
           const Spacer(),
           // ── Active filter chip ─────────────────────────────────
@@ -740,6 +774,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                     _searchController.clear();
                     _filter = 'all';
                     _selectedCategory = 'all';
+                    _currentPage = 0;
                   });
                 },
               ),
@@ -877,6 +912,16 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     final glassBorder = isDark
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
+
+    final totalEntries = ingredients.length;
+    final totalPages = (totalEntries / _pageSize).ceil().clamp(1, 99999);
+    final safePage = _currentPage.clamp(0, totalPages - 1);
+    final startIndex = safePage * _pageSize;
+    final endIndex = (startIndex + _pageSize).clamp(0, totalEntries);
+    final pagedIngredients = totalEntries > 0
+        ? ingredients.sublist(startIndex, endIndex)
+        : <IngredientModel>[];
+
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -921,11 +966,11 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                             _buildTableHeaderCell('Unit Cost', widths.unitCost),
                             _buildTableHeaderCell('Allergens', widths.allergens),
                             _buildTableHeaderCell('Expiry / Status', widths.status),
-                            _buildTableHeaderCell('Actions', widths.actions, alignment: Alignment.centerRight),
+                            _buildTableHeaderCell('Actions', widths.actions, alignment: Alignment.center),
                           ],
                         ),
                       ),
-                      ...ingredients.map((i) => _buildTableRowPC(
+                      ...pagedIngredients.map((i) => _buildTableRowPC(
                           context: context,
                           ingredient: i,
                           recipes: recipes,
@@ -940,7 +985,7 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
             },
           ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
             decoration: BoxDecoration(
                 border: Border(
                     top: BorderSide(color: Theme.of(context).dividerColor))),
@@ -958,9 +1003,21 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                           fontSize: 13,
                           fontWeight: FontWeight.w500),
                       children: [
-                        const TextSpan(text: 'Showing total '),
+                        const TextSpan(text: 'Showing '),
                         TextSpan(
-                            text: '${ingredients.length}',
+                            text: totalEntries == 0
+                                ? '0'
+                                : '${startIndex + 1}–$endIndex',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color
+                                    ?.withOpacity(0.87),
+                                fontWeight: FontWeight.bold)),
+                        const TextSpan(text: ' of '),
+                        TextSpan(
+                            text: '$totalEntries',
                             style: TextStyle(
                                 color: Theme.of(context)
                                     .textTheme
@@ -971,33 +1028,122 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                         const TextSpan(text: ' entries'),
                       ]),
                 ),
-                // Legend for reservation indicator
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 16,
                   children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: Colors.orange.shade400,
-                        shape: BoxShape.circle,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: Colors.orange.shade400,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Reserved = locked for bulk orders',
+                          style: TextStyle(
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.color
+                                  ?.withOpacity(0.5),
+                              fontSize: 12),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Reserved = locked for bulk/event orders',
-                      style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyMedium
-                              ?.color
-                              ?.withOpacity(0.5),
-                          fontSize: 12),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Per page:',
+                          style: TextStyle(
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyMedium
+                                  ?.color
+                                  ?.withOpacity(0.6),
+                              fontSize: 12),
+                        ),
+                        const SizedBox(width: 6),
+                        DropdownButton<int>(
+                          value: _pageSize,
+                          underline: const SizedBox(),
+                          isDense: true,
+                          items: const [
+                            DropdownMenuItem(
+                                value: 25,
+                                child: Text('25',
+                                    style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(
+                                value: 50,
+                                child: Text('50',
+                                    style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(
+                                value: 100,
+                                child: Text('100',
+                                    style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(
+                                value: 200,
+                                child: Text('200',
+                                    style: TextStyle(fontSize: 12))),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() {
+                                _pageSize = val;
+                                _currentPage = 0;
+                              });
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.chevron_left, size: 20),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                              minWidth: 32, minHeight: 32),
+                          onPressed: safePage > 0
+                              ? () => setState(
+                                  () => _currentPage = safePage - 1)
+                              : null,
+                          tooltip: 'Previous page',
+                        ),
+                        Text(
+                          'Page ${safePage + 1} of $totalPages',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color:
+                                Theme.of(context).textTheme.bodyLarge?.color,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.chevron_right, size: 20),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                              minWidth: 32, minHeight: 32),
+                          onPressed: safePage < totalPages - 1
+                              ? () => setState(
+                                  () => _currentPage = safePage + 1)
+                              : null,
+                          tooltip: 'Next page',
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ],
             ),
-          )
+          ),
         ],
       ),
     );
@@ -1017,9 +1163,51 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   .bodyMedium
                   ?.color
                   ?.withOpacity(0.5),
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 0.5),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionIconButton({
+    required BuildContext context,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onPressed,
+    required String tooltip,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isDark
+                  ? color.withOpacity(0.15)
+                  : color.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: color.withOpacity(0.25),
+                width: 1,
+              ),
+            ),
+            child: Icon(
+              icon,
+              size: 20,
+              color: color,
+            ),
+          ),
         ),
       ),
     );
@@ -1091,481 +1279,528 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
           : Colors.white,
       child: InkWell(
         onTap: () => _openEditIngredientForm(context, i),
-        child: Container(
-          decoration: BoxDecoration(
-              border: Border(
-            bottom: BorderSide(color: Theme.of(context).dividerColor),
-            left: rowAccentColor != null
-                ? BorderSide(color: rowAccentColor, width: 4)
-                : BorderSide.none,
-          )),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Row(
-            children: [
-              SizedBox(
-                width: widths.name,
-                child: Row(
-                  children: [
-                    _buildAvatarPC(i, catColor, catIcon),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(i.name,
-                              style: TextStyle(
-                                  color: Theme.of(context)
-                                      .textTheme
-                                      .bodyLarge
-                                      ?.color
-                                      ?.withOpacity(0.87),
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.bold),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis),
-                          const SizedBox(height: 4),
-                          Row(
+        child: Stack(
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: widths.name,
+                    child: Row(
+                      children: [
+                        _buildAvatarPC(i, catColor, catIcon),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              if (i.sku?.isNotEmpty == true) ...[
-                                Text('SKU: ${i.sku}',
-                                    style: TextStyle(
-                                        color: Theme.of(context)
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.color
-                                            ?.withOpacity(0.5),
-                                        fontSize: 12)),
-                                Container(
-                                    width: 4,
-                                    height: 4,
-                                    margin: const EdgeInsets.symmetric(
-                                        horizontal: 6),
-                                    decoration: BoxDecoration(
-                                        color: Colors.grey.shade300,
-                                        shape: BoxShape.circle)),
+                              Text(i.name,
+                                  style: TextStyle(
+                                      color: Theme.of(context)
+                                          .textTheme
+                                          .bodyLarge
+                                          ?.color
+                                          ?.withOpacity(0.87),
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.bold),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis),
+                              const SizedBox(height: 3),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 2,
+                                children: [
+                                  if (i.sku?.isNotEmpty == true)
+                                    Text(
+                                      'SKU: ${i.sku}',
+                                      style: TextStyle(
+                                          color: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.color
+                                              ?.withOpacity(0.5),
+                                          fontSize: 10.5),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  if (i.barcode?.isNotEmpty == true)
+                                    Text(
+                                      'BC: ${i.barcode}',
+                                      style: TextStyle(
+                                          color: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.color
+                                              ?.withOpacity(0.5),
+                                          fontSize: 10.5),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                ],
+                              ),
+                              // Per-branch chips when "All Branches" is selected
+                              if (branchIds.length > 1) ...[
+                                const SizedBox(height: 4),
+                                ..._buildPerBranchStockChips(i, branchIds),
                               ],
-                              if (i.barcode?.isNotEmpty == true)
-                                Text('BC: ${i.barcode}',
-                                    style: TextStyle(
-                                        color: Theme.of(context)
-                                            .textTheme
-                                            .bodyMedium
-                                            ?.color
-                                            ?.withOpacity(0.5),
-                                        fontSize: 12)),
                             ],
                           ),
-                          // Per-branch chips when "All Branches" is selected
-                          if (branchIds.length > 1) ...[
-                            const SizedBox(height: 4),
-                            ..._buildPerBranchStockChips(i, branchIds),
-                          ],
-                        ],
-                      ),
-                    )
-                  ],
-                ),
-              ),
-              // Category
-              SizedBox(
-                width: widths.category,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                        color: catColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: catColor.withOpacity(0.2))),
-                    child: Text(
-                        IngredientModel.categoryLabel(i.category).toUpperCase(),
-                        style: TextStyle(
-                            color: catColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold),
-                        overflow: TextOverflow.ellipsis),
+                        )
+                      ],
+                    ),
                   ),
-                ),
-              ),
-              // ── On-Hand ──
-              SizedBox(
-                width: widths.onHand,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${stock.toStringAsFixed(2)} ${i.unit}',
-                      style: TextStyle(
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodyLarge
-                              ?.color
-                              ?.withOpacity(0.87),
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      height: 4,
-                      decoration: BoxDecoration(
-                          color: Theme.of(context).dividerColor,
-                          borderRadius: BorderRadius.circular(2)),
-                      child: Row(
-                        children: [
-                          Expanded(
-                              flex: (stockPercent * 100).toInt().clamp(1, 100),
-                              child: Container(
-                                  decoration: BoxDecoration(
-                                      color: stockColor,
-                                      borderRadius: BorderRadius.circular(2)))),
-                          Expanded(
-                              flex: ((1 - stockPercent) * 100)
-                                  .toInt()
-                                  .clamp(0, 100),
-                              child: Container())
-                        ],
+                  // Category
+                  SizedBox(
+                    width: widths.category,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                            color: catColor.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: catColor.withOpacity(0.2))),
+                        child: Text(
+                            IngredientModel.categoryLabel(i.category).toUpperCase(),
+                            style: TextStyle(
+                                color: catColor,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis),
                       ),
                     ),
-                  ],
-                ),
-              ),
-              // ── Reserved ──
-              SizedBox(
-                width: widths.reserved,
-                child: () {
-                  final reserved = i.getReservedForBranches(branchIds);
-                  if (reserved <= 0) {
-                    return Text('-',
-                        style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.3),
-                            fontSize: 13));
-                  }
-                  return Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withOpacity(0.12),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                              color: Colors.orange.withOpacity(0.35)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.lock_outline,
-                                size: 11, color: Colors.orange.shade700),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: Text(
-                                '${reserved.toStringAsFixed(2)} ${i.unit}',
-                                style: TextStyle(
-                                    color: Colors.orange.shade800,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                }(),
-              ),
-              // ── Available ──
-              SizedBox(
-                width: widths.available,
-                child: () {
-                  final available = i.getAvailableForBranches(branchIds);
-                  final expired = i.getExpiredStockForBranches(branchIds);
-                  final unknown = i.getUnknownExpiryStockForBranches(branchIds);
-                  final isOos = i.isOutOfStockForBranches(branchIds);
-                  final isLow = i.isLowStockForBranches(branchIds);
-                  final avColor = isOos
-                      ? Colors.red
-                      : isLow
-                          ? Colors.orange
-                          : Colors.green.shade600;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        UnitUtils.formatQuantity(available, i.unit),
-                        style: TextStyle(
-                            color: avColor,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (isOos)
-                        Text('OUT OF STOCK',
-                            style: TextStyle(
-                                color: Colors.red.shade700,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold))
-                      else if (isLow)
-                        Text('LOW STOCK',
-                            style: TextStyle(
-                                color: Colors.orange.shade700,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold)),
-                      if (i.isPerishable && expired > 0)
+                  ),
+                  // ── On-Hand ──
+                  SizedBox(
+                    width: widths.onHand,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          'Expired ${UnitUtils.formatQuantity(expired, i.unit)}',
+                          '${stock.toStringAsFixed(2)} ${i.unit}',
                           style: TextStyle(
-                              color: Colors.red.shade600,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600),
+                              color: Theme.of(context)
+                                  .textTheme
+                                  .bodyLarge
+                                  ?.color
+                                  ?.withOpacity(0.87),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold),
                           overflow: TextOverflow.ellipsis,
                         ),
-                      if (i.isPerishable && unknown > 0)
-                        Text(
-                          'Missing expiry ${UnitUtils.formatQuantity(unknown, i.unit)}',
-                          style: TextStyle(
-                              color: Colors.amber.shade800,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                    ],
-                  );
-                }(),
-              ),
-              // ── Min Threshold ──
-              SizedBox(
-                width: widths.minThreshold,
-                child: Text(
-                  UnitUtils.formatQuantity(minThreshold, i.unit),
-                  style: TextStyle(
-                      color: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.color
-                          ?.withOpacity(0.55),
-                      fontSize: 12),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-
-              SizedBox(
-                width: widths.unitCost,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(CurrencyFormatter.format(i.costPerUnit),
-                        style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyLarge
-                                ?.color
-                                ?.withOpacity(0.87),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis),
-                    const SizedBox(height: 2),
-                    Text('Per ${i.unit}',
-                        style: TextStyle(
-                            color: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.color
-                                ?.withOpacity(0.5),
-                            fontSize: 12),
-                        overflow: TextOverflow.ellipsis),
-                  ],
-                ),
-              ),
-              SizedBox(
-                width: widths.allergens,
-                child: i.allergenTags.isEmpty
-                    ? Container(
-                        width: 20,
-                        height: 20,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(color: Colors.grey.shade300)),
-                        child: Text('-',
-                            style: TextStyle(
-                                color: Colors.grey.shade400,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold)))
-                    : Tooltip(
-                        message: i.allergenTags
-                            .map((a) => IngredientModel.allergenLabel(a))
-                            .join(', '),
-                        child: Wrap(
-                          spacing: 4,
-                          runSpacing: 4,
-                          children: i.allergenTags
-                              .map((a) => Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                        color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(
-                                            color: Theme.of(context).colorScheme.primary.withOpacity(0.3))),
-                                    child: Text(
-                                        IngredientModel.allergenLabel(a)
-                                            .toUpperCase(),
-                                        style: TextStyle(
-                                            color: Theme.of(context).colorScheme.primary,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.bold)),
-                                  ))
-                              .toList(),
-                        ),
-                      ),
-              ),
-              SizedBox(
-                width: widths.status,
-                child: () {
-                  int totalLots = 0;
-                  for (final bId in branchIds) {
-                    totalLots += (i.branchExpiryBatches[bId] ?? const []).length;
-                  }
-                  return Tooltip(
-                    message: 'Click to manage batches & expiry dates (FEFO)',
-                    child: InkWell(
-                      onTap: () => _openBatchManagementDialog(
-                          context, i, userScope, branchIds),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
+                        const SizedBox(height: 3),
+                        SizedBox(
+                          width: 44,
+                          height: 3,
+                          child: Container(
+                            decoration: BoxDecoration(
+                                color: Theme.of(context).dividerColor,
+                                borderRadius: BorderRadius.circular(2)),
+                            child: Row(
                               children: [
-                                Icon(expiryIcon, size: 14, color: expiryColor),
-                                const SizedBox(width: 6),
                                 Expanded(
-                                  child: Text(expiryText,
-                                      style: TextStyle(
-                                          color: expiryColor,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700),
-                                      overflow: TextOverflow.ellipsis),
+                                    flex: (stockPercent * 100).toInt().clamp(1, 100),
+                                    child: Container(
+                                        decoration: BoxDecoration(
+                                            color: stockColor,
+                                            borderRadius: BorderRadius.circular(2)))),
+                                Expanded(
+                                    flex: ((1 - stockPercent) * 100)
+                                        .toInt()
+                                        .clamp(0, 100),
+                                    child: Container())
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // ── Reserved ──
+                  SizedBox(
+                    width: widths.reserved,
+                    child: () {
+                      final reserved = i.getReservedForBranches(branchIds);
+                      if (reserved <= 0) {
+                        return Text('-',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.3),
+                                fontSize: 13));
+                      }
+                      return Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.orange.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                  color: Colors.orange.withOpacity(0.35)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.lock_outline,
+                                    size: 11, color: Colors.orange.shade700),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: Text(
+                                    '${reserved.toStringAsFixed(2)} ${i.unit}',
+                                    style: TextStyle(
+                                        color: Colors.orange.shade800,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                Text(statusStr.toUpperCase(),
-                                    style: TextStyle(
-                                        color: expiryColor.withOpacity(0.8),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold),
-                                    overflow: TextOverflow.ellipsis),
-                                if (i.isPerishable && totalLots > 0) ...[
-                                  const SizedBox(width: 5),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: Colors.teal.withOpacity(0.12),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      '$totalLots lot${totalLots == 1 ? '' : 's'}',
-                                      style: TextStyle(
-                                        color: Colors.teal.shade700,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }(),
-              ),
-              SizedBox(
-                width: widths.actions,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      // Restock button – shown prominently for out-of-stock/low-stock
-                      if (canRestock &&
-                          (i.isOutOfStockForBranches(branchIds) ||
-                              i.isLowStockForBranches(branchIds)))
-                        Padding(
-                          padding: const EdgeInsets.only(right: 4),
-                          child: ElevatedButton.icon(
-                            onPressed: () =>
-                                _openRestockOrder(context, i, branchIds),
-                            icon: const Icon(Icons.add_shopping_cart, size: 12),
-                            label: const Text('Restock',
+                          ),
+                        ],
+                      );
+                    }(),
+                  ),
+                  // ── Available ──
+                  SizedBox(
+                    width: widths.available,
+                    child: () {
+                      final available = i.getAvailableForBranches(branchIds);
+                      final expired = i.getExpiredStockForBranches(branchIds);
+                      final unknown = i.getUnknownExpiryStockForBranches(branchIds);
+                      final isOos = i.isOutOfStockForBranches(branchIds);
+                      final isLow = i.isLowStockForBranches(branchIds);
+                      final avColor = isOos
+                          ? Colors.red
+                          : isLow
+                              ? Colors.orange
+                              : Colors.green.shade600;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            UnitUtils.formatQuantity(available, i.unit),
+                            style: TextStyle(
+                                color: avColor,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (isOos)
+                            Text('OUT OF STOCK',
                                 style: TextStyle(
-                                    fontSize: 12, fontWeight: FontWeight.bold)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  i.isOutOfStockForBranches(branchIds)
-                                      ? Colors.red.shade600
-                                      : Colors.orange.shade600,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 6),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(8)),
-                              elevation: 0,
+                                    color: Colors.red.shade700,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold))
+                          else if (isLow)
+                            Text('LOW STOCK',
+                                style: TextStyle(
+                                    color: Colors.orange.shade700,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold)),
+                          if (i.isPerishable && expired > 0)
+                            Text(
+                              'Expired ${UnitUtils.formatQuantity(expired, i.unit)}',
+                              style: TextStyle(
+                                  color: Colors.red.shade600,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          if (i.isPerishable && unknown > 0)
+                            Text(
+                              'Missing expiry ${UnitUtils.formatQuantity(unknown, i.unit)}',
+                              style: TextStyle(
+                                  color: Colors.amber.shade800,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
+                      );
+                    }(),
+                  ),
+                  // ── Min Threshold ──
+                  SizedBox(
+                    width: widths.minThreshold,
+                    child: Text(
+                      UnitUtils.formatQuantity(minThreshold, i.unit),
+                      style: TextStyle(
+                          color: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.color
+                              ?.withOpacity(0.55),
+                          fontSize: 12),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+
+                  SizedBox(
+                    width: widths.unitCost,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(CurrencyFormatter.format(i.costPerUnit),
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.color
+                                    ?.withOpacity(0.87),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis),
+                        const SizedBox(height: 2),
+                        Text('Per ${i.unit}',
+                            style: TextStyle(
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.5),
+                                fontSize: 12),
+                            overflow: TextOverflow.ellipsis),
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    width: widths.allergens,
+                    child: i.allergenTags.isEmpty
+                        ? Container(
+                            width: 20,
+                            height: 20,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.grey.shade300)),
+                            child: Text('-',
+                                style: TextStyle(
+                                    color: Colors.grey.shade400,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold)))
+                        : Tooltip(
+                            message: i.allergenTags
+                                .map((a) => IngredientModel.allergenLabel(a))
+                                .join(', '),
+                            child: Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: i.allergenTags
+                                  .map((a) => Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                            color: Theme.of(context).colorScheme.primaryContainer.withOpacity(0.4),
+                                            borderRadius: BorderRadius.circular(4),
+                                            border: Border.all(
+                                                color: Theme.of(context).colorScheme.primary.withOpacity(0.3))),
+                                        child: Text(
+                                            IngredientModel.allergenLabel(a)
+                                                .toUpperCase(),
+                                            style: TextStyle(
+                                                color: Theme.of(context).colorScheme.primary,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.bold)),
+                                      ))
+                                  .toList(),
+                            ),
+                          ),
+                  ),
+                  SizedBox(
+                    width: widths.status,
+                    child: () {
+                      int totalLots = i.getActiveBatchCountForBranches(branchIds);
+                      return Tooltip(
+                        message: 'Click to manage batches & expiry dates (FEFO)',
+                        child: InkWell(
+                          onTap: () => _openBatchManagementDialog(
+                              context, i, userScope, branchIds),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(expiryIcon, size: 14, color: expiryColor),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(expiryText,
+                                          style: TextStyle(
+                                              color: expiryColor,
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700),
+                                          overflow: TextOverflow.ellipsis),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Text(statusStr.toUpperCase(),
+                                        style: TextStyle(
+                                            color: expiryColor.withOpacity(0.8),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold),
+                                        overflow: TextOverflow.ellipsis),
+                                    if (i.isPerishable && totalLots > 0) ...[
+                                      const SizedBox(width: 5),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: Colors.teal.withOpacity(0.12),
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          '$totalLots lot${totalLots == 1 ? '' : 's'}',
+                                          style: TextStyle(
+                                            color: Colors.teal.shade700,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      IconButton(
-                        icon: Icon(Icons.layers_outlined,
-                            size: 18, color: Colors.teal.shade500),
-                        onPressed: () => _openBatchManagementDialog(
-                            context, i, userScope, branchIds),
-                        tooltip: 'Batches & Expiry (FEFO)',
-                        splashRadius: 20,
+                      );
+                    }(),
+                  ),
+                  // ── Actions (Far Right - Centered, Two Rows) ──
+                  SizedBox(
+                    width: widths.actions,
+                    child: Align(
+                      alignment: Alignment.center,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.center,
+                        child: () {
+                          final showRestock = canRestock &&
+                              (i.isOutOfStockForBranches(branchIds) ||
+                                  i.isLowStockForBranches(branchIds));
+
+                          final restockBtn = _buildActionIconButton(
+                            context: context,
+                            icon: Icons.add_shopping_cart,
+                            color: i.isOutOfStockForBranches(branchIds)
+                                ? Colors.red.shade600
+                                : Colors.orange.shade600,
+                            onPressed: () =>
+                                _openRestockOrder(context, i, branchIds),
+                            tooltip: 'Restock Order',
+                          );
+
+                          final batchesBtn = _buildActionIconButton(
+                            context: context,
+                            icon: Icons.layers_outlined,
+                            color: Colors.teal.shade600,
+                            onPressed: () => _openBatchManagementDialog(
+                                context, i, userScope, branchIds),
+                            tooltip: 'Batches & Expiry (FEFO)',
+                          );
+
+                          final editBtn = _buildActionIconButton(
+                            context: context,
+                            icon: Icons.edit,
+                            color: Colors.blue.shade600,
+                            onPressed: () =>
+                                _openEditIngredientForm(context, i),
+                            tooltip: 'Edit Details',
+                          );
+
+                          final adjustBtn = _buildActionIconButton(
+                            context: context,
+                            icon: Icons.iso,
+                            color: Colors.deepPurple.shade400,
+                            onPressed: () => _openAdjustmentSheet(
+                                context, i, userScope, branchIds),
+                            tooltip: 'Adjust Stock',
+                          );
+
+                          final historyBtn = _buildActionIconButton(
+                            context: context,
+                            icon: Icons.history,
+                            color: Colors.grey.shade600,
+                            onPressed: () => _showMovementHistory(
+                                context, i.name, i.id, i.unit, branchIds),
+                            tooltip: 'History Logs',
+                          );
+
+                          return Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (showRestock) ...[
+                                    restockBtn,
+                                    const SizedBox(width: 8),
+                                  ],
+                                  batchesBtn,
+                                  const SizedBox(width: 8),
+                                  if (!showRestock) editBtn,
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (showRestock) ...[
+                                    editBtn,
+                                    const SizedBox(width: 8),
+                                  ],
+                                  adjustBtn,
+                                  const SizedBox(width: 8),
+                                  historyBtn,
+                                ],
+                              ),
+                            ],
+                          );
+                        }(),
                       ),
-                      IconButton(
-                        icon: Icon(Icons.edit,
-                            size: 18, color: Colors.blue.shade400),
-                        onPressed: () => _openEditIngredientForm(context, i),
-                        tooltip: 'Edit Details',
-                        splashRadius: 20,
-                      ),
-                      IconButton(
-                        icon: Icon(Icons.iso,
-                            size: 18, color: Colors.deepPurple.shade300),
-                        onPressed: () => _openAdjustmentSheet(
-                            context, i, userScope, branchIds),
-                        tooltip: 'Adjust Stock',
-                        splashRadius: 20,
-                      ),
-                      IconButton(
-                        icon: Icon(Icons.history,
-                            size: 18, color: Colors.grey.shade400),
-                        onPressed: () => _showMovementHistory(
-                            context, i.name, i.id, i.unit, branchIds),
-                        tooltip: 'History Logs',
-                        splashRadius: 20,
-                      ),
-                    ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (rowAccentColor != null)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 4,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: rowAccentColor,
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.circular(4),
+                      bottomLeft: Radius.circular(4),
+                    ),
                   ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );
@@ -2314,9 +2549,6 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        // FIX H7: tapping the card should open the Edit form (same as the
-        // PC table row), not the Adjustment sheet.  Adjustment is still
-        // reachable via the Restock button / long-press contextual options.
         onTap: () => _openEditIngredientForm(context, i),
         child: Container(
           padding: const EdgeInsets.all(14),
@@ -2330,201 +2562,285 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
               ),
             ],
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            i.name,
-                            style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 15,
-                              color: Theme.of(context)
-                                  .textTheme
-                                  .bodyLarge
-                                  ?.color
-                                  ?.withOpacity(0.87),
-                            ),
-                          ),
-                        ),
-                        // ✅ isGlobal badge
-                        if (i.isGlobal)
-                          Container(
-                            margin: const EdgeInsets.only(left: 6),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: Colors.blue.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                  color: Colors.blue.withOpacity(0.3)),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.public,
-                                    size: 11, color: Colors.blue.shade600),
-                                const SizedBox(width: 3),
-                                Text(
-                                  'Global',
-                                  style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.blue.shade700),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        _stockBadge(i, branchIds),
-                        const SizedBox(width: 8),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.grey[700],
-                                  fontWeight: FontWeight.bold),
-                            ),
-                            if (i.isPerishable ||
-                                i.getReservedForBranches(branchIds) > 0)
-                              Text(
-                                'Usable: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.orange.shade800,
-                                    fontWeight: FontWeight.w600),
-                              ),
-                            if (i.isPerishable &&
-                                i.getExpiredStockForBranches(branchIds) > 0)
-                              Text(
-                                'Expired: ${i.getExpiredStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.red.shade700,
-                                    fontWeight: FontWeight.w600),
-                              ),
-                            if (i.isPerishable &&
-                                i.getUnknownExpiryStockForBranches(branchIds) >
-                                    0)
-                              Text(
-                                'Missing expiry info: ${UnitUtils.formatQuantity(i.getUnknownExpiryStockForBranches(branchIds), i.unit)}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.amber.shade800,
-                                    fontWeight: FontWeight.w600),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    if (i.isExpiringSoonForBranches(branchIds) ||
-                        i.isExpiredForBranches(branchIds)) ...[
-                      const SizedBox(height: 6),
-                      _expiryBadge(i, branchIds),
-                      const SizedBox(height: 8),
-                      // Extract affected dishes
-                      Builder(builder: (context) {
-                        final affected = recipes.where((r) {
-                          return r.ingredients
-                              .any((ri) => ri.ingredientId == i.id);
-                        }).toList();
-
-                        if (affected.isEmpty) return const SizedBox.shrink();
-
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: Colors.red.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.red.shade100),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Icon(Icons.warning_amber_rounded,
-                                      size: 14, color: Colors.red.shade600),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    'Affects ${affected.length} Dish${affected.length == 1 ? '' : 'es'}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.red.shade800,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                affected
-                                    .map((r) =>
-                                        r.linkedMenuItemName?.isNotEmpty == true
-                                            ? r.linkedMenuItemName
-                                            : r.name)
-                                    .join(', '),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.red.shade700,
-                                  height: 1.3,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                    ],
-                  ],
-                ),
-              ),
-              if (canRestock &&
-                  (i.isOutOfStockForBranches(branchIds) ||
-                      i.isLowStockForBranches(branchIds)))
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: ElevatedButton.icon(
-                    onPressed: () => _openRestockOrder(context, i, branchIds),
-                    icon: const Icon(Icons.add_shopping_cart, size: 14),
-                    label: const Text(
-                      'Restock',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: i.isOutOfStockForBranches(branchIds)
-                          ? Colors.red.shade600
-                          : Colors.orange.shade600,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      i.name,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Theme.of(context)
+                            .textTheme
+                            .bodyLarge
+                            ?.color
+                            ?.withOpacity(0.87),
                       ),
-                      elevation: 0,
                     ),
                   ),
+                  if (i.isGlobal)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                            color: Colors.blue.withOpacity(0.3)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.public,
+                              size: 11, color: Colors.blue.shade600),
+                          const SizedBox(width: 3),
+                          Text(
+                            'Global',
+                            style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.blue.shade700),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  _stockBadge(i, branchIds),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'On-hand: ${i.getStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey[700],
+                              fontWeight: FontWeight.bold),
+                        ),
+                        if (i.isPerishable ||
+                            i.getReservedForBranches(branchIds) > 0)
+                          Text(
+                            'Usable: ${i.getAvailableForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.orange.shade800,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        if (i.isPerishable &&
+                            i.getExpiredStockForBranches(branchIds) > 0)
+                          Text(
+                            'Expired: ${i.getExpiredStockForBranches(branchIds).toStringAsFixed(1).replaceAll(RegExp(r'\.?0+$'), '')} ${i.unit}',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.red.shade700,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        if (i.isPerishable &&
+                            i.getUnknownExpiryStockForBranches(branchIds) >
+                                0)
+                          Text(
+                            'Missing expiry info: ${UnitUtils.formatQuantity(i.getUnknownExpiryStockForBranches(branchIds), i.unit)}',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.amber.shade800,
+                                fontWeight: FontWeight.w600),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (i.isExpiringSoonForBranches(branchIds) ||
+                  i.isExpiredForBranches(branchIds)) ...[
+                const SizedBox(height: 6),
+                _expiryBadge(i, branchIds),
+                const SizedBox(height: 8),
+                Builder(builder: (context) {
+                  final affected = recipes.where((r) {
+                    return r.ingredients
+                        .any((ri) => ri.ingredientId == i.id);
+                  }).toList();
+
+                  if (affected.isEmpty) return const SizedBox.shrink();
+
+                  return Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade100),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.warning_amber_rounded,
+                                size: 14, color: Colors.red.shade600),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Affects ${affected.length} Dish${affected.length == 1 ? '' : 'es'}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red.shade800,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          affected
+                              .map((r) =>
+                                  r.linkedMenuItemName?.isNotEmpty == true
+                                      ? r.linkedMenuItemName
+                                      : r.name)
+                              .join(', '),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.red.shade700,
+                            height: 1.3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.only(top: 8),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(
+                        color: Theme.of(context).dividerColor.withOpacity(0.5)),
+                  ),
                 ),
-              IconButton(
-                onPressed: () => _showMovementHistory(
-                    context, i.name, i.id, i.unit, branchIds),
-                icon: const Icon(Icons.history, color: Color(0xFF8AB4F8)),
-                tooltip: 'View movement history',
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      if (canRestock &&
+                          (i.isOutOfStockForBranches(branchIds) ||
+                              i.isLowStockForBranches(branchIds)))
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ElevatedButton.icon(
+                            onPressed: () =>
+                                _openRestockOrder(context, i, branchIds),
+                            icon: const Icon(Icons.add_shopping_cart, size: 14),
+                            label: const Text(
+                              'Restock',
+                              style: TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor:
+                                  i.isOutOfStockForBranches(branchIds)
+                                      ? Colors.red.shade600
+                                      : Colors.orange.shade600,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              elevation: 0,
+                            ),
+                          ),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: () => _openBatchManagementDialog(
+                            context, i, userScope, branchIds),
+                        icon: Icon(Icons.layers_outlined,
+                            size: 14, color: Colors.teal.shade500),
+                        label: Text('Batches',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.teal.shade700,
+                                fontWeight: FontWeight.w600)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          side: BorderSide(color: Colors.teal.shade200),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => _openEditIngredientForm(context, i),
+                        icon: Icon(Icons.edit, size: 14, color: Colors.blue.shade400),
+                        label: Text('Edit',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.blue.shade700,
+                                fontWeight: FontWeight.w600)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          side: BorderSide(color: Colors.blue.shade200),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => _openAdjustmentSheet(
+                            context, i, userScope, branchIds),
+                        icon: Icon(Icons.iso,
+                            size: 14, color: Colors.deepPurple.shade300),
+                        label: Text('Adjust',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.deepPurple.shade400,
+                                fontWeight: FontWeight.w600)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          side: BorderSide(color: Colors.deepPurple.shade100),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () => _showMovementHistory(
+                            context, i.name, i.id, i.unit, branchIds),
+                        icon: const Icon(Icons.history,
+                            size: 14, color: Color(0xFF8AB4F8)),
+                        label: Text('History',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withOpacity(0.7),
+                                fontWeight: FontWeight.w600)),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          side: BorderSide(color: Theme.of(context).dividerColor),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           ),
@@ -2819,6 +3135,43 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
     }
   }
 
+  static String _formatMovementType(String rawType) {
+    switch (rawType.toLowerCase()) {
+      case 'manual_adjustment':
+        return 'Manual Stock Adjustment';
+      case 'batch_write_off':
+      case 'waste':
+      case 'waste_write_off':
+        return 'Waste Write-Off';
+      case 'transfer_out':
+        return 'Stock Transfer Out';
+      case 'transfer_in':
+        return 'Stock Transfer In';
+      case 'transfer_rollback':
+        return 'Transfer Rollback';
+      case 'stocktake':
+        return 'Stocktake Adjustment';
+      case 'purchase_order':
+      case 'po_receipt':
+      case 'purchase_receiving':
+      case 'manual_receiving':
+        return 'PO Stock Receipt';
+      case 'pos_deduction':
+      case 'dish_sale':
+      case 'recipe_deduction':
+        return 'Order Sale Consumption';
+      default:
+        if (rawType.trim().isEmpty) return 'Stock Movement';
+        return rawType
+            .replaceAll('_', ' ')
+            .split(' ')
+            .map((w) => w.isNotEmpty
+                ? '${w[0].toUpperCase()}${w.substring(1)}'
+                : '')
+            .join(' ');
+    }
+  }
+
   void _showMovementHistory(
     BuildContext context,
     String ingredientName,
@@ -2835,22 +3188,48 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (_) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.7,
+        height: MediaQuery.of(context).size.height * 0.75,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(color: Theme.of(context).dividerColor),
+                ),
+              ),
               child: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      '$ingredientName Movement History',
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF8AB4F8),
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$ingredientName Movement History',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF8AB4F8),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Full audit log of stock entries, adjustments & write-offs',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.color
+                                ?.withOpacity(0.6),
+                          ),
+                        ),
+                      ],
                     ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close, size: 20),
                   ),
                 ],
               ),
@@ -2882,64 +3261,180 @@ class _IngredientStockListScreenState extends State<IngredientStockListScreen> {
                   final rows = snapshot.data ?? [];
                   if (rows.isEmpty) {
                     return const Center(
-                      child: Text('No movements found.'),
+                      child: Text('No movements found for this ingredient.'),
                     );
                   }
                   return ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    padding: const EdgeInsets.all(16),
                     itemCount: rows.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
                     itemBuilder: (_, i) {
                       final m = rows[i];
                       final qty = (m['quantity'] as num?)?.toDouble() ?? 0;
+                      final isPositive = qty >= 0;
                       final createdAt =
                           SafeFirestoreValue.timestamp(m['createdAt']);
+                      final dateStr = createdAt != null
+                          ? DateFormat('dd MMM yyyy, HH:mm').format(createdAt.toLocal())
+                          : '-';
+                      final rawType = (m['movementType'] ?? '').toString();
+                      final typeLabel = _formatMovementType(rawType);
+                      final reason = (m['reason'] ?? m['notes'] ?? m['note'] ?? '')
+                          .toString()
+                          .trim();
+                      final actor = (m['recordedByName'] ??
+                              m['recordedByEmail'] ??
+                              m['recordedBy'] ??
+                              '')
+                          .toString()
+                          .trim();
+                      final bBefore = (m['balanceBefore'] as num?)?.toDouble();
+                      final bAfter = (m['balanceAfter'] as num?)?.toDouble();
+                      final batchId = (m['batchId'] ?? '').toString().trim();
+
+                      final formattedQty = UnitUtils.formatQuantity(
+                        qty,
+                        unit,
+                        signed: true,
+                        compactMetric: false,
+                      );
+
                       return Container(
-                        padding: const EdgeInsets.all(12),
+                        padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: Theme.of(context).scaffoldBackgroundColor,
-                          borderRadius: BorderRadius.circular(12),
-                          border:
-                              Border.all(color: Theme.of(context).dividerColor),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: Theme.of(context).dividerColor,
+                          ),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 9,
-                              height: 9,
-                              decoration: BoxDecoration(
-                                color: qty >= 0 ? Colors.green : Colors.red,
-                                shape: BoxShape.circle,
-                              ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: (isPositive
+                                            ? Colors.green
+                                            : Colors.red)
+                                        .withOpacity(0.12),
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    isPositive
+                                        ? Icons.add_rounded
+                                        : Icons.remove_rounded,
+                                    size: 16,
+                                    color: isPositive
+                                        ? Colors.green.shade700
+                                        : Colors.red.shade700,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        typeLabel,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        dateStr,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: Theme.of(context)
+                                              .textTheme
+                                              .bodyMedium
+                                              ?.color
+                                              ?.withOpacity(0.6),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  formattedQty,
+                                  style: TextStyle(
+                                    color: isPositive
+                                        ? Colors.green.shade700
+                                        : Colors.red.shade700,
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                            if (reason.isNotEmpty ||
+                                actor.isNotEmpty ||
+                                batchId.isNotEmpty ||
+                                (bBefore != null && bAfter != null)) ...[
+                              const SizedBox(height: 8),
+                              const Divider(height: 1),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 4,
                                 children: [
-                                  Text(
-                                    (m['movementType'] ?? '').toString(),
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
+                                  if (reason.isNotEmpty)
+                                    Text(
+                                      'Reason: $reason',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.75),
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    createdAt?.toLocal().toString() ?? '-',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: Colors.grey[600],
+                                  if (actor.isNotEmpty && actor != 'null')
+                                    Text(
+                                      'By: $actor',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.6),
+                                      ),
                                     ),
-                                  ),
+                                  if (batchId.isNotEmpty)
+                                    Text(
+                                      'Batch: $batchId',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Theme.of(context)
+                                            .textTheme
+                                            .bodyMedium
+                                            ?.color
+                                            ?.withOpacity(0.6),
+                                      ),
+                                    ),
+                                  if (bBefore != null && bAfter != null)
+                                    Text(
+                                      'Shift: ${UnitUtils.formatQuantity(bBefore, unit, compactMetric: false)} → ${UnitUtils.formatQuantity(bAfter, unit, compactMetric: false)}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary,
+                                      ),
+                                    ),
                                 ],
                               ),
-                            ),
-                            Text(
-                              UnitUtils.formatQuantity(qty, unit, signed: true),
-                              style: TextStyle(
-                                color: qty >= 0 ? Colors.green : Colors.red,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       );
@@ -3056,18 +3551,25 @@ class _StockTableWidths {
   });
 
   factory _StockTableWidths.fromAvailable(double maxWidth) {
-    final effectiveWidth = maxWidth > 1250 ? maxWidth : 1250.0;
-    final name = (effectiveWidth * 0.22).clamp(240.0, 480.0);
-    final category = (effectiveWidth * 0.09).clamp(100.0, 160.0);
-    final onHand = (effectiveWidth * 0.09).clamp(100.0, 160.0);
-    final reserved = (effectiveWidth * 0.08).clamp(90.0, 140.0);
-    final available = (effectiveWidth * 0.10).clamp(110.0, 180.0);
-    final minThreshold = (effectiveWidth * 0.08).clamp(90.0, 140.0);
-    final unitCost = (effectiveWidth * 0.08).clamp(90.0, 140.0);
-    final allergens = (effectiveWidth * 0.08).clamp(90.0, 150.0);
-    final status = (effectiveWidth * 0.09).clamp(110.0, 170.0);
-    final actions = (effectiveWidth * 0.10).clamp(160.0, 220.0);
-    final sum = name +
+    const horizontalPadding = 48.0;
+    const minColumnsWidth = 1032.0;
+    final outerWidth = maxWidth < (minColumnsWidth + horizontalPadding)
+        ? (minColumnsWidth + horizontalPadding)
+        : maxWidth;
+    final availableForColumns = outerWidth - horizontalPadding;
+
+    double name = (availableForColumns * 0.18).clamp(160.0, 360.0);
+    double category = (availableForColumns * 0.09).clamp(95.0, 160.0);
+    double onHand = (availableForColumns * 0.08).clamp(80.0, 140.0);
+    double reserved = (availableForColumns * 0.08).clamp(85.0, 140.0);
+    double available = (availableForColumns * 0.10).clamp(95.0, 170.0);
+    double minThreshold = (availableForColumns * 0.08).clamp(90.0, 140.0);
+    double unitCost = (availableForColumns * 0.08).clamp(85.0, 140.0);
+    double allergens = (availableForColumns * 0.09).clamp(95.0, 160.0);
+    double status = (availableForColumns * 0.10).clamp(115.0, 170.0);
+    double actions = (availableForColumns * 0.12).clamp(175.0, 210.0);
+
+    double sum = name +
         category +
         onHand +
         reserved +
@@ -3077,7 +3579,22 @@ class _StockTableWidths {
         allergens +
         status +
         actions;
-    final total = sum > effectiveWidth ? sum : effectiveWidth;
+
+    if (sum < availableForColumns) {
+      final extra = availableForColumns - sum;
+      name += extra * 0.20;
+      category += extra * 0.09;
+      onHand += extra * 0.08;
+      reserved += extra * 0.08;
+      available += extra * 0.10;
+      minThreshold += extra * 0.08;
+      unitCost += extra * 0.08;
+      allergens += extra * 0.10;
+      status += extra * 0.14;
+      actions += extra * 0.05;
+      sum = availableForColumns;
+    }
+
     return _StockTableWidths(
       name: name,
       category: category,
@@ -3089,7 +3606,7 @@ class _StockTableWidths {
       allergens: allergens,
       status: status,
       actions: actions,
-      total: total,
+      total: sum + horizontalPadding,
     );
   }
 }

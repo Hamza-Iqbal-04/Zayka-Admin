@@ -9,9 +9,11 @@ import '../../Screens/core/ConnectionUtils.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../utils/perishable_batch_utils.dart';
 import '../../utils/safe_firestore_value.dart';
+import '../ingredients/ingredient_service.dart';
 import 'offline_inventory_queue.dart';
 import 'inventory_branch_query_helper.dart';
 import 'inventory_feature_guard.dart';
+import 'dish_stock_service.dart';
 
 class WasteService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -26,6 +28,9 @@ class WasteService {
 
   CollectionReference<Map<String, dynamic>> get _ingredientsCol =>
       _db.collection(AppConstants.collectionIngredients);
+
+  CollectionReference<Map<String, dynamic>> get _recipesCol =>
+      _db.collection(AppConstants.collectionRecipes);
 
   static String displayError(dynamic error) {
     if (error is FirebaseFunctionsException) {
@@ -148,9 +153,25 @@ class WasteService {
     final resolvedLoss =
         recordedLoss > 0 ? recordedLoss : (qty * resolvedUnitCost);
 
+    final wasteDate = SafeFirestoreValue.timestamp(data['wasteDate']) ??
+        SafeFirestoreValue.timestamp(data['createdAt']) ??
+        DateTime.now();
+
+    final branchId = (data['branchId'] ?? '').toString().trim();
+    final List<String> branchIds = (data['branchIds'] as List? ?? [])
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (branchIds.isEmpty && branchId.isNotEmpty) {
+      branchIds.add(branchId);
+    }
+
     return {
       'id': docId,
       ...data,
+      if (branchId.isNotEmpty) 'branchId': branchId,
+      'branchIds': branchIds,
+      'wasteDate': Timestamp.fromDate(wasteDate),
       if (resolvedUnitCost > 0) 'unitCost': resolvedUnitCost,
       if (resolvedLoss > 0) 'estimatedLoss': resolvedLoss,
     };
@@ -176,6 +197,9 @@ class WasteService {
     if (endDate != null) {
       baseQuery = baseQuery.where('wasteDate',
           isLessThanOrEqualTo: Timestamp.fromDate(endDate));
+    }
+    if (limit > 0) {
+      baseQuery = baseQuery.limit(limit);
     }
     return InventoryBranchQueryHelper.streamBranchDocs(
       baseQuery: baseQuery,
@@ -272,6 +296,12 @@ class WasteService {
               ? List<dynamic>.from(rawBranchBatches)
               : const <dynamic>[];
           var explicitBatchQty = 0.0;
+          final rootExpiry = _safeDate(ingredient['expiryDate']);
+          final isRootExpiryValid = rootExpiry != null &&
+              !PerishableBatchUtils.isExpired(rootExpiry, now: now);
+          final isRootExpiryExpired = rootExpiry != null &&
+              PerishableBatchUtils.isExpired(rootExpiry, now: now);
+
           for (var index = 0; index < batches.length; index++) {
             final raw = batches[index];
             if (raw is! Map) continue;
@@ -279,10 +309,8 @@ class WasteService {
             final qty = _safeDouble(batch['quantity']);
             if (qty <= 0) continue;
             explicitBatchQty += qty;
-            final expiry = _safeDate(batch['expiryDate']);
-            final status = (batch['status'] ?? '').toString();
-            final isMissingExpiry = expiry == null ||
-                status == PerishableBatchUtils.statusUnknownExpiry;
+            final expiry = _safeDate(batch['expiryDate']) ?? rootExpiry;
+            final isMissingExpiry = expiry == null;
             final isExpired = expiry != null &&
                 PerishableBatchUtils.isExpired(expiry, now: now);
             if (!isMissingExpiry && !isExpired) {
@@ -307,19 +335,24 @@ class WasteService {
           final stockQty = _safeDouble(branchStocks[branchId]);
           final missingQty = stockQty - explicitBatchQty;
           if (missingQty > 0.0001) {
-            final unitCost = defaultUnitCost;
-            candidates.add({
-              'reviewType': 'missing_expiry',
-              'ingredientId': ingredientId,
-              'ingredientName': ingredientName,
-              'branchId': branchId,
-              'batchId': _missingExpiryBatchId(ingredientId, branchId),
-              'quantity': missingQty,
-              'unit': unit,
-              'unitCost': unitCost,
-              'totalCost': missingQty * unitCost,
-              'expiryDate': null,
-            });
+            // If the ingredient has an assigned, valid, unexpired root expiryDate,
+            // the unallocated stock is covered by that expiry date.
+            if (!isRootExpiryValid) {
+              final isExpired = isRootExpiryExpired;
+              final unitCost = defaultUnitCost;
+              candidates.add({
+                'reviewType': isExpired ? 'expired' : 'missing_expiry',
+                'ingredientId': ingredientId,
+                'ingredientName': ingredientName,
+                'branchId': branchId,
+                'batchId': _missingExpiryBatchId(ingredientId, branchId),
+                'quantity': missingQty,
+                'unit': unit,
+                'unitCost': unitCost,
+                'totalCost': missingQty * unitCost,
+                'expiryDate': rootExpiry,
+              });
+            }
           }
         }
       }
@@ -412,11 +445,50 @@ class WasteService {
     final doc = entryId != null ? _wasteCol.doc(entryId) : _wasteCol.doc();
     final now = Timestamp.fromDate(DateTime.now());
 
+    // ━━ Pre-fetch recipe ingredients if logging waste for a prepared dish/menu item
+    List<Map<String, dynamic>> preFetchedRecipeLines = [];
+    if (itemType == 'menu_item' || itemType == 'dish') {
+      try {
+        final menuSnap = await _menuItemsCol.doc(itemId).get();
+        if (menuSnap.exists) {
+          final menuData = menuSnap.data()!;
+          String recipeId = (menuData['recipeId'] ?? '').toString().trim();
+          if (recipeId.isEmpty) {
+            final rSnap = await _recipesCol
+                .where('linkedMenuItemId', isEqualTo: itemId)
+                .where('isActive', isEqualTo: true)
+                .limit(1)
+                .get();
+            if (rSnap.docs.isNotEmpty) {
+              recipeId = rSnap.docs.first.id;
+            }
+          }
+          if (recipeId.isNotEmpty) {
+            final recSnap = await _recipesCol.doc(recipeId).get();
+            if (recSnap.exists) {
+              final raw = recSnap.data()?['ingredients'];
+              if (raw is Iterable) {
+                preFetchedRecipeLines = raw
+                    .whereType<Map>()
+                    .map((m) => Map<String, dynamic>.from(m))
+                    .toList();
+              }
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('⚠️ WasteService: error resolving recipe for dish waste ($itemId): $e');
+      }
+    }
+
     await _db.runTransaction((tx) async {
       double actualDeducted = 0.0;
       bool inventoryDeducted = false;
       String? warningMessage;
       var batchAllocations = <Map<String, dynamic>>[];
+      double portionDeductQty = 0.0;
+      final List<Map<String, dynamic>> deductedIngredients = [];
+      final List<void Function()> pendingWrites = [];
 
       if (itemType == 'ingredient') {
         final ingRef = _ingredientsCol.doc(itemId);
@@ -452,34 +524,203 @@ class WasteService {
             batchAllocations = mutation.allocations;
             updateData['branchExpiryBatches.$targetBranch'] = mutation.batches;
           }
-          tx.update(ingRef, updateData);
 
-          // Stock Movement Log
-          final movRef =
-              _db.collection(AppConstants.collectionStockMovements).doc();
-          tx.set(movRef, {
-            'branchIds': scopedBranchIds,
-            'ingredientId': itemId,
-            'ingredientName': itemName,
-            'movementType': 'waste',
-            'operationId': doc.id,
-            'sourceType': 'waste_entry',
-            'sourceScreen': 'inventory_waste',
-            'quantity': -actualDeducted,
-            'unit': unit,
-            'balanceBefore': currentStock,
-            'balanceAfter': newStock,
-            'referenceId': doc.id,
-            'reason': 'Waste entry: $reason',
-            if (warningMessage != null) 'warning': warningMessage,
-            if (batchAllocations.isNotEmpty)
-              'batchAllocations': batchAllocations,
-            'recordedBy': recordedBy,
-            'createdAt': now,
+          pendingWrites.add(() {
+            tx.update(ingRef, updateData);
+
+            // Stock Movement Log
+            final movRef =
+                _db.collection(AppConstants.collectionStockMovements).doc();
+            tx.set(movRef, {
+              'branchIds': scopedBranchIds,
+              'ingredientId': itemId,
+              'ingredientName': itemName,
+              'movementType': 'waste',
+              'operationId': doc.id,
+              'sourceType': 'waste_entry',
+              'sourceScreen': 'inventory_waste',
+              'quantity': -actualDeducted,
+              'unit': unit,
+              'balanceBefore': currentStock,
+              'balanceAfter': newStock,
+              'referenceId': doc.id,
+              'reason': 'Waste entry: $reason',
+              if (warningMessage != null) 'warning': warningMessage,
+              if (batchAllocations.isNotEmpty)
+                'batchAllocations': batchAllocations,
+              'recordedBy': recordedBy,
+              'createdAt': now,
+            });
           });
 
           inventoryDeducted = true;
         }
+      } else if (itemType == 'menu_item' || itemType == 'dish') {
+        // ── READ ALL DISH AND INGREDIENT DOCS UPFRONT (Firestore transaction all-reads-before-writes) ──
+        final DocumentSnapshot<Map<String, dynamic>> menuSnap =
+            await tx.get(_menuItemsCol.doc(itemId));
+
+        final Map<String, DocumentSnapshot<Map<String, dynamic>>> ingSnaps = {};
+        if (preFetchedRecipeLines.isNotEmpty) {
+          for (final line in preFetchedRecipeLines) {
+            final ingId = (line['ingredientId'] ?? '').toString().trim();
+            if (ingId.isNotEmpty && !ingSnaps.containsKey(ingId)) {
+              ingSnaps[ingId] = await tx.get(_ingredientsCol.doc(ingId));
+            }
+          }
+        }
+
+        portionDeductQty = 0.0;
+        double remainingDishWasteQty = quantity;
+
+        if (menuSnap.exists) {
+          final menuData = menuSnap.data() ?? {};
+          final sellableStock =
+              DishStockService.getSellableStockConsideringInTransit(
+                  menuData, targetBranch);
+          if (sellableStock > 0) {
+            portionDeductQty =
+                remainingDishWasteQty.clamp(0.0, sellableStock).toDouble();
+            if (portionDeductQty > 0) {
+              remainingDishWasteQty -= portionDeductQty;
+              pendingWrites.add(() {
+                DishStockService.decrementOnSale(
+                  tx,
+                  menuItemId: itemId,
+                  branchId: targetBranch,
+                  quantity: portionDeductQty,
+                );
+
+                final dishMovRef =
+                    _db.collection(AppConstants.collectionStockMovements).doc();
+                tx.set(dishMovRef, {
+                  'branchIds': scopedBranchIds,
+                  'menuItemId': itemId,
+                  'ingredientName': itemName,
+                  'movementType': 'waste',
+                  'itemType': AppConstants.transferItemTypeDish,
+                  'quantity': -portionDeductQty,
+                  'unit': 'portions',
+                  'balanceBefore': sellableStock,
+                  'balanceAfter': max(0.0, sellableStock - portionDeductQty),
+                  'referenceId': doc.id,
+                  'reason': 'Waste entry: $reason (portion stock deducted)',
+                  'recordedBy': recordedBy,
+                  'createdAt': now,
+                });
+              });
+              inventoryDeducted = true;
+            }
+          }
+        }
+
+        // If portion stock did not fully cover, deduct remaining from recipe ingredients
+        if (remainingDishWasteQty > 0 && preFetchedRecipeLines.isNotEmpty) {
+          int deductedLinesCount = 0;
+          for (final line in preFetchedRecipeLines) {
+            final ingId = (line['ingredientId'] ?? '').toString().trim();
+            if (ingId.isEmpty) continue;
+            final ingSnap = ingSnaps[ingId];
+            if (ingSnap == null || !ingSnap.exists) continue;
+
+            final ingData = ingSnap.data()!;
+            final ingName = (ingData['name'] ?? ingId).toString();
+            final ingUnit = (ingData['unit'] ?? '').toString().trim();
+            final lineUnit = (line['unit'] ?? '').toString().trim();
+            final double recipeQty =
+                (line['quantity'] as num?)?.toDouble() ?? 0.0;
+            if (recipeQty <= 0) continue;
+
+            double requiredQty = recipeQty * remainingDishWasteQty;
+            if (lineUnit.isNotEmpty && lineUnit != ingUnit) {
+              final converted =
+                  IngredientService.convertUnit(requiredQty, lineUnit, ingUnit);
+              if (converted != null) {
+                requiredQty = converted;
+              }
+            }
+
+            final currentStock =
+                ((ingData['branchStocks'] as Map?)?[targetBranch] as num?)
+                        ?.toDouble() ??
+                    0.0;
+            final newStock = max(0.0, currentStock - requiredQty);
+            final actualDeductedLine = currentStock - newStock;
+            final isClamped = requiredQty > currentStock;
+
+            final updateData = <String, dynamic>{
+              'branchStocks.$targetBranch': newStock,
+              'updatedAt': now,
+            };
+            var lineBatchAllocations = <Map<String, dynamic>>[];
+            if (ingData['isPerishable'] == true) {
+              final mutation = PerishableBatchUtils.consumeFifo(
+                PerishableBatchUtils.batchesForBranch(ingData, targetBranch),
+                quantity: actualDeductedLine,
+                includeExpired: true,
+                includeUnknown: true,
+              );
+              lineBatchAllocations = mutation.allocations;
+              updateData['branchExpiryBatches.$targetBranch'] =
+                  mutation.batches;
+            }
+
+            deductedIngredients.add({
+              'ingredientId': ingId,
+              'ingredientName': ingName,
+              'quantity': actualDeductedLine,
+              'unit': ingUnit,
+              if (lineBatchAllocations.isNotEmpty)
+                'batchAllocations': lineBatchAllocations,
+            });
+
+            final movReason = isClamped
+                ? 'Wasted dish: $itemName (x$remainingDishWasteQty) — deduction clamped (avail: $currentStock, req: $requiredQty)'
+                : 'Wasted dish: $itemName (x$remainingDishWasteQty) — ingredient consumed';
+
+            pendingWrites.add(() {
+              tx.update(_ingredientsCol.doc(ingId), updateData);
+
+              final movRef =
+                  _db.collection(AppConstants.collectionStockMovements).doc();
+              tx.set(movRef, {
+                'branchIds': scopedBranchIds,
+                'ingredientId': ingId,
+                'ingredientName': ingName,
+                'movementType': 'waste',
+                'operationId': '${doc.id}_$ingId',
+                'sourceType': 'waste_dish_ingredient',
+                'sourceScreen': 'inventory_waste',
+                'quantity': -actualDeductedLine,
+                'unit': ingUnit,
+                'balanceBefore': currentStock,
+                'balanceAfter': newStock,
+                'referenceId': doc.id,
+                'menuItemId': itemId,
+                'reason': movReason,
+                if (lineBatchAllocations.isNotEmpty)
+                  'batchAllocations': lineBatchAllocations,
+                'recordedBy': recordedBy,
+                'createdAt': now,
+              });
+            });
+
+            deductedLinesCount++;
+          }
+
+          if (deductedLinesCount > 0) {
+            inventoryDeducted = true;
+          }
+        }
+
+        if (portionDeductQty > 0 || deductedIngredients.isNotEmpty) {
+          actualDeducted = quantity;
+        }
+      }
+
+      // Execute all pending writes
+      for (final write in pendingWrites) {
+        write();
       }
 
       // If stock was clamped, recalculate estimated loss proportionally to actual deducted
@@ -498,6 +739,15 @@ class WasteService {
         'unit': unit,
         'quantity': quantity,
         'actualDeducted': actualDeducted,
+        if (portionDeductQty > 0) 'portionDeducted': portionDeductQty,
+        if (portionDeductQty > 0)
+          'portionStockDeduction': {
+            'menuItemId': itemId,
+            'quantity': portionDeductQty,
+            'purpose': DishStockService.purposePosOrOnline,
+          },
+        if (deductedIngredients.isNotEmpty)
+          'deductedIngredients': deductedIngredients,
         if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         'reason': reason,
         'reasonNote': reasonNote,
@@ -563,157 +813,9 @@ class WasteService {
       final data = result.data;
       return data is Map && data['alreadyHandled'] == true;
     } catch (e) {
-      debugPrint('Cloud function inventoryWriteOffExpiredBatch fallback: $e');
-      return await _executeLocalWriteOffExpiredBatch(
-        ingredientId: cleanIngredientId,
-        branchId: cleanBranchId,
-        batchId: cleanBatchId,
-        quantity: quantity,
-        unitCost: unitCost,
-        estimatedLoss: estimatedLoss,
-        recordedBy: recordedBy.trim(),
-        recordedByName: recordedByName?.trim(),
-        recordedByEmail: recordedByEmail?.trim(),
-        recordedByUid: recordedByUid?.trim(),
-      );
+      debugPrint('Cloud function inventoryWriteOffExpiredBatch failed: $e');
+      rethrow;
     }
-  }
-
-  Future<bool> _executeLocalWriteOffExpiredBatch({
-    required String ingredientId,
-    required String branchId,
-    required String batchId,
-    double? quantity,
-    double? unitCost,
-    double? estimatedLoss,
-    required String recordedBy,
-    String? recordedByName,
-    String? recordedByEmail,
-    String? recordedByUid,
-  }) async {
-    final operationId = 'expired_${ingredientId}_${branchId}_$batchId'
-        .replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
-    final wasteRef = _wasteCol.doc(operationId);
-
-    return await _db.runTransaction<bool>((tx) async {
-      final existingWaste = await tx.get(wasteRef);
-      if (existingWaste.exists) return true;
-
-      final ingRef = _ingredientsCol.doc(ingredientId);
-      final ingSnap = await tx.get(ingRef);
-      if (!ingSnap.exists) throw Exception('Ingredient not found');
-
-      final ingData = ingSnap.data()!;
-      final branchStocks =
-          ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-      final stockBefore =
-          (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
-      final rawBatches =
-          (ingData['branchExpiryBatches'] as Map<String, dynamic>?)?[branchId];
-      final batches = rawBatches is Iterable
-          ? List<Map<String, dynamic>>.from(
-              rawBatches.whereType<Map>().map((e) => Map<String, dynamic>.from(e)))
-          : <Map<String, dynamic>>[];
-
-      Map<String, dynamic>? target;
-      for (final b in batches) {
-        if ((b['batchId'] ?? '').toString() == batchId) {
-          target = b;
-          break;
-        }
-      }
-
-      final targetQty = target != null
-          ? ((target['quantity'] as num?)?.toDouble() ?? 0.0)
-          : (quantity ?? 0.0);
-
-      final batchUnitCost = target != null
-          ? ((target['costPerUnit'] ?? target['unitCost'] ?? target['cost'])
-                  as num?)
-              ?.toDouble() ??
-              0.0
-          : 0.0;
-      final ingDefaultUnitCost = ((ingData['costPerUnit'] ??
-              ingData['unitCost'] ??
-              ingData['cost']) as num?)
-          ?.toDouble() ??
-          0.0;
-
-      final resolvedUnitCost = (unitCost != null && unitCost > 0)
-          ? unitCost
-          : (batchUnitCost > 0 ? batchUnitCost : ingDefaultUnitCost);
-
-      final calculatedLoss = targetQty * resolvedUnitCost;
-      final resolvedLoss = (calculatedLoss > 0)
-          ? calculatedLoss
-          : (estimatedLoss != null && estimatedLoss > 0
-              ? estimatedLoss
-              : 0.0);
-
-      final actualDeducted = min(stockBefore, targetQty);
-      final nextBatches = batches
-          .map((b) => (b['batchId'] ?? '').toString() == batchId
-              ? {...b, 'quantity': 0}
-              : b)
-          .where((b) => ((b['quantity'] as num?)?.toDouble() ?? 0) > 0)
-          .toList();
-
-      final now = Timestamp.fromDate(DateTime.now());
-      tx.update(ingRef, {
-        'branchStocks.$branchId': max(0.0, stockBefore - actualDeducted),
-        'branchExpiryBatches.$branchId': nextBatches,
-        'updatedAt': now,
-      });
-
-      tx.set(wasteRef, {
-        'itemType': 'ingredient',
-        'itemId': ingredientId,
-        'ingredientId': ingredientId,
-        'itemName': (ingData['name'] ?? ingredientId).toString(),
-        'branchIds': [branchId],
-        'targetBranch': branchId,
-        'batchId': batchId,
-        'quantity': targetQty,
-        'actualDeducted': actualDeducted,
-        'unitCost': resolvedUnitCost,
-        'estimatedLoss': resolvedLoss,
-        'reason': 'expired',
-        'reasonNote': 'Expired batch write-off',
-        'wasteDate': now,
-        'recordedBy': recordedBy,
-        if (recordedByName != null) 'recordedByName': recordedByName,
-        if (recordedByEmail != null) 'recordedByEmail': recordedByEmail,
-        if (recordedByUid != null) 'recordedByUid': recordedByUid,
-        'createdAt': now,
-        'updatedAt': now,
-        'inventoryDeducted': actualDeducted > 0,
-        'operationId': operationId,
-        'sourceType': 'expired_batch_writeoff',
-      });
-
-      final movRef = _db
-          .collection(AppConstants.collectionStockMovements)
-          .doc(operationId);
-      tx.set(movRef, {
-        'branchIds': [branchId],
-        'ingredientId': ingredientId,
-        'ingredientName': (ingData['name'] ?? ingredientId).toString(),
-        'movementType': 'waste_writeoff',
-        'quantity': -actualDeducted,
-        'unit': (ingData['unit'] ?? '').toString(),
-        'unitCost': resolvedUnitCost,
-        'estimatedLoss': resolvedLoss,
-        'balanceBefore': stockBefore,
-        'balanceAfter': max(0.0, stockBefore - actualDeducted),
-        'referenceId': wasteRef.id,
-        'batchId': batchId,
-        'reason': 'Expired stock write-off',
-        'recordedBy': recordedBy,
-        'createdAt': now,
-      });
-
-      return false;
-    });
   }
 
   Future<bool> resolveExpiryReviewStock({
@@ -757,6 +859,129 @@ class WasteService {
         recordedByEmail: recordedByEmail,
         recordedByUid: recordedByUid,
       );
+    }
+
+    if (cleanAction == 'assign_expiry') {
+      if (expiryDate == null) {
+        throw ArgumentError('Expiry date is required to assign expiry.');
+      }
+      final normalizedExpiry = DateTime(
+        expiryDate.year,
+        expiryDate.month,
+        expiryDate.day,
+        23,
+        59,
+        59,
+        999,
+      );
+      final normalizedTs = Timestamp.fromDate(normalizedExpiry);
+
+      await _db.runTransaction((tx) async {
+        final docRef = _ingredientsCol.doc(cleanIngredientId);
+        final snap = await tx.get(docRef);
+        if (!snap.exists) throw Exception('Ingredient not found');
+        final data = snap.data() ?? {};
+        final branchExpiryBatches = Map<String, dynamic>.from(
+          data['branchExpiryBatches'] as Map? ?? {},
+        );
+        final rawBranchBatches = branchExpiryBatches[cleanBranchId] is List
+            ? List<Map<String, dynamic>>.from(
+                (branchExpiryBatches[cleanBranchId] as List).whereType<Map>())
+            : <Map<String, dynamic>>[];
+        final branchStocks =
+            Map<String, dynamic>.from(data['branchStocks'] as Map? ?? {});
+        final stock = _safeDouble(branchStocks[cleanBranchId]);
+
+        var matched = false;
+        final updatedBatches = <Map<String, dynamic>>[];
+        for (final b in rawBranchBatches) {
+          final copy = Map<String, dynamic>.from(b);
+          final bid = (copy['batchId'] ?? '').toString().trim();
+          final bExpiry = copy['expiryDate'];
+          final isUnknown = bExpiry == null ||
+              copy['status'] == PerishableBatchUtils.statusUnknownExpiry;
+          if (bid == cleanBatchId ||
+              (cleanBatchId.startsWith('expiry_review_batch_') &&
+                  isUnknown &&
+                  !matched)) {
+            matched = true;
+            copy['expiryDate'] = normalizedTs;
+            copy['status'] = PerishableBatchUtils.statusActive;
+            copy.remove('warning');
+          }
+          updatedBatches.add(copy);
+        }
+
+        if (!matched) {
+          final batchQty =
+              (quantity != null && quantity > 0) ? quantity : stock;
+          updatedBatches.add({
+            'batchId': cleanBatchId.startsWith('expiry_review_batch_')
+                ? 'batch_${cleanBranchId}_${DateTime.now().millisecondsSinceEpoch}'
+                : cleanBatchId,
+            'quantity': batchQty > 0 ? batchQty : 1.0,
+            'initialQuantity': batchQty > 0 ? batchQty : 1.0,
+            'expiryDate': normalizedTs,
+            'receivedAt': Timestamp.fromDate(DateTime.now()),
+            'sourceType': 'expiry_review_assigned',
+            'unit': (data['unit'] ?? '').toString(),
+            'costPerUnit': _safeDouble(data['costPerUnit']),
+            'status': PerishableBatchUtils.statusActive,
+          });
+        }
+
+        final formatted = PerishableBatchUtils.formatBatches(updatedBatches);
+        branchExpiryBatches[cleanBranchId] = formatted;
+
+        tx.update(docRef, {
+          'branchExpiryBatches': branchExpiryBatches,
+          'expiryDate': normalizedTs,
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        });
+
+        final movDoc =
+            _db.collection(AppConstants.collectionStockMovements).doc();
+        tx.set(movDoc, {
+          'branchIds': [cleanBranchId],
+          'ingredientId': cleanIngredientId,
+          'ingredientName': (data['name'] ?? cleanIngredientId).toString(),
+          'movementType': 'expiry_assigned',
+          'quantity': quantity ?? stock,
+          'unit': (data['unit'] ?? '').toString(),
+          'referenceId': cleanBatchId,
+          'reason': 'Expiry date assigned to reviewed stock',
+          'recordedBy': recordedBy,
+          'createdAt': Timestamp.fromDate(DateTime.now()),
+        });
+      });
+
+      // Best effort notify cloud function if configured
+      try {
+        final callable =
+            _functions.httpsCallable('inventoryResolveExpiryReviewStock');
+        await callable.call(<String, dynamic>{
+          'ingredientId': cleanIngredientId,
+          'branchId': cleanBranchId,
+          'batchId': cleanBatchId,
+          'action': cleanAction,
+          'expiryDate': normalizedExpiry.toIso8601String(),
+          if (quantity != null && quantity > 0) 'quantity': quantity,
+          if (unitCost != null && unitCost >= 0) 'unitCost': unitCost,
+          if (estimatedLoss != null && estimatedLoss >= 0)
+            'estimatedLoss': estimatedLoss,
+          'recordedBy': recordedBy.trim(),
+          if (recordedByName?.trim().isNotEmpty ?? false)
+            'recordedByName': recordedByName!.trim(),
+          if (recordedByEmail?.trim().isNotEmpty ?? false)
+            'recordedByEmail': recordedByEmail!.trim(),
+          if (recordedByUid?.trim().isNotEmpty ?? false)
+            'recordedByUid': recordedByUid!.trim(),
+        });
+      } catch (e) {
+        debugPrint('Direct update succeeded; cloud function call notice: $e');
+      }
+
+      return false;
     }
 
     final callable =
@@ -825,17 +1050,44 @@ class WasteService {
           ? (branchIdsRaw.isNotEmpty ? branchIdsRaw.first.toString() : '')
           : (branchIdsRaw ?? data['branchId'] ?? '').toString();
       final qty = _safeDouble(data['actualDeducted'] ?? data['quantity']);
+      final portionDeducted = _safeDouble(data['portionDeducted']);
+      final deductedIngredientsRaw =
+          (data['deductedIngredients'] as List? ?? const [])
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
 
-      DocumentSnapshot<Map<String, dynamic>>? ingSnap;
-      DocumentReference<Map<String, dynamic>>? ingRef;
-      if (itemType == 'ingredient' &&
-          deducted &&
-          itemId.isNotEmpty &&
-          branchId.isNotEmpty &&
-          qty > 0) {
-        ingRef = _ingredientsCol.doc(itemId);
-        ingSnap = await tx.get(ingRef);
+      // Read ingredient docs up front
+      final Map<String, DocumentSnapshot<Map<String, dynamic>>> ingSnaps = {};
+      if (deducted && branchId.isNotEmpty) {
+        if (deductedIngredientsRaw.isNotEmpty) {
+          for (final row in deductedIngredientsRaw) {
+            final ingId = (row['ingredientId'] ?? '').toString().trim();
+            if (ingId.isNotEmpty && !ingSnaps.containsKey(ingId)) {
+              ingSnaps[ingId] = await tx.get(_ingredientsCol.doc(ingId));
+            }
+          }
+        } else if (itemType == 'ingredient' && itemId.isNotEmpty && qty > 0) {
+          ingSnaps[itemId] = await tx.get(_ingredientsCol.doc(itemId));
+        }
       }
+
+      // Read menu item doc up front if portions were deducted
+      DocumentSnapshot<Map<String, dynamic>>? menuSnap;
+      if (deducted &&
+          (portionDeducted > 0 ||
+              itemType == 'menu_item' ||
+              itemType == 'dish') &&
+          itemId.isNotEmpty &&
+          branchId.isNotEmpty) {
+        menuSnap = await tx.get(_menuItemsCol.doc(itemId));
+      }
+
+      final hasIngredientRollback = ingSnaps.values.any((s) => s.exists);
+      final hasPortionRollback =
+          portionDeducted > 0 && menuSnap != null && menuSnap.exists;
+      final bool inventoryRollback =
+          hasIngredientRollback || hasPortionRollback;
 
       // 2. ALL WRITES SECOND
       final auditRef = _db.collection('inventory_audit_events').doc();
@@ -848,7 +1100,10 @@ class WasteService {
         'itemId': itemId,
         'itemName': (data['itemName'] ?? '').toString(),
         'quantity': qty,
-        'inventoryRollback': ingSnap != null && ingSnap.exists,
+        'inventoryRollback': inventoryRollback,
+        if (portionDeducted > 0) 'portionDeductedRollback': portionDeducted,
+        if (deductedIngredientsRaw.isNotEmpty)
+          'deductedIngredientsRollbackCount': deductedIngredientsRaw.length,
         'deletedBy':
             deletedBy?.trim().isNotEmpty == true ? deletedBy!.trim() : 'system',
         'createdAt': FieldValue.serverTimestamp(),
@@ -857,57 +1112,153 @@ class WasteService {
 
       tx.delete(ref);
 
-      if (ingRef != null && ingSnap != null && ingSnap.exists) {
-        final ing = ingSnap.data()!;
-        final branchStocks =
-            ing['branchStocks'] as Map<String, dynamic>? ?? {};
-        final targetBranch = branchId;
-        final before =
-            (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
-        final after = before + qty;
-        final updateData = <String, dynamic>{
-          'branchStocks.$targetBranch': after,
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
-        };
-        var batchAllocations = <Map<String, dynamic>>[];
-        if (ing['isPerishable'] == true) {
-          final restored = PerishableBatchUtils.restoreAllocations(
-            PerishableBatchUtils.batchesForBranch(ing, targetBranch),
-            allocations: (data['batchAllocations'] as List? ?? const [])
-                .whereType<Map>()
-                .map((entry) => Map<String, dynamic>.from(entry))
-                .toList(),
-            fallbackQuantity: qty,
-            branchId: targetBranch,
-            unit: (ing['unit'] ?? data['unit'] ?? '').toString(),
-            costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
-            receivedAt: TimeUtils.nowQatar(),
-            sourceType: 'waste_rollback',
-            sourceId: wasteEntryId,
-          );
-          updateData['branchExpiryBatches.$targetBranch'] = restored.batches;
-          batchAllocations = restored.allocations;
-        }
-        tx.update(ingRef, updateData);
+      // Rollback dish portion stock if portions were deducted
+      if (hasPortionRollback) {
+        DishStockService.restorePortions(
+          tx,
+          menuItemId: itemId,
+          branchId: branchId,
+          quantity: portionDeducted,
+        );
 
         final movRef =
             _db.collection(AppConstants.collectionStockMovements).doc();
         tx.set(movRef, {
           'branchIds': branchId.isNotEmpty ? [branchId] : [],
-          'ingredientId': itemId,
-          'ingredientName': (data['itemName'] ?? '').toString(),
+          'menuItemId': itemId,
+          'ingredientName': (data['itemName'] ?? itemId).toString(),
           'movementType': 'manual_adjustment',
-          'quantity': qty,
-          'balanceBefore': before,
-          'balanceAfter': after,
+          'itemType': AppConstants.transferItemTypeDish,
+          'quantity': portionDeducted,
+          'unit': 'portions',
           'referenceId': wasteEntryId,
-          'reason': 'Waste entry deletion rollback',
-          if (batchAllocations.isNotEmpty)
-            'batchAllocations': batchAllocations,
-          'recordedBy':
-              deletedBy?.trim().isNotEmpty == true ? deletedBy!.trim() : 'system',
+          'reason': 'Waste entry deletion rollback (restored dish portions)',
+          'recordedBy': deletedBy?.trim().isNotEmpty == true
+              ? deletedBy!.trim()
+              : 'system',
           'createdAt': Timestamp.fromDate(DateTime.now()),
         });
+      }
+
+      // Rollback deducted ingredients
+      if (deductedIngredientsRaw.isNotEmpty) {
+        for (final row in deductedIngredientsRaw) {
+          final ingId = (row['ingredientId'] ?? '').toString().trim();
+          final lineQty = _safeDouble(row['quantity']);
+          if (ingId.isEmpty || lineQty <= 0) continue;
+          final ingSnap = ingSnaps[ingId];
+          if (ingSnap == null || !ingSnap.exists) continue;
+
+          final ing = ingSnap.data()!;
+          final branchStocks =
+              ing['branchStocks'] as Map<String, dynamic>? ?? {};
+          final before = (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
+          final after = before + lineQty;
+          final updateData = <String, dynamic>{
+            'branchStocks.$branchId': after,
+            'updatedAt': Timestamp.fromDate(DateTime.now()),
+          };
+
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ing['isPerishable'] == true) {
+            final restored = PerishableBatchUtils.restoreAllocations(
+              PerishableBatchUtils.batchesForBranch(ing, branchId),
+              allocations: (row['batchAllocations'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map((entry) => Map<String, dynamic>.from(entry))
+                  .toList(),
+              fallbackQuantity: lineQty,
+              branchId: branchId,
+              unit: (ing['unit'] ?? row['unit'] ?? '').toString(),
+              costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              receivedAt: TimeUtils.nowQatar(),
+              sourceType: 'waste_rollback',
+              sourceId: wasteEntryId,
+            );
+            updateData['branchExpiryBatches.$branchId'] = restored.batches;
+            batchAllocations = restored.allocations;
+          }
+          tx.update(_ingredientsCol.doc(ingId), updateData);
+
+          final movRef =
+              _db.collection(AppConstants.collectionStockMovements).doc();
+          tx.set(movRef, {
+            'branchIds': branchId.isNotEmpty ? [branchId] : [],
+            'ingredientId': ingId,
+            'ingredientName':
+                (row['ingredientName'] ?? ing['name'] ?? ingId).toString(),
+            'movementType': 'manual_adjustment',
+            'quantity': lineQty,
+            'balanceBefore': before,
+            'balanceAfter': after,
+            'referenceId': wasteEntryId,
+            'reason':
+                'Waste entry deletion rollback: ${(data['itemName'] ?? '').toString()}',
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
+            'recordedBy': deletedBy?.trim().isNotEmpty == true
+                ? deletedBy!.trim()
+                : 'system',
+            'createdAt': Timestamp.fromDate(DateTime.now()),
+          });
+        }
+      } else if (itemType == 'ingredient' &&
+          itemId.isNotEmpty &&
+          ingSnaps.containsKey(itemId)) {
+        final ingSnap = ingSnaps[itemId];
+        if (ingSnap != null && ingSnap.exists) {
+          final ing = ingSnap.data()!;
+          final branchStocks =
+              ing['branchStocks'] as Map<String, dynamic>? ?? {};
+          final targetBranch = branchId;
+          final before =
+              (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
+          final after = before + qty;
+          final updateData = <String, dynamic>{
+            'branchStocks.$targetBranch': after,
+            'updatedAt': Timestamp.fromDate(DateTime.now()),
+          };
+          var batchAllocations = <Map<String, dynamic>>[];
+          if (ing['isPerishable'] == true) {
+            final restored = PerishableBatchUtils.restoreAllocations(
+              PerishableBatchUtils.batchesForBranch(ing, targetBranch),
+              allocations: (data['batchAllocations'] as List? ?? const [])
+                  .whereType<Map>()
+                  .map((entry) => Map<String, dynamic>.from(entry))
+                  .toList(),
+              fallbackQuantity: qty,
+              branchId: targetBranch,
+              unit: (ing['unit'] ?? data['unit'] ?? '').toString(),
+              costPerUnit: (ing['costPerUnit'] as num?)?.toDouble() ?? 0.0,
+              receivedAt: TimeUtils.nowQatar(),
+              sourceType: 'waste_rollback',
+              sourceId: wasteEntryId,
+            );
+            updateData['branchExpiryBatches.$targetBranch'] = restored.batches;
+            batchAllocations = restored.allocations;
+          }
+          tx.update(_ingredientsCol.doc(itemId), updateData);
+
+          final movRef =
+              _db.collection(AppConstants.collectionStockMovements).doc();
+          tx.set(movRef, {
+            'branchIds': branchId.isNotEmpty ? [branchId] : [],
+            'ingredientId': itemId,
+            'ingredientName': (data['itemName'] ?? '').toString(),
+            'movementType': 'manual_adjustment',
+            'quantity': qty,
+            'balanceBefore': before,
+            'balanceAfter': after,
+            'referenceId': wasteEntryId,
+            'reason': 'Waste entry deletion rollback',
+            if (batchAllocations.isNotEmpty)
+              'batchAllocations': batchAllocations,
+            'recordedBy': deletedBy?.trim().isNotEmpty == true
+                ? deletedBy!.trim()
+                : 'system',
+            'createdAt': Timestamp.fromDate(DateTime.now()),
+          });
+        }
       }
     });
   }

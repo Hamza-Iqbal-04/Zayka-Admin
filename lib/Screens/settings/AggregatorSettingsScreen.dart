@@ -2903,7 +2903,7 @@ class _RafeeqDiagnosticsTabState extends State<_RafeeqDiagnosticsTab> {
                 .limit(25)
                 .snapshots(),
             builder: (context, snapshot) {
-              if (snapshot.hasError) return Text('Error: ${snapshot.error}');
+              if (snapshot.hasError) return const Text('Error loading diagnostic audit logs.');
               if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
               final docs = snapshot.data!.docs;
               if (docs.isEmpty) return const Center(child: Text('No diagnostic audit logs recorded yet.'));

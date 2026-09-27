@@ -135,7 +135,7 @@ class IngredientModel {
           }
         }
       }
-      return earliest;
+      if (earliest != null) return earliest;
     }
 
     return expiryDate;
@@ -152,8 +152,19 @@ class IngredientModel {
         }
       }
     }
-    // If no batches found across branches, fallback to global expiryDate ONLY if we have no batches at all
-    return earliest ?? (branchExpiryBatches.isEmpty ? expiryDate : null);
+    return earliest ?? expiryDate;
+  }
+
+  int getActiveBatchCount(String branchId) {
+    if (!isPerishable) return 0;
+    final batches = branchExpiryBatches[branchId] ?? const [];
+    return batches.where((b) => _safeDouble(b['quantity']) > 1e-6).length;
+  }
+
+  int getActiveBatchCountForBranches(List<String> bIds) {
+    if (!isPerishable) return 0;
+    final effective = _effectiveBranchIds(bIds);
+    return effective.fold(0, (sum, id) => sum + getActiveBatchCount(id));
   }
 
   /// Available = On-hand − Reserved. This is what can actually be used/sold.
@@ -189,6 +200,7 @@ class IngredientModel {
 
   double getUnknownExpiryStock(String branchId) {
     if (!isPerishable) return 0.0;
+    if (expiryDate != null) return 0.0;
     return PerishableBatchUtils.stats(
       branchExpiryBatches[branchId] ?? const [],
     ).unknownExpiryQuantity;

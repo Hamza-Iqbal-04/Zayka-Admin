@@ -851,12 +851,20 @@ class PurchaseOrderService {
       );
       return;
     }
-    final now = Timestamp.fromDate(DateTime.now());
-    // Log the deletion in history before deleting the document
-    // Note: Since we are about to hard-delete, this record will be lost unless we moved it to a separate log.
-    // However, to satisfy "id should be saved in logs", I will implement a soft-delete or a separate audit log.
-    // In this codebase, let's use a separate 'audit_logs' collection if it exists, or just do a soft-delete status update.
+    final snap = await _poCol.doc(id).get();
+    if (snap.exists) {
+      final status = (snap.data()?['status'] ?? '').toString().toLowerCase();
+      if (status == 'received' ||
+          status == 'partial' ||
+          status == 'partially_received') {
+        throw StateError(
+          'Cannot delete purchase order "$id" because it has already been received. '
+          'Inventory stock has already been updated. Use inventory write-offs or adjustments instead.',
+        );
+      }
+    }
 
+    final now = Timestamp.fromDate(DateTime.now());
     // Changing to soft-delete to preserve history as requested
     await _poCol.doc(id).update({
       'status': 'deleted',
@@ -1065,11 +1073,24 @@ class PurchaseOrderService {
             'Received quantity for ${row['ingredientName'] ?? ingredientId} must be zero or greater.',
           );
         }
+        final rawExp = row['expiryDate'];
+        final expDate = rawExp is Timestamp
+            ? rawExp
+            : (rawExp is DateTime
+                ? Timestamp.fromDate(rawExp)
+                : (rawExp is String && DateTime.tryParse(rawExp) != null
+                    ? Timestamp.fromDate(DateTime.parse(rawExp))
+                    : null));
+        final vendorBatch =
+            (row['vendorBatchNumber'] ?? row['lotNumber'])?.toString().trim();
         normalizedRows.add({
           ...row,
           'ingredientId': ingredientId,
           'receivedQty': receivedQty,
           if (thisDelivery != null) 'thisDeliveryQty': thisDelivery,
+          if (expDate != null) 'expiryDate': expDate,
+          if (vendorBatch != null && vendorBatch.isNotEmpty)
+            'vendorBatchNumber': vendorBatch,
           'unit': UnitUtils.normalize((row['unit'] ?? '').toString()).isEmpty
               ? (row['unit'] ?? '').toString()
               : UnitUtils.normalize((row['unit'] ?? '').toString()),
@@ -1097,6 +1118,12 @@ class PurchaseOrderService {
           throw Exception(
               'Received quantity for ${row['ingredientName'] ?? ingredientId} cannot be less than the already received quantity ($previousReceived).');
         }
+        final orderedQty = _safeDouble(row['quantity'] ?? row['orderedQty']);
+        if (orderedQty > 0 && receivedQty > orderedQty * 1.5) {
+          throw Exception(
+            'Received quantity for ${row['ingredientName'] ?? ingredientId} ($receivedQty) exceeds ordered quantity ($orderedQty) by more than 50% limit. Over-receipt must be managed as a new purchase order or direct receive.',
+          );
+        }
         final deltaQty = receivedQty - previousReceived;
         if (deltaQty <= 0.0001) continue;
         totalReceivedDelta += deltaQty;
@@ -1120,21 +1147,33 @@ class PurchaseOrderService {
         }
         final stockDeltaQty = deltaQty * conversion;
         final rowUnitCost = _safeDouble(row['unitCost']);
-        final unitCost =
-            rowUnitCost > 0 ? rowUnitCost : _safeDouble(ing['costPerUnit']);
+        final purchasePricePerUnit =
+            rowUnitCost > 0 ? rowUnitCost : (_safeDouble(ing['costPerUnit']) * conversion);
+        final stockUnitCost = conversion > 0
+            ? (purchasePricePerUnit / conversion)
+            : (rowUnitCost > 0 ? rowUnitCost : _safeDouble(ing['costPerUnit']));
         final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
         final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
         final newStock = current + stockDeltaQty;
         final shelfLifeDays = _safeInt(ing['shelfLifeDays']);
-        final expiryDate = PerishableBatchUtils.expiryFromShelfLife(
+        final defaultExpiryDate = PerishableBatchUtils.expiryFromShelfLife(
           receivedAt: receivedDate,
           shelfLifeDays: shelfLifeDays,
         );
+        final rawExpiry = row['expiryDate'];
+        final explicitExpiryDate = rawExpiry is Timestamp
+            ? rawExpiry.toDate()
+            : (rawExpiry is DateTime
+                ? rawExpiry
+                : (rawExpiry is String ? DateTime.tryParse(rawExpiry) : null));
+        final expiryDate = explicitExpiryDate ?? defaultExpiryDate;
+        final vendorBatchNumber =
+            (row['vendorBatchNumber'] ?? row['lotNumber'] ?? '').toString().trim();
         var batchAllocations = <Map<String, dynamic>>[];
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
-          'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
+          'costPerUnit': stockUnitCost > 0 ? stockUnitCost : (ing['costPerUnit'] ?? 0),
           'updatedAt': Timestamp.fromDate(DateTime.now()),
         };
 
@@ -1144,17 +1183,22 @@ class PurchaseOrderService {
             quantity: stockDeltaQty,
             branchId: targetBranch,
             unit: stockUnit,
-            costPerUnit: unitCost,
+            costPerUnit: stockUnitCost,
             receivedAt: receivedDate,
             sourceType: 'purchase_order',
             sourceId: poId,
             expiryDate: expiryDate,
+            vendorBatchNumber:
+                vendorBatchNumber.isNotEmpty ? vendorBatchNumber : null,
             shelfLifeDaysSnapshot: shelfLifeDays > 0 ? shelfLifeDays : null,
             batchId:
                 'po_${poId}_${_safeDocSegment(operationId)}_${rowIndex}_$ingredientId',
           );
           batchAllocations = mutation.allocations;
           updates['branchExpiryBatches.$targetBranch'] = mutation.batches;
+          if (expiryDate != null) {
+            updates['expiryDate'] = Timestamp.fromDate(expiryDate);
+          }
         } else {
           updates['expiryDate'] = expiryDate != null
               ? Timestamp.fromDate(expiryDate)
@@ -1175,8 +1219,10 @@ class PurchaseOrderService {
           'sourceScreen': 'procurement_receiving',
           'quantity': stockDeltaQty,
           'unit': stockUnit,
+          'unitCost': stockUnitCost,
           'purchaseQuantity': deltaQty,
           'purchaseUnit': purchaseUnit,
+          'purchaseUnitCost': purchasePricePerUnit,
           'balanceBefore': current,
           'balanceAfter': newStock,
           'referenceId': poId,
@@ -1184,10 +1230,12 @@ class PurchaseOrderService {
           'reason': 'PO receiving',
           'recordedBy': recordedBy,
           'createdAt': operationTs,
+          if (vendorBatchNumber.isNotEmpty) 'vendorBatchNumber': vendorBatchNumber,
+          if (expiryDate != null) 'expiryDate': Timestamp.fromDate(expiryDate),
           if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
         });
 
-        final lineCost = deltaQty * unitCost;
+        final lineCost = deltaQty * purchasePricePerUnit;
         if (lineCost > 0) {
           receiptExpenseTotal += lineCost;
           receiptExpenseLines.add({
@@ -1195,7 +1243,8 @@ class PurchaseOrderService {
             'ingredientName': (row['ingredientName'] ?? '').toString(),
             'quantity': deltaQty,
             'unit': (row['unit'] ?? '').toString(),
-            'unitCost': unitCost,
+            'unitCost': purchasePricePerUnit,
+            'normalizedUnitCost': stockUnitCost,
             'lineTotal': lineCost,
           });
         }
@@ -1207,16 +1256,27 @@ class PurchaseOrderService {
         );
       }
 
+      bool allLinesFulfilled = normalizedRows.isNotEmpty;
+      for (final row in normalizedRows) {
+        final ord = _safeDouble(row['quantity'] ?? row['orderedQty']);
+        final rec = _safeDouble(row['receivedQty']);
+        if (ord > 0 && rec + 0.0001 < ord) {
+          allLinesFulfilled = false;
+          break;
+        }
+      }
+      final effectiveStatus = (fullReceipt && allLinesFulfilled) ? 'received' : 'partial';
+
       if (_shouldSyncPayable({
         ...po,
-        'status': fullReceipt ? 'received' : 'partial',
+        'status': effectiveStatus,
       })) {
         await _syncPurchaseOrderPayableInTransaction(
           tx: tx,
           poId: poId,
           po: {
             ...po,
-            'status': fullReceipt ? 'received' : 'partial',
+            'status': effectiveStatus,
             'lineItems': normalizedRows,
             'receivedDate': Timestamp.fromDate(receivedDate),
             'notes': notes,
@@ -1233,7 +1293,7 @@ class PurchaseOrderService {
       }
 
       tx.update(poRef, {
-        'status': fullReceipt ? 'received' : 'partial',
+        'status': effectiveStatus,
         'lineItems': normalizedRows,
         'receivedDate': Timestamp.fromDate(receivedDate),
         'notes': notes,
@@ -1425,9 +1485,9 @@ class PurchaseOrderService {
       }
 
       final paymentHistory = data['paymentHistory'] as List? ?? const [];
-      final paidTotal = paymentHistory.fold<double>(0.0, (sum, raw) {
-        if (raw is! Map) return sum;
-        return sum + _safeDouble(raw['amount']);
+      final paidTotal = paymentHistory.fold<double>(0.0, (acc, raw) {
+        if (raw is! Map) return acc;
+        return acc + _safeDouble(raw['amount']);
       });
       if (paidTotal > 0.01) {
         transaction.set(
@@ -1848,6 +1908,7 @@ class PurchaseOrderService {
           );
         }
         final stockQty = qty * conversion;
+        final stockUnitCost = conversion > 0 ? (unitCost / conversion) : unitCost;
         final branchStocks = ing['branchStocks'] as Map<String, dynamic>? ?? {};
         final current = (branchStocks[targetBranch] as num?)?.toDouble() ?? 0.0;
         final newStock = current + stockQty;
@@ -1860,7 +1921,7 @@ class PurchaseOrderService {
 
         final updates = <String, dynamic>{
           'branchStocks.$targetBranch': newStock,
-          'costPerUnit': unitCost > 0 ? unitCost : (ing['costPerUnit'] ?? 0),
+          'costPerUnit': stockUnitCost > 0 ? stockUnitCost : (ing['costPerUnit'] ?? 0),
           'updatedAt': operationTs,
         };
 
@@ -1870,7 +1931,7 @@ class PurchaseOrderService {
             quantity: stockQty,
             branchId: targetBranch,
             unit: stockUnit,
-            costPerUnit: unitCost,
+            costPerUnit: stockUnitCost,
             receivedAt: operationTime,
             sourceType: 'direct_receive',
             sourceId: directReceiveId,
@@ -1907,8 +1968,10 @@ class PurchaseOrderService {
           'sourceScreen': 'procurement_direct_receive',
           'quantity': stockQty,
           'unit': stockUnit,
+          'unitCost': stockUnitCost,
           'purchaseQuantity': qty,
           'purchaseUnit': purchaseUnit,
+          'purchaseUnitCost': unitCost,
           'balanceBefore': current,
           'balanceAfter': newStock,
           'reason': 'Direct receiving',

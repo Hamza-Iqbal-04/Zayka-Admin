@@ -6,6 +6,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import '../constants.dart';
 import '../services/orders/order_mutation_service.dart';
+import '../services/settings/rider_assignment_config_service.dart';
 
 enum RiderAssignmentType {
   success,
@@ -93,11 +94,31 @@ class RiderAssignmentService {
   /// lifecycle fields are never written directly by the client.
   static Future<bool> autoAssignRider({
     required String orderId,
+    String? branchId,
+    RiderAssignmentConfig? config,
   }) async {
     try {
+      final docRef =
+          _firestore.collection(AppConstants.collectionOrders).doc(orderId);
+      final snap = await docRef.get();
+      if (snap.exists) {
+        final data = snap.data() ?? {};
+        final orderType = (data['Order_type'] ??
+                data['orderType'] ??
+                data['type'] ??
+                '')
+            .toString();
+        if (!AppConstants.isDeliveryOrder(orderType)) {
+          // Non-delivery orders (takeaway, pickup, dine-in) never require riders
+          return false;
+        }
+      }
+
       final result = await OrderMutationService().riderAssignmentAction(
         action: 'start_auto',
         orderId: orderId,
+        branchId: branchId,
+        config: config,
       );
       final bool started =
           result['skipped'] != true && result['alreadyHandled'] != true;
@@ -135,6 +156,15 @@ class RiderAssignmentService {
       final snap = await docRef.get();
       if (!snap.exists) return;
       final data = snap.data() ?? {};
+      final String orderType = (data['Order_type'] ??
+              data['orderType'] ??
+              data['type'] ??
+              '')
+          .toString();
+      if (!AppConstants.isDeliveryOrder(orderType)) {
+        // Non-delivery orders never need riders
+        return;
+      }
       final String currentStatus = (data['status'] ?? '').toString();
       final String riderId = (data['riderId'] ?? '').toString();
 
@@ -145,6 +175,9 @@ class RiderAssignmentService {
           'orderStatus': AppConstants.statusNeedsAssignment,
           'assignmentNotes': reason ?? 'Auto-assignment unavailable',
           'lastUpdated': FieldValue.serverTimestamp(),
+          // ✅ FIX: Clear self-write guard so a subsequent retry (start_auto)
+          // is not silently blocked by Guard 4 in startAssignmentWorkflowV2.
+          '_cloudFunctionUpdate': FieldValue.delete(),
         });
       }
     } catch (e) {
@@ -160,6 +193,7 @@ class RiderAssignmentService {
     required String orderId,
     required String riderId,
     bool forceAssign = false,
+    String? branchId,
     String? assignedBy,
     String? assignedByName,
   }) async {
@@ -168,6 +202,7 @@ class RiderAssignmentService {
         action: 'manual_assign',
         orderId: orderId,
         riderId: riderId,
+        branchId: branchId,
         forceAssign: forceAssign,
       );
 
@@ -260,11 +295,13 @@ class RiderAssignmentService {
   /// Use when the previous auto-assignment got stuck or failed.
   static Future<bool> restartAutoAssignment({
     required String orderId,
+    RiderAssignmentConfig? config,
   }) async {
     try {
       final result = await OrderMutationService().riderAssignmentAction(
         action: 'restart_auto',
         orderId: orderId,
+        config: config,
       );
       return result['skipped'] != true && result['alreadyHandled'] != true;
     } on TimeoutException {

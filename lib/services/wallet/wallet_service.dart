@@ -388,6 +388,26 @@ class WalletService {
     });
   }
 
+  Future<Map<String, dynamic>> refundTransaction({
+    required String operationId,
+    required String holdId,
+    String? branchId,
+    String? orderId,
+    List<String> orderIds = const [],
+    int? points,
+    String reason = 'order_cancelled',
+  }) {
+    return _call('walletRefundTransaction', {
+      'operationId': operationId,
+      'holdId': holdId,
+      if (branchId != null && branchId.trim().isNotEmpty) 'branchId': branchId,
+      if (orderId != null && orderId.trim().isNotEmpty) 'orderId': orderId,
+      if (orderIds.isNotEmpty) 'orderIds': orderIds,
+      if (points != null && points > 0) 'points': points,
+      'reason': reason,
+    });
+  }
+
   Future<Map<String, dynamic>> _call(
     String name,
     Map<String, dynamic> payload,

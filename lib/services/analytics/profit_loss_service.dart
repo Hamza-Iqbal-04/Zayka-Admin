@@ -81,9 +81,13 @@ class ProfitLossSnapshot {
     this.realMoneyProfit = 0,
     this.pointsProfit = 0,
     this.labourCostFromSavedRun = false,
+    this.errorMessage,
   });
 
-  factory ProfitLossSnapshot.empty() => const ProfitLossSnapshot(
+  final String? errorMessage;
+  bool get hasError => errorMessage != null;
+
+  factory ProfitLossSnapshot.empty({String? errorMessage}) => ProfitLossSnapshot(
         totalRevenue: 0,
         totalCogs: 0,
         wasteLoss: 0,
@@ -106,6 +110,7 @@ class ProfitLossSnapshot {
         pointsRevenue: 0,
         realMoneyProfit: 0,
         pointsProfit: 0,
+        errorMessage: errorMessage,
       );
 
   factory ProfitLossSnapshot.fromMap(Map<String, dynamic> map) => ProfitLossSnapshot(
@@ -225,7 +230,10 @@ class ProfitLossService {
         'collected',
         'done',
         'served',
-        'pickedup'
+        'settled',
+        'closed',
+        'pickedup',
+        'picked_up',
       };
       double totalRevenue = 0.0;
       double pointsRevenue = 0.0;
@@ -252,18 +260,41 @@ class ProfitLossService {
           // Calculate Points vs Real Money Revenue
           double orderPoints = 0.0;
           final payments = orderData['payments'];
-          if (payments is List) {
-            for (var p in payments) {
-              if (p is Map) {
-                final method = (p['method'] ?? '').toString().toLowerCase();
-                if (method == 'wallet_points' || method == 'points' || method == 'loyalty') {
-                  orderPoints += _doubleFromValue(p['amount'] ?? p['appliedAmount']);
+          if (payments is List && payments.isNotEmpty) {
+            for (var rawP in payments) {
+              if (rawP is Map) {
+                final p = Map<String, dynamic>.from(rawP);
+                final nested = p['payments'];
+                final parts = (nested is List && nested.isNotEmpty) ? nested : [p];
+                for (var part in parts) {
+                  if (part is Map) {
+                    final method = (part['method'] ?? part['paymentMethod'] ?? '')
+                        .toString()
+                        .toLowerCase();
+                    if (method == 'wallet_points' ||
+                        method == 'points' ||
+                        method == 'loyalty' ||
+                        method.contains('point') ||
+                        method.contains('wallet')) {
+                      final applied = (part['appliedAmount'] as num?)?.toDouble();
+                      final amtVal = (part['amount'] as num?)?.toDouble() ?? 0.0;
+                      final chg = (part['change'] as num?)?.toDouble() ?? 0.0;
+                      final sliceAmt = (applied != null && applied > 0)
+                          ? applied
+                          : (amtVal - chg > 0 ? amtVal - chg : amtVal);
+                      orderPoints += sliceAmt;
+                    }
+                  }
                 }
               }
             }
           } else {
             final method = (orderData['paymentMethod'] ?? '').toString().toLowerCase();
-            if (method == 'wallet_points' || method == 'points' || method == 'loyalty') {
+            if (method == 'wallet_points' ||
+                method == 'points' ||
+                method == 'loyalty' ||
+                method.contains('point') ||
+                method.contains('wallet')) {
               orderPoints = amt;
             }
           }
@@ -498,7 +529,26 @@ class ProfitLossService {
             }
           }
 
-          if (staffIdsWithAttendance.isEmpty) continue;
+          // Fetch active staff for the branch(es) to include salaried staff without attendance records
+          final Set<String> targetStaffIds = {...staffIdsWithAttendance};
+          try {
+            Query<Map<String, dynamic>> staffQuery = _db.collection('staff');
+            if (normalizedBranchIds.isNotEmpty && normalizedBranchIds.length <= 10) {
+              staffQuery = staffQuery.where('branchIds', arrayContainsAny: normalizedBranchIds);
+            }
+            final staffSnap = await staffQuery.get();
+            for (final doc in staffSnap.docs) {
+              final data = doc.data();
+              final status = (data['status'] ?? '').toString().toLowerCase().trim();
+              if (status.isEmpty || status == 'active') {
+                targetStaffIds.add(doc.id);
+              }
+            }
+          } catch (_) {
+            // Fallback to staff with attendance if broader query fails
+          }
+
+          if (targetStaffIds.isEmpty) continue;
 
           // Fetch shifts chunk-by-chunk for the branch(es) to be efficient
           List<QueryDocumentSnapshot> allShiftDocs = [];
@@ -533,7 +583,7 @@ class ProfitLossService {
           int monthStaffCount = 0;
 
           final staffDocs = await Future.wait(
-            staffIdsWithAttendance.map((id) => _db.collection('staff').doc(id).get())
+            targetStaffIds.map((id) => _db.collection('staff').doc(id).get())
           );
           final staffMap = {
             for (final doc in staffDocs)
@@ -667,7 +717,7 @@ class ProfitLossService {
       );
 
       if (useCache && startOfDay.day == 1 && startOfDay.month == endOfDay.month && startOfDay.year == endOfDay.year) {
-        final cacheId = 'mtd_cache_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
+        final cacheId = 'mtd_cache_v2_${normalizedBranchIds.isEmpty ? "all" : normalizedBranchIds.join('_')}_${startOfDay.year}_${startOfDay.month}';
         final cacheRef = _db.collection('financial_statement_cache').doc(cacheId);
         try {
           await cacheRef.set({
@@ -683,7 +733,9 @@ class ProfitLossService {
       return snapshot;
     } catch (e, st) {
       debugPrint('⚠️ [ProfitLossService] getPnLSnapshot error: $e\n$st');
-      return ProfitLossSnapshot.empty();
+      return ProfitLossSnapshot.empty(
+        errorMessage: 'Failed to compute Profit & Loss snapshot: $e',
+      );
     }
   }
 

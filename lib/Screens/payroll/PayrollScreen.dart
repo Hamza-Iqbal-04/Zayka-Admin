@@ -105,10 +105,9 @@ class _PayrollScreenState extends State<PayrollScreen>
           else
             QoreMobileActionBar(
               actions: [
-                OutlinedButton.icon(
+                OutlinedButton(
                   onPressed: () => _showPayrollHelp(context),
-                  icon: const Icon(Icons.help_outline_rounded),
-                  label: const Text('Payroll Guide'),
+                  child: const Text('Payroll Guide'),
                 ),
               ],
             ),
@@ -137,6 +136,7 @@ class _PayrollScreenState extends State<PayrollScreen>
           Expanded(
             child: TabBarView(
               controller: _tabController,
+              physics: largeWorkspace ? const NeverScrollableScrollPhysics() : null,
               children: const [
                 RunPayrollTab(),
                 PayrollHistoryTab(),
@@ -207,28 +207,24 @@ class _PayrollLargeTabStrip extends StatelessWidget {
             child: QoreLargeTabControllerBar(
               controller: controller,
               labels: const ['Run', 'History', 'Rules'],
-              icons: const [
-                Icons.play_circle_outline_rounded,
-                Icons.history_rounded,
-                Icons.tune_rounded,
-              ],
               compact: compact,
             ),
           ),
           const SizedBox(width: 12),
-          Tooltip(
-            message: 'Payroll guide',
-            child: IconButton.filledTonal(
-              onPressed: onHelp,
-              icon: const Icon(Icons.help_outline_rounded),
-              style: IconButton.styleFrom(
-                backgroundColor: colors.primary.withValues(alpha: 0.10),
-                foregroundColor: colors.primary,
-                fixedSize: const Size(48, 48),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: colors.border),
-                ),
+          OutlinedButton(
+            onPressed: onHelp,
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              side: BorderSide(color: colors.border),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            child: Text(
+              'Payroll Guide',
+              style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: colors.textSecondary,
               ),
             ),
           ),

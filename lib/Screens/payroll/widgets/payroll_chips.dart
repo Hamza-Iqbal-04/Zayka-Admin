@@ -84,13 +84,13 @@ class PayrollTextInfoChip extends StatelessWidget {
 
 /// Reusable status badge used in payroll run control bar and summary footers.
 class PayrollRunStatusBadge extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final Color color;
 
   const PayrollRunStatusBadge({
     super.key,
-    required this.icon,
+    this.icon,
     required this.label,
     required this.color,
   });
@@ -101,30 +101,21 @@ class PayrollRunStatusBadge extends StatelessWidget {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 240),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(color: color.withValues(alpha: 0.22)),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 17, color: color),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: colors.textPrimary,
-                  fontWeight: FontWeight.w800,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: colors.textPrimary,
+            fontWeight: FontWeight.w700,
+            fontSize: 11,
+          ),
         ),
       ),
     );
@@ -133,12 +124,12 @@ class PayrollRunStatusBadge extends StatelessWidget {
 
 /// Readiness item descriptor model.
 class PayrollReadinessItem {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final String value;
 
   const PayrollReadinessItem({
-    required this.icon,
+    this.icon,
     required this.label,
     required this.value,
   });
@@ -159,35 +150,26 @@ class PayrollReadinessChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 260),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(item.icon, size: 16, color: colors.primary),
-          const SizedBox(width: 7),
-          Flexible(
-            child: RichText(
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              text: TextSpan(
-                style: TextStyle(
-                  color: colors.textMuted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-                children: [
-                  TextSpan(text: '${item.label}: '),
-                  TextSpan(
-                    text: item.value,
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ],
+      child: RichText(
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        text: TextSpan(
+          style: TextStyle(
+            color: colors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+          children: [
+            TextSpan(text: '${item.label}: '),
+            TextSpan(
+              text: item.value,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w800,
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -264,13 +246,13 @@ class PayrollReadinessStrip extends StatelessWidget {
 
 /// History pill badge widget.
 class PayrollHistoryPill extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final Color color;
 
   const PayrollHistoryPill({
     super.key,
-    required this.icon,
+    this.icon,
     required this.label,
     required this.color,
   });
@@ -279,26 +261,19 @@ class PayrollHistoryPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.18)),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.20)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              color: colors.textPrimary,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
+      child: Text(
+        label,
+        style: TextStyle(
+          color: colors.textPrimary,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }
@@ -354,14 +329,14 @@ class PayrollAdjustmentInfoPill extends StatelessWidget {
 
 /// Rules health pill widget used in settings tab.
 class PayrollRulesHealthPill extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final String value;
   final Color color;
 
   const PayrollRulesHealthPill({
     super.key,
-    required this.icon,
+    this.icon,
     required this.label,
     required this.value,
     required this.color,
@@ -371,35 +346,42 @@ class PayrollRulesHealthPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(999),
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
         border: Border.all(color: color.withValues(alpha: 0.18)),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 6),
-          Text(
-            '$label: ',
-            style: TextStyle(
-              color: colors.textMuted,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-            ),
+      child: RichText(
+        text: TextSpan(
+          style: TextStyle(
+            color: colors.textMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
           ),
-          Text(
-            value,
-            style: TextStyle(
-              color: colors.textPrimary,
-              fontSize: 11,
-              fontWeight: FontWeight.w900,
+          children: [
+            TextSpan(text: '$label: '),
+            TextSpan(
+              text: value,
+              style: TextStyle(
+                color: colors.textPrimary,
+                fontWeight: FontWeight.w800,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
+}
+
+/// Utility function to format staff name into 2-letter initials.
+String payrollInitials(String name) {
+  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  final meaningful = parts
+      .where((p) => !RegExp(r'^(dr|mr|ms|mrs|engr|prof)\.?$', caseSensitive: false).hasMatch(p))
+      .toList();
+  final source = meaningful.isNotEmpty ? meaningful : parts;
+  final inits = source.take(2).map((p) => p[0].toUpperCase()).join();
+  return inits.isEmpty ? '?' : inits;
 }

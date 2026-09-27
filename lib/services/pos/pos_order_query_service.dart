@@ -153,25 +153,23 @@ class PosOrderQueryService {
     final queries = <Query<Map<String, dynamic>>>[];
     final branchChunks = chunks(cleanBranchIds, 10);
     final activeStatusChunks = chunks(activeOperationalStatuses, 10);
-    final settledStatusChunks = chunks(todaySettledStatuses, 10);
     final startOfShift = TimeUtils.getBusinessStartTimestamp();
     final endOfShift = TimeUtils.getBusinessEndTimestamp();
 
     for (final branchChunk in branchChunks) {
+      // 1. Active operational orders of any age (pending, preparing, prepared, etc.)
       for (final statusChunk in activeStatusChunks) {
         queries.add(
           applyBranchFilter(ordersRef, branchChunk)
               .where('status', whereIn: statusChunk),
         );
       }
-      for (final statusChunk in settledStatusChunks) {
-        queries.add(
-          applyBranchFilter(ordersRef, branchChunk)
-              .where('status', whereIn: statusChunk)
-              .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
-              .where('timestamp', isLessThan: endOfShift),
-        );
-      }
+      // 2. All orders created during today's shift (brings completed/settled orders cleanly)
+      queries.add(
+        applyBranchFilter(ordersRef, branchChunk)
+            .where('timestamp', isGreaterThanOrEqualTo: startOfShift)
+            .where('timestamp', isLessThan: endOfShift),
+      );
     }
 
     return mergeQueryStreams(
@@ -297,12 +295,15 @@ class PosOrderQueryService {
           isLessThan: Timestamp.fromDate(dateStart),
         ),
       );
-      // Q2: Served or Cancelled orders from the selected date range (history).
+      // Q2: Served, Cancelled, Paid, Collected, or PickedUp orders from the selected date range (history & recall).
       queries.add(
         applyBranchFilter(ordersRef, branchChunk)
             .where('status', whereIn: const [
           AppConstants.statusServed,
           AppConstants.statusCancelled,
+          AppConstants.statusPaid,
+          AppConstants.statusCollected,
+          AppConstants.statusPickedUp,
         ]).where(
           'timestamp',
           isGreaterThanOrEqualTo: Timestamp.fromDate(dateStart),

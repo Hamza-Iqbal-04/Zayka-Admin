@@ -1,10 +1,11 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Models/inventory/stock_status.dart';
 import '../../utils/safe_firestore_value.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
-/// VARIANCE ANALYSIS SERVICE
+/// VARIANCE ANALYSIS SERVICE (Resilient & Production-Hardened)
 /// ═══════════════════════════════════════════════════════════════════════════
 /// Computes Actual vs Theoretical stock variance for loss prevention.
 ///
@@ -32,36 +33,121 @@ class VarianceAnalysisService {
     required DateTime startDate,
     required DateTime endDate,
   }) async {
-    // 1. Fetch all active ingredients for this branch
-    final ingSnap = await _ingredientsCol
-        .where('isActive', isEqualTo: true)
-        .where('branchIds', arrayContains: branchId)
-        .get();
+    if (branchId.trim().isEmpty) return [];
 
-    if (ingSnap.docs.isEmpty) return [];
+    // 1. Fetch active ingredients for this branch with robust fallbacks
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> ingDocs = [];
+    try {
+      final ingSnap = await _ingredientsCol
+          .where('branchIds', arrayContains: branchId)
+          .get();
+      ingDocs = ingSnap.docs
+          .where((d) => d.data()['isActive'] != false)
+          .toList();
+    } catch (e) {
+      debugPrint('⚠️ [VarianceAnalysisService] Primary ingredients query error: $e');
+      try {
+        final snap = await _ingredientsCol.get();
+        ingDocs = snap.docs.where((d) {
+          final data = d.data();
+          if (data['isActive'] == false) return false;
+          final bIds = (data['branchIds'] as List?)?.map((e) => e.toString()) ?? [];
+          final singleBid = (data['branchId'] ?? '').toString();
+          return bIds.contains(branchId) || singleBid == branchId;
+        }).toList();
+      } catch (e2) {
+        debugPrint('❌ [VarianceAnalysisService] Ingredients fallback failed: $e2');
+      }
+    }
 
-    // 2. Fetch all movements for this branch in the date range
-    final movSnap = await _movementsCol
-        .where('branchIds', arrayContains: branchId)
-        .where('createdAt',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
-        .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
-        .get();
+    if (ingDocs.isEmpty) return [];
 
-    final stocktakeSnap = await _stocktakesCol
-        .where('branchIds', arrayContains: branchId)
-        .where('status', isEqualTo: 'completed')
-        .limit(100)
-        .get();
-    final stocktakes = stocktakeSnap.docs
-        .map((doc) => doc.data())
-        .where((data) => data['createdAt'] is Timestamp)
-        .toList()
-      ..sort((a, b) {
-        final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
-        final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
-        return da.compareTo(db);
-      });
+    // 2. Fetch stock movements with index-free resilient fallbacks
+    List<Map<String, dynamic>> movementsList = [];
+    try {
+      final movSnap = await _movementsCol
+          .where('branchIds', arrayContains: branchId)
+          .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+          .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
+          .get();
+      movementsList = movSnap.docs.map((d) => d.data()).toList();
+    } catch (e) {
+      debugPrint('ℹ️ [VarianceAnalysisService] Composite index missing on stock_movements, falling back: $e');
+      // Strategy A: Query by branchIds only, filter dates in-memory
+      try {
+        final movSnap = await _movementsCol
+            .where('branchIds', arrayContains: branchId)
+            .get();
+        movementsList = movSnap.docs
+            .map((d) => d.data())
+            .where((data) {
+              final dt = SafeFirestoreValue.timestamp(data['createdAt']);
+              if (dt == null) return false;
+              return !dt.isBefore(startDate) && !dt.isAfter(endDate);
+            })
+            .toList();
+      } catch (e2) {
+        // Strategy B: Query by createdAt range only, filter branch in-memory
+        try {
+          final movSnap = await _movementsCol
+              .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+              .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(endDate))
+              .get();
+          movementsList = movSnap.docs
+              .map((d) => d.data())
+              .where((data) {
+                final bIds = (data['branchIds'] as List?)?.map((e) => e.toString()) ?? [];
+                final singleBid = (data['branchId'] ?? '').toString();
+                return bIds.contains(branchId) || singleBid == branchId;
+              })
+              .toList();
+        } catch (e3) {
+          debugPrint('❌ [VarianceAnalysisService] All movement query strategies failed: $e3');
+        }
+      }
+    }
+
+    // 3. Fetch completed stocktakes with index-free resilient fallbacks
+    List<Map<String, dynamic>> stocktakes = [];
+    try {
+      final stocktakeSnap = await _stocktakesCol
+          .where('branchIds', arrayContains: branchId)
+          .where('status', isEqualTo: 'completed')
+          .get();
+      stocktakes = stocktakeSnap.docs
+          .map((doc) => doc.data())
+          .where((data) => data['createdAt'] is Timestamp)
+          .toList()
+        ..sort((a, b) {
+          final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+          final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
+          return da.compareTo(db);
+        });
+    } catch (e) {
+      debugPrint('ℹ️ [VarianceAnalysisService] Stocktakes index fallback: $e');
+      try {
+        final stocktakeSnap = await _stocktakesCol.get();
+        stocktakes = stocktakeSnap.docs
+            .map((doc) => doc.data())
+            .where((data) {
+              final status = (data['status'] ?? '').toString().toLowerCase();
+              if (status != 'completed') return false;
+              final bIds = (data['branchIds'] as List?)?.map((e) => e.toString()) ?? [];
+              final singleBid = (data['branchId'] ?? '').toString();
+              return (bIds.contains(branchId) || singleBid == branchId) &&
+                  data['createdAt'] is Timestamp;
+            })
+            .toList()
+          ..sort((a, b) {
+            final da = SafeFirestoreValue.timestamp(a['createdAt']) ?? DateTime(0);
+            final db = SafeFirestoreValue.timestamp(b['createdAt']) ?? DateTime(0);
+            return da.compareTo(db);
+          });
+      } catch (e2) {
+        debugPrint('❌ [VarianceAnalysisService] Stocktakes fallback failed: $e2');
+      }
+    }
+
     final openingCounts =
         _latestStocktakeCounts(stocktakes, beforeOrAt: startDate);
     final closingCounts = _latestStocktakeCounts(
@@ -72,24 +158,26 @@ class VarianceAnalysisService {
 
     // Index movements by ingredientId
     final movementsByIngredient = <String, List<Map<String, dynamic>>>{};
-    for (final doc in movSnap.docs) {
-      final data = doc.data();
+    for (final data in movementsList) {
       final ingId = (data['ingredientId'] ?? '').toString();
       if (ingId.isEmpty) continue;
       movementsByIngredient.putIfAbsent(ingId, () => []).add(data);
     }
 
-    // 3. Compute variance for each ingredient
+    // 4. Compute variance for each ingredient
     final results = <StockVariance>[];
 
-    for (final ingDoc in ingSnap.docs) {
+    for (final ingDoc in ingDocs) {
       final ingData = ingDoc.data();
       final ingId = ingDoc.id;
       final ingName = (ingData['name'] ?? '').toString();
       final ingUnit = (ingData['unit'] ?? '').toString();
       final branchStocks =
           ingData['branchStocks'] as Map<String, dynamic>? ?? {};
-      final currentStock = (branchStocks[branchId] as num?)?.toDouble() ?? 0.0;
+      final currentStock = SafeFirestoreValue.number(
+        branchStocks[branchId] ?? ingData['currentStock'],
+        fallback: 0.0,
+      );
 
       final movements = movementsByIngredient[ingId] ?? [];
 
@@ -98,8 +186,8 @@ class VarianceAnalysisService {
       double transfersOut = 0, wasteLogged = 0, manualAdjustments = 0;
 
       for (final m in movements) {
-        final type = (m['movementType'] ?? '').toString();
-        final qty = (m['quantity'] as num?)?.toDouble() ?? 0;
+        final type = (m['movementType'] ?? m['type'] ?? '').toString();
+        final qty = SafeFirestoreValue.number(m['quantity'], fallback: 0.0);
 
         switch (type) {
           case 'receiving':
@@ -112,61 +200,77 @@ class VarianceAnalysisService {
           case 'order_deduction':
             posDeductions += qty.abs();
             break;
+          case 'order_restoration':
+            posDeductions -= qty.abs();
+            break;
+          case 'production_consumption':
+            posDeductions += qty.abs();
+            break;
+          case 'production_output':
+            purchases += qty.abs();
+            break;
           case 'transfer_out':
           case 'dish_transfer_out':
             transfersOut += qty.abs();
             break;
           case 'waste':
+          case 'waste_writeoff':
+          case 'waste_dish_ingredient':
+          case 'transfer_in_shrinkage':
             wasteLogged += qty.abs();
             break;
           case 'manual_adjustment':
-            manualAdjustments +=
-                qty; // Signed: positive = add, negative = remove
+            manualAdjustments += qty;
             break;
           case 'stocktake':
-            // Stocktake movements are physical count corrections, so including
-            // them in theoretical stock would hide the very differences this
-            // audit screen is meant to surface.
             break;
+          case 'transfer_rollback':
+          case 'dish_transfer_rollback':
           case 'transfer_rollback_in':
-            transfersIn += qty.abs();
-            break;
           case 'transfer_rollback_out':
-            transfersOut += qty.abs();
-            break;
-          case 'order_restoration':
-            posDeductions -= qty.abs(); // Restoration reduces deductions
+            if (qty > 0) {
+              transfersIn += qty.abs();
+            } else {
+              transfersOut += qty.abs();
+            }
             break;
         }
       }
 
-      // Opening stock is best sourced from the latest completed stocktake
-      // before the period. Without a stocktake, we back into an estimate from
-      // current stock and period movements.
       final netMovement = purchases +
           transfersIn +
           manualAdjustments -
           posDeductions -
           transfersOut -
           wasteLogged;
-      final openingStock = openingCounts[ingId] ?? (currentStock - netMovement);
+      final rawOpening = openingCounts[ingId] ?? (currentStock - netMovement);
+      final openingStock = rawOpening.isFinite ? rawOpening : 0.0;
 
-      // Theoretical closing = opening + all expected flows
-      final theoreticalClosing = openingStock +
+      final rawTheoretical = openingStock +
           purchases +
           transfersIn -
           posDeductions -
           transfersOut -
           wasteLogged +
           manualAdjustments;
+      final theoreticalClosing = rawTheoretical.isFinite ? rawTheoretical : 0.0;
 
-      // Prefer the latest completed stocktake in the period as the physical
-      // closing count; otherwise use current on-hand stock.
-      final actualClosing = closingCounts[ingId] ?? currentStock;
-      final variance = actualClosing - theoreticalClosing;
-      final variancePercent = theoreticalClosing != 0
-          ? (variance / theoreticalClosing) * 100
-          : (variance == 0 ? 0.0 : 100.0);
+      final rawActual = closingCounts[ingId] ?? currentStock;
+      final actualClosing = rawActual.isFinite ? rawActual : 0.0;
+      final rawVariance = actualClosing - theoreticalClosing;
+      final variance = rawVariance.isFinite ? rawVariance : 0.0;
+
+      double variancePercent = 0.0;
+      if (theoreticalClosing.abs() > 0.0001) {
+        final calc = (variance / theoreticalClosing.abs()) * 100;
+        variancePercent = calc.isFinite ? calc : 0.0;
+      } else if (variance > 0) {
+        variancePercent = 100.0;
+      } else if (variance < 0) {
+        variancePercent = -100.0;
+      }
+
+      final hasPhysicalClosing = closingCounts.containsKey(ingId);
 
       results.add(StockVariance(
         ingredientId: ingId,
@@ -184,6 +288,7 @@ class VarianceAnalysisService {
         actualClosing: actualClosing,
         variance: variance,
         variancePercent: variancePercent,
+        isClosingEstimated: !hasPhysicalClosing,
       ));
     }
 
@@ -214,12 +319,13 @@ class VarianceAnalysisService {
         report.where((v) => v.varianceCategory == 'acceptable').length;
 
     final totalVarianceValue = report.fold<double>(
-        0, (runningSum, v) => runningSum + v.variance.abs());
+        0.0, (runningSum, v) => runningSum + (v.variance.isFinite ? v.variance.abs() : 0.0));
     final avgVariancePercent = report.isEmpty
         ? 0.0
-        : report.fold<double>(
-                0, (runningSum, v) => runningSum + v.variancePercent.abs()) /
-            report.length;
+        : (report.fold<double>(
+                0.0, (runningSum, v) => runningSum + (v.variancePercent.isFinite ? v.variancePercent.abs() : 0.0)) /
+            report.length);
+    final safeAvgVariancePercent = avgVariancePercent.isFinite ? avgVariancePercent : 0.0;
 
     return {
       'totalItems': report.length,
@@ -228,7 +334,7 @@ class VarianceAnalysisService {
       'warning': warning,
       'acceptable': acceptable,
       'totalVarianceValue': totalVarianceValue,
-      'avgVariancePercent': avgVariancePercent,
+      'avgVariancePercent': safeAvgVariancePercent,
       'report': report,
     };
   }
@@ -253,7 +359,10 @@ class VarianceAnalysisService {
       final item = Map<String, dynamic>.from(raw);
       final ingredientId = (item['ingredientId'] ?? '').toString();
       if (ingredientId.isEmpty) continue;
-      counts[ingredientId] = (item['actualCount'] as num?)?.toDouble() ?? 0.0;
+      counts[ingredientId] = SafeFirestoreValue.number(
+        item['actualCount'] ?? item['count'],
+        fallback: 0.0,
+      );
     }
     return counts;
   }

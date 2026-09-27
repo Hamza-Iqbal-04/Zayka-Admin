@@ -29,6 +29,8 @@ import '../../Widgets/ExportReportDialog.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../kiosk/kiosk_launch_dialog.dart'; // âœ… Customer Kiosk
 import '../settings/BackupRestoreScreen.dart'; // ✅ Backup & Restore
+import '../settings/RiderAssignmentSettingsScreen.dart'; // ✅ Rider Assignment Settings
+import '../settings/KioskSettingsScreen.dart'; // ✅ Kiosk Settings
 
 class SettingsScreenLarge extends StatefulWidget {
   const SettingsScreenLarge({super.key});
@@ -203,7 +205,9 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
       sections.add('tables');
     }
     if (isAdmin) {
+      sections.add('rider_assignment');
       sections.add('backup_restore');
+      sections.add('kiosk_settings');
     }
 
     sections.add('terms_conditions');
@@ -250,8 +254,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Table Management';
       case 'app_theme':
         return 'Theme Settings';
+      case 'rider_assignment':
+        return 'Rider Assignment';
       case 'backup_restore':
         return 'Backup & Restore';
+      case 'kiosk_settings':
+        return 'Kiosk Settings';
       case 'terms_conditions':
         return 'Terms & Conditions';
       default:
@@ -275,8 +283,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return 'Adjust floor layout and dine-in table configuration.';
       case 'app_theme':
         return 'Customize visual identity and colors for all users.';
+      case 'rider_assignment':
+        return 'Configure auto-dispatching, timeout limits, and rider workflow rules.';
       case 'backup_restore':
         return 'Create encrypted local backups and restore your data.';
+      case 'kiosk_settings':
+        return 'Manage self-service kiosks, timeouts, pricing rules, and fleet telemetry.';
       case 'terms_conditions':
         return 'Review Zayka platform agreement and legal policies.';
       default:
@@ -300,8 +312,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return '';
       case 'app_theme':
         return '';
+      case 'rider_assignment':
+        return 'DISPATCH';
       case 'backup_restore':
         return 'DATA';
+      case 'kiosk_settings':
+        return 'KIOSK';
       case 'terms_conditions':
         return 'LEGAL';
       default:
@@ -618,8 +634,12 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
         return TableManagementScreen(key: _tableManagementKey);
       case 'app_theme':
         return const ThemeSettingsScreen();
+      case 'rider_assignment':
+        return const RiderAssignmentSettingsScreen();
       case 'backup_restore':
         return const BackupRestoreScreen();
+      case 'kiosk_settings':
+        return const KioskSettingsScreen();
       case 'terms_conditions':
         return const _TermsConditionsDisplayWidget();
       default:
@@ -725,6 +745,16 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                       onTap: () =>
                           setState(() => _selectedSection = 'app_theme'),
                     ),
+                  if (allowedSections.contains('rider_assignment'))
+                    _buildSettingsNavItem(
+                      icon: Icons.two_wheeler_rounded,
+                      label: 'Rider Assignment',
+                      id: 'rider_assignment',
+                      isSelected: _selectedSection == 'rider_assignment',
+                      isDark: isDark,
+                      onTap: () =>
+                          setState(() => _selectedSection = 'rider_assignment'),
+                    ),
                   if (allowedSections.contains('promotions'))
                     _buildSettingsNavItem(
                       icon: Icons.local_offer_rounded,
@@ -759,8 +789,18 @@ class _SettingsScreenLargeState extends State<SettingsScreenLarge> {
                   if (userScope.isSuperAdmin || userScope.isDevAdmin) ...[
                     _buildSidebarSectionHeader('Kiosk', isDark),
                     _buildSettingsNavItem(
+                      icon: Icons.tune_rounded,
+                      label: 'Kiosk Settings',
+                      id: 'kiosk_settings',
+                      isSelected: _selectedSection == 'kiosk_settings',
+                      isDark: isDark,
+                      iconColor: const Color(0xFFFFBC0D),
+                      onTap: () =>
+                          setState(() => _selectedSection = 'kiosk_settings'),
+                    ),
+                    _buildSettingsNavItem(
                       icon: Icons.tablet_android_rounded,
-                      label: 'Customer Kiosk',
+                      label: 'Launch Kiosk',
                       id: 'customer_kiosk',
                       isSelected: false,
                       isDark: isDark,

@@ -1,10 +1,9 @@
 // lib/Screens/kiosk/kiosk_attract_screen.dart
-// Kiosk idle / attract screen — shown when no customer session is active.
-// Rich animated UI: gradient, pulsing CTA, live clock, bilingual welcome.
+// Enterprise QSR Touchscreen Attract / Welcome Screen:
+// Clean high-contrast typography, live store clock, dual-language picker,
+// real menu dish showcase carousel, and instant tactile "Eat In" / "Take Out" launch pads.
 
 import 'dart:async';
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -14,13 +13,17 @@ import '../../services/kiosk/kiosk_image_cache_manager.dart';
 
 class KioskAttractScreen extends StatefulWidget {
   final KioskSettings settings;
+  final List<String> branchIds;
   final VoidCallback onTap;
+  final void Function(KioskOrderType type)? onSelectOrderType;
   final VoidCallback onManagerLongPress;
 
   const KioskAttractScreen({
     super.key,
     required this.settings,
+    this.branchIds = const [],
     required this.onTap,
+    this.onSelectOrderType,
     required this.onManagerLongPress,
   });
 
@@ -30,65 +33,52 @@ class KioskAttractScreen extends StatefulWidget {
 
 class _KioskAttractScreenState extends State<KioskAttractScreen>
     with TickerProviderStateMixin {
-  // ── Animations ─────────────────────────────────────────────────────────────
-  late final AnimationController _pulseController;
   late final AnimationController _fadeController;
-  late final AnimationController _gradientController;
-  late final Animation<double> _pulseAnim;
   late final Animation<double> _fadeAnim;
-  late final Animation<double> _gradientAnim;
 
-  // ── Clock ──────────────────────────────────────────────────────────────────
   Timer? _clockTimer;
   String _timeString = '';
   String _dateString = '';
-
-  // ── Manager long-press ────────────────────────────────────────────────────
-  Timer? _longPressTimer;
+  int _logoTapCount = 0;
+  Timer? _logoTapResetTimer;
+  Timer? _dishCarouselTimer;
+  int _currentDishIndex = 0;
 
   @override
   void initState() {
     super.initState();
 
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-
-    _gradientController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 6),
-    )..repeat();
-
     _fadeController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 800),
-    );
-
-    _pulseAnim = Tween<double>(begin: 1.0, end: 1.06).animate(
-      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
+      duration: const Duration(milliseconds: 500),
     );
 
     _fadeAnim = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _fadeController, curve: Curves.easeOut),
     );
 
-    _gradientAnim = Tween<double>(begin: 0.0, end: 1.0).animate(
-      CurvedAnimation(parent: _gradientController, curve: Curves.linear),
-    );
-
     _fadeController.forward();
     _updateClock();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) => _updateClock());
+    _clockTimer =
+        Timer.periodic(const Duration(seconds: 1), (_) => _updateClock());
+
+    // Auto-advance dish showcase every 4 seconds
+    _dishCarouselTimer =
+        Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted) {
+        setState(() {
+          _currentDishIndex++;
+        });
+      }
+    });
   }
 
   @override
   void dispose() {
-    _pulseController.dispose();
     _fadeController.dispose();
-    _gradientController.dispose();
     _clockTimer?.cancel();
-    _longPressTimer?.cancel();
+    _logoTapResetTimer?.cancel();
+    _dishCarouselTimer?.cancel();
     super.dispose();
   }
 
@@ -97,146 +87,136 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
     final now = DateTime.now();
     final hour = now.hour.toString().padLeft(2, '0');
     final minute = now.minute.toString().padLeft(2, '0');
-    final second = now.second.toString().padLeft(2, '0');
-    final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final weekdays = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday'
+    ];
+    final months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec'
+    ];
     setState(() {
-      _timeString = '$hour:$minute:$second';
-      _dateString = '${weekdays[now.weekday - 1]}, ${now.day} ${months[now.month - 1]} ${now.year}';
+      _timeString = '$hour:$minute';
+      _dateString =
+          '${weekdays[now.weekday - 1]}, ${now.day} ${months[now.month - 1]}';
     });
   }
 
-  // ── Manager 3-finger 3-second press ───────────────────────────────────────
+  void _handleLogoTap() {
+    _logoTapCount++;
+    _logoTapResetTimer?.cancel();
+    _logoTapResetTimer = Timer(const Duration(seconds: 2), () {
+      _logoTapCount = 0;
+    });
 
-  void _onManagerTapDown(TapDownDetails _) {
-    _longPressTimer = Timer(const Duration(seconds: 3), () {
+    if (_logoTapCount >= 5) {
+      _logoTapCount = 0;
       widget.onManagerLongPress();
-    });
-  }
-
-  void _onManagerTapUp(TapUpDetails _) {
-    _longPressTimer?.cancel();
-  }
-
-  void _onManagerTapCancel() {
-    _longPressTimer?.cancel();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final kiosk = context.watch<CustomerKioskProvider>();
     final isAr = kiosk.isArabic;
-    final title = isAr ? widget.settings.welcomeTitleAr : widget.settings.welcomeTitle;
-    final subtitle = isAr ? widget.settings.welcomeSubtitleAr : widget.settings.welcomeSubtitle;
+    final title =
+        isAr ? widget.settings.welcomeTitleAr : widget.settings.welcomeTitle;
+    final subtitle = isAr
+        ? widget.settings.welcomeSubtitleAr
+        : widget.settings.welcomeSubtitle;
 
     return GestureDetector(
       onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
       child: Container(
         width: double.infinity,
         height: double.infinity,
-        color: Colors.white,
+        color: const Color(0xFF0F1216), // Deep Architectural Slate
         child: FadeTransition(
           opacity: _fadeAnim,
           child: Directionality(
             textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
             child: Stack(
               children: [
-                // Main content
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 600),
+                // ── Subtle Background Architectural Grid / Framing ──
+                Positioned.fill(
+                  child: CustomPaint(
+                    painter: _ArchitecturalPatternPainter(),
+                  ),
+                ),
+
+                // ── Main Centered Screen Column ──
+                Positioned.fill(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 40, vertical: 24),
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        // ── Logo ──
-                        _buildLogo(),
-                        const SizedBox(height: 36),
+                        // ── Top Header Bar ──
+                        _buildTopHeader(kiosk, isAr),
 
-                        // ── Welcome title ──
-                        Text(
-                          title,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Color(0xFF111827),
-                            fontSize: 48,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.5,
-                            height: 1.1,
-                          ),
+                        const SizedBox(height: 20),
+
+                        // ── Live Featured Culinary Showcase ──
+                        Expanded(
+                          flex: 5,
+                          child: _buildCulinaryShowcase(isAr),
                         ),
-                        const SizedBox(height: 12),
 
-                        // ── Subtitle ──
-                        Text(
-                          subtitle,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: Color(0xFF4B5563),
-                            fontSize: 20,
-                            fontWeight: FontWeight.w400,
-                            letterSpacing: 0.3,
-                          ),
-                        ),
-                        const SizedBox(height: 64),
+                        const SizedBox(height: 20),
 
-                        // ── Pulsing CTA ──
-                        ScaleTransition(
-                          scale: _pulseAnim,
-                          child: _buildTapButton(isAr),
-                        ),
-                        const SizedBox(height: 48),
-
-                        // ── Clock ──
+                        // ── Welcome Headings ──
                         Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              _timeString,
+                              title,
+                              textAlign: TextAlign.center,
                               style: const TextStyle(
-                                color: Color(0xFF111827),
-                                fontSize: 32,
-                                fontWeight: FontWeight.w300,
-                                letterSpacing: 4,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                                color: Colors.white,
+                                fontSize: 36,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: -0.5,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 8),
                             Text(
-                              _dateString,
-                              style: const TextStyle(
-                                color: Color(0xFF6B7280),
-                                fontSize: 14,
-                                letterSpacing: 1,
+                              subtitle,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.7),
+                                fontSize: 18,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ],
                         ),
+
+                        const SizedBox(height: 24),
+
+                        // ── Instant Dining Mode Launch Cards (Eat In vs Take Out) ──
+                        _buildDiningActionCards(kiosk, isAr),
+
+                        const SizedBox(height: 20),
+
+                        // ── Accessibility & Trust Footer ──
+                        _buildFooter(kiosk, isAr),
                       ],
-                    ),
-                  ),
-                ),
-
-                // ── Language toggle (top-right) ──
-                Positioned(
-                  top: 24,
-                  right: 24,
-                  child: _LanguageToggleButton(),
-                ),
-
-                // ── Manager exit icon (top-left) ──
-                Positioned(
-                  top: 24,
-                  left: 24,
-                  child: GestureDetector(
-                    onTapDown: _onManagerTapDown,
-                    onTapUp: _onManagerTapUp,
-                    onTapCancel: _onManagerTapCancel,
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF3F4F6),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(Icons.lock_rounded, color: Color(0xFF6B7280), size: 24),
                     ),
                   ),
                 ),
@@ -248,123 +228,332 @@ class _KioskAttractScreenState extends State<KioskAttractScreen>
     );
   }
 
-  Widget _buildLogo() {
-    final logoUrl = widget.settings.logoUrl;
-    if (logoUrl != null && logoUrl.isNotEmpty) {
-      return Container(
-        width: 120,
-        height: 120,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFF4F8EF7).withValues(alpha: 0.4),
-              blurRadius: 40,
-              spreadRadius: 8,
+  // ── Top Header Bar ──────────────────────────────────────────────────────────
+
+  Widget _buildTopHeader(CustomerKioskProvider kiosk, bool isAr) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        // Brand Monogram / Logo with 5-tap Manager Trigger
+        GestureDetector(
+          onTap: _handleLogoTap,
+          behavior: HitTestBehavior.opaque,
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDA291C), // Crisp QSR Red
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.3),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: const Center(
+                  child: Icon(Icons.restaurant_menu_rounded,
+                      color: Colors.white, size: 26),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    'SELF-SERVICE KIOSK',
+                    style: TextStyle(
+                      color: Color(0xFFFFBC0D),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  Text(
+                    isAr ? 'اطلب واستلم بسهولة' : 'Touch Screen To Order',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // Clock & Language Switcher
+        Row(
+          children: [
+            // Live Clock Pill
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.07),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.access_time_rounded,
+                      color: Color(0xFFFFBC0D), size: 16),
+                  const SizedBox(width: 8),
+                  Text(
+                    '$_timeString  •  $_dateString',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(width: 16),
+
+            // Bilingual Selector Pill
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
+                ),
+              ),
+              child: Row(
+                children: [
+                  _LangOption(
+                    label: 'English',
+                    isSelected: !isAr,
+                    onTap: () => kiosk.setLanguage(KioskLanguage.english),
+                  ),
+                  _LangOption(
+                    label: 'العربية',
+                    isSelected: isAr,
+                    onTap: () => kiosk.setLanguage(KioskLanguage.arabic),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
-        child: ClipOval(
-          child: KioskImageCacheManager.cachedImage(
-            url: logoUrl,
-            width: 120,
-            height: 120,
-            fit: BoxFit.cover,
-          ),
-        ),
-      );
+      ],
+    );
+  }
+
+  // ── Live Featured Culinary Showcase ────────────────────────────────────────
+
+  Widget _buildCulinaryShowcase(bool isAr) {
+    if (widget.branchIds.isEmpty) {
+      return _buildFallbackHeroBanner(isAr);
     }
 
-    // Fallback icon logo
-    return Container(
-      width: 110,
-      height: 110,
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF4F8EF7), Color(0xFF9B59B6)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF4F8EF7).withValues(alpha: 0.5),
-            blurRadius: 40,
-            spreadRadius: 8,
-          ),
-        ],
+    return StreamBuilder<List<KioskMenuItem>>(
+      stream: CustomerKioskService.instance.watchMenuItems(
+        branchIds: widget.branchIds,
       ),
-      child: const Icon(Icons.restaurant_rounded, size: 56, color: Colors.white),
-    );
-  }
+      builder: (context, snapshot) {
+        final items = snapshot.data ?? [];
+        final itemsWithImages = items
+            .where((i) =>
+                i.imageUrl != null &&
+                i.imageUrl!.isNotEmpty &&
+                i.isAvailable)
+            .toList();
 
-  Widget _buildTapButton(bool isAr) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 20),
-      decoration: BoxDecoration(
-        color: const Color(0xFF4F8EF7), // Solid blue
-        borderRadius: BorderRadius.circular(50),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFF4F8EF7).withValues(alpha: 0.6),
-            blurRadius: 32,
-            spreadRadius: 0,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.touch_app_rounded, color: Colors.white, size: 28),
-          const SizedBox(width: 14),
-          Text(
-            isAr ? 'اضغط للطلب' : 'TAP TO ORDER',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 2,
+        if (itemsWithImages.isEmpty) {
+          return _buildFallbackHeroBanner(isAr);
+        }
+
+        final activeIndex = _currentDishIndex % itemsWithImages.length;
+        final dish = itemsWithImages[activeIndex];
+        final dishName =
+            isAr && dish.nameAr.isNotEmpty ? dish.nameAr : dish.name;
+        final currency = widget.settings.currency;
+
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(28),
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: const Color(0xFF181B20),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.1),
+              ),
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Dish Image with subtle gradient
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 600),
+                  child: SizedBox(
+                    key: ValueKey(dish.id),
+                    width: double.infinity,
+                    height: double.infinity,
+                    child: KioskImageCacheManager.cachedImage(
+                      url: dish.imageUrl,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ),
+
+                // Editorial Gradient Overlay
+                Positioned.fill(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.4),
+                          Colors.black.withValues(alpha: 0.88),
+                        ],
+                        stops: const [0.3, 0.65, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Dish Info Pill on bottom
+                Positioned(
+                  bottom: 24,
+                  left: 28,
+                  right: 28,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFBC0D),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                isAr ? 'طبق مميز' : 'POPULAR CHOICE',
+                                style: const TextStyle(
+                                  color: Color(0xFF121212),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              dishName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 26,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            if (dish.calories.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                dish.calories,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      // Price Badge
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Text(
+                          '$currency ${dish.price.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                            color: Color(0xFF111827),
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
-
-}
-
-// ── Language Toggle Button ────────────────────────────────────────────────────
-
-class _LanguageToggleButton extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final kiosk = context.watch<CustomerKioskProvider>();
-    final isAr = kiosk.isArabic;
-    return GestureDetector(
-      onTap: () => context.read<CustomerKioskProvider>().toggleLanguage(),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
-          color: const Color(0xFFF3F4F6),
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: const Color(0xFFE5E7EB)),
+  Widget _buildFallbackHeroBanner(bool isAr) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: const Color(0xFF181B20),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.1),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+      ),
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Text(
-              isAr ? '🇸🇦' : '🇬🇧',
-              style: const TextStyle(fontSize: 18),
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.06),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.touch_app_rounded,
+                size: 38,
+                color: Color(0xFFFFBC0D),
+              ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(height: 16),
             Text(
-              isAr ? 'English' : 'عربي',
+              isAr ? 'وجبات طازجة تُعد لأجلك' : 'Freshly Prepared For You',
               style: const TextStyle(
-                color: Color(0xFF111827),
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              isAr
+                  ? 'المس الشاشة للاطلاع على القائمة الكاملة'
+                  : 'Touch anywhere to view our full menu',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.6),
                 fontSize: 14,
-                fontWeight: FontWeight.w700,
               ),
             ),
           ],
@@ -372,4 +561,329 @@ class _LanguageToggleButton extends StatelessWidget {
       ),
     );
   }
+
+  // ── Instant Dining Mode Launch Cards (Eat In vs Take Out) ──────────────────
+
+  Widget _buildDiningActionCards(CustomerKioskProvider kiosk, bool isAr) {
+    final showDineIn = widget.settings.supportsDineIn;
+    final showTakeaway = widget.settings.supportsTakeaway;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 820),
+      child: Row(
+        children: [
+          // Option 1: Dine In
+          if (showDineIn)
+            Expanded(
+              child: _ActionCard(
+                title: isAr ? 'تناول هنا' : 'EAT IN',
+                subtitle: isAr ? 'تناول وجبتك بالمطعم' : 'Eat inside restaurant',
+                icon: Icons.restaurant_rounded,
+                accentColor: const Color(0xFFDA291C),
+                onTap: () {
+                  if (widget.onSelectOrderType != null) {
+                    widget.onSelectOrderType!(KioskOrderType.dineIn);
+                  } else {
+                    kiosk.setOrderType(KioskOrderType.dineIn);
+                    kiosk.goToPage(KioskPage.menu);
+                  }
+                },
+              ),
+            ),
+          if (showDineIn && showTakeaway) const SizedBox(width: 20),
+          // Option 2: Take Out
+          if (showTakeaway)
+            Expanded(
+              child: _ActionCard(
+                title: isAr ? 'طلب خارجي' : 'TAKE OUT',
+                subtitle: isAr ? 'تغليف واستلام فوري' : 'Packaged to go',
+                icon: Icons.shopping_bag_outlined,
+                accentColor: const Color(0xFFFFBC0D),
+                textColor: const Color(0xFF111827),
+                isGold: true,
+                onTap: () {
+                  if (widget.onSelectOrderType != null) {
+                    widget.onSelectOrderType!(KioskOrderType.takeaway);
+                  } else {
+                    kiosk.setOrderType(KioskOrderType.takeaway);
+                    kiosk.goToPage(KioskPage.menu);
+                  }
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ── Accessibility & Trust Footer ──────────────────────────────────────────
+
+  Widget _buildFooter(CustomerKioskProvider kiosk, bool isAr) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        // Reachability Toggle (ADA Wheelchair button)
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => kiosk.toggleAccessibilityMode(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: kiosk.isAccessibilityMode
+                    ? const Color(0xFFFEE2E2)
+                    : Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: kiosk.isAccessibilityMode
+                      ? const Color(0xFFDA291C)
+                      : Colors.white.withValues(alpha: 0.15),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.accessible_forward_rounded,
+                    size: 20,
+                    color: kiosk.isAccessibilityMode
+                        ? const Color(0xFFDA291C)
+                        : Colors.white70,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    isAr ? 'إمكانية الوصول' : 'Accessibility',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: kiosk.isAccessibilityMode
+                          ? const Color(0xFFDA291C)
+                          : Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // Quality & Cleanliness Indicator
+        Row(
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: const BoxDecoration(
+                color: Color(0xFF16A34A),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              isAr
+                  ? 'طلب رقمي مريح وسريع • دفع إلكتروني أو عند الكاونتر'
+                  : 'Fast Digital Ordering • Pay Here or at Counter',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.5),
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+
+        // Staff Help Prompt
+        Row(
+          children: [
+            Icon(Icons.help_outline_rounded,
+                size: 16, color: Colors.white.withValues(alpha: 0.5)),
+            const SizedBox(width: 6),
+            Text(
+              isAr ? 'بحاجة لمساعدة؟ اسأل فريقنا' : 'Need help? Ask staff',
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.5),
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// ── Action Card Widget ────────────────────────────────────────────────────────
+
+class _ActionCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color accentColor;
+  final Color? textColor;
+  final bool isGold;
+  final VoidCallback onTap;
+
+  const _ActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.accentColor,
+    this.textColor,
+    this.isGold = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(22),
+        child: Container(
+          height: 94,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          decoration: BoxDecoration(
+            color: isGold ? const Color(0xFFFFBC0D) : const Color(0xFF1E2228),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: isGold
+                  ? const Color(0xFFFFBC0D)
+                  : Colors.white.withValues(alpha: 0.16),
+              width: 1.5,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: isGold
+                    ? const Color(0xFFFFBC0D).withValues(alpha: 0.25)
+                    : Colors.black.withValues(alpha: 0.2),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: isGold
+                      ? const Color(0xFF111827)
+                      : accentColor.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: 28,
+                    color: isGold ? const Color(0xFFFFBC0D) : accentColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                        color: isGold
+                            ? const Color(0xFF111827)
+                            : Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: isGold
+                            ? const Color(0xFF374151)
+                            : Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.arrow_forward_ios_rounded,
+                size: 18,
+                color: isGold
+                    ? const Color(0xFF111827)
+                    : Colors.white.withValues(alpha: 0.4),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Language Option Pill ──────────────────────────────────────────────────────
+
+class _LangOption extends StatelessWidget {
+  final String label;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  const _LangOption({
+    required this.label,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        decoration: BoxDecoration(
+          color: isSelected ? const Color(0xFFFFBC0D) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? const Color(0xFF121212) : Colors.white70,
+            fontSize: 13,
+            fontWeight: isSelected ? FontWeight.w900 : FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Architectural Background Subtle Pattern Painter ──────────────────────────
+
+class _ArchitecturalPatternPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.015)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    const double step = 64.0;
+    for (double x = 0; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
+    }
+    for (double y = 0; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

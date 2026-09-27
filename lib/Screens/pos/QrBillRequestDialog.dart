@@ -943,11 +943,15 @@ class _QrBillRequestDialogState extends State<QrBillRequestDialog> {
       setState(() => _paymentDialogOpen = true);
       lease =
           context.read<CriticalModalService>().acquire('qr_bill_payment_flow');
+      final userScope = context.read<UserScopeService>();
       final payment = await showDialog<PosPayment>(
         context: context,
         barrierDismissible: false,
-        builder: (dialogContext) => ChangeNotifierProvider.value(
-          value: pos,
+        builder: (dialogContext) => MultiProvider(
+          providers: [
+            ChangeNotifierProvider.value(value: pos),
+            ChangeNotifierProvider.value(value: userScope),
+          ],
           child: PosPaymentDialog(
             totalAmount: bill.totalDue,
             branchIds: widget.branchIds,

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -322,6 +323,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
                 premiumShadow,
                 appTextVariant,
                 appText,
+              ),
+              gap: 24,
+            );
+            addSection(
+              _buildPaymentTenderPanel(
+                orderMetrics,
+                primaryColor,
+                cardBg,
+                glassBorder,
+                premiumShadow,
+                appText,
+                appTextVariant,
               ),
               gap: 24,
             );
@@ -1368,6 +1381,73 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     );
   }
 
+  Widget _buildPaymentTenderPanel(
+    _OrderReportMetrics metrics,
+    Color primaryColor,
+    Color cardBg,
+    Color glassBorder,
+    List<BoxShadow> premiumShadow,
+    Color appText,
+    Color appTextVariant,
+  ) {
+    return _buildDetailMetricsPanel(
+      title: 'Tender & Points Breakdown',
+      subtitle:
+          'Real money cashflow (Cash, Card, Online) vs Loyalty Points redeemed across single & split bills.',
+      icon: Icons.payments_rounded,
+      accent: primaryColor,
+      cardBg: cardBg,
+      glassBorder: glassBorder,
+      premiumShadow: premiumShadow,
+      appText: appText,
+      appTextVariant: appTextVariant,
+      tiles: [
+        _DetailMetricTile(
+          label: 'Real Money Sales',
+          value: CurrencyFormatter.format(metrics.realMoneyRevenue),
+          note: '${metrics.realMoneyShare.toStringAsFixed(1)}% of total revenue',
+          icon: Icons.account_balance_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
+          label: 'Loyalty Points Redeemed',
+          value: CurrencyFormatter.format(metrics.pointsRevenue),
+          note: '${metrics.pointsOrderCount} orders (${metrics.pointsShare.toStringAsFixed(1)}%)',
+          icon: Icons.stars_rounded,
+          color: const Color(0xFFF59E0B),
+        ),
+        _DetailMetricTile(
+          label: 'Cash Collected',
+          value: CurrencyFormatter.format(metrics.cashRevenue),
+          note: '${metrics.cashOrderCount} orders',
+          icon: Icons.money_rounded,
+          color: Colors.green,
+        ),
+        _DetailMetricTile(
+          label: 'Card / POS Terminals',
+          value: CurrencyFormatter.format(metrics.cardRevenue),
+          note: '${metrics.cardOrderCount} orders',
+          icon: Icons.credit_card_rounded,
+          color: Colors.blue,
+        ),
+        _DetailMetricTile(
+          label: 'Online / Gateway',
+          value: CurrencyFormatter.format(metrics.onlineRevenue),
+          note: '${metrics.onlineOrderCount} orders',
+          icon: Icons.language_rounded,
+          color: Colors.purple,
+        ),
+        _DetailMetricTile(
+          label: 'Unpaid / Pending',
+          value: CurrencyFormatter.format(metrics.unpaidRevenue),
+          note: '${metrics.unpaidOrderCount} orders pending settlement',
+          icon: Icons.warning_amber_rounded,
+          color: metrics.unpaidRevenue > 0 ? Colors.amber : Colors.green,
+        ),
+      ],
+    );
+  }
+
   Widget _buildFinanceSettlementPanel(
     _OrderReportMetrics metrics,
     Color primaryColor,
@@ -1380,7 +1460,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return _buildDetailMetricsPanel(
       title: 'Settlement Detail',
       subtitle:
-          'Cash, card, online, unpaid balance, and marketplace deductions before P&L.',
+          'Cash, card, online, loyalty points, unpaid balance, and marketplace deductions before P&L.',
       icon: Icons.account_balance_wallet_rounded,
       accent: primaryColor,
       cardBg: cardBg,
@@ -1419,6 +1499,13 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           color: Colors.orange,
         ),
         _DetailMetricTile(
+          label: 'Real Money Collected',
+          value: CurrencyFormatter.format(metrics.realMoneyRevenue),
+          note: '${metrics.realMoneyShare.toStringAsFixed(1)}% cash, card & online',
+          icon: Icons.account_balance_rounded,
+          color: Colors.teal,
+        ),
+        _DetailMetricTile(
           label: 'Cash Sales',
           value: CurrencyFormatter.format(metrics.cashRevenue),
           note: '${metrics.cashOrderCount} orders',
@@ -1433,11 +1520,18 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           color: Colors.blue,
         ),
         _DetailMetricTile(
-          label: 'Online / Wallet',
+          label: 'Online Payments',
           value: CurrencyFormatter.format(metrics.onlineRevenue),
           note: '${metrics.onlineOrderCount} orders',
           icon: Icons.language_rounded,
           color: Colors.purple,
+        ),
+        _DetailMetricTile(
+          label: 'Loyalty Points / Wallet',
+          value: CurrencyFormatter.format(metrics.pointsRevenue),
+          note: '${metrics.pointsOrderCount} orders (${metrics.pointsShare.toStringAsFixed(1)}%)',
+          icon: Icons.stars_rounded,
+          color: const Color(0xFFF59E0B),
         ),
         _DetailMetricTile(
           label: 'Other Sales',
@@ -3928,6 +4022,8 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     final recentOrders = todayOrders.take(10).toList();
 
     return Container(
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: cardBg,
         borderRadius: BorderRadius.circular(24),
@@ -3935,6 +4031,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
         boxShadow: premiumShadow,
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
             padding: const EdgeInsets.all(32),
@@ -3989,66 +4086,74 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
               ),
             )
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 860),
-                child: Table(
-                  columnWidths: const {
-                    0: FlexColumnWidth(1.2),
-                    1: FlexColumnWidth(2),
-                    2: FlexColumnWidth(1.5),
-                    3: FlexColumnWidth(1.2),
-                    4: FlexColumnWidth(1.2),
-                    5: FlexColumnWidth(1),
-                  },
-                  children: [
-                    _buildTableRow(
-                      [
-                        'Order ID',
-                        'Customer',
-                        'Status',
-                        'Channel',
-                        'Time',
-                        'Amount',
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final tableWidth = math.max(constraints.maxWidth, 960.0);
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    width: tableWidth,
+                    child: Table(
+                      columnWidths: const {
+                        0: FlexColumnWidth(1.1),
+                        1: FlexColumnWidth(1.6),
+                        2: FlexColumnWidth(1.2),
+                        3: FlexColumnWidth(1.0),
+                        4: FlexColumnWidth(1.8),
+                        5: FlexColumnWidth(1.0),
+                        6: FlexColumnWidth(1.1),
+                      },
+                      children: [
+                        _buildTableRow(
+                          [
+                            'Order ID',
+                            'Customer',
+                            'Status',
+                            'Channel',
+                            'Tender',
+                            'Time',
+                            'Amount',
+                          ],
+                          primaryColor,
+                          isDark,
+                          innerBoxBg,
+                          glassBorder,
+                          appText,
+                          appTextVariant,
+                          isHeader: true,
+                        ),
+                        ...recentOrders.map((doc) {
+                          final data = doc.data() as Map<String, dynamic>;
+                          final timestamp = _safeTimestamp(data['timestamp']);
+                          final rawOrderId = (data['orderId'] ?? doc.id).toString();
+                          final displayOrderId = rawOrderId.length > 8
+                              ? rawOrderId.substring(0, 8)
+                              : rawOrderId;
+                          return _buildTableRow(
+                            [
+                              displayOrderId.isEmpty ? 'Unknown' : displayOrderId,
+                              data['customerName']?.toString() ?? 'Guest',
+                              data['status']?.toString() ?? 'Pending',
+                              data['Order_source']?.toString() ?? 'POS',
+                              _tenderSummary(data),
+                              timestamp == null ? '--' : timeago(timestamp),
+                              CurrencyFormatter.format(
+                                ((data['totalAmount'] as num?)?.toDouble() ?? 0),
+                              ),
+                            ],
+                            primaryColor,
+                            isDark,
+                            innerBoxBg,
+                            glassBorder,
+                            appText,
+                            appTextVariant,
+                          );
+                        }),
                       ],
-                      primaryColor,
-                      isDark,
-                      innerBoxBg,
-                      glassBorder,
-                      appText,
-                      appTextVariant,
-                      isHeader: true,
                     ),
-                    ...recentOrders.map((doc) {
-                      final data = doc.data() as Map<String, dynamic>;
-                      final timestamp = _safeTimestamp(data['timestamp']);
-                      final rawOrderId = (data['orderId'] ?? doc.id).toString();
-                      final displayOrderId = rawOrderId.length > 8
-                          ? rawOrderId.substring(0, 8)
-                          : rawOrderId;
-                      return _buildTableRow(
-                        [
-                          displayOrderId.isEmpty ? 'Unknown' : displayOrderId,
-                          data['customerName']?.toString() ?? 'Guest',
-                          data['status']?.toString() ?? 'Pending',
-                          data['Order_source']?.toString() ?? 'POS',
-                          timestamp == null ? '--' : timeago(timestamp),
-                          CurrencyFormatter.format(
-                            ((data['totalAmount'] as num?)?.toDouble() ?? 0),
-                          ),
-                        ],
-                        primaryColor,
-                        isDark,
-                        innerBoxBg,
-                        glassBorder,
-                        appText,
-                        appTextVariant,
-                      );
-                    }),
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
           const SizedBox(height: 16),
         ],
@@ -4635,6 +4740,83 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return DateFormat('MMM dd').format(dt);
   }
 
+  String _tenderSummary(Map<String, dynamic> data) {
+    final rawPayments = data['payments'];
+    if (rawPayments is List && rawPayments.isNotEmpty) {
+      final partsSummary = <String>[];
+      for (final rawP in rawPayments) {
+        if (rawP is! Map) continue;
+        final p = Map<String, dynamic>.from(rawP);
+        final nested = p['payments'];
+        final parts = (nested is List && nested.isNotEmpty) ? nested : [p];
+        for (final part in parts) {
+          if (part is! Map) continue;
+          final pMap = Map<String, dynamic>.from(part);
+          final m = (pMap['method'] ?? pMap['paymentMethod'] ?? '')
+              .toString()
+              .toLowerCase()
+              .trim();
+          final applied = (pMap['appliedAmount'] as num?)?.toDouble();
+          final amt = (pMap['amount'] as num?)?.toDouble() ?? 0.0;
+          final chg = (pMap['change'] as num?)?.toDouble() ?? 0.0;
+          final sliceAmt = (applied != null && applied > 0)
+              ? applied
+              : (amt - chg > 0 ? amt - chg : amt);
+          if (sliceAmt <= 0) continue;
+
+          String label;
+          if (m == 'wallet_points' ||
+              m == 'points' ||
+              m == 'loyalty' ||
+              m.contains('point') ||
+              m.contains('wallet')) {
+            label = 'Pts: ${sliceAmt.toStringAsFixed(0)}';
+          } else if (m.contains('cash') || m == 'cod') {
+            label = 'Cash: ${sliceAmt.toStringAsFixed(0)}';
+          } else if (m.contains('card') ||
+              m.contains('visa') ||
+              m.contains('master') ||
+              m.contains('debit') ||
+              m.contains('credit')) {
+            label = 'Card: ${sliceAmt.toStringAsFixed(0)}';
+          } else if (m.contains('online') ||
+              m.contains('upi') ||
+              m.contains('bank') ||
+              m.contains('tap') ||
+              m.contains('stripe')) {
+            label = 'Online: ${sliceAmt.toStringAsFixed(0)}';
+          } else {
+            label = '${m.isEmpty ? 'Other' : m}: ${sliceAmt.toStringAsFixed(0)}';
+          }
+          partsSummary.add(label);
+        }
+      }
+      if (partsSummary.isNotEmpty) {
+        return partsSummary.join(' + ');
+      }
+    }
+
+    final pm = _paymentMethodKey(data);
+    if (pm.contains('wallet') || pm.contains('point') || pm.contains('loyalty')) {
+      return 'Points / Wallet';
+    } else if (pm.contains('cash') || pm == 'cod') {
+      return 'Cash';
+    } else if (pm.contains('card') ||
+        pm.contains('visa') ||
+        pm.contains('master') ||
+        pm.contains('debit') ||
+        pm.contains('credit')) {
+      return 'Card';
+    } else if (pm.contains('online') ||
+        pm.contains('upi') ||
+        pm.contains('bank') ||
+        pm.contains('tap') ||
+        pm.contains('stripe')) {
+      return 'Online';
+    }
+    return pm.isNotEmpty ? pm.toUpperCase() : 'Standard';
+  }
+
   TableRow _buildTableRow(
     List<String> cells,
     Color primaryColor,
@@ -4649,30 +4831,70 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     return TableRow(
       decoration: BoxDecoration(
         color: isHeader ? innerBoxBg : Colors.transparent,
-        border: Border(bottom: BorderSide(color: glassBorder)),
+        border: Border(
+          top: isHeader ? BorderSide(color: glassBorder) : BorderSide.none,
+          bottom: BorderSide(color: glassBorder),
+        ),
       ),
       children: cells.asMap().entries.map((entry) {
         final i = entry.key;
         final cell = entry.value;
+        final isLast = i == cells.length - 1;
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           child: (i == 2 && !isHeader && useBadges)
               ? _buildStatusBadge(cell, primaryColor)
-              : Text(
-                  cell,
-                  textAlign: i == 5 ? TextAlign.right : TextAlign.left,
-                  style: TextStyle(
-                    color: isHeader ? appTextVariant : appText,
-                    fontSize: isHeader ? 10 : 13,
-                    fontWeight: isHeader
-                        ? FontWeight.w900
-                        : (i == 5 ? FontWeight.bold : FontWeight.w600),
-                    fontFamily: i == 0 ? 'monospace' : null,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
+              : (i == 4 && !isHeader && useBadges && (cell.contains('Pts') || cell.contains('+') || cell.contains('Points')))
+                  ? _buildTenderBadge(cell, primaryColor)
+                  : Text(
+                      cell,
+                      textAlign: isLast ? TextAlign.right : TextAlign.left,
+                      style: TextStyle(
+                        color: isHeader ? appTextVariant : appText,
+                        fontSize: isHeader ? 10 : 13,
+                        fontWeight: isHeader
+                            ? FontWeight.w900
+                            : (isLast ? FontWeight.bold : FontWeight.w600),
+                        fontFamily: i == 0 ? 'monospace' : null,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
         );
       }).toList(),
+    );
+  }
+
+  Widget _buildTenderBadge(String tender, Color primaryColor) {
+    final hasPoints = tender.contains('Pts') || tender.contains('Points');
+    final badgeColor = hasPoints ? const Color(0xFFF59E0B) : primaryColor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: badgeColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: badgeColor.withValues(alpha: 0.30),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            hasPoints ? Icons.stars_rounded : Icons.payments_rounded,
+            size: 13,
+            color: badgeColor,
+          ),
+          const SizedBox(width: 4),
+          Text(
+            tender,
+            style: TextStyle(
+              color: badgeColor,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -5757,7 +5979,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
 
   List<String> _branchIdsFromData(Map<String, dynamic> data) {
     final ids = <String>{};
-    for (final key in const ['branchIds']) {
+    for (final key in const ['branchIds', 'branchId', 'BranchId', 'branch_id', 'branch']) {
       ids.addAll(_stringList(data[key]));
     }
     return ids.toList();
@@ -5798,6 +6020,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     var cashOrderCount = 0;
     var cardOrderCount = 0;
     var onlineOrderCount = 0;
+    var pointsOrderCount = 0;
     var otherOrderCount = 0;
     var unpaidOrderCount = 0;
 
@@ -5812,6 +6035,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
     var cashRevenue = 0.0;
     var cardRevenue = 0.0;
     var onlineRevenue = 0.0;
+    var pointsRevenue = 0.0;
     var otherRevenue = 0.0;
     var unpaidRevenue = 0.0;
 
@@ -5877,28 +6101,132 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
           qrOrders++;
         }
 
-        final paymentMethod = _paymentMethodKey(data);
-        if (paymentMethod.contains('cash')) {
-          cashOrderCount++;
-          cashRevenue += orderTotal;
-        } else if (paymentMethod.contains('card') ||
-            paymentMethod.contains('visa') ||
-            paymentMethod.contains('master') ||
-            paymentMethod.contains('debit') ||
-            paymentMethod.contains('credit')) {
-          cardOrderCount++;
-          cardRevenue += orderTotal;
-        } else if (paymentMethod.contains('online') ||
-            paymentMethod.contains('wallet') ||
-            paymentMethod.contains('upi') ||
-            paymentMethod.contains('bank') ||
-            paymentMethod.contains('tap') ||
-            paymentMethod.contains('stripe')) {
-          onlineOrderCount++;
-          onlineRevenue += orderTotal;
-        } else if (_isPaidOrderData(data)) {
-          otherOrderCount++;
-          otherRevenue += orderTotal;
+        final rawPayments = data['payments'];
+        if (rawPayments is List && rawPayments.isNotEmpty) {
+          var hasCash = false;
+          var hasCard = false;
+          var hasOnline = false;
+          var hasPoints = false;
+          var hasOther = false;
+          var slicesCounted = false;
+
+          for (final rawP in rawPayments) {
+            if (rawP is! Map) continue;
+            final p = Map<String, dynamic>.from(rawP);
+            final nested = p['payments'];
+            final parts = (nested is List && nested.isNotEmpty) ? nested : [p];
+
+            for (final part in parts) {
+              if (part is! Map) continue;
+              final pMap = Map<String, dynamic>.from(part);
+              final m = (pMap['method'] ?? pMap['paymentMethod'] ?? 'other')
+                  .toString()
+                  .toLowerCase()
+                  .trim();
+              final applied = (pMap['appliedAmount'] as num?)?.toDouble();
+              final amt = (pMap['amount'] as num?)?.toDouble() ?? 0.0;
+              final chg = (pMap['change'] as num?)?.toDouble() ?? 0.0;
+              final sliceAmt = (applied != null && applied > 0)
+                  ? applied
+                  : (amt - chg > 0 ? amt - chg : amt);
+
+              if (sliceAmt <= 0) continue;
+              slicesCounted = true;
+
+              if (m == 'wallet_points' ||
+                  m == 'points' ||
+                  m == 'loyalty' ||
+                  m.contains('point') ||
+                  m.contains('wallet')) {
+                pointsRevenue += sliceAmt;
+                hasPoints = true;
+              } else if (m.contains('cash') || m == 'cod') {
+                cashRevenue += sliceAmt;
+                hasCash = true;
+              } else if (m.contains('card') ||
+                  m.contains('visa') ||
+                  m.contains('master') ||
+                  m.contains('debit') ||
+                  m.contains('credit')) {
+                cardRevenue += sliceAmt;
+                hasCard = true;
+              } else if (m.contains('online') ||
+                  m.contains('upi') ||
+                  m.contains('bank') ||
+                  m.contains('tap') ||
+                  m.contains('stripe')) {
+                onlineRevenue += sliceAmt;
+                hasOnline = true;
+              } else {
+                otherRevenue += sliceAmt;
+                hasOther = true;
+              }
+            }
+          }
+
+          if (hasCash) cashOrderCount++;
+          if (hasCard) cardOrderCount++;
+          if (hasOnline) onlineOrderCount++;
+          if (hasPoints) pointsOrderCount++;
+          if (hasOther) otherOrderCount++;
+
+          if (!slicesCounted) {
+            final paymentMethod = _paymentMethodKey(data);
+            if (paymentMethod.contains('wallet') ||
+                paymentMethod.contains('point') ||
+                paymentMethod.contains('loyalty')) {
+              pointsOrderCount++;
+              pointsRevenue += orderTotal;
+            } else if (paymentMethod.contains('cash') || paymentMethod == 'cod') {
+              cashOrderCount++;
+              cashRevenue += orderTotal;
+            } else if (paymentMethod.contains('card') ||
+                paymentMethod.contains('visa') ||
+                paymentMethod.contains('master') ||
+                paymentMethod.contains('debit') ||
+                paymentMethod.contains('credit')) {
+              cardOrderCount++;
+              cardRevenue += orderTotal;
+            } else if (paymentMethod.contains('online') ||
+                paymentMethod.contains('upi') ||
+                paymentMethod.contains('bank') ||
+                paymentMethod.contains('tap') ||
+                paymentMethod.contains('stripe')) {
+              onlineOrderCount++;
+              onlineRevenue += orderTotal;
+            } else if (_isPaidOrderData(data)) {
+              otherOrderCount++;
+              otherRevenue += orderTotal;
+            }
+          }
+        } else {
+          final paymentMethod = _paymentMethodKey(data);
+          if (paymentMethod.contains('wallet') ||
+              paymentMethod.contains('point') ||
+              paymentMethod.contains('loyalty')) {
+            pointsOrderCount++;
+            pointsRevenue += orderTotal;
+          } else if (paymentMethod.contains('cash') || paymentMethod == 'cod') {
+            cashOrderCount++;
+            cashRevenue += orderTotal;
+          } else if (paymentMethod.contains('card') ||
+              paymentMethod.contains('visa') ||
+              paymentMethod.contains('master') ||
+              paymentMethod.contains('debit') ||
+              paymentMethod.contains('credit')) {
+            cardOrderCount++;
+            cardRevenue += orderTotal;
+          } else if (paymentMethod.contains('online') ||
+              paymentMethod.contains('upi') ||
+              paymentMethod.contains('bank') ||
+              paymentMethod.contains('tap') ||
+              paymentMethod.contains('stripe')) {
+            onlineOrderCount++;
+            onlineRevenue += orderTotal;
+          } else if (_isPaidOrderData(data)) {
+            otherOrderCount++;
+            otherRevenue += orderTotal;
+          }
         }
 
         if (!_isPaidOrderData(data)) {
@@ -5955,6 +6283,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       cashOrderCount: cashOrderCount,
       cardOrderCount: cardOrderCount,
       onlineOrderCount: onlineOrderCount,
+      pointsOrderCount: pointsOrderCount,
       otherOrderCount: otherOrderCount,
       unpaidOrderCount: unpaidOrderCount,
       grossRevenue: _roundMoney(grossRevenue),
@@ -5969,6 +6298,7 @@ class _AnalyticsScreenLargeState extends State<AnalyticsScreenLarge> {
       cashRevenue: _roundMoney(cashRevenue),
       cardRevenue: _roundMoney(cardRevenue),
       onlineRevenue: _roundMoney(onlineRevenue),
+      pointsRevenue: _roundMoney(pointsRevenue),
       otherRevenue: _roundMoney(otherRevenue),
       unpaidRevenue: _roundMoney(unpaidRevenue),
     );
@@ -6169,6 +6499,7 @@ class _OrderReportMetrics {
   final int cashOrderCount;
   final int cardOrderCount;
   final int onlineOrderCount;
+  final int pointsOrderCount;
   final int otherOrderCount;
   final int unpaidOrderCount;
   final double grossRevenue;
@@ -6183,6 +6514,7 @@ class _OrderReportMetrics {
   final double cashRevenue;
   final double cardRevenue;
   final double onlineRevenue;
+  final double pointsRevenue;
   final double otherRevenue;
   final double unpaidRevenue;
 
@@ -6203,6 +6535,7 @@ class _OrderReportMetrics {
     required this.cashOrderCount,
     required this.cardOrderCount,
     required this.onlineOrderCount,
+    required this.pointsOrderCount,
     required this.otherOrderCount,
     required this.unpaidOrderCount,
     required this.grossRevenue,
@@ -6217,9 +6550,19 @@ class _OrderReportMetrics {
     required this.cashRevenue,
     required this.cardRevenue,
     required this.onlineRevenue,
+    required this.pointsRevenue,
     required this.otherRevenue,
     required this.unpaidRevenue,
   });
+
+  double get realMoneyRevenue =>
+      cashRevenue + cardRevenue + onlineRevenue + otherRevenue;
+
+  double get pointsShare =>
+      grossRevenue > 0 ? (pointsRevenue / grossRevenue) * 100 : 0.0;
+
+  double get realMoneyShare =>
+      grossRevenue > 0 ? (realMoneyRevenue / grossRevenue) * 100 : 0.0;
 
   double get avgOrderValue =>
       billableOrders > 0 ? grossRevenue / billableOrders : 0.0;

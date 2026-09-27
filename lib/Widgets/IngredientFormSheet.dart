@@ -430,9 +430,37 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           );
           branchExpiryBatches[targetBranch] = mutation.batches;
         } else if (currentBatches.isNotEmpty) {
-          branchExpiryBatches[targetBranch] = currentBatches
-              .map((batch) => Map<String, dynamic>.from(batch))
-              .toList();
+          branchExpiryBatches[targetBranch] = currentBatches.map((batch) {
+            final copy = Map<String, dynamic>.from(batch);
+            if (_initialExpiryDate != null) {
+              final exp = copy['expiryDate'];
+              if (exp == null ||
+                  copy['status'] == PerishableBatchUtils.statusUnknownExpiry) {
+                copy['expiryDate'] =
+                    Timestamp.fromDate(_initialExpiryDate!);
+                copy['status'] = PerishableBatchUtils.statusActive;
+                copy.remove('warning');
+              }
+            }
+            return copy;
+          }).toList();
+        } else if (parsedStock > 0 && _initialExpiryDate != null) {
+          final mutation = PerishableBatchUtils.addBatch(
+            const [],
+            quantity: parsedStock,
+            branchId: targetBranch,
+            unit: _unit,
+            costPerUnit: parsedCost,
+            receivedAt: TimeUtils.nowQatar(),
+            sourceType: 'ingredient_initial_stock',
+            sourceId: docId,
+            batchId: _initialBatchIdCtr.text.trim().isNotEmpty
+                ? _initialBatchIdCtr.text.trim()
+                : null,
+            expiryDate: _initialExpiryDate,
+            shelfLifeDaysSnapshot: parsedShelfLife,
+          );
+          branchExpiryBatches[targetBranch] = mutation.batches;
         }
       } else {
         branchExpiryBatches = {};
@@ -744,17 +772,21 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
       onBarcodeScanned: (barcode) {
         _applyScannedBarcode(barcode);
       },
-      child: Container(
-        padding: EdgeInsets.only(
-          left: 24,
-          right: 24,
-          top: 24,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 24,
-        ),
-        decoration: BoxDecoration(
-          color: context.appColors.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: Container(
+            padding: EdgeInsets.only(
+              left: 24,
+              right: 24,
+              top: 24,
+              bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            ),
+            decoration: BoxDecoration(
+              color: context.appColors.surface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+            ),
         child: Form(
           key: _formKey,
           child: SingleChildScrollView(
@@ -1468,7 +1500,9 @@ class _IngredientFormSheetState extends State<IngredientFormSheet> {
           ),
         ),
       ),
-    );
+    ),
+  ),
+);
   }
 
   Widget _buildAdvancedSettingsSection() {

@@ -1060,7 +1060,8 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                           const SizedBox(height: 16),
                         if (showAlerts)
                           _buildPremiumWrapper(
-                            const AnomalyAlertsBanner(
+                            AnomalyAlertsBanner(
+                              branchIds: branchIds,
                               margin: EdgeInsets.zero,
                             ),
                             premiumShadow,
@@ -1395,16 +1396,6 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
       fontWeight: FontWeight.w900,
       letterSpacing: -0.5,
       color: context.appColors.textPrimary,
-    );
-  }
-
-  Widget _buildSectionTitle(BuildContext context, String title, bool isDark) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 8),
-      child: Text(
-        title,
-        style: _sectionTitleStyle(context),
-      ),
     );
   }
 
@@ -3651,7 +3642,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     final orderType = rawOrderType.isEmpty ? 'delivery' : rawOrderType;
     final amount = SafeFirestoreValue.number(data['totalAmount']);
 
-    final statusColor = _getStatusColor(status);
+    final statusColor = _getStatusColor(status, orderType: orderType);
     final typeIcon = _getOrderTypeIcon(orderType);
 
     return Container(
@@ -3758,7 +3749,7 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        AppConstants.getStatusDisplayText(status).toUpperCase(),
+                        AppConstants.getStatusDisplayText(status, orderType: orderType).toUpperCase(),
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w800,
@@ -3839,8 +3830,14 @@ class _DashboardScreenLargeState extends State<DashboardScreenLarge>
     }
   }
 
-  Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
+  Color _getStatusColor(String status, {String? orderType}) {
+    final statusLower = status.toLowerCase();
+    if (statusLower == 'needs_rider_assignment' &&
+        orderType != null &&
+        !AppConstants.isDeliveryOrder(orderType)) {
+      return Colors.teal;
+    }
+    switch (statusLower) {
       case 'delivered':
       case 'completed':
       case 'paid':

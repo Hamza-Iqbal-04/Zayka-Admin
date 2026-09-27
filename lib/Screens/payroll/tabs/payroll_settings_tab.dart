@@ -1015,19 +1015,13 @@ class _PayrollSettingsTabState extends State<PayrollSettingsTab>
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                const Icon(Icons.weekend, size: 16, color: Color(0xFF8B5CF6)),
-                const SizedBox(width: 8),
-                Text(
-                  'Weekend Configuration',
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                    color: theme.textTheme.bodyLarge?.color,
-                  ),
-                ),
-              ],
+            Text(
+              'Weekend Configuration',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+                color: theme.textTheme.bodyLarge?.color,
+              ),
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -1302,22 +1296,8 @@ class _PayrollSettingsActionBar extends StatelessWidget {
               ),
             ],
           );
-          final saveButton = ElevatedButton.icon(
+          final saveButton = ElevatedButton(
             onPressed: isSaving || isDeleting ? null : onSave,
-            icon: isSaving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.save_rounded),
-            label: Text(
-              isGlobal ? 'Save Global Rules' : 'Save Branch Rules',
-              textAlign: TextAlign.center,
-            ),
             style: ElevatedButton.styleFrom(
               backgroundColor: primaryColor,
               foregroundColor: colors.onPrimary,
@@ -1328,36 +1308,42 @@ class _PayrollSettingsActionBar extends StatelessWidget {
               elevation: 0,
               textStyle: const TextStyle(
                 fontSize: 13,
-                fontWeight: FontWeight.w900,
+                fontWeight: FontWeight.w800,
               ),
             ),
+            child: isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Text(
+                    isGlobal ? 'Save Global Rules' : 'Save Branch Rules',
+                    textAlign: TextAlign.center,
+                  ),
           );
-          final discardButton = OutlinedButton.icon(
+          final discardButton = OutlinedButton(
             onPressed: isSaving || isDeleting ? null : onDiscard,
-            icon: Icon(Icons.undo_rounded, color: colors.textMuted, size: 18),
-            label: Text('Discard',
-                style: TextStyle(color: colors.textMuted)),
             style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 17),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
               side: BorderSide(color: colors.border),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
               ),
             ),
-          );
-          final revertButton = OutlinedButton.icon(
-            onPressed: isSaving || isDeleting ? null : onRemoveOverride,
-            icon: isDeleting
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : Icon(Icons.restore_rounded, color: colors.danger),
-            label: Text(
-              'Revert to Default',
-              style: TextStyle(color: colors.danger),
+            child: Text(
+              'Discard',
+              style: TextStyle(
+                color: colors.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
+          );
+          final revertButton = OutlinedButton(
+            onPressed: isSaving || isDeleting ? null : onRemoveOverride,
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
               side: BorderSide(color: colors.danger.withValues(alpha: 0.6)),
@@ -1365,6 +1351,19 @@ class _PayrollSettingsActionBar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(14),
               ),
             ),
+            child: isDeleting
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    'Revert to Default',
+                    style: TextStyle(
+                      color: colors.danger,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
           );
 
           if (compact) {
@@ -1434,31 +1433,18 @@ class _SettingsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: primaryColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, size: 18, color: primaryColor),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(title.toUpperCase(),
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0,
-                        color: colors.textMuted),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis),
-              ),
-            ],
+          Text(
+            title.toUpperCase(),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.6,
+              color: colors.textSecondary,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
           ...children,
         ],
       ),
@@ -1469,7 +1455,7 @@ class _SettingsCard extends StatelessWidget {
 class _ToggleRow extends StatelessWidget {
   final String title;
   final String subtitle;
-  final IconData icon;
+  final IconData? icon;
   final Color color;
   final bool value;
   final ValueChanged<bool> onChanged;
@@ -1477,7 +1463,7 @@ class _ToggleRow extends StatelessWidget {
   const _ToggleRow({
     required this.title,
     required this.subtitle,
-    required this.icon,
+    this.icon,
     required this.color,
     required this.value,
     required this.onChanged,
@@ -1492,29 +1478,29 @@ class _ToggleRow extends StatelessWidget {
         final copy = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Icon(icon, size: 18, color: color),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(title,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                          color: colors.textPrimary)),
-                ),
-              ],
+            Text(
+              title,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+                color: colors.textPrimary,
+              ),
             ),
             const SizedBox(height: 4),
-            Text(subtitle,
-                style: TextStyle(
-                    fontSize: 12, color: colors.textMuted, height: 1.4)),
+            Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.textMuted,
+                height: 1.4,
+              ),
+            ),
           ],
         );
         final switchControl = Switch(
           value: value,
           onChanged: onChanged,
-          activeColor: color,
+          activeThumbColor: color,
         );
 
         if (compact) {
@@ -1544,7 +1530,7 @@ class _SliderRow extends StatelessWidget {
   final String label;
   final int value, min, max;
   final String unit, hint;
-  final IconData icon;
+  final IconData? icon;
   final Color color;
   final ValueChanged<int> onChanged;
 
@@ -1554,7 +1540,7 @@ class _SliderRow extends StatelessWidget {
     required this.min,
     required this.max,
     required this.unit,
-    required this.icon,
+    this.icon,
     required this.color,
     required this.hint,
     required this.onChanged,
@@ -1569,21 +1555,15 @@ class _SliderRow extends StatelessWidget {
         LayoutBuilder(
           builder: (context, constraints) {
             final compact = constraints.maxWidth < 460;
-            final labelRow = Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: color),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(label,
-                      style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                          color: colors.textPrimary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                ),
-              ],
+            final labelWidget = Text(
+              label,
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 14,
+                color: colors.textPrimary,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             );
             final valueBadge = Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -1601,7 +1581,7 @@ class _SliderRow extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  labelRow,
+                  labelWidget,
                   const SizedBox(height: 8),
                   valueBadge,
                 ],
@@ -1610,7 +1590,7 @@ class _SliderRow extends StatelessWidget {
 
             return Row(
               children: [
-                Expanded(child: labelRow),
+                Expanded(child: labelWidget),
                 const SizedBox(width: 12),
                 valueBadge,
               ],

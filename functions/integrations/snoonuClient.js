@@ -344,6 +344,7 @@ function mapSnoonuOrder(rawOrder, branchStoreIds = {}) {
         totalAmount,
         deliveryFee,
         discountAmount: discount,
+        discountFundedBy: toStr(rawOrder.billing?.discount_funded_by || "aggregator"),
         paymentMethod: "aggregator_collected",
         orderType: "delivery",
         status: "pending",

@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../constants.dart';
 import '../pos/pos_models.dart';
 import 'wallet_service.dart';
 
@@ -116,6 +118,96 @@ class WalletPosPaymentSettlement {
     ).catchError((error) {
       debugPrint('Wallet hold release failed ($reason): $error');
     }));
+  }
+
+  /// Robustly reverts wallet points or releases active holds when an order is cancelled.
+  Future<void> refundOrReleaseForOrder({
+    required String orderId,
+    String? branchId,
+    String reason = 'order_cancelled',
+    String source = 'pos',
+  }) async {
+    final cleanOrderId = orderId.trim();
+    if (cleanOrderId.isEmpty) return;
+
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(cleanOrderId)
+          .get();
+      if (!doc.exists) return;
+      final data = doc.data() ?? <String, dynamic>{};
+
+      // Extract all wallet hold IDs associated with this order
+      final holdIds = <String>{};
+      final rawHoldIds = data['walletHoldIds'] ?? data['walletCaptureHoldIds'];
+      if (rawHoldIds is Iterable) {
+        for (final id in rawHoldIds) {
+          final s = id?.toString().trim() ?? '';
+          if (s.isNotEmpty) holdIds.add(s);
+        }
+      }
+
+      final payments = data['payments'];
+      if (payments is Iterable) {
+        for (final p in payments) {
+          if (p is Map) {
+            final hId = p['walletHoldId']?.toString().trim() ?? '';
+            if (hId.isNotEmpty) holdIds.add(hId);
+            if (p['splits'] is Iterable) {
+              for (final sp in (p['splits'] as Iterable)) {
+                if (sp is Map) {
+                  final sphId = sp['walletHoldId']?.toString().trim() ?? '';
+                  if (sphId.isNotEmpty) holdIds.add(sphId);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (holdIds.isEmpty) return;
+
+      final targetBranchId = (branchId != null && branchId.trim().isNotEmpty)
+          ? branchId.trim()
+          : (data['branchId']?.toString() ??
+              (data['branchIds'] is List && (data['branchIds'] as List).isNotEmpty
+                  ? (data['branchIds'] as List).first.toString()
+                  : ''));
+
+      for (final holdId in holdIds) {
+        try {
+          final holdDoc = await FirebaseFirestore.instance
+              .collection('wallet_holds')
+              .doc(holdId)
+              .get();
+          final holdData = holdDoc.data() ?? {};
+          final status = holdData['status']?.toString().toLowerCase();
+
+          if (status == 'captured') {
+            await _walletService.refundTransaction(
+              operationId: 'wallet_refund_cancel_${cleanOrderId}_$holdId',
+              holdId: holdId,
+              branchId: targetBranchId,
+              orderId: cleanOrderId,
+              orderIds: [cleanOrderId],
+              reason: 'Order $cleanOrderId cancelled: $reason',
+            );
+          } else if (status == 'active') {
+            await _walletService.releaseRedemptionHold(
+              operationId: 'wallet_release_cancel_${cleanOrderId}_$holdId',
+              holdId: holdId,
+              branchId: targetBranchId,
+              reason: 'order_cancelled',
+            );
+          }
+        } catch (e) {
+          debugPrint('⚠️ Wallet hold refund/release failed for hold $holdId: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ Failed to process wallet refund for order $cleanOrderId: $e');
+    }
   }
 
   String _captureOperationId({

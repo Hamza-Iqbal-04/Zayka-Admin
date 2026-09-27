@@ -60,6 +60,9 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   }
 
   void initialize(String restaurantId, {String restaurantName = "Restaurant"}) {
+    if (_restaurantId == restaurantId && _branchSubscription != null) {
+      return;
+    }
     _restaurantId = restaurantId;
     _restaurantName = restaurantName;
 
@@ -68,7 +71,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     _startListeningToRestaurantStatus();
 
     _timer?.cancel();
-    // Timer runs every 30 seconds instead of every second to save battery
+    // Timer runs every 15 seconds for timely transition awareness
     _timer = Timer.periodic(_timerInterval, (timer) {
       if (_isActive) {
         _recalculateScheduleStatus();
@@ -263,7 +266,7 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   /// Manually toggles the restaurant status.
   /// This should only be called by User Interaction (e.g. Tapping the Switch in Settings),
   /// NEVER by the automatic timer.
-  Future<void> toggleRestaurantStatus(bool newStatus) async {
+  Future<void> toggleRestaurantStatus(bool newStatus, {String? actorName}) async {
     if (_restaurantId == null) return;
 
     _isToggling = true;
@@ -273,12 +276,28 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
       final result = await setBranchOpenStatus(
         branchId: _restaurantId!,
         isOpen: newStatus,
+        actorName: actorName,
       );
+      _dbIsOpen = result['isOpen'] == true;
+      if (result.containsKey('isScheduledOpen')) {
+        _isScheduleOpen = result['isScheduledOpen'] == true;
+      }
+      if (newStatus == true && !_isScheduleOpen) {
+        _manuallyOpened = true;
+        _manuallyClosed = false;
+      } else if (newStatus == false && _isScheduleOpen) {
+        _manuallyClosed = true;
+        _manuallyOpened = false;
+      } else {
+        _manuallyOpened = false;
+        _manuallyClosed = false;
+      }
       _statusReason = result['statusReason']?.toString();
       _nextStatusTransitionAt =
           _readDateTime(result['nextStatusTransitionAt']);
+      _recalculateScheduleStatus();
     } catch (e) {
-      // Revert is handled by listener mostly, but we can notify error
+      _recalculateScheduleStatus();
       rethrow;
     } finally {
       _isToggling = false;
@@ -368,6 +387,39 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
     } catch (_) {
       return tz.local;
     }
+  }
+
+  /// Public static helper to evaluate whether workingHours indicate open at targetTime in timeZone
+  static bool checkDayScheduleStatic({
+    required Map<String, dynamic> workingHours,
+    DateTime? targetTime,
+    String timeZoneName = 'UTC',
+    List<dynamic>? holidayClosures,
+  }) {
+    tz_data.initializeTimeZones();
+    final location = _safeGetLocation(timeZoneName);
+    final now = targetTime != null
+        ? tz.TZDateTime.from(targetTime, location)
+        : tz.TZDateTime.now(location);
+
+    if (holidayClosures != null && holidayClosures.isNotEmpty) {
+      final nowUtc = now.toUtc();
+      for (var holiday in holidayClosures) {
+        if (holiday is Map) {
+          final start =
+              DateTime.tryParse(holiday['startDate']?.toString() ?? '');
+          final end = DateTime.tryParse(holiday['endDate']?.toString() ?? '');
+          if (start != null && end != null) {
+            if (!nowUtc.isBefore(start) && !nowUtc.isAfter(end)) {
+              return false; // Active holiday closure
+            }
+          }
+        }
+      }
+    }
+
+    return _checkDayScheduleStatic(now, 0, workingHours) ||
+        _checkDayScheduleStatic(now, -1, workingHours);
   }
 
   /// Static version of schedule check for a specific day
@@ -515,34 +567,175 @@ class RestaurantStatusService with ChangeNotifier, WidgetsBindingObserver {
   static Future<Map<String, dynamic>> setBranchOpenStatus({
     required String branchId,
     required bool isOpen,
+    String? actorName,
   }) async {
-    final callable = _functions.httpsCallable('branchSetOpenStatus');
-    final result = await callable.call({
-      'branchId': branchId,
-      'isOpen': isOpen,
-      'operationId':
-          'manual_${branchId}_${isOpen ? 'open' : 'close'}_${DateTime.now().millisecondsSinceEpoch}',
-    });
-    if (result.data is Map) {
-      return Map<String, dynamic>.from(result.data as Map);
+    try {
+      final callable = _functions.httpsCallable('branchSetOpenStatus');
+      final result = await callable.call({
+        'branchId': branchId,
+        'isOpen': isOpen,
+        'operationId':
+            'manual_${branchId}_${isOpen ? 'open' : 'close'}_${DateTime.now().millisecondsSinceEpoch}',
+      });
+      if (result.data is Map) {
+        final resMap = Map<String, dynamic>.from(result.data as Map);
+        try {
+          final branchRef = FirebaseFirestore.instance
+              .collection(AppConstants.collectionBranch)
+              .doc(branchId);
+          final actionDesc =
+              isOpen ? 'Manually Opened Restaurant' : 'Manually Closed Restaurant';
+          await branchRef.collection('changeLogs').add({
+            'description': actionDesc,
+            'user': actorName ?? 'Staff',
+            'usedBy': actorName ?? 'Staff',
+            'timestamp': FieldValue.serverTimestamp(),
+            'isOpen': isOpen,
+            'isScheduledOpen': resMap['isScheduledOpen'] ?? isOpen,
+            'statusReason': resMap['statusReason'] ?? actionDesc,
+          });
+        } catch (_) {}
+        return resMap;
+      }
+      return <String, dynamic>{'isOpen': isOpen};
+    } catch (e) {
+      debugPrint('branchSetOpenStatus fallback to direct write: $e');
+      final branchRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionBranch)
+          .doc(branchId);
+      final scheduleStatus = await checkBranchScheduleStatus(branchId);
+      final isScheduleOpen = scheduleStatus['isScheduleOpen'] == true;
+      final updateData = buildStatusUpdateData(isOpen, isScheduleOpen);
+      if (actorName != null && actorName.isNotEmpty) {
+        updateData['statusUpdatedBy'] = actorName;
+      }
+      final actionDesc =
+          isOpen ? 'Manually Opened Restaurant' : 'Manually Closed Restaurant';
+      updateData['statusReason'] = updateData['statusReason'] ?? actionDesc;
+      await branchRef.set(updateData, SetOptions(merge: true));
+
+      try {
+        await branchRef.collection('changeLogs').add({
+          'description': actionDesc,
+          'user': actorName ?? 'Staff',
+          'usedBy': actorName ?? 'Staff',
+          'timestamp': FieldValue.serverTimestamp(),
+          'isOpen': isOpen,
+          'isScheduledOpen': isScheduleOpen,
+          'statusReason': updateData['statusReason'],
+        });
+        await branchRef.collection('statusHistory').add({
+          'fromStatus': !isOpen,
+          'toStatus': isOpen,
+          'reason': updateData['statusReason'],
+          'triggeredBy': actorName ?? 'Staff',
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+      } catch (_) {}
+
+      return <String, dynamic>{
+        'branchId': branchId,
+        'isOpen': isOpen,
+        'isScheduledOpen': isScheduleOpen,
+        'statusReason': updateData['statusReason'],
+      };
     }
-    return <String, dynamic>{'isOpen': isOpen};
   }
 
   static Future<Map<String, dynamic>> updateTimingConfig({
     required String branchId,
     required Map<String, dynamic> updates,
     required String description,
+    String? actorName,
   }) async {
-    final callable = _functions.httpsCallable('branchUpdateTimingConfig');
-    final result = await callable.call({
-      'branchId': branchId,
-      'updates': updates,
-      'description': description,
-    });
-    if (result.data is Map) {
-      return Map<String, dynamic>.from(result.data as Map);
+    Map<String, dynamic>? cloudResult;
+    try {
+      final callable = _functions.httpsCallable('branchUpdateTimingConfig');
+      final result = await callable.call({
+        'branchId': branchId,
+        'updates': updates,
+        'description': description,
+      });
+      if (result.data is Map) {
+        cloudResult = Map<String, dynamic>.from(result.data as Map);
+      }
+    } catch (e) {
+      debugPrint('branchUpdateTimingConfig fallback to direct write: $e');
     }
-    return <String, dynamic>{'updated': true};
+
+    final branchRef = FirebaseFirestore.instance
+        .collection(AppConstants.collectionBranch)
+        .doc(branchId);
+
+    if (cloudResult != null) {
+      try {
+        await branchRef.collection('changeLogs').add({
+          'description': description,
+          'user': actorName ?? 'Staff',
+          'usedBy': actorName ?? 'Staff',
+          'timestamp': FieldValue.serverTimestamp(),
+          'updates': updates,
+          'isOpen': cloudResult['isOpen'],
+          'isScheduledOpen': cloudResult['isScheduledOpen'],
+        });
+      } catch (_) {}
+      return cloudResult;
+    }
+
+    final docSnap = await branchRef.get();
+    final docData = docSnap.data() ?? {};
+    final mergedWorkingHours = updates['workingHours'] is Map
+        ? Map<String, dynamic>.from(updates['workingHours'] as Map)
+        : (docData['workingHours'] is Map
+            ? Map<String, dynamic>.from(docData['workingHours'] as Map)
+            : <String, dynamic>{});
+    final timezone =
+        (updates['timezone'] ?? docData['timezone'] ?? 'Asia/Qatar').toString();
+
+    final location = _safeGetLocation(timezone);
+    final now = tz.TZDateTime.now(location);
+    final isScheduleOpen =
+        _checkDayScheduleStatic(now, 0, mergedWorkingHours) ||
+            _checkDayScheduleStatic(now, -1, mergedWorkingHours);
+
+    final directPayload = Map<String, dynamic>.from(updates);
+    directPayload['timingUpdatedAt'] = FieldValue.serverTimestamp();
+    directPayload['updatedAt'] = FieldValue.serverTimestamp();
+    if (actorName != null && actorName.isNotEmpty) {
+      directPayload['timingUpdatedBy'] = actorName;
+    }
+
+    if (updates.containsKey('workingHours') ||
+        updates.containsKey('holidayClosures')) {
+      directPayload['isOpen'] = isScheduleOpen;
+      directPayload['isScheduledOpen'] = isScheduleOpen;
+      directPayload['manuallyOpened'] = false;
+      directPayload['manuallyClosed'] = false;
+      directPayload['statusReason'] = isScheduleOpen
+          ? 'Opened (Schedule Active)'
+          : 'Closed (Schedule Active)';
+      directPayload['lastStatusUpdate'] = FieldValue.serverTimestamp();
+    }
+
+    await branchRef.set(directPayload, SetOptions(merge: true));
+
+    try {
+      await branchRef.collection('changeLogs').add({
+        'description': description,
+        'user': actorName ?? 'Staff',
+        'usedBy': actorName ?? 'Staff',
+        'timestamp': FieldValue.serverTimestamp(),
+        'updates': updates,
+        'isOpen': directPayload['isOpen'] ?? isScheduleOpen,
+        'isScheduledOpen': isScheduleOpen,
+      });
+    } catch (_) {}
+
+    return <String, dynamic>{
+      'branchId': branchId,
+      'updated': true,
+      'isOpen': directPayload['isOpen'] ?? isScheduleOpen,
+      'isScheduledOpen': isScheduleOpen,
+    };
   }
 }

@@ -1,10 +1,12 @@
 import 'dart:typed_data';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import '../../Models/IngredientModel.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
@@ -32,6 +34,10 @@ class _ReceivePurchaseOrderScreenState
   final Map<int, FocusNode> _receivedQtyFocusNodes = {};
   final Map<int, TextEditingController> _discrepancyNoteCtrls = {};
   final Map<int, Set<String>> _discrepancyFlags = {};
+  final Map<String, IngredientModel> _ingredientCache = {};
+  final Map<int, DateTime?> _expiryDates = {};
+  final Map<int, bool> _isCustomExpiry = {};
+  final Map<int, TextEditingController> _lotNumberCtrls = {};
   bool _isSaving = false;
   bool _fullReceipt = true;
   bool _userExplicitlySetFullReceipt = false;
@@ -52,6 +58,49 @@ class _ReceivePurchaseOrderScreenState
     if (!_serviceInitialized) {
       _serviceInitialized = true;
       _service = Provider.of<PurchaseOrderService>(context, listen: false);
+      _loadIngredients();
+    }
+  }
+
+  Future<void> _loadIngredients() async {
+    final ingService = Provider.of<IngredientService>(context, listen: false);
+    final ids = _lineItems
+        .map((item) => (item['ingredientId'] ?? '').toString().trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (ids.isEmpty) return;
+    try {
+      final futures = ids.map((id) => ingService.getIngredient(id));
+      final results = await Future.wait(futures);
+      for (final ing in results) {
+        if (ing != null) {
+          _ingredientCache[ing.id] = ing;
+        }
+      }
+      _initializeExpiryDates();
+    } catch (e) {
+      debugPrint('Error loading ingredients for PO receipt: $e');
+    }
+  }
+
+  void _initializeExpiryDates() {
+    for (var i = 0; i < _lineItems.length; i++) {
+      if (_isCustomExpiry[i] == true) continue;
+      final ingredientId =
+          (_lineItems[i]['ingredientId'] ?? '').toString().trim();
+      final ing = _ingredientCache[ingredientId];
+      if (ing != null && ing.shelfLifeDays != null && ing.shelfLifeDays! > 0) {
+        _expiryDates[i] = _receivedDate.add(Duration(days: ing.shelfLifeDays!));
+      } else if (_lineItems[i]['expiryDate'] != null) {
+        final raw = _lineItems[i]['expiryDate'];
+        if (raw is Timestamp) {
+          _expiryDates[i] = raw.toDate();
+        } else if (raw is DateTime) {
+          _expiryDates[i] = raw;
+        } else if (raw is String) {
+          _expiryDates[i] = DateTime.tryParse(raw);
+        }
+      }
     }
   }
 
@@ -78,6 +127,23 @@ class _ReceivePurchaseOrderScreenState
       _discrepancyFlags[i] = Set<String>.from(
         _lineItems[i]['discrepancyFlags'] as List? ?? const [],
       );
+      _lotNumberCtrls[i] = TextEditingController(
+        text: (_lineItems[i]['vendorBatchNumber'] ??
+                _lineItems[i]['lotNumber'] ??
+                '')
+            .toString(),
+      );
+      _isCustomExpiry[i] = false;
+
+      final rawExpiry = _lineItems[i]['expiryDate'];
+      if (rawExpiry is Timestamp) {
+        _expiryDates[i] = rawExpiry.toDate();
+      } else if (rawExpiry is DateTime) {
+        _expiryDates[i] = rawExpiry;
+      } else if (rawExpiry is String) {
+        _expiryDates[i] = DateTime.tryParse(rawExpiry);
+      }
+
       if (alreadyReceived + defaultReceiveNow < ordered - 0.0001) {
         allFulfilled = false;
       }
@@ -113,6 +179,9 @@ class _ReceivePurchaseOrderScreenState
       f.dispose();
     }
     for (final c in _discrepancyNoteCtrls.values) {
+      c.dispose();
+    }
+    for (final c in _lotNumberCtrls.values) {
       c.dispose();
     }
     super.dispose();
@@ -277,7 +346,7 @@ class _ReceivePurchaseOrderScreenState
                       border: Border(left: BorderSide(color: colors.border)),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.02),
+                          color: Colors.black.withValues(alpha: 0.02),
                           blurRadius: 10,
                           offset: const Offset(-4, 0),
                         ),
@@ -683,6 +752,7 @@ class _ReceivePurchaseOrderScreenState
                       ],
                     ),
                   ),
+                  _buildDockExpiryAndLotSection(index, row, receivingNowQty),
                   if (hasDiscrepancy)
                     Container(
                       padding: const EdgeInsets.all(16),
@@ -718,6 +788,8 @@ class _ReceivePurchaseOrderScreenState
                               _flagChip(index, 'Wrong Item', 'wrong_item'),
                               _flagChip(
                                   index, 'Over Delivered', 'over_delivery'),
+                              _flagChip(
+                                  index, 'Short Shelf Life', 'short_shelf_life'),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -735,6 +807,332 @@ class _ReceivePurchaseOrderScreenState
           );
         }),
       ],
+    );
+  }
+
+  Widget _buildDockExpiryAndLotSection(
+    int index,
+    Map<String, dynamic> row,
+    double receivingNowQty,
+  ) {
+    if (receivingNowQty <= 0) return const SizedBox.shrink();
+
+    final colors = context.appColors;
+    final ingredientId = (row['ingredientId'] ?? '').toString().trim();
+    final ing = _ingredientCache[ingredientId];
+    final isPerishable = ing?.isPerishable ?? false;
+    final shelfLifeDays = ing?.shelfLifeDays;
+    final currentExpiry = _expiryDates[index];
+    final isCustom = _isCustomExpiry[index] == true;
+    final lotCtrl = _lotNumberCtrls[index] ?? TextEditingController();
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final expiryOnlyDate = currentExpiry != null
+        ? DateTime(currentExpiry.year, currentExpiry.month, currentExpiry.day)
+        : null;
+    final isExpired =
+        expiryOnlyDate != null && expiryOnlyDate.isBefore(today);
+    final daysToExpiry = expiryOnlyDate?.difference(today).inDays;
+    final isShortShelfLife =
+        !isExpired && daysToExpiry != null && daysToExpiry <= 2;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surfaceSubtle.withValues(alpha: 0.5),
+        border: Border(
+          top: BorderSide(color: colors.border.withValues(alpha: 0.6)),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isPerishable ? Icons.eco_outlined : Icons.fact_check_outlined,
+                size: 15,
+                color: isPerishable ? Colors.green.shade700 : colors.primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                isPerishable ? 'Perishable Batch & Expiry' : 'Dock Lot & Expiry',
+                style: GoogleFonts.inter(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                  color: colors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (isCustom)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: colors.primary.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                        color: colors.primary.withValues(alpha: 0.25)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Label Override',
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
+                      ),
+                      if (shelfLifeDays != null && shelfLifeDays > 0) ...[
+                        const SizedBox(width: 4),
+                        InkWell(
+                          onTap: () {
+                            setState(() {
+                              _isCustomExpiry[index] = false;
+                              _expiryDates[index] = _receivedDate
+                                  .add(Duration(days: shelfLifeDays));
+                            });
+                          },
+                          child: Icon(Icons.refresh,
+                              size: 12, color: colors.primary),
+                        ),
+                      ],
+                    ],
+                  ),
+                )
+              else if (shelfLifeDays != null && shelfLifeDays > 0)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    'Default: ${shelfLifeDays}d shelf life',
+                    style: GoogleFonts.inter(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.green.shade800,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 480;
+              final expiryField = InkWell(
+                onTap: () async {
+                  final initial = currentExpiry ??
+                      _receivedDate
+                          .add(Duration(days: shelfLifeDays ?? 30));
+                  final picked = await showDatePicker(
+                    context: context,
+                    initialDate: initial,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2100),
+                    helpText: 'Select Printed Expiry Date',
+                  );
+                  if (picked != null) {
+                    setState(() {
+                      _expiryDates[index] = picked;
+                      _isCustomExpiry[index] = true;
+                    });
+                  }
+                },
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isExpired
+                          ? Colors.redAccent
+                          : (isShortShelfLife
+                              ? Colors.orange
+                              : colors.border),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.calendar_today_outlined,
+                        size: 16,
+                        color: isExpired
+                            ? Colors.redAccent
+                            : (isShortShelfLife
+                                ? Colors.orange
+                                : colors.textMuted),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Expiry Date',
+                              style: GoogleFonts.inter(
+                                fontSize: 10,
+                                color: colors.textMuted,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              currentExpiry != null
+                                  ? DateFormat('dd MMM, yyyy')
+                                      .format(currentExpiry)
+                                  : 'Select Expiry Date',
+                              style: GoogleFonts.inter(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: currentExpiry != null
+                                    ? colors.textPrimary
+                                    : colors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.edit_calendar_outlined,
+                          size: 16, color: colors.textMuted),
+                    ],
+                  ),
+                ),
+              );
+
+              final lotField = _buildTextInput(
+                controller: lotCtrl,
+                label: 'Vendor Lot / Batch # (optional)',
+                icon: Icons.qr_code_2_outlined,
+                maxLines: 1,
+              );
+
+              if (isNarrow) {
+                return Column(
+                  children: [
+                    expiryField,
+                    const SizedBox(height: 8),
+                    lotField,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 5, child: expiryField),
+                  const SizedBox(width: 10),
+                  Expanded(flex: 6, child: lotField),
+                ],
+              );
+            },
+          ),
+          if (isExpired) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.cancel_outlined,
+                      color: Colors.redAccent, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Warning: Expiry date is in the past (${daysToExpiry?.abs()} days ago)!',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.red.shade900,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      _qtyControllerFor(index, 0).text = '0';
+                      _flagsFor(index).add('damaged');
+                      _flagsFor(index).add('short_shelf_life');
+                      _discrepancyControllerFor(index).text =
+                          'Rejected at dock: Product is expired (Exp: ${DateFormat('dd MMM yyyy').format(currentExpiry!)}).';
+                      _recalculateFullReceipt();
+                      setState(() {});
+                    },
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: Colors.red.shade900,
+                    ),
+                    child: const Text('Reject Line (0 Qty)'),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (isShortShelfLife) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(8),
+                border:
+                    Border.all(color: Colors.orange.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.warning_amber_rounded,
+                      color: Colors.orange.shade800, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Short Shelf Life: Only ${daysToExpiry == 0 ? "today" : "$daysToExpiry days"} remaining!',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.orange.shade900,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      _flagsFor(index).add('short_shelf_life');
+                      final existingNote =
+                          _discrepancyControllerFor(index).text.trim();
+                      final shortNote =
+                          'Short shelf life alert: Delivered with only $daysToExpiry days remaining.';
+                      if (!existingNote.contains('Short shelf life')) {
+                        _discrepancyControllerFor(index).text =
+                            existingNote.isEmpty
+                                ? shortNote
+                                : '$existingNote • $shortNote';
+                      }
+                      setState(() {});
+                    },
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: Colors.orange.shade900,
+                    ),
+                    child: const Text('Flag Discrepancy'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -812,7 +1210,12 @@ class _ReceivePurchaseOrderScreenState
                 firstDate: DateTime.now().subtract(const Duration(days: 365)),
                 lastDate: DateTime.now().add(const Duration(days: 365)),
               );
-              if (picked != null) setState(() => _receivedDate = picked);
+              if (picked != null) {
+                setState(() {
+                  _receivedDate = picked;
+                  _initializeExpiryDates();
+                });
+              }
             },
           ),
           const SizedBox(height: 8),
@@ -1214,6 +1617,61 @@ class _ReceivePurchaseOrderScreenState
     final userName = user.userEmail;
     setState(() => _isSaving = true);
     try {
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+      final expiredItemNames = <String>[];
+      for (final entry in _lineItems.asMap().entries) {
+        final i = entry.key;
+        final r = entry.value;
+        final receivingNowQty = _safeDouble(_qtyControllerFor(i, 0).text);
+        final exp = _expiryDates[i];
+        if (receivingNowQty > 0 && exp != null) {
+          final expDay = DateTime(exp.year, exp.month, exp.day);
+          if (expDay.isBefore(today)) {
+            expiredItemNames.add(
+                '${r['ingredientName']} (Exp: ${DateFormat('dd MMM yyyy').format(exp)})');
+          }
+        }
+      }
+
+      if (expiredItemNames.isNotEmpty) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: Colors.redAccent),
+                SizedBox(width: 8),
+                Text('Accept Expired Stock?'),
+              ],
+            ),
+            content: Text(
+              'The following item(s) have an expiration date in the past:\n\n'
+              '${expiredItemNames.map((n) => '• $n').join('\n')}\n\n'
+              'Accepting expired stock is a food safety risk. Do you want to proceed?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel & Review'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.redAccent,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Accept Anyway'),
+              ),
+            ],
+          ),
+        );
+        if (proceed != true) {
+          if (mounted) setState(() => _isSaving = false);
+          return;
+        }
+      }
+
       final rows = <Map<String, dynamic>>[];
       final overReceivedRows = <Map<String, dynamic>>[];
       var totalReceivingNow = 0.0;
@@ -1243,10 +1701,14 @@ class _ReceivePurchaseOrderScreenState
         } else {
           _flagsFor(i).remove('over_delivery');
         }
+        final expDate = _expiryDates[i];
+        final lotText = _lotNumberCtrls[i]?.text.trim() ?? '';
         final receivedRow = {
           ...r,
           'receivedQty': newTotalReceived,
           'thisDeliveryQty': receivingNowQty,
+          if (expDate != null) 'expiryDate': Timestamp.fromDate(expDate),
+          if (lotText.isNotEmpty) 'vendorBatchNumber': lotText,
           'discrepancyFlags':
               hasDiscrepancy ? _flagsFor(i).toList() : <String>[],
           'discrepancyNote':

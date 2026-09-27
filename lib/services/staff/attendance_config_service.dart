@@ -56,7 +56,9 @@ class AttendanceConfigService extends ChangeNotifier {
 
   void _onSnapshot(DocumentSnapshot snap) {
     if (!snap.exists) {
-      _createDefaults();
+      _setDefaultsInMemory();
+      isLoaded = true;
+      notifyListeners();
       return;
     }
     final d = HrSafety.map(snap.data());
@@ -68,8 +70,10 @@ class AttendanceConfigService extends ChangeNotifier {
         HrSafety.integer(d['overtime_trigger_minutes'], fallback: 10);
     autoAbsentAfterMinutes =
         HrSafety.integer(d['auto_absent_after_minutes'], fallback: 30);
+    if (autoAbsentAfterMinutes <= 0) autoAbsentAfterMinutes = 30;
     veryLateThresholdMinutes =
         HrSafety.integer(d['very_late_threshold_minutes'], fallback: 60);
+    if (veryLateThresholdMinutes <= 0) veryLateThresholdMinutes = 60;
     maxHoursPerDay = HrSafety.integer(d['max_hours_per_day'], fallback: 16);
     allowUnscheduled =
         d['allow_unscheduled'] is bool ? d['allow_unscheduled'] as bool : true;
@@ -84,28 +88,22 @@ class AttendanceConfigService extends ChangeNotifier {
     );
     if (!validation.allowed) {
       debugPrint('⚠️ Attendance config is malformed: ${validation.message}');
-      gracePeriodMinutes = 10;
-      earlyArrivalMinutes = 15;
-      overtimeTriggerMinutes = 10;
-      autoAbsentAfterMinutes = 30;
-      veryLateThresholdMinutes = 60;
-      maxHoursPerDay = 16;
+      _setDefaultsInMemory();
     }
     isLoaded = true;
     notifyListeners();
   }
 
-  Future<void> _createDefaults() async {
-    await _db.collection(_docPath).doc(_docId).set({
-      'grace_period_minutes': 10,
-      'early_arrival_minutes': 15,
-      'overtime_trigger_minutes': 10,
-      'auto_absent_after_minutes': 30,
-      'very_late_threshold_minutes': 60,
-      'max_hours_per_day': 16,
-      'allow_unscheduled': true,
-    }, SetOptions(merge: true));
+  void _setDefaultsInMemory() {
+    gracePeriodMinutes = 10;
+    earlyArrivalMinutes = 15;
+    overtimeTriggerMinutes = 10;
+    autoAbsentAfterMinutes = 30;
+    veryLateThresholdMinutes = 60;
+    maxHoursPerDay = 16;
+    allowUnscheduled = true;
   }
+
 
   // ── Public Write ─────────────────────────────────────────────────────────
 

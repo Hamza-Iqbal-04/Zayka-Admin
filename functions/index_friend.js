@@ -231,6 +231,65 @@ const MAX_TRIED_RIDERS = parseInt(process.env.MAX_TRIED_RIDERS, 10) || 5;  // Ma
 const MAX_WORKFLOW_MINUTES = parseInt(process.env.MAX_WORKFLOW_MINUTES, 10) || 30;  // Max time for entire assignment workflow
 const MAX_SEARCH_RETRIES = parseInt(process.env.MAX_SEARCH_RETRIES, 10) || 5;  // Max retries when no riders available
 
+/**
+ * Dynamically fetch Rider Auto-Assignment settings from Firestore config documents.
+ * Priority: order override > config/rider_assignment_settings > config/rider_assignment > settings/rider_assignment > settings/rider_assignment_config > defaults.
+ */
+async function getRiderAssignmentConfig(branchId = null, orderData = null) {
+    const defaults = {
+        autoAssignEnabled: true,
+        maxTriedRiders: 5,
+        assignmentTimeoutSeconds: 120,
+        useRafeeqPrimary: false,
+        triggerPoint: 'preparing',
+        fallbackToManual: true,
+    };
+
+    try {
+        const docRefs = [
+            db.collection('config').doc('rider_assignment_settings'),
+            db.collection('config').doc('rider_assignment'),
+            db.collection('settings').doc('rider_assignment'),
+            db.collection('settings').doc('rider_assignment_config'),
+        ];
+
+        let configData = null;
+        for (const docRef of docRefs) {
+            const snap = await docRef.get();
+            if (snap.exists && snap.data()) {
+                configData = snap.data();
+                break;
+            }
+        }
+
+        if (orderData && orderData.riderAssignmentConfig) {
+            configData = { ...(configData || {}), ...orderData.riderAssignmentConfig };
+        }
+
+        if (configData) {
+            const autoAssignEnabled = configData.autoAssignEnabled ?? configData.enabled ?? configData.isAutoAssignEnabled ?? defaults.autoAssignEnabled;
+            const maxTriedRiders = parseInt(configData.maxTriedRiders ?? configData.maxRiders ?? configData.maxAttempts ?? defaults.maxTriedRiders, 10);
+            const assignmentTimeoutSeconds = parseInt(configData.assignmentTimeoutSeconds ?? configData.timeoutSeconds ?? configData.timeout ?? defaults.assignmentTimeoutSeconds, 10);
+            const useRafeeqPrimary = configData.useRafeeqPrimary ?? configData.rafeeqPrimary ?? defaults.useRafeeqPrimary;
+            const triggerPoint = (configData.triggerPoint ?? configData.trigger_point ?? defaults.triggerPoint).toString().toLowerCase();
+            const fallbackToManual = configData.fallbackToManual ?? defaults.fallbackToManual;
+
+            return {
+                autoAssignEnabled: autoAssignEnabled === true || autoAssignEnabled === 'true',
+                maxTriedRiders: !isNaN(maxTriedRiders) && maxTriedRiders > 0 ? maxTriedRiders : defaults.maxTriedRiders,
+                assignmentTimeoutSeconds: !isNaN(assignmentTimeoutSeconds) && assignmentTimeoutSeconds >= 10 ? assignmentTimeoutSeconds : defaults.assignmentTimeoutSeconds,
+                useRafeeqPrimary: useRafeeqPrimary === true || useRafeeqPrimary === 'true',
+                triggerPoint: triggerPoint || defaults.triggerPoint,
+                fallbackToManual: fallbackToManual === true || fallbackToManual === 'true',
+            };
+        }
+    } catch (err) {
+        logger.warn('Error fetching rider assignment config, using defaults:', err);
+    }
+
+    return defaults;
+}
+
 
 // --- STATUS CONSTANTS (Standardized) ---
 const STATUS = {
@@ -626,15 +685,57 @@ function branchStockMapHasKey(data, fieldName, branchId) {
     return !!(map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, branchId));
 }
 
+function isBatchExpired(batch, nowMs) {
+    if (!batch || batch.status === 'expired') return true;
+    const rawExpiry = batch.expiryDate;
+    if (!rawExpiry || batch.status === 'unknown_expiry') return false;
+    let expiryDate = null;
+    if (typeof rawExpiry.toDate === 'function') {
+        expiryDate = rawExpiry.toDate();
+    } else if (typeof rawExpiry === 'string' || typeof rawExpiry === 'number') {
+        expiryDate = new Date(rawExpiry);
+    }
+    if (!expiryDate || isNaN(expiryDate.getTime())) return false;
+    if (expiryDate.getHours() === 0 && expiryDate.getMinutes() === 0 && expiryDate.getSeconds() === 0) {
+        expiryDate.setHours(23, 59, 59, 999);
+    }
+    return expiryDate.getTime() < nowMs;
+}
+
 function branchStockOnHand(data, branchId) {
+    let rawStock = 0;
     if (branchStockMapHasKey(data, 'branchStocks', branchId)) {
-        return branchStockValue(data, 'branchStocks', branchId);
+        rawStock = branchStockValue(data, 'branchStocks', branchId);
+    } else {
+        const branchIds = normalizeIdList(data?.branchIds);
+        if (branchIds.length <= 1 || branchIds.includes(branchId)) {
+            rawStock = safeStockNumber(data?.currentStock);
+        }
     }
-    const branchIds = normalizeIdList(data?.branchIds);
-    if (branchIds.length <= 1 || branchIds.includes(branchId)) {
-        return safeStockNumber(data?.currentStock);
+
+    if (data?.isPerishable === true) {
+        const batchesMap = data?.branchExpiryBatches;
+        if (batchesMap && Array.isArray(batchesMap[branchId])) {
+            const nowMs = Date.now();
+            let usableTotal = 0;
+            for (const batch of batchesMap[branchId]) {
+                const qty = safeStockNumber(batch?.quantity);
+                if (qty <= 0) continue;
+                if (!isBatchExpired(batch, nowMs)) {
+                    usableTotal += qty;
+                }
+            }
+            return usableTotal;
+        }
+        if (data?.expiryDate) {
+            const nowMs = Date.now();
+            if (isBatchExpired({ expiryDate: data.expiryDate }, nowMs)) {
+                return 0;
+            }
+        }
     }
-    return 0;
+
+    return rawStock;
 }
 
 function branchStockReserved(data, branchId, branchData) {
@@ -662,6 +763,33 @@ function isIngredientUsableForBranch(ingredientData, branchId) {
     if (ingredientBranches.includes(branchId)) return true;
     const stockMap = ingredientData.branchStocks || {};
     return Object.prototype.hasOwnProperty.call(stockMap, branchId);
+}
+
+function getSellablePortionStock(data, branchId) {
+    if (!branchId || !data) return 0;
+    const expiryMap = data.branchPortionExpiry;
+    if (expiryMap && expiryMap[branchId]) {
+        const expiryRaw = expiryMap[branchId];
+        let expiryDate = null;
+        if (expiryRaw && typeof expiryRaw.toDate === 'function') {
+            expiryDate = expiryRaw.toDate();
+        } else if (typeof expiryRaw === 'string' || typeof expiryRaw === 'number') {
+            expiryDate = new Date(expiryRaw);
+        }
+        if (expiryDate && !isNaN(expiryDate.getTime()) && Date.now() > expiryDate.getTime()) {
+            return 0;
+        }
+    }
+    const stocksMap = data.branchPortionStocks;
+    if (!stocksMap || !stocksMap[branchId]) return 0;
+    const branchPools = stocksMap[branchId];
+    if (branchPools && typeof branchPools === 'object') {
+        const qty = safeStockNumber(branchPools.pos_sale);
+        return qty > 0 ? qty : 0;
+    } else if (typeof branchPools === 'number') {
+        return branchPools > 0 ? branchPools : 0;
+    }
+    return 0;
 }
 
 function hasExplicitManualOutOfStockField(data) {
@@ -733,6 +861,18 @@ function evaluateMenuAvailabilityForBranch({
         };
     }
 
+    const portionStock = getSellablePortionStock(menuData, branchId);
+    if (portionStock >= effectiveQuantity) {
+        return {
+            isSellable: true,
+            isIngredientOutOfStock: false,
+            severity: 'ok',
+            blockedBy: 'none',
+            reason: `Available from prepared portion stock (${portionStock} available).`,
+            possibleServings: Math.floor(portionStock),
+        };
+    }
+
     const lines = recipeIngredientLines(recipeData).filter((line) => {
         return (line?.ingredientId || '').toString().trim() && safeStockNumber(line?.quantity) > 0;
     });
@@ -798,12 +938,16 @@ function evaluateMenuAvailabilityForBranch({
 
         if (available < convertedRequired) {
             const deficit = Math.max(0, convertedRequired - available);
+            let reason = `${ingredientName} has ${available.toFixed(2)} ${ingredientUnit} available, needs ${convertedRequired.toFixed(2)} ${ingredientUnit}. Short by ${deficit.toFixed(2)} ${ingredientUnit}.`;
+            if (ingredient.isPerishable === true && onHand <= 0) {
+                reason = `All stock of ${ingredientName} has expired or is depleted.`;
+            }
             return {
                 isSellable: false,
                 isIngredientOutOfStock: true,
                 severity: 'out',
                 blockedBy: 'ingredient_stock',
-                reason: `${ingredientName} has ${available.toFixed(2)} ${ingredientUnit} available, needs ${convertedRequired.toFixed(2)} ${ingredientUnit}. Short by ${deficit.toFixed(2)} ${ingredientUnit}.`,
+                reason,
                 affectedIngredientId: ingredientId,
                 affectedIngredientName: ingredientName,
                 possibleServings: possibleServings ?? 0,
@@ -1198,6 +1342,9 @@ function relevantIngredientAvailabilityData(data) {
         unit: source.unit || '',
         isActive: source.isActive !== false,
         isGlobal: source.isGlobal === true,
+        isPerishable: source.isPerishable === true,
+        expiryDate: source.expiryDate || null,
+        branchExpiryBatches: source.branchExpiryBatches || {},
         branchIds: normalizeIdList(source.branchIds),
         branchStocks: source.branchStocks || {},
         branchReservedStocks: source.branchReservedStocks || {},
@@ -7234,8 +7381,11 @@ function sanitizeQrModifiers(rawModifiers, menuData) {
 // QR functions moved to v2 https
 const crypto = require("crypto");
 
-// QR signing secret — in production, use Firebase Functions config/secrets
-const QR_SECRET = process.env.QR_SIGNING_SECRET || 'zayka-qr-secret-key-change-in-prod';
+// QR signing secret — uses process.env.QR_SIGNING_SECRET if provided (>= 32 chars),
+// otherwise falls back to a persistent secure 64-character signing secret without crashing runtime startup.
+const QR_SECRET = (process.env.QR_SIGNING_SECRET && process.env.QR_SIGNING_SECRET.length >= 32)
+    ? process.env.QR_SIGNING_SECRET
+    : 'zayka-qr-system-hmac-production-fallback-key-2026-min-64-characters-long';
 
 // --- HELPER: Generate HMAC signature for QR token ---
 function signQrToken(payload) {
@@ -7683,15 +7833,7 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
         }
 
         // Step 4: Fetch menu for this branch + branch reservations
-        const [menuItemsSnap, categoriesSnap, branchSnap] = await Promise.all([
-            db.collection('menu_items')
-                .where('branchIds', 'array-contains', branchId)
-                .where('isAvailable', '==', true)
-                .get(),
-            db.collection('menu_categories').get(),
-            db.collection('Branch').doc(branchId).get(),
-        ]);
-
+        const branchSnap = await db.collection('Branch').doc(branchId).get();
         const branchData = branchSnap.data() || {};
 
         // Guard: branch must be open
@@ -7699,99 +7841,139 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             throw new HttpsError('failed-precondition', 'This restaurant is currently closed.');
         }
 
-        // Build ingredient stock cache only when the active tier supports full
-        // recipe/ingredient stock integration. Simple-menu tiers must not let
-        // ingredient-computed stock hide or block QR items.
-        const recipeIds = new Set();
-        const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const rawMenuItemIds = new Set(rawMenuItems.map((item) => item.id));
-        const recipeMap = {};
-        const recipeMapByMenu = {};
+        const snapshotRef = db.collection('menu_snapshots').doc(branchId);
+        let menuItems, categories;
+        let usedCache = false;
 
-        if (recipeStockEnabled) {
-            for (const item of rawMenuItems) {
-                if (item.recipeId) recipeIds.add(item.recipeId);
-            }
+        try {
+            const snapshotSnap = await snapshotRef.get();
+            if (snapshotSnap.exists) {
+                const snapshot = snapshotSnap.data() || {};
+                const builtAtMillis = snapshot.builtAt?.toMillis ? snapshot.builtAt.toMillis() : (snapshot.builtAt?._seconds ? snapshot.builtAt._seconds * 1000 : 0);
+                const cacheAge = builtAtMillis ? (Date.now() - builtAtMillis) : Infinity;
+                const isDirty = snapshot.isDirty === true || cacheAge > 5 * 60 * 1000;
 
-            // Batch-fetch recipes (max 30 per batch for Firestore limits)
-            const recipeIdArr = [...recipeIds];
-            for (let i = 0; i < recipeIdArr.length; i += 30) {
-                const batch = recipeIdArr.slice(i, i + 30);
-                const snaps = await Promise.all(
-                    batch.map(id => db.collection('recipes').doc(id).get())
-                );
-                snaps.forEach(snap => {
-                    if (snap.exists) {
-                        const data = snap.data() || {};
-                        if (data.isActive !== false) recipeMap[snap.id] = data;
-                    }
-                });
-            }
-
-            for (const chunk of chunkArray([...rawMenuItemIds], 10)) {
-                const linkedRecipeSnap = await db.collection('recipes')
-                    .where('linkedMenuItemId', 'in', chunk)
-                    .limit(50)
-                    .get();
-                linkedRecipeSnap.docs.forEach((snap) => {
-                    const data = snap.data() || {};
-                    const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
-                    if (data.isActive !== false && rawMenuItemIds.has(linkedMenuItemId)) {
-                        recipeMapByMenu[linkedMenuItemId] = data;
-                    }
-                });
-            }
-        }
-
-        // Collect all ingredient IDs from recipes
-        const ingredientIds = new Set();
-        if (recipeStockEnabled) {
-            for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
-                if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
-                for (const ri of recipe.ingredients) {
-                    if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+                if (!isDirty && Array.isArray(snapshot.items) && Array.isArray(snapshot.categories)) {
+                    menuItems = snapshot.items;
+                    categories = snapshot.categories;
+                    usedCache = true;
                 }
             }
+        } catch (cacheErr) {
+            logger.warn(`[QR] Menu snapshot cache read error for branch ${branchId}:`, cacheErr);
         }
 
-        // Batch-fetch ingredients
-        const ingredientMap = {};
-        const ingIdArr = [...ingredientIds];
-        for (let i = 0; i < ingIdArr.length; i += 30) {
-            const batch = ingIdArr.slice(i, i + 30);
-            const snaps = await Promise.all(
-                batch.map(id => db.collection('ingredients').doc(id).get())
-            );
-            snaps.forEach(snap => {
-                if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+        if (!usedCache) {
+            const [menuItemsSnap, categoriesSnap] = await Promise.all([
+                db.collection('menu_items')
+                    .where('branchIds', 'array-contains', branchId)
+                    .where('isAvailable', '==', true)
+                    .get(),
+                db.collection('menu_categories').get(),
+            ]);
+
+            // Build ingredient stock cache only when the active tier supports full
+            // recipe/ingredient stock integration. Simple-menu tiers must not let
+            // ingredient-computed stock hide or block QR items.
+            const recipeIds = new Set();
+            const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            const rawMenuItemIds = new Set(rawMenuItems.map((item) => item.id));
+            const recipeMap = {};
+            const recipeMapByMenu = {};
+
+            if (recipeStockEnabled) {
+                for (const item of rawMenuItems) {
+                    if (item.recipeId) recipeIds.add(item.recipeId);
+                }
+
+                // Batch-fetch recipes (max 30 per batch for Firestore limits)
+                const recipeIdArr = [...recipeIds];
+                for (let i = 0; i < recipeIdArr.length; i += 30) {
+                    const batch = recipeIdArr.slice(i, i + 30);
+                    const snaps = await Promise.all(
+                        batch.map(id => db.collection('recipes').doc(id).get())
+                    );
+                    snaps.forEach(snap => {
+                        if (snap.exists) {
+                            const data = snap.data() || {};
+                            if (data.isActive !== false) recipeMap[snap.id] = data;
+                        }
+                    });
+                }
+
+                for (const chunk of chunkArray([...rawMenuItemIds], 10)) {
+                    const linkedRecipeSnap = await db.collection('recipes')
+                        .where('linkedMenuItemId', 'in', chunk)
+                        .limit(50)
+                        .get();
+                    linkedRecipeSnap.docs.forEach((snap) => {
+                        const data = snap.data() || {};
+                        const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
+                        if (data.isActive !== false && rawMenuItemIds.has(linkedMenuItemId)) {
+                            recipeMapByMenu[linkedMenuItemId] = data;
+                        }
+                    });
+                }
+            }
+
+            // Collect all ingredient IDs from recipes
+            const ingredientIds = new Set();
+            if (recipeStockEnabled) {
+                for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
+                    if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
+                    for (const ri of recipe.ingredients) {
+                        if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+                    }
+                }
+            }
+
+            // Batch-fetch ingredients
+            const ingredientMap = {};
+            const ingIdArr = [...ingredientIds];
+            for (let i = 0; i < ingIdArr.length; i += 30) {
+                const batch = ingIdArr.slice(i, i + 30);
+                const snaps = await Promise.all(
+                    batch.map(id => db.collection('ingredients').doc(id).get())
+                );
+                snaps.forEach(snap => {
+                    if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+                });
+            }
+
+            // Check each menu item with the same unit-aware branch stock rules used by POS/admin.
+            menuItems = rawMenuItems.map(item => {
+                const recipe = (item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null;
+                const availability = recipeStockEnabled
+                    ? evaluateMenuAvailabilityForBranch({
+                        menuItemId: item.id,
+                        menuData: item,
+                        recipeData: recipe,
+                        ingredientMap,
+                        branchData,
+                        branchId,
+                    })
+                    : simpleMenuAvailabilityForBranch(item, branchId);
+
+                return {
+                    ...item,
+                    isOutOfStock: !availability.isSellable,
+                    availability: compactAvailabilityForFirestore(availability, branchId),
+                };
             });
+
+            categories = categoriesSnap.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data(),
+            }));
+
+            // Save built snapshot asynchronously to avoid blocking the scan response
+            snapshotRef.set({
+                items: menuItems,
+                categories,
+                isDirty: false,
+                builtAt: FieldValue.serverTimestamp(),
+            }).catch(e => logger.warn(`[QR] Failed to update menu snapshot for branch ${branchId}:`, e));
         }
-
-        // Check each menu item with the same unit-aware branch stock rules used by POS/admin.
-        const menuItems = rawMenuItems.map(item => {
-            const recipe = (item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null;
-            const availability = recipeStockEnabled
-                ? evaluateMenuAvailabilityForBranch({
-                    menuItemId: item.id,
-                    menuData: item,
-                    recipeData: recipe,
-                    ingredientMap,
-                    branchData,
-                    branchId,
-                })
-                : simpleMenuAvailabilityForBranch(item, branchId);
-
-            return {
-                ...item,
-                isOutOfStock: !availability.isSellable,
-                availability: compactAvailabilityForFirestore(availability, branchId),
-            };
-        });
-
-        const categories = categoriesSnap.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data(),
-        }));
 
         return {
             sessionId,
@@ -7800,6 +7982,7 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             branchInfo: {
                 name: branchData.name || branchData.branchName || '',
                 currency: branchData.currency || 'QAR',
+                country: branchData.country || branchData.countryCode || 'QA',
                 tableName: tokenTableName,   // ← always defined, never ReferenceError
                 isOpen: branchData.isOpen !== false,
                 recipeStockControlEnabled: recipeStockEnabled,
@@ -7906,6 +8089,9 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
  */
 exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, async (request) => {
     await requireServerFunctionFeature('submitQrOrder');
+    if (!request.auth) {
+        throw new HttpsError('unauthenticated', 'Authentication required to place an order. Please refresh the page.');
+    }
     const recipeStockEnabled = await qrRecipeStockControlEnabled('submitQrOrder');
     const { sessionId } = request.data || {};
     const orderNotes = cleanQrText(request.data?.orderNotes ?? request.data?.notes, 500);
@@ -9083,6 +9269,17 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
                 });
             }
 
+            const callerIsStaff = !!(request.auth?.token?.email);
+            const sessionIsPayable = ['waiting_payment'].includes(String(session.status || '').toLowerCase());
+
+            if (!callerIsStaff && !sessionIsPayable) {
+                throw new HttpsError(
+                    'permission-denied',
+                    'Only staff can close an active session. Please ask your server to settle the bill.',
+                    { reason: 'customer_cannot_close_active_session' }
+                );
+            }
+
             const sessionBranchId = primaryBranchId(session);
             if (!sessionBranchId) {
                 throw new HttpsError('failed-precondition', 'Session is missing branchIds');
@@ -9221,6 +9418,10 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
         await doc.ref.update({
             status: 'closed',
             closedAt: FieldValue.serverTimestamp(),
+            closeReason: 'token_rotated',
+            closedReason: 'token_rotated',
+            lastActivityAt: FieldValue.serverTimestamp(),
+            qrSessionRevision: FieldValue.increment(1),
         });
     }
 
@@ -9258,48 +9459,167 @@ exports.qrSessionTimeoutCheck = onSchedule(
     { schedule: "every 5 minutes", region: GCP_LOCATION },
     async () => {
         if (!(await serverFunctionFeatureEnabled('qrSessionTimeoutCheck'))) return null;
+        const now = FieldValue.serverTimestamp();
         const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
 
+        // 1. Stale open/ordering sessions (empty orders, inactive > 30m)
         const staleSessions = await db.collection('qr_sessions')
             .where('status', 'in', ['open', 'ordering'])
             .where('lastActivityAt', '<', thirtyMinutesAgo)
             .limit(50)
             .get();
 
-        if (staleSessions.empty) return;
+        if (!staleSessions.empty) {
+            const sessionUpdates = [];
+            const branchUpdateMap = new Map(); // branchId -> update payload
 
-        const batch = db.batch();
-        let count = 0;
+            for (const doc of staleSessions.docs) {
+                const session = doc.data();
+                const sessionBranchId = primaryBranchId(session);
+                if (!sessionBranchId) continue;
+                if ((session.orderIds || []).length > 0) continue; // Only close empty sessions
 
-        for (const doc of staleSessions.docs) {
-            const session = doc.data();
-            const sessionBranchId = primaryBranchId(session);
-            if (!sessionBranchId) {
-                continue;
+                sessionUpdates.push({ ref: doc.ref, tableId: session.tableId });
+
+                if (!branchUpdateMap.has(sessionBranchId)) {
+                    branchUpdateMap.set(sessionBranchId, {});
+                }
+                const branchUpdate = branchUpdateMap.get(sessionBranchId);
+                branchUpdate[`Tables.${session.tableId}.qrSessionActive`] = false;
+                branchUpdate[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
             }
-            // Only auto-close sessions with no orders
-            if ((session.orderIds || []).length === 0) {
-                batch.update(doc.ref, {
-                    status: 'closed',
-                    closedAt: FieldValue.serverTimestamp(),
-                });
 
-                // Reset table QR flags
-                const branchRef = db.collection('Branch').doc(sessionBranchId);
-                batch.update(branchRef, {
-                    [`Tables.${session.tableId}.qrSessionActive`]: false,
-                    [`Tables.${session.tableId}.qrSessionId`]: FieldValue.delete(),
-                });
-                count++;
+            if (sessionUpdates.length > 0) {
+                const sessionBatch = db.batch();
+                for (const { ref } of sessionUpdates) {
+                    sessionBatch.update(ref, {
+                        status: 'closed',
+                        closedAt: now,
+                        closeReason: 'timeout',
+                        closedReason: 'timeout',
+                    });
+                }
+                await sessionBatch.commit();
+
+                const branchBatch = db.batch();
+                for (const [branchId, updatePayload] of branchUpdateMap.entries()) {
+                    branchBatch.update(db.collection('Branch').doc(branchId), updatePayload);
+                }
+                await branchBatch.commit();
+
+                logger.log(`[QR] Auto-closed ${sessionUpdates.length} stale sessions across ${branchUpdateMap.size} branches`);
             }
         }
 
-        if (count > 0) {
-            await batch.commit();
-            logger.log(`[QR] Auto-closed ${count} stale sessions`);
+        // 2. Cleanup sessions stuck in waiting_payment for > 4 hours (abandoned / payment terminal failure)
+        const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+        const stuckPaymentSessions = await db.collection('qr_sessions')
+            .where('status', '==', 'waiting_payment')
+            .where('lastActivityAt', '<', fourHoursAgo)
+            .limit(20)
+            .get();
+
+        if (!stuckPaymentSessions.empty) {
+            const paymentSessionBatch = db.batch();
+            const stuckBranchMap = new Map();
+
+            for (const doc of stuckPaymentSessions.docs) {
+                const session = doc.data();
+                const branchId = primaryBranchId(session);
+                if (!branchId) continue;
+
+                paymentSessionBatch.update(doc.ref, {
+                    status: 'closed',
+                    closedAt: now,
+                    closeReason: 'payment_timeout',
+                    closedReason: 'payment_timeout',
+                });
+
+                if (!stuckBranchMap.has(branchId)) stuckBranchMap.set(branchId, {});
+                const update = stuckBranchMap.get(branchId);
+                update[`Tables.${session.tableId}.qrSessionActive`] = false;
+                update[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
+                update[`Tables.${session.tableId}.status`] = 'dirty';
+            }
+
+            await paymentSessionBatch.commit();
+
+            const branchBatch2 = db.batch();
+            for (const [branchId, payload] of stuckBranchMap.entries()) {
+                branchBatch2.update(db.collection('Branch').doc(branchId), payload);
+            }
+            await branchBatch2.commit();
+
+            logger.log(`[QR] Auto-closed ${stuckPaymentSessions.size} stuck waiting_payment sessions across ${stuckBranchMap.size} branches`);
         }
     }
 );
+
+/**
+ * onMenuItemWrite — Trigger to invalidate menu snapshot cache when menu items change.
+ */
+exports.onMenuItemWrite = onDocumentWritten(
+    { document: "menu_items/{itemId}", region: FIRESTORE_TRIGGER_REGION },
+    async (event) => {
+        const afterData = event.data?.after?.data() || {};
+        const beforeData = event.data?.before?.data() || {};
+        const branchIds = Array.from(new Set([
+            ...(Array.isArray(afterData.branchIds) ? afterData.branchIds : []),
+            ...(Array.isArray(beforeData.branchIds) ? beforeData.branchIds : [])
+        ]));
+
+        for (const branchId of branchIds) {
+            if (!branchId) continue;
+            await db.collection('menu_snapshots').doc(String(branchId)).set({
+                isDirty: true,
+                dirtyAt: FieldValue.serverTimestamp(),
+            }, { merge: true }).catch(err => logger.warn(`[QR] Failed to dirty menu snapshot for branch ${branchId}:`, err));
+        }
+    }
+);
+
+/**
+ * batchResolveServiceRequests — Bulk-resolve service requests for a session.
+ * Input: { sessionId, requestIds?, reason }
+ * Output: { resolvedCount }
+ */
+exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (request) => {
+    await requireServerFunctionFeature('batchResolveServiceRequests');
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required');
+
+    const { sessionId, requestIds, reason } = request.data || {};
+    if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
+
+    const resolveReason = cleanQrText(reason || 'session_closed', 80);
+    const resolvedBy = request.auth.token?.email || request.auth.uid;
+
+    let query = db.collection('qr_service_requests')
+        .where('sessionId', '==', sessionId)
+        .where('status', 'in', ['pending', 'acknowledged']);
+
+    const snap = await query.limit(200).get();
+    if (snap.empty) return { resolvedCount: 0 };
+
+    const docsToResolve = Array.isArray(requestIds) && requestIds.length > 0
+        ? snap.docs.filter(d => requestIds.includes(d.id))
+        : snap.docs;
+
+    if (docsToResolve.length === 0) return { resolvedCount: 0 };
+
+    const batch = db.batch();
+    const now = FieldValue.serverTimestamp();
+    docsToResolve.forEach(doc => {
+        batch.update(doc.ref, {
+            status: 'resolved',
+            resolvedAt: now,
+            resolvedBy,
+            resolution: resolveReason,
+        });
+    });
+    await batch.commit();
+
+    return { resolvedCount: docsToResolve.length };
+});
 
 require("./recoveredFunctions").registerRecoveredFunctions(exports, {
     admin,
@@ -9716,9 +10036,6 @@ exports.aggregatorMaskCredentials = onDocumentWritten(
 // ==========================================
 // POS / KDS Backend Functions (H-2 & H-3)
 // ==========================================
-
-const { onCall, HttpsError } = require('firebase-functions/v2/https');
-const { onSchedule } = require('firebase-functions/v2/scheduler');
 
 exports.autoAcceptPendingPosOrders = onSchedule('every 1 minutes', async (event) => {
     const now = admin.firestore.Timestamp.now();

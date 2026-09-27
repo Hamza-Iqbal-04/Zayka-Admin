@@ -147,7 +147,7 @@ class CentralKitchenService {
     return <String, dynamic>{};
   }
 
-  Future<bool> _useServerTransferCallables() async => false;
+  Future<bool> _useServerTransferCallables() async => true;
 
   Stream<List<Map<String, dynamic>>> _watchTransferQueries(
     List<Query<Map<String, dynamic>>> queries, {
@@ -805,7 +805,12 @@ class CentralKitchenService {
           'branchInTransitStocks.$destBranchId': FieldValue.increment(qty),
           'updatedAt': FieldValue.serverTimestamp(),
         };
-        if (ingData['isPerishable'] == true) {
+        final isBatchManaged = ingData['isPerishable'] == true ||
+            (ingData['shelfLifeDays'] as num?)?.toInt() != null ||
+            ingData['expiryDate'] != null ||
+            (ingData['branchExpiryBatches'] is Map &&
+                (ingData['branchExpiryBatches'][sourceBranchId] as List?)?.isNotEmpty == true);
+        if (isBatchManaged) {
           final mutation = PerishableBatchUtils.consumeFifo(
             PerishableBatchUtils.batchesForBranch(ingData, sourceBranchId),
             quantity: qty,
@@ -937,6 +942,7 @@ class CentralKitchenService {
     required String transferId,
     required String receivedBy,
     String? notes,
+    List<Map<String, dynamic>>? receivedItems,
   }) async {
     if (await _useServerTransferCallables()) {
       if (!await ConnectionUtils.hasInternetConnection()) {
@@ -949,6 +955,7 @@ class CentralKitchenService {
             'transferId': transferId,
             'receivedBy': receivedBy,
             'notes': notes,
+            if (receivedItems != null) 'receivedItems': receivedItems,
           },
         );
         return;
@@ -957,6 +964,7 @@ class CentralKitchenService {
         'transferId': transferId,
         'receivedBy': receivedBy,
         'notes': notes,
+        if (receivedItems != null) 'receivedItems': receivedItems,
       });
       return;
     }
@@ -970,6 +978,7 @@ class CentralKitchenService {
           'transferId': transferId,
           'receivedBy': receivedBy,
           'notes': notes,
+          if (receivedItems != null) 'receivedItems': receivedItems,
         },
       );
       return;
@@ -1001,6 +1010,29 @@ class CentralKitchenService {
         return t == AppConstants.transferItemTypeDish;
       }).toList();
 
+      // Index explicit received quantities and discrepancies if provided
+      final Map<String, double> explicitReceivedQtyById = {};
+      final Map<String, double> explicitDamagedQtyById = {};
+      final Map<String, String> discrepancyReasonById = {};
+      if (receivedItems != null) {
+        for (final r in receivedItems) {
+          final id = (r['ingredientId'] ?? r['itemId'] ?? r['menuItemId'] ?? '').toString();
+          if (id.isNotEmpty) {
+            if (r.containsKey('receivedQty') || r.containsKey('receivedQuantity')) {
+              final val = r['receivedQty'] ?? r['receivedQuantity'];
+              explicitReceivedQtyById[id] = (val as num?)?.toDouble() ?? 0.0;
+            }
+            if (r.containsKey('damagedQty') || r.containsKey('damagedQuantity')) {
+              final val = r['damagedQty'] ?? r['damagedQuantity'];
+              explicitDamagedQtyById[id] = (val as num?)?.toDouble() ?? 0.0;
+            }
+            if (r.containsKey('discrepancyReason') || r.containsKey('reason')) {
+              discrepancyReasonById[id] = (r['discrepancyReason'] ?? r['reason']).toString();
+            }
+          }
+        }
+      }
+
       final ingredientSnaps =
           <String, DocumentSnapshot<Map<String, dynamic>>>{};
       for (final ingredientId in ingredientQtyById.keys) {
@@ -1026,10 +1058,23 @@ class CentralKitchenService {
         }
       }
 
+      bool hasAnyDiscrepancy = false;
+      double totalDiscrepancyQty = 0.0;
+
       // Update ingredient stocks and record actual receipt movements.
       for (final entry in ingredientQtyById.entries) {
         final ingredientId = entry.key;
-        final qty = entry.value;
+        final dispatchedQty = entry.value;
+        final hasExplicit = explicitReceivedQtyById.containsKey(ingredientId);
+        final receivedQty = hasExplicit
+            ? explicitReceivedQtyById[ingredientId]!.clamp(0.0, dispatchedQty)
+            : dispatchedQty;
+        final transitLoss = dispatchedQty - receivedQty;
+        if (transitLoss > 0.0001) {
+          hasAnyDiscrepancy = true;
+          totalDiscrepancyQty += transitLoss;
+        }
+
         final ingSnap = ingredientSnaps[ingredientId]!;
         final ingData = ingSnap.data()!;
         final branchStocks =
@@ -1042,103 +1087,195 @@ class CentralKitchenService {
         final ingredientName = (ingData['name'] ?? ingredientId).toString();
         var batchAllocations = <Map<String, dynamic>>[];
 
+        // Clear full dispatched quantity from in-transit, credit only receivedQty to on-hand
         final updateData = <String, dynamic>{
-          'branchInTransitStocks.$destBranchId': max(0.0, double.parse((inTransit - qty).toStringAsFixed(4))),
-          'branchStocks.$destBranchId': FieldValue.increment(qty),
+          'branchInTransitStocks.$destBranchId': max(0.0, double.parse((inTransit - dispatchedQty).toStringAsFixed(4))),
+          'branchStocks.$destBranchId': FieldValue.increment(receivedQty),
           'updatedAt': FieldValue.serverTimestamp(),
         };
-        if (ingData['isPerishable'] == true) {
+        final transferAllocations = transferBatchAllocations[ingredientId] ?? const [];
+        final isBatchManaged = ingData['isPerishable'] == true ||
+            (ingData['shelfLifeDays'] as num?)?.toInt() != null ||
+            ingData['expiryDate'] != null ||
+            transferAllocations.isNotEmpty;
+        if (isBatchManaged && receivedQty > 0) {
           final restored = PerishableBatchUtils.restoreAllocations(
             PerishableBatchUtils.batchesForBranch(ingData, destBranchId),
-            allocations: transferBatchAllocations[ingredientId] ?? const [],
-            fallbackQuantity: qty,
+            allocations: transferAllocations,
+            fallbackQuantity: receivedQty,
             branchId: destBranchId,
             unit: (ingData['unit'] ?? '').toString(),
             costPerUnit: _safeDouble(ingData['costPerUnit']),
             receivedAt: TimeUtils.nowQatar(),
             sourceType: 'transfer_in',
             sourceId: transferId,
+            fallbackExpiryDate: PerishableBatchUtils.expiryFromShelfLife(
+                  receivedAt: TimeUtils.nowQatar(),
+                  shelfLifeDays: (ingData['shelfLifeDays'] as num?)?.toInt(),
+                ) ??
+                (ingData['expiryDate'] is Timestamp
+                    ? (ingData['expiryDate'] as Timestamp).toDate()
+                    : null),
+            shelfLifeDaysSnapshot: (ingData['shelfLifeDays'] as num?)?.toInt(),
           );
           updateData['branchExpiryBatches.$destBranchId'] = restored.batches;
           batchAllocations = restored.allocations;
         }
         transaction.update(_ingredientsCol.doc(ingredientId), updateData);
 
-        final inMovRef = _movementsCol.doc();
-        transaction.set(inMovRef, {
-          'branchIds': [destBranchId],
-          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
-          'sourceBranchId': sourceBranchId,
-          'sourceBranchName': data['sourceBranchName'],
-          'destinationBranchId': destBranchId,
-          'destinationBranchName': data['destinationBranchName'],
-          'ingredientId': ingredientId,
-          'ingredientName': ingredientName,
-          'movementType': 'transfer_in',
-          'itemType': AppConstants.transferItemTypeIngredient,
-          'quantity': qty,
-          'balanceBefore': destStock,
-          'balanceAfter': destStock + qty,
-          'referenceId': transferId,
-          'transferId': transferId,
-          'transferNumber': data['transferNumber'],
-          'counterpartBranchId': sourceBranchId,
-          'counterpartBranchName': data['sourceBranchName'],
-          'reason': 'Stock received from ${data['sourceBranchName']}',
-          if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
-          'recordedBy': receivedBy,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+        if (receivedQty > 0) {
+          final inMovRef = _movementsCol.doc();
+          transaction.set(inMovRef, {
+            'branchIds': [destBranchId],
+            'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': data['sourceBranchName'],
+            'destinationBranchId': destBranchId,
+            'destinationBranchName': data['destinationBranchName'],
+            'ingredientId': ingredientId,
+            'ingredientName': ingredientName,
+            'movementType': 'transfer_in',
+            'itemType': AppConstants.transferItemTypeIngredient,
+            'quantity': receivedQty,
+            'balanceBefore': destStock,
+            'balanceAfter': destStock + receivedQty,
+            'referenceId': transferId,
+            'transferId': transferId,
+            'transferNumber': data['transferNumber'],
+            'counterpartBranchId': sourceBranchId,
+            'counterpartBranchName': data['sourceBranchName'],
+            'reason': 'Stock received from ${data['sourceBranchName']}',
+            if (batchAllocations.isNotEmpty) 'batchAllocations': batchAllocations,
+            'recordedBy': receivedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+
+        // Record in-transit loss / shrinkage movement if discrepancy occurred
+        if (transitLoss > 0.0001) {
+          final lossMovRef = _movementsCol.doc();
+          final lossReason = discrepancyReasonById[ingredientId] ??
+              'Damaged or missing in transit from ${data['sourceBranchName']}';
+          transaction.set(lossMovRef, {
+            'branchIds': [destBranchId],
+            'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': data['sourceBranchName'],
+            'destinationBranchId': destBranchId,
+            'destinationBranchName': data['destinationBranchName'],
+            'ingredientId': ingredientId,
+            'ingredientName': ingredientName,
+            'movementType': 'transfer_in_shrinkage',
+            'itemType': AppConstants.transferItemTypeIngredient,
+            'quantity': -transitLoss,
+            'balanceBefore': destStock + receivedQty,
+            'balanceAfter': destStock + receivedQty,
+            'referenceId': transferId,
+            'transferId': transferId,
+            'transferNumber': data['transferNumber'],
+            'counterpartBranchId': sourceBranchId,
+            'counterpartBranchName': data['sourceBranchName'],
+            'reason': 'Transit loss: $lossReason',
+            'recordedBy': receivedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
 
       for (final item in dishItems) {
-        final qty = (item['quantity'] as num?)?.toDouble() ?? 0;
+        final dispatchedQty = (item['quantity'] as num?)?.toDouble() ?? 0;
         final menuItemId = (item['menuItemId'] ?? '').toString();
         final itemName = (item['itemName'] ?? item['menuItemName'] ?? menuItemId).toString();
         final purpose = (item['purpose'] ?? DishStockService.purposePosOrOnline).toString();
         final linkedBulkOrderId = item['linkedBulkOrderId']?.toString();
+
+        final hasExplicit = explicitReceivedQtyById.containsKey(menuItemId);
+        final receivedQty = hasExplicit
+            ? explicitReceivedQtyById[menuItemId]!.clamp(0.0, dispatchedQty)
+            : dispatchedQty;
+        final dishTransitLoss = dispatchedQty - receivedQty;
+        if (dishTransitLoss > 0.0001) {
+          hasAnyDiscrepancy = true;
+          totalDiscrepancyQty += dishTransitLoss;
+        }
 
         final snap = menuItemSnaps[menuItemId];
         final menuData = snap?.data() ?? {};
         final destStockBefore = DishStockService.getSellableStockFromData(
             menuData, destBranchId);
 
+        // Clear full dispatched quantity from in-transit, credit only receivedQty to on-hand portions
         DishStockService.receivePortions(
           transaction,
           menuItemId: menuItemId,
           destBranchId: destBranchId,
-          quantity: qty,
+          quantity: receivedQty,
           purpose: purpose,
           linkedBulkOrderId: linkedBulkOrderId,
           ensureBranchLinked: true,
+          inTransitQuantityToClear: dispatchedQty,
         );
 
-        final dishInRef = _movementsCol.doc();
-        transaction.set(dishInRef, {
-          'branchIds': [destBranchId],
-          'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
-          'sourceBranchId': sourceBranchId,
-          'sourceBranchName': data['sourceBranchName'],
-          'destinationBranchId': destBranchId,
-          'destinationBranchName': data['destinationBranchName'],
-          'menuItemId': menuItemId,
-          'ingredientName': itemName,
-          'movementType': 'dish_transfer_in',
-          'itemType': AppConstants.transferItemTypeDish,
-          'quantity': qty,
-          'balanceBefore': destStockBefore,
-          'balanceAfter': destStockBefore + qty,
-          'purpose': purpose,
-          if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
-          'referenceId': transferId,
-          'transferId': transferId,
-          'transferNumber': data['transferNumber'],
-          'counterpartBranchId': sourceBranchId,
-          'counterpartBranchName': data['sourceBranchName'],
-          'reason': 'Dish received from ${data['sourceBranchName']}',
-          'recordedBy': receivedBy,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+        if (receivedQty > 0) {
+          final dishInRef = _movementsCol.doc();
+          transaction.set(dishInRef, {
+            'branchIds': [destBranchId],
+            'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': data['sourceBranchName'],
+            'destinationBranchId': destBranchId,
+            'destinationBranchName': data['destinationBranchName'],
+            'menuItemId': menuItemId,
+            'ingredientName': itemName,
+            'movementType': 'dish_transfer_in',
+            'itemType': AppConstants.transferItemTypeDish,
+            'quantity': receivedQty,
+            'balanceBefore': destStockBefore,
+            'balanceAfter': destStockBefore + receivedQty,
+            'purpose': purpose,
+            if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
+            'referenceId': transferId,
+            'transferId': transferId,
+            'transferNumber': data['transferNumber'],
+            'counterpartBranchId': sourceBranchId,
+            'counterpartBranchName': data['sourceBranchName'],
+            'reason': 'Dish received from ${data['sourceBranchName']}',
+            'recordedBy': receivedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
+
+        // Record dish in-transit shrinkage movement if discrepancy occurred
+        if (dishTransitLoss > 0.0001) {
+          final dishLossMovRef = _movementsCol.doc();
+          final lossReason = discrepancyReasonById[menuItemId] ??
+              'Damaged or missing dish portions in transit from ${data['sourceBranchName']}';
+          transaction.set(dishLossMovRef, {
+            'branchIds': [destBranchId],
+            'relatedBranchIds': _normalizeIds([sourceBranchId, destBranchId]),
+            'sourceBranchId': sourceBranchId,
+            'sourceBranchName': data['sourceBranchName'],
+            'destinationBranchId': destBranchId,
+            'destinationBranchName': data['destinationBranchName'],
+            'menuItemId': menuItemId,
+            'ingredientName': itemName,
+            'movementType': 'transfer_in_shrinkage',
+            'itemType': AppConstants.transferItemTypeDish,
+            'quantity': -dishTransitLoss,
+            'balanceBefore': destStockBefore + receivedQty,
+            'balanceAfter': destStockBefore + receivedQty,
+            'purpose': purpose,
+            if (linkedBulkOrderId != null) 'linkedBulkOrderId': linkedBulkOrderId,
+            'referenceId': transferId,
+            'transferId': transferId,
+            'transferNumber': data['transferNumber'],
+            'counterpartBranchId': sourceBranchId,
+            'counterpartBranchName': data['sourceBranchName'],
+            'reason': 'Dish transit loss: $lossReason',
+            'recordedBy': receivedBy,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
 
       transaction.update(transferRef, {
@@ -1147,6 +1284,9 @@ class CentralKitchenService {
         'receivedAt': FieldValue.serverTimestamp(),
         'lastStatusChangedAt': FieldValue.serverTimestamp(),
         if (notes != null && notes.isNotEmpty) 'receiveNotes': notes,
+        if (receivedItems != null) 'receivedItems': receivedItems,
+        'hasDiscrepancy': hasAnyDiscrepancy,
+        if (hasAnyDiscrepancy) 'totalDiscrepancyQuantity': totalDiscrepancyQty,
       });
     });
     debugPrint('✅ Transfer $transferId received');
@@ -1296,6 +1436,14 @@ class CentralKitchenService {
               receivedAt: TimeUtils.nowQatar(),
               sourceType: 'transfer_cancel_rollback',
               sourceId: transferId,
+              fallbackExpiryDate: PerishableBatchUtils.expiryFromShelfLife(
+                    receivedAt: TimeUtils.nowQatar(),
+                    shelfLifeDays: (ingData['shelfLifeDays'] as num?)?.toInt(),
+                  ) ??
+                  (ingData['expiryDate'] is Timestamp
+                      ? (ingData['expiryDate'] as Timestamp).toDate()
+                      : null),
+              shelfLifeDaysSnapshot: (ingData['shelfLifeDays'] as num?)?.toInt(),
             );
             updateData['branchExpiryBatches.$sourceBranchId'] =
                 restored.batches;

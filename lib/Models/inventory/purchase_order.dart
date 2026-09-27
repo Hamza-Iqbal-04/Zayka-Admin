@@ -18,6 +18,8 @@ class PurchaseOrderLineItem {
   final String selectedReason;
   final String overrideReason;
   final String priceWarning;
+  final DateTime? expiryDate;
+  final String vendorBatchNumber;
 
   PurchaseOrderLineItem({
     required this.ingredientId,
@@ -36,6 +38,8 @@ class PurchaseOrderLineItem {
     this.selectedReason = '',
     this.overrideReason = '',
     this.priceWarning = '',
+    this.expiryDate,
+    this.vendorBatchNumber = '',
   });
 
   factory PurchaseOrderLineItem.fromMap(Map<String, dynamic> map) {
@@ -60,6 +64,15 @@ class PurchaseOrderLineItem {
       selectedReason: (map['selectedReason'] ?? '').toString(),
       overrideReason: (map['overrideReason'] ?? '').toString(),
       priceWarning: (map['priceWarning'] ?? '').toString(),
+      expiryDate: (map['expiryDate'] is Timestamp)
+          ? (map['expiryDate'] as Timestamp).toDate()
+          : (map['expiryDate'] is DateTime
+              ? (map['expiryDate'] as DateTime)
+              : (map['expiryDate'] is String
+                  ? DateTime.tryParse(map['expiryDate'] as String)
+                  : null)),
+      vendorBatchNumber:
+          (map['vendorBatchNumber'] ?? map['lotNumber'] ?? '').toString(),
     );
   }
 
@@ -83,6 +96,8 @@ class PurchaseOrderLineItem {
       if (selectedReason.isNotEmpty) 'selectedReason': selectedReason,
       if (overrideReason.isNotEmpty) 'overrideReason': overrideReason,
       if (priceWarning.isNotEmpty) 'priceWarning': priceWarning,
+      if (expiryDate != null) 'expiryDate': Timestamp.fromDate(expiryDate!),
+      if (vendorBatchNumber.isNotEmpty) 'vendorBatchNumber': vendorBatchNumber,
     };
   }
 

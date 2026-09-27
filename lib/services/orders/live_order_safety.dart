@@ -120,6 +120,44 @@ class LiveOrderReadModel {
   static String normalizeStatusPair(dynamic status, dynamic orderStatus) {
     final primary = _normalizeStatusToken(status);
     final secondary = _normalizeStatusToken(orderStatus);
+
+    // Cancellation/Refund/Void is always immediately terminal
+    if (primary == AppConstants.statusCancelled ||
+        primary == AppConstants.statusRefunded ||
+        primary == 'voided') {
+      return primary;
+    }
+
+    // Active kitchen stage guard: if the kitchen is still actively preparing
+    // or holding the food (pending/preparing/prepared), the kitchen stage
+    // takes precedence over 'paid' or 'collected' so live order updates work.
+    final hasActiveKitchenStage = secondary == AppConstants.statusPending ||
+        secondary == AppConstants.statusPreparing ||
+        secondary == AppConstants.statusPrepared;
+
+    // Active delivery transit guard: for delivery orders in transit, the
+    // logistical stage (rider_assigned, pickedUp, needs_rider_assignment) must
+    // NOT be overridden by the financial 'paid' flag. Without this guard,
+    // mid-flight payment causes the order to appear terminal, blocking the
+    // rider app from updating the status to delivered.
+    final hasActiveDeliveryTransitStage =
+        secondary == AppConstants.statusRiderAssigned ||
+        secondary == AppConstants.statusPickedUp ||
+        secondary == AppConstants.statusNeedsAssignment;
+
+    if ((hasActiveKitchenStage || hasActiveDeliveryTransitStage) &&
+        (primary == AppConstants.statusPaid ||
+            primary == AppConstants.statusCollected)) {
+      return secondary;
+    }
+
+    // If kitchen status is prepared, prefer prepared over preparing/pending
+    if (secondary == AppConstants.statusPrepared &&
+        (primary == AppConstants.statusPreparing ||
+            primary == AppConstants.statusPending)) {
+      return AppConstants.statusPrepared;
+    }
+
     if (isTerminalStatus(primary)) return primary;
     if (isTerminalStatus(secondary)) return secondary;
     if (primary.isNotEmpty) return _canonicalNonTerminal(primary);

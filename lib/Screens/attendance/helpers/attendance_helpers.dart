@@ -205,3 +205,30 @@ int calculateWorkingDays(
   }
   return count;
 }
+
+/// Safely extracts total break minutes from an attendance record,
+/// supporting both stored 'totalBreakMinutes' and summing the 'breaks' list.
+int extractAttendanceBreakMinutes(Map<String, dynamic> record) {
+  final stored = (record['totalBreakMinutes'] as num?)?.toInt();
+  if (stored != null && stored > 0) return stored;
+  final breaks = record['breaks'] as List?;
+  if (breaks != null && breaks.isNotEmpty) {
+    return breaks.fold<int>(
+      0,
+      (total, b) =>
+          total +
+          (((b is Map ? b['durationMinutes'] : null) as num?)?.toInt() ?? 0),
+    );
+  }
+  return 0;
+}
+
+/// Formats break duration for display, e.g. "45m" or "1h 15m".
+String formatBreakDuration(int minutes) {
+  if (minutes <= 0) return '0m';
+  if (minutes < 60) return '${minutes}m';
+  final h = minutes ~/ 60;
+  final m = minutes % 60;
+  return m > 0 ? '${h}h ${m}m' : '${h}h';
+}
+

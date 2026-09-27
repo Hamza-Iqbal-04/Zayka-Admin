@@ -193,15 +193,21 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
         side: BorderSide(color: colors.border),
       ),
       child: Container(
-        width: 580,
-        constraints: const BoxConstraints(maxHeight: 640),
+        width: (MediaQuery.sizeOf(context).width - 32).clamp(320.0, 580.0),
+        constraints: BoxConstraints(
+          maxHeight:
+              (MediaQuery.sizeOf(context).height * 0.9).clamp(400.0, 640.0),
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             _buildHeader(context),
             const Divider(height: 1),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 500),
+              constraints: BoxConstraints(
+                maxHeight: (MediaQuery.sizeOf(context).height * 0.7)
+                    .clamp(300.0, 500.0),
+              ),
               child: _buildOrdersList(context),
             ),
           ],
@@ -414,19 +420,40 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
 
         // Compute aggregates
         double outstandingTotal = 0;
-        bool allServedAndPaid = orders.isNotEmpty;
         final payableOrders = <QueryDocumentSnapshot<Map<String, dynamic>>>[];
+        final nonCancelledOrders = orders.where((doc) {
+          final data = doc.data();
+          return !PosOrderLifecycle.isCancelled(data);
+        }).toList(growable: false);
+
+        bool allServedAndPaid = orders.isNotEmpty;
+        if (orders.isNotEmpty && nonCancelledOrders.isEmpty) {
+          // If all orders on the table were cancelled, table can be completed/freed.
+          allServedAndPaid = true;
+        } else if (nonCancelledOrders.isEmpty) {
+          allServedAndPaid = false;
+        }
 
         for (final doc in orders) {
           final data = doc.data();
-          final outstanding = _safeOutstanding(data);
+          final isCancelled = PosOrderLifecycle.isCancelled(data);
+          final outstanding = isCancelled ? 0.0 : _safeOutstanding(data);
           outstandingTotal += outstanding;
           if (outstanding > 0.001) {
             payableOrders.add(doc);
           }
-          if (PosService.getOrderStatus(data) != AppConstants.statusServed ||
-              PosService.getPaymentStatus(data) != 'paid') {
-            allServedAndPaid = false;
+          if (!isCancelled) {
+            final orderStatus = PosService.getOrderStatus(data);
+            final isServedOrCompleted =
+                orderStatus == AppConstants.statusServed ||
+                orderStatus == PosOrderLifecycle.stageCompleted ||
+                orderStatus == 'completed' ||
+                orderStatus == 'served';
+            final isPaid = PosService.getPaymentStatus(data) == 'paid' ||
+                outstanding <= 0.001;
+            if (!isServedOrCompleted || !isPaid) {
+              allServedAndPaid = false;
+            }
           }
         }
         outstandingTotal = double.parse(outstandingTotal.toStringAsFixed(2));
@@ -449,6 +476,7 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
                     isBusy: _isBusy,
                     busyAction: _busyAction,
                     onCancel: () => _handleCancelOrder(context, doc.id, data),
+                    onPrint: () => PrintingService.printReceipt(context, doc),
                     onRemoveItem: (idx) =>
                         _handleRemoveItem(context, doc.id, idx, data),
                   );
@@ -523,11 +551,28 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
               child: OutlinedButton.icon(
                 onPressed: _isBusy
                     ? null
-                    : () =>
-                        PrintingService.printReceipt(context, orders.first),
+                    : () async {
+                        if (orders.length == 1) {
+                          await PrintingService.printReceipt(
+                              context, orders.first);
+                        } else {
+                          final toPrint = orders
+                              .where((d) =>
+                                  !PosOrderLifecycle.isCancelled(d.data()))
+                              .toList();
+                          for (final doc
+                              in (toPrint.isNotEmpty ? toPrint : orders)) {
+                            await PrintingService.printReceipt(context, doc);
+                          }
+                        }
+                      },
                 icon: const Icon(Icons.print, size: 20),
-                label: const Text('Print',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+                label: Text(
+                  orders.length > 1
+                      ? 'Print All (${orders.length})'
+                      : 'Print',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: colors.primary,
                   side: BorderSide(color: colors.primary),
@@ -616,8 +661,11 @@ class _TableOrdersDialogState extends State<TableOrdersDialog> {
     final result = await showDialog<PosPayment>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => ChangeNotifierProvider.value(
-        value: posService,
+      builder: (ctx) => MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: posService),
+          ChangeNotifierProvider.value(value: userScope),
+        ],
         child: PosPaymentDialog(
           totalAmount: 0.0,
           existingTableTotal: grandTotal,
@@ -1176,6 +1224,7 @@ class _OrderCard extends StatelessWidget {
   final bool isBusy;
   final String? busyAction;
   final VoidCallback onCancel;
+  final VoidCallback onPrint;
   final void Function(int index) onRemoveItem;
 
   const _OrderCard({
@@ -1184,6 +1233,7 @@ class _OrderCard extends StatelessWidget {
     required this.isBusy,
     required this.busyAction,
     required this.onCancel,
+    required this.onPrint,
     required this.onRemoveItem,
   });
 
@@ -1211,7 +1261,7 @@ class _OrderCard extends StatelessWidget {
         Container(
           decoration: BoxDecoration(
             color: Theme.of(context).brightness == Brightness.dark
-                ? Colors.white.withOpacity(0.02)
+                ? Colors.white.withValues(alpha: 0.02)
                 : Theme.of(context).cardColor,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: Colors.grey.withValues(alpha: 0.12)),
@@ -1289,7 +1339,7 @@ class _OrderCard extends StatelessWidget {
                   .textTheme
                   .bodyLarge
                   ?.color
-                  ?.withOpacity(0.87),
+                  ?.withValues(alpha: 0.87),
             ),
           ),
           const Spacer(),
@@ -1297,6 +1347,16 @@ class _OrderCard extends StatelessWidget {
           const SizedBox(width: 8),
           _buildPaymentBadge(PosService.getPaymentStatus(data)),
           const SizedBox(width: 8),
+          // Print button
+          IconButton(
+            onPressed: isBusy ? null : onPrint,
+            icon: const Icon(Icons.print_outlined,
+                color: Colors.blueGrey, size: 20),
+            tooltip: 'Print Receipt',
+            constraints: const BoxConstraints(),
+            padding: EdgeInsets.zero,
+          ),
+          const SizedBox(width: 6),
           // Cancel button
           IconButton(
             onPressed: (isBusy) ? null : onCancel,
@@ -1572,7 +1632,7 @@ class _OrderCard extends StatelessWidget {
                   .textTheme
                   .bodyLarge
                   ?.color
-                  ?.withOpacity(0.87),
+                  ?.withValues(alpha: 0.87),
             ),
           ),
           const Spacer(),

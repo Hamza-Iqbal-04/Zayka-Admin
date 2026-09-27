@@ -323,11 +323,14 @@ function formatBatch(admin, row) {
 function formatAllocation(admin, row, quantity) {
     const expiryDate = batchDate(row.expiryDate);
     const receivedAt = batchDate(row.receivedAt);
+    const vendorBatchNumber = cleanString(row.vendorBatchNumber || row.lotNumber, 180);
     return {
         batchId: cleanString(row.batchId, 180),
+        ...(vendorBatchNumber ? { vendorBatchNumber } : {}),
         quantity,
         ...(expiryDate ? { expiryDate: admin.firestore.Timestamp.fromDate(expiryDate) } : {}),
         ...(receivedAt ? { receivedAt: admin.firestore.Timestamp.fromDate(receivedAt) } : {}),
+        ...(row.shelfLifeDaysSnapshot != null ? { shelfLifeDaysSnapshot: Math.round(Number(row.shelfLifeDaysSnapshot)) } : {}),
         sourceType: row.sourceType || "legacy",
         sourceId: row.sourceId || "",
         unit: row.unit || "",
@@ -351,7 +354,15 @@ function consumeFifo(admin, rows, quantity) {
     let remaining = safePositiveNumber(quantity);
     const allocations = [];
     const now = Date.now();
-    const next = rows.map((row) => ({ ...row }));
+    // Strict FEFO: Sort batches so earliest expiring batch is consumed first
+    const next = rows.map((row) => ({ ...row })).sort((a, b) => {
+        const ad = batchDate(a.expiryDate);
+        const bd = batchDate(b.expiryDate);
+        if (!ad && !bd) return cleanString(a.batchId).localeCompare(cleanString(b.batchId));
+        if (!ad) return 1;
+        if (!bd) return -1;
+        return ad.getTime() - bd.getTime();
+    });
     for (const row of next) {
         if (remaining <= 0) break;
         const expiryDate = batchDate(row.expiryDate);
@@ -364,8 +375,19 @@ function consumeFifo(admin, rows, quantity) {
         remaining -= take;
         allocations.push(formatAllocation(admin, row, take));
     }
+    // Return remaining batches sorted by FEFO
     return {
-        batches: next.filter((row) => safePositiveNumber(row.quantity) > 0).map((row) => formatBatch(admin, row)),
+        batches: next
+            .filter((row) => safePositiveNumber(row.quantity) > 0)
+            .sort((a, b) => {
+                const ad = batchDate(a.expiryDate);
+                const bd = batchDate(b.expiryDate);
+                if (!ad && !bd) return cleanString(a.batchId).localeCompare(cleanString(b.batchId));
+                if (!ad) return 1;
+                if (!bd) return -1;
+                return ad.getTime() - bd.getTime();
+            })
+            .map((row) => formatBatch(admin, row)),
         allocations,
         appliedQuantity: quantity - remaining,
         clamped: remaining > 0.0001,
@@ -375,6 +397,8 @@ function consumeFifo(admin, rows, quantity) {
 function restoreAllocations(admin, rows, allocations, fallbackQuantity, branchId, ingredientData, sourceType, sourceId) {
     const next = rows.map((row) => ({ ...row }));
     const restored = [];
+    const shelfLifeDays = Number(ingredientData.shelfLifeDays) > 0 ? Math.round(Number(ingredientData.shelfLifeDays)) : null;
+
     for (const raw of asArray(allocations)) {
         const allocation = asMap(raw);
         const quantity = safePositiveNumber(allocation.quantity);
@@ -386,13 +410,23 @@ function restoreAllocations(admin, rows, allocations, fallbackQuantity, branchId
             existing.initialQuantity = Math.max(safePositiveNumber(existing.initialQuantity), existing.quantity);
             restored.push(formatAllocation(admin, existing, quantity));
         } else {
-            const expiryDate = batchDate(allocation.expiryDate);
+            const receivedAt = batchDate(allocation.receivedAt) || new Date();
+            let expiryDate = batchDate(allocation.expiryDate);
+            const batchShelfLife = allocation.shelfLifeDaysSnapshot != null && Number(allocation.shelfLifeDaysSnapshot) > 0
+                ? Math.round(Number(allocation.shelfLifeDaysSnapshot))
+                : shelfLifeDays;
+            if (!expiryDate && batchShelfLife) {
+                expiryDate = new Date(receivedAt.getTime() + batchShelfLife * 86400000);
+            }
+            const vendorBatchNumber = cleanString(allocation.vendorBatchNumber || allocation.lotNumber, 180);
             const row = {
                 batchId: batchId || `${branchId}_${sourceType}_${sourceId || Date.now()}`,
+                ...(vendorBatchNumber ? { vendorBatchNumber } : {}),
                 quantity,
                 initialQuantity: quantity,
-                receivedAt: batchDate(allocation.receivedAt) || new Date(),
+                receivedAt,
                 ...(expiryDate ? { expiryDate } : {}),
+                ...(batchShelfLife ? { shelfLifeDaysSnapshot: batchShelfLife } : {}),
                 sourceType: allocation.sourceType || sourceType,
                 sourceId: allocation.sourceId || sourceId || "",
                 unit: allocation.unit || ingredientData.unit || "",
@@ -404,21 +438,34 @@ function restoreAllocations(admin, rows, allocations, fallbackQuantity, branchId
         }
     }
     if (restored.length === 0 && fallbackQuantity > 0) {
+        const receivedAt = new Date();
+        const fallbackExpiry = batchDate(ingredientData.expiryDate) || (shelfLifeDays ? new Date(receivedAt.getTime() + shelfLifeDays * 86400000) : null);
         const row = {
             batchId: `${branchId}_${sourceType}_${sourceId || Date.now()}`,
             quantity: fallbackQuantity,
             initialQuantity: fallbackQuantity,
-            receivedAt: new Date(),
+            receivedAt,
+            ...(fallbackExpiry ? { expiryDate: fallbackExpiry } : {}),
+            ...(shelfLifeDays ? { shelfLifeDaysSnapshot: shelfLifeDays } : {}),
             sourceType,
             sourceId: sourceId || "",
             unit: ingredientData.unit || "",
             costPerUnit: safePositiveNumber(ingredientData.costPerUnit),
-            status: "unknown_expiry",
-            warning: "Expiry date is unknown. This stock is not orderable.",
+            status: fallbackExpiry ? "active" : "unknown_expiry",
+            ...(fallbackExpiry ? {} : { warning: "Expiry date is unknown. This stock is not orderable." }),
         };
         next.push(row);
         restored.push(formatAllocation(admin, row, fallbackQuantity));
     }
+    // Strict FEFO: Destination batches must always be sorted by earliest expiry
+    next.sort((a, b) => {
+        const ad = batchDate(a.expiryDate);
+        const bd = batchDate(b.expiryDate);
+        if (!ad && !bd) return cleanString(a.batchId).localeCompare(cleanString(b.batchId));
+        if (!ad) return 1;
+        if (!bd) return -1;
+        return ad.getTime() - bd.getTime();
+    });
     return {
         batches: next.filter((row) => safePositiveNumber(row.quantity) > 0).map((row) => formatBatch(admin, row)),
         allocations: restored,
@@ -480,7 +527,7 @@ function assertBranchAccess(ctx, staffData, branchIds, action) {
 }
 
 function callable(ctx, exports, name, handler, options = {}) {
-    exports[name] = ctx.onCall({ region: ctx.GCP_LOCATION, maxInstances: options.maxInstances || 2 }, async (request) => {
+    exports[name] = ctx.onCall({ region: ctx.GCP_LOCATION, maxInstances: options.maxInstances || 2, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" }, async (request) => {
         await ctx.requireServerFunctionFeature(name);
         try {
             return await handler(request);
@@ -501,6 +548,7 @@ function lowCpuOptions(ctx, overrides = {}) {
         region,
         maxInstances: 1,
         cpu: "gcf_gen1",
+        serviceAccount: "21940943998-compute@developer.gserviceaccount.com",
         ...overrides,
     };
 }
@@ -570,6 +618,15 @@ async function processInventoryOperation(ctx, orderId, operationId) {
     }
 
     const order = orderSnap.data() || {};
+    if (order.inventoryDeducted === true && opData.isAdjustment !== true) {
+        await operationRef.set({
+            status: "skipped",
+            skipReason: "order_already_deducted",
+            updatedAt: ctx.FieldValue.serverTimestamp(),
+        }, { merge: true });
+        return { skipped: true, reason: "order_already_deducted" };
+    }
+
     const branchId = cleanString(opData.branchId || primaryBranchFromData(order, ctx.normalizeIdList), 120);
     const lineIds = new Set(ctx.normalizeIdList(opData.lineIds));
     const rawItems = asArray(order.items || order.orderItems).filter((item) => {
@@ -581,26 +638,12 @@ async function processInventoryOperation(ctx, orderId, operationId) {
     const ingredientUpdates = new Map();
     const operationBatchAllocations = {};
 
-    for (let index = 0; index < rawItems.length; index += 1) {
-        const item = asMap(rawItems[index]);
-        const menuItemId = cleanString(item.menuItemId || item.itemId || item.productId, 180);
-        const itemQty = Math.max(1, Math.floor(safePositiveNumber(item.quantity, 1)));
-        if (!menuItemId) {
-            warnings.push(`Line ${index + 1}: missing menu item id.`);
-            continue;
-        }
-        const menuSnap = await ctx.db.collection("menu_items").doc(menuItemId).get();
-        const menu = menuSnap.exists ? menuSnap.data() || {} : {};
-        let recipeId = cleanString(menu.recipeId, 180);
-        if (!recipeId) recipeId = await resolveFallbackRecipeId(ctx, menuItemId);
-        if (!recipeId) {
-            warnings.push(`${cleanString(item.name || item.itemName || menu.name || menuItemId, 120)} has no recipe.`);
-            continue;
-        }
+    async function deductFromRecipe(recipeId, multiplier, itemMeta) {
+        if (!recipeId) return;
         const recipeSnap = await ctx.db.collection("recipes").doc(recipeId).get();
         if (!recipeSnap.exists) {
             warnings.push(`Recipe ${recipeId} was not found.`);
-            continue;
+            return;
         }
         const recipe = recipeSnap.data() || {};
         for (const rawLine of asArray(recipe.ingredients)) {
@@ -615,7 +658,7 @@ async function processInventoryOperation(ctx, orderId, operationId) {
             }
             const ing = ingSnap.data() || {};
             const ingUnit = cleanString(ing.unit, 80);
-            let requiredQty = recipeQty * itemQty;
+            let requiredQty = recipeQty * multiplier;
             const converted = convertUnit(requiredQty, cleanString(line.unit, 80), ingUnit);
             if (converted === null) {
                 warnings.push(`Cannot convert ${line.unit || "-"} to ${ingUnit || "-"} for ${ing.name || ingredientId}.`);
@@ -657,7 +700,7 @@ async function processInventoryOperation(ctx, orderId, operationId) {
                 ingredientId,
                 ingredientName: cleanString(ing.name || ingredientId, 180),
                 movementType: "order_deduction",
-                operationId: `${operationId}_${index}_${ingredientId}`,
+                operationId: `${operationId}_${itemMeta.index}_${itemMeta.addonKey || "base"}_${ingredientId}`,
                 sourceType: "order_inventory",
                 sourceScreen: "qr_order",
                 quantity: -effectiveQty,
@@ -666,10 +709,10 @@ async function processInventoryOperation(ctx, orderId, operationId) {
                 balanceAfter: after,
                 referenceId: orderId,
                 batchKey: cleanString(opData.batchKey || operationId, 120),
-                itemIndex: index,
-                menuItemId,
+                itemIndex: itemMeta.index,
+                menuItemId: itemMeta.menuItemId,
                 recipeId,
-                reason: "Order inventory deduction",
+                reason: itemMeta.isAddon ? "Order addon deduction" : "Order inventory deduction",
                 ...(requiredQty !== effectiveQty ? { requestedQuantity: requiredQty } : {}),
                 ...(batchAllocations.length ? { batchAllocations } : {}),
                 recordedBy: cleanString(opData.source || order.source || "order", 120),
@@ -681,10 +724,59 @@ async function processInventoryOperation(ctx, orderId, operationId) {
         }
     }
 
+    for (let index = 0; index < rawItems.length; index += 1) {
+        const item = asMap(rawItems[index]);
+        const menuItemId = cleanString(item.menuItemId || item.itemId || item.productId, 180);
+        const itemQty = Math.max(1, Math.floor(safePositiveNumber(item.quantity, 1)));
+        if (!menuItemId) {
+            warnings.push(`Line ${index + 1}: missing menu item id.`);
+            continue;
+        }
+        const menuSnap = await ctx.db.collection("menu_items").doc(menuItemId).get();
+        const menu = menuSnap.exists ? menuSnap.data() || {} : {};
+        let recipeId = cleanString(menu.recipeId, 180);
+        if (!recipeId) recipeId = await resolveFallbackRecipeId(ctx, menuItemId);
+        if (!recipeId) {
+            warnings.push(`${cleanString(item.name || item.itemName || menu.name || menuItemId, 120)} has no recipe.`);
+        } else {
+            await deductFromRecipe(recipeId, itemQty, { index, menuItemId, isAddon: false });
+        }
+
+        // Also process item add-ons if present
+        const rawAddons = asArray(item.addons || item.addOns || item.modifiers || item.extras || item.selectedAddOns);
+        for (let aIdx = 0; aIdx < rawAddons.length; aIdx += 1) {
+            const addon = asMap(rawAddons[aIdx]);
+            const addonId = cleanString(addon.id || addon.addonId || addon.menuItemId, 180);
+            let addonRecipeId = cleanString(addon.recipeId, 180);
+            if (!addonRecipeId && addonId) {
+                addonRecipeId = await resolveFallbackRecipeId(ctx, addonId);
+            }
+            if (!addonRecipeId) continue;
+            const addonQty = Math.max(1, Math.floor(safePositiveNumber(addon.count || addon.quantity || addon.qty || 1)));
+            await deductFromRecipe(addonRecipeId, itemQty * addonQty, {
+                index,
+                menuItemId: addonId || menuItemId,
+                addonKey: `addon_${aIdx}_${addonId || "item"}`,
+                isAddon: true,
+            });
+        }
+    }
+
     await ctx.db.runTransaction(async (tx) => {
         const freshOp = await tx.get(operationRef);
         const freshStatus = lower(freshOp.data()?.status);
         if (freshStatus === "applied" || freshStatus === "skipped") return;
+
+        const freshOrder = await tx.get(orderRef);
+        const orderData = freshOrder.data() || {};
+        if (orderData.inventoryDeducted === true && opData.isAdjustment !== true) {
+            tx.set(operationRef, {
+                status: "skipped",
+                skipReason: "order_already_deducted",
+                updatedAt: ctx.FieldValue.serverTimestamp(),
+            }, { merge: true });
+            return;
+        }
 
         for (const entry of ingredientUpdates.values()) {
             const update = {
@@ -1074,10 +1166,13 @@ async function approveDispatchTransfer(ctx, request) {
             const ing = ingSnap.data() || {};
             const branchStocks = asMap(ing.branchStocks);
             const sourceStock = safePositiveNumber(branchStocks[sourceBranchId]);
-            const destStock = safePositiveNumber(branchStocks[destBranchId]);
-            const usable = ing.isPerishable === true ? usableBatchQuantity(batchesForBranch(ing, sourceBranchId)) : sourceStock;
+            const isBatchManaged = ing.isPerishable === true ||
+                Number(ing.shelfLifeDays) > 0 ||
+                Boolean(ing.expiryDate) ||
+                asArray(asMap(ing.branchExpiryBatches)[sourceBranchId]).length > 0;
+            const usable = isBatchManaged ? usableBatchQuantity(batchesForBranch(ing, sourceBranchId)) : sourceStock;
             if (usable + 0.0001 < quantity) {
-                throw makeHttpsError(ctx, "failed-precondition", "Insufficient stock for transfer.", "insufficient_stock", { ingredientId });
+                throw makeHttpsError(ctx, "failed-precondition", `Insufficient stock for transfer (${cleanString(ing.name || ingredientId, 80)}). Available: ${usable.toFixed(2)}, requested: ${quantity.toFixed(2)}`, "insufficient_stock", { ingredientId });
             }
             const update = {
                 [`branchStocks.${sourceBranchId}`]: Math.max(0, sourceStock - quantity),
@@ -1085,10 +1180,10 @@ async function approveDispatchTransfer(ctx, request) {
                 updatedAt: ctx.FieldValue.serverTimestamp(),
             };
             let allocations = [];
-            if (ing.isPerishable === true) {
+            if (isBatchManaged) {
                 const mutation = consumeFifo(ctx.admin, batchesForBranch(ing, sourceBranchId), quantity);
                 if (mutation.appliedQuantity + 0.0001 < quantity) {
-                    throw makeHttpsError(ctx, "failed-precondition", "Insufficient usable perishable stock for transfer.", "insufficient_stock", { ingredientId });
+                    throw makeHttpsError(ctx, "failed-precondition", `Insufficient usable perishable stock for transfer (${cleanString(ing.name || ingredientId, 80)}).`, "insufficient_stock", { ingredientId });
                 }
                 update[`branchExpiryBatches.${sourceBranchId}`] = mutation.batches;
                 allocations = mutation.allocations;
@@ -1219,11 +1314,16 @@ async function receiveTransfer(ctx, request) {
                 updatedAt: ctx.FieldValue.serverTimestamp(),
             };
             let allocations = [];
-            if (ing.isPerishable === true) {
+            const transferAllocations = asArray(asMap(transfer.batchAllocationsByIngredient)[ingredientId]);
+            const isBatchManaged = ing.isPerishable === true ||
+                Number(ing.shelfLifeDays) > 0 ||
+                Boolean(ing.expiryDate) ||
+                transferAllocations.length > 0;
+            if (isBatchManaged) {
                 const restored = restoreAllocations(
                     ctx.admin,
                     batchesForBranch(ing, destBranchId),
-                    asArray(asMap(transfer.batchAllocationsByIngredient)[ingredientId]),
+                    transferAllocations,
                     quantity,
                     destBranchId,
                     ing,
@@ -1566,9 +1666,18 @@ async function writeOffExpiredBatch(ctx, request) {
             ? calculatedLoss
             : (clientEstimatedLoss > 0 ? clientEstimatedLoss : 0);
 
-        const actualDeducted = Math.min(stockBefore, requestedQty);
+        const isVirtualMissingBatch = batchId.startsWith("expiry_review_batch_") || batchId.endsWith("_missing");
+        let wroteOffVirtual = false;
         const nextBatches = batches
-            .map((row) => cleanString(row.batchId) === batchId ? { ...row, quantity: 0 } : row)
+            .map((row) => {
+                const rowId = cleanString(row.batchId);
+                const matches = rowId === batchId || (isVirtualMissingBatch && !wroteOffVirtual && (row.status === "unknown_expiry" || !row.expiryDate));
+                if (matches) {
+                    wroteOffVirtual = true;
+                    return { ...row, quantity: 0 };
+                }
+                return row;
+            })
             .filter((row) => safePositiveNumber(row.quantity) > 0)
             .map((row) => formatBatch(ctx.admin, row));
         tx.update(ingRef, {
@@ -1581,12 +1690,15 @@ async function writeOffExpiredBatch(ctx, request) {
             itemId: ingredientId,
             ingredientId,
             itemName: cleanString(ing.name || ingredientId, 180),
+            branchId,
             branchIds: [branchId],
             targetBranch: branchId,
             batchId,
             quantity: requestedQty,
             actualDeducted,
+            unit: cleanString(ing.unit, 80),
             unitCost,
+            totalCost: estimatedLoss,
             estimatedLoss,
             reason: "expired",
             reasonNote: "Expired batch write-off",
@@ -1640,12 +1752,32 @@ async function resolveExpiryReviewStock(ctx, request) {
         if (!ingSnap.exists) throw makeHttpsError(ctx, "not-found", "Ingredient was not found.", "ingredient_not_found");
         const ing = ingSnap.data() || {};
         const batches = batchesForBranch(ing, branchId);
+        const isVirtualMissingBatch = batchId.startsWith("expiry_review_batch_") || batchId.endsWith("_missing");
+        let matched = false;
         const next = batches.map((row) => {
-            if (cleanString(row.batchId) !== batchId) return formatBatch(ctx.admin, row);
+            const rowId = cleanString(row.batchId);
+            const isMatch = rowId === batchId || (isVirtualMissingBatch && !matched && (row.status === "unknown_expiry" || !row.expiryDate));
+            if (!isMatch) return formatBatch(ctx.admin, row);
+            matched = true;
             return formatBatch(ctx.admin, { ...row, expiryDate: expiryDate.toDate(), status: "active", warning: "" });
         });
+        if (!matched) {
+            const qty = safePositiveNumber(request.data?.quantity) || safePositiveNumber(asMap(ing.branchStocks)[branchId]) || 1;
+            next.push(formatBatch(ctx.admin, {
+                batchId: isVirtualMissingBatch ? `batch_${branchId}_${Date.now()}` : batchId,
+                quantity: qty,
+                initialQuantity: qty,
+                receivedAt: new Date(),
+                expiryDate: expiryDate.toDate(),
+                unit: cleanString(ing.unit, 80),
+                costPerUnit: safePositiveNumber(ing.costPerUnit),
+                status: "active",
+                warning: "",
+            }));
+        }
         tx.update(ingRef, {
             [`branchExpiryBatches.${branchId}`]: next,
+            expiryDate: expiryDate,
             updatedAt: ctx.FieldValue.serverTimestamp(),
         });
         tx.set(ctx.db.collection("stock_movements").doc(safeDocId(`expiry_assign_${ingredientId}_${branchId}_${batchId}`, "expiry_assign")), {
@@ -1845,7 +1977,9 @@ function registerRecoveredFunctions(exports, ctx) {
         const branchRef = ctx.db.collection("Branch").doc(branchId);
         const snap = await branchRef.get();
         if (!snap.exists) throw makeHttpsError(ctx, "not-found", "Branch was not found.", "branch_not_found");
-        const merged = { ...(snap.data() || {}), ...allowed };
+        const existingData = snap.data() || {};
+        const previousOpen = existingData.isOpen === true;
+        const merged = { ...existingData, ...allowed };
         const transition = getNextScheduleTransition({
             timezone: merged.timezone,
             workingHours: merged.workingHours,
@@ -1860,20 +1994,75 @@ function registerRecoveredFunctions(exports, ctx) {
             ? ctx.admin.firestore.Timestamp.fromDate(transition.at.toJSDate()) 
             : ctx.admin.firestore.Timestamp.fromDate(new Date("9999-12-31T23:59:59Z"));
 
-        await branchRef.set({
+        const scheduleStatusReason = schedule.isScheduledOpen 
+            ? (schedule.openReason || "Opened (Schedule Active)") 
+            : (schedule.closedReason || "Closed (Schedule Active)");
+
+        const branchUpdatePayload = {
             ...allowed,
             normalizedScheduleTimezone: schedule.timezone,
             scheduleIssues: schedule.issues || [],
             nextStatusTransitionAt: nextTransitionAt,
             nextStatusTransitionOpen: transition?.scheduledOpen ?? null,
             isScheduledOpen: schedule.isScheduledOpen,
-            statusReason: schedule.isScheduledOpen ? schedule.openReason : schedule.closedReason,
+            statusReason: scheduleStatusReason,
             timingUpdatedAt: ctx.FieldValue.serverTimestamp(),
             timingUpdatedBy: actor.email || actor.name,
             statusRevision: ctx.FieldValue.increment(1),
             updatedAt: ctx.FieldValue.serverTimestamp(),
-        }, { merge: true });
-        return { branchId, updated: true, nextStatusTransitionAt: transition?.at?.toISO?.() || null };
+        };
+
+        let newIsOpen = previousOpen;
+        const timingScheduleChanged = allowed.workingHours !== undefined || allowed.holidayClosures !== undefined;
+        if (timingScheduleChanged) {
+            newIsOpen = schedule.isScheduledOpen;
+            branchUpdatePayload.isOpen = newIsOpen;
+            branchUpdatePayload.manuallyOpened = false;
+            branchUpdatePayload.manuallyClosed = false;
+            branchUpdatePayload.lastStatusUpdate = ctx.FieldValue.serverTimestamp();
+            branchUpdatePayload.statusUpdatedBy = actor.email || actor.name;
+        }
+
+        await branchRef.set(branchUpdatePayload, { merge: true });
+
+        // Record audit change log in subcollection 'changeLogs'
+        const logDescription = cleanString(request.data?.description, 250) || "Updated timing configuration";
+        const logActor = actor.name || actor.email || "Staff";
+        try {
+            await branchRef.collection("changeLogs").add({
+                description: logDescription,
+                user: logActor,
+                usedBy: logActor,
+                actorEmail: actor.email || "",
+                timestamp: ctx.FieldValue.serverTimestamp(),
+                updates: allowed,
+                isOpen: newIsOpen,
+                isScheduledOpen: schedule.isScheduledOpen,
+                statusReason: scheduleStatusReason,
+            });
+        } catch (logErr) {
+            ctx.logger?.warn?.(`[branchUpdateTimingConfig] Could not write to changeLogs: ${logErr.message}`);
+        }
+
+        // Record status transition in statusHistory if open status changed
+        if (previousOpen !== newIsOpen && ctx.logStatusChange) {
+            await ctx.logStatusChange(
+                branchRef,
+                branchId,
+                previousOpen,
+                newIsOpen,
+                scheduleStatusReason,
+                actor.email || actor.name || "Schedule Update"
+            );
+        }
+
+        return { 
+            branchId, 
+            updated: true, 
+            isOpen: newIsOpen,
+            isScheduledOpen: schedule.isScheduledOpen,
+            nextStatusTransitionAt: transition?.at?.toISO?.() || null 
+        };
     });
 
     callable(ctx, exports, "orderLifecycleAction", async (request) => {
@@ -1894,6 +2083,10 @@ function registerRecoveredFunctions(exports, ctx) {
                 lastUpdated: ctx.FieldValue.serverTimestamp(),
                 lastUpdatedAt: ctx.FieldValue.serverTimestamp(),
                 updatedBy: actor.email || actor.name,
+                // ✅ FIX: Clear the cloud-function-self-write guard so that any
+                // Firestore trigger (e.g. startAssignmentWorkflowV2) fired by
+                // THIS admin-initiated write will not be blocked by Guard 4.
+                _cloudFunctionUpdate: ctx.FieldValue.delete(),
             };
             let newStatus = "";
             let shouldReleaseRider = false;
@@ -1912,6 +2105,22 @@ function registerRecoveredFunctions(exports, ctx) {
                     update.cancellationReason = cleanString(request.data?.reason, 500);
                     update.riderId = ctx.FieldValue.delete();
                     shouldReleaseRider = true;
+                } else if (newStatus === "delivered") {
+                    update.deliveredAt = ctx.FieldValue.serverTimestamp();
+                    shouldReleaseRider = true;
+                    if (request.data?.cashCollected === true || request.data?.isCashCollected === true) {
+                        update.paymentStatus = "paid";
+                        update.isPaid = true;
+                        update.cashCollected = true;
+                        update.cashCollectedAt = ctx.FieldValue.serverTimestamp();
+                        update.cashCollectedBy = actor.email || actor.name;
+                        const total = Number(request.data?.collectedAmount || order.totalAmount || order.grandTotal || order.total || 0);
+                        if (total > 0) {
+                            update.paidAmount = total;
+                            update.amountPaid = total;
+                            update.collectedAmount = total;
+                        }
+                    }
                 }
             } else if (action === "acknowledge_cancelled") {
                 update.cancellationAcknowledged = true;
@@ -1979,7 +2188,11 @@ function registerRecoveredFunctions(exports, ctx) {
             if (shouldReleaseRider && order.riderId) {
                 tx.set(ctx.db.collection("staff").doc(cleanString(order.riderId, 180)), {
                     assignedOrderId: "",
+                    currentOrderId: ctx.FieldValue.delete(),
+                    currentOfferOrderId: ctx.FieldValue.delete(),
                     isAvailable: true,
+                    status: "online",
+                    driverStatus: "online",
                     updatedAt: ctx.FieldValue.serverTimestamp(),
                 }, { merge: true });
             }
@@ -2001,7 +2214,9 @@ function registerRecoveredFunctions(exports, ctx) {
         const orderId = cleanString(request.data?.orderId, 180);
         if (!orderId || !action) throw makeHttpsError(ctx, "invalid-argument", "Rider action is incomplete.", "invalid_assignment_action");
         const orderRef = ctx.db.collection("Orders").doc(orderId);
+        const assignmentRef = ctx.db.collection("rider_assignments").doc(orderId);
         let response = {};
+
         await ctx.db.runTransaction(async (tx) => {
             const orderSnap = await tx.get(orderRef);
             if (!orderSnap.exists) throw makeHttpsError(ctx, "not-found", "Order was not found.", "order_not_found");
@@ -2009,10 +2224,34 @@ function registerRecoveredFunctions(exports, ctx) {
             const branchId = primaryBranchFromData(order, ctx.normalizeIdList);
             assertBranchAccess(ctx, staffData, [branchId], "riderAssignmentAction");
             if (isTerminalOrder(order)) throw makeHttpsError(ctx, "failed-precondition", "This order is already closed.", "order_already_closed");
+
             const update = {
                 lastAssignmentUpdate: ctx.FieldValue.serverTimestamp(),
                 assignmentUpdatedBy: actor.email || actor.name,
+                // ✅ FIX: Always clear this flag so Guard 4 in startAssignmentWorkflowV2
+                // does not silently block the workflow triggered by this admin action.
+                _cloudFunctionUpdate: ctx.FieldValue.delete(),
             };
+
+            // Whether to write/merge a rider_assignments tracking doc.
+            // Auto-assignment actions (start/restart) must NOT create this doc here
+            // because startAssignmentWorkflowV2 creates it with a proper createdAt
+            // and a stale-merge would either block the dedup check or race-clobber it.
+            let writeAssignmentDoc = true;
+
+            // Extract custom rider assignment settings if provided by client request payload
+            if (request.data?.assignmentTimeoutSeconds !== undefined || request.data?.maxTriedRiders !== undefined || request.data?.timeoutSeconds !== undefined) {
+                const reqTimeout = parseInt(request.data.assignmentTimeoutSeconds ?? request.data.timeoutSeconds ?? request.data.timeout, 10);
+                const reqMax = parseInt(request.data.maxTriedRiders ?? request.data.maxRiders ?? request.data.maxAttempts, 10);
+                update.riderAssignmentConfig = {
+                    assignmentTimeoutSeconds: !isNaN(reqTimeout) && reqTimeout >= 10 ? reqTimeout : 45,
+                    maxTriedRiders: !isNaN(reqMax) && reqMax > 0 ? reqMax : 5,
+                    useRafeeqPrimary: request.data?.useRafeeqPrimary === true || request.data?.use_rafeeq_primary === true,
+                    triggerPoint: (request.data?.triggerPoint ?? request.data?.trigger_point ?? "on_accept").toString().toLowerCase().trim(),
+                    fallbackToManual: request.data?.fallbackToManual !== false && request.data?.fallback_to_manual !== false,
+                };
+            }
+
             if (action === "manual_assign") {
                 const riderId = cleanString(request.data?.riderId, 180);
                 if (!riderId) throw makeHttpsError(ctx, "invalid-argument", "Choose a rider.", "rider_not_found");
@@ -2034,32 +2273,111 @@ function registerRecoveredFunctions(exports, ctx) {
                 update.orderStatus = "rider_assigned";
                 update.manualAssignedAt = ctx.FieldValue.serverTimestamp();
                 update.manualAssignedBy = actor.email || actor.name;
-            } else if (action === "start_auto" || action === "restart_auto") {
-                update.status = "needs_rider_assignment";
-                update.orderStatus = "needs_rider_assignment";
+
+            } else if (action === "start_auto") {
+                // Only set autoAssignStarted (triggers manualTrigger in startAssignmentWorkflowV2).
+                // Do NOT change the order status here; the workflow owns that transition.
+                // Do NOT write a rider_assignments doc; the workflow creates one with a
+                // correct createdAt so that the 5-minute dedup window works as designed.
                 update.autoAssignStarted = ctx.FieldValue.serverTimestamp();
                 update.assignmentStatus = "searching";
-                if (action === "restart_auto") update.riderId = ctx.FieldValue.delete();
+                writeAssignmentDoc = false;
+
+            } else if (action === "restart_auto") {
+                // ── Restart: force a brand-new assignment cycle ──────────────────────
+                // (a) Use a dedicated restart token so startAssignmentWorkflowV2
+                //     detects the change even when autoAssignStarted was already set.
+                // (b) Unlock any previously-locked rider inside this transaction.
+                // (c) Delete the stale rider_assignments doc so the dedup guard passes.
+                update.autoAssignStarted = ctx.FieldValue.serverTimestamp();
+                // ✅ FIX: autoAssignRestartAt is a monotonically-changing token.
+                // startAssignmentWorkflowV2 watches for this field changing.
+                update.autoAssignRestartAt = ctx.FieldValue.serverTimestamp();
+                update.assignmentStatus = "searching";
+                update.riderId = ctx.FieldValue.delete();
+
+                // Unlock previously-locked rider atomically
+                const prevRiderId = cleanString(order.riderId || "", 180);
+                if (prevRiderId) {
+                    const prevRiderRef = ctx.db.collection("staff").doc(prevRiderId);
+                    const prevRiderSnap = await tx.get(prevRiderRef);
+                    if (prevRiderSnap.exists) {
+                        const prevRider = prevRiderSnap.data() || {};
+                        if (!prevRider.currentOrderId || prevRider.currentOrderId === orderId ||
+                            !prevRider.assignedOrderId || prevRider.assignedOrderId === orderId) {
+                            tx.set(prevRiderRef, {
+                                isAvailable: true,
+                                status: "online",
+                                driverStatus: "online",
+                                assignedOrderId: "",
+                                currentOrderId: ctx.FieldValue.delete(),
+                                currentOfferOrderId: ctx.FieldValue.delete(),
+                                updatedAt: ctx.FieldValue.serverTimestamp(),
+                            }, { merge: true });
+                        }
+                    }
+                }
+
+                // ✅ FIX: Delete the stale rider_assignments doc atomically so the
+                // dedup check (age < 5 min → block) in startAssignmentWorkflowV2
+                // does not prevent the new workflow from running.
+                const existingAssignSnap = await tx.get(assignmentRef);
+                if (existingAssignSnap.exists) {
+                    tx.delete(assignmentRef);
+                }
+                writeAssignmentDoc = false;
+
             } else if (action === "cancel_auto") {
                 update.autoAssignStarted = ctx.FieldValue.delete();
+                update.autoAssignRestartAt = ctx.FieldValue.delete();
                 update.assignmentStatus = "cancelled";
                 update.assignmentCancelledAt = ctx.FieldValue.serverTimestamp();
                 update.assignmentCancelledBy = actor.email || actor.name;
+
+                // Unlock assigned rider if present
+                const assignedRiderId = cleanString(order.riderId || "", 180);
+                if (assignedRiderId) {
+                    const riderRef = ctx.db.collection("staff").doc(assignedRiderId);
+                    const riderSnap = await tx.get(riderRef);
+                    if (riderSnap.exists) {
+                        tx.set(riderRef, {
+                            isAvailable: true,
+                            status: "online",
+                            driverStatus: "online",
+                            assignedOrderId: "",
+                            currentOrderId: ctx.FieldValue.delete(),
+                            currentOfferOrderId: ctx.FieldValue.delete(),
+                            updatedAt: ctx.FieldValue.serverTimestamp(),
+                        }, { merge: true });
+                    }
+                }
+
             } else {
                 throw makeHttpsError(ctx, "invalid-argument", "Unsupported rider action.", "unsupported_assignment_action");
             }
+
             tx.update(orderRef, update);
-            tx.set(ctx.db.collection("rider_assignments").doc(orderId), {
+
+            if (writeAssignmentDoc) {
+                tx.set(assignmentRef, {
+                    orderId,
+                    branchId,
+                    action,
+                    status: update.assignmentStatus || update.status || "updated",
+                    riderId: update.riderId || order.riderId || "",
+                    updatedBy: actor.email || actor.name,
+                    updatedAt: ctx.FieldValue.serverTimestamp(),
+                }, { merge: true });
+            }
+
+            response = {
                 orderId,
-                branchId,
                 action,
-                status: update.assignmentStatus || update.status || "updated",
-                riderId: update.riderId || order.riderId || "",
-                updatedBy: actor.email || actor.name,
-                updatedAt: ctx.FieldValue.serverTimestamp(),
-            }, { merge: true });
-            response = { orderId, action, status: update.status || update.assignmentStatus || "updated", riderId: update.riderId || "" };
+                status: update.status || update.assignmentStatus || "updated",
+                riderId: update.riderId || "",
+            };
         });
+
         return response;
     });
 

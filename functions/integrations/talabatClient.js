@@ -366,6 +366,8 @@ function mapTalabatOrder(rawOrder, branchStoreIds = {}) {
         deliveryLatitude: rawOrder.delivery?.latitude ? Number(rawOrder.delivery.latitude) : null,
         deliveryLongitude: rawOrder.delivery?.longitude ? Number(rawOrder.delivery.longitude) : null,
         totalAmount,
+        discountAmount: toPositiveNumber(rawOrder.payment?.discountAmount || rawOrder.voucher?.amount),
+        discountFundedBy: toStr(rawOrder.voucher?.fundedBy || rawOrder.payment?.discountFundedBy || "unknown"),
         paymentMethod,
         orderType: "delivery",
         status: "pending",

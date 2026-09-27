@@ -48,6 +48,7 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
     final earlyMin = (widget.record['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
     final overtimeMin = (widget.record['overtimeMinutes'] as num?)?.toInt() ?? 0;
     final docId = widget.record['_docId'] as String? ?? '';
+    final breakMin = extractAttendanceBreakMinutes(widget.record);
 
     final color = attendanceStatusColor[status] ?? Colors.grey;
     final label = attendanceStatusLabel[status] ?? status.toUpperCase();
@@ -124,28 +125,66 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                     ],
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: color.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 11, color: color),
-                      const SizedBox(width: 4),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900,
-                          color: color,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: widget.record['isOnBreak'] == true
+                            ? Colors.amber.withValues(alpha: 0.15)
+                            : color.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: widget.record['isOnBreak'] == true
+                              ? Colors.amber.withValues(alpha: 0.5)
+                              : color.withValues(alpha: 0.3),
                         ),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            widget.record['isOnBreak'] == true
+                                ? Icons.coffee
+                                : icon,
+                            size: 11,
+                            color: widget.record['isOnBreak'] == true
+                                ? Colors.amber[800]
+                                : color,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            widget.record['isOnBreak'] == true
+                                ? 'ON BREAK'
+                                : label,
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                              color: widget.record['isOnBreak'] == true
+                                  ? Colors.amber[800]
+                                  : color,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (widget.record['isSplitShift'] == true ||
+                        (widget.record['sessions'] is List &&
+                            (widget.record['sessions'] as List).length > 1))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          '${(widget.record['sessions'] as List).length} shifts',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            color: theme.hintColor,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -185,15 +224,24 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                       : const Color(0xFF8B5CF6),
                   valueColor: clockOut != null ? const Color(0xFFEF4444) : null,
                 ),
-                _infoCell(theme, 'TOTAL HOURS', totalStr),
+                _infoCell(
+                  theme,
+                  'TOTAL HOURS',
+                  totalStr,
+                  extra: breakMin > 0 ? '(${breakMin}m break)' : null,
+                  extraColor: const Color(0xFFF59E0B),
+                ),
               ],
             ),
             if (docId.isNotEmpty) ...[
               const SizedBox(height: 10),
               const Divider(height: 1),
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   if (_busy)
                     const SizedBox(
@@ -204,7 +252,41 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                   else ...[
                     if (widget.record['clockIn'] != null &&
                         widget.record['clockOut'] == null &&
-                        status != 'absent')
+                        status != 'absent') ...[
+                      if (widget.record['isOnBreak'] == true)
+                        _actionChip(
+                          icon: Icons.play_arrow_rounded,
+                          color: const Color(0xFFF59E0B),
+                          label: 'End Break',
+                          onTap: () async {
+                            setState(() => _busy = true);
+                            await AttendanceActions.endBreak(
+                              context: context,
+                              staffService: widget.staffService,
+                              docId: docId,
+                              staffName: name,
+                              allowedBranchIds: widget.allowedBranchIds,
+                            );
+                            if (mounted) setState(() => _busy = false);
+                          },
+                        )
+                      else
+                        _actionChip(
+                          icon: Icons.coffee,
+                          color: const Color(0xFFF59E0B),
+                          label: 'Take Break',
+                          onTap: () async {
+                            setState(() => _busy = true);
+                            await AttendanceActions.startBreak(
+                              context: context,
+                              staffService: widget.staffService,
+                              docId: docId,
+                              staffName: name,
+                              allowedBranchIds: widget.allowedBranchIds,
+                            );
+                            if (mounted) setState(() => _busy = false);
+                          },
+                        ),
                       _actionChip(
                         icon: Icons.logout_rounded,
                         color: Colors.red,
@@ -221,11 +303,19 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                           if (mounted) setState(() => _busy = false);
                         },
                       ),
-                    if (widget.record['clockIn'] == null)
+                    ],
+                    if (widget.record['clockIn'] == null ||
+                        (widget.record['clockIn'] != null &&
+                            widget.record['clockOut'] != null &&
+                            status != 'rejected' &&
+                            status != 'approved_leave' &&
+                            status != 'unpaid_leave'))
                       _actionChip(
                         icon: Icons.login_rounded,
                         color: const Color(0xFF22C55E),
-                        label: 'Clock In',
+                        label: widget.record['clockIn'] == null
+                            ? 'Clock In'
+                            : 'Next Shift',
                         onTap: () async {
                           setState(() => _busy = true);
                           await AttendanceActions.manualClockIn(
@@ -270,6 +360,40 @@ class _AttendanceMobileCardState extends State<AttendanceMobileCard> {
                           if (mounted) setState(() => _busy = false);
                         },
                       ),
+                    if (status == 'unscheduled_present') ...[
+                      _actionChip(
+                        icon: Icons.check_circle_rounded,
+                        color: const Color(0xFF22C55E),
+                        label: 'Approve',
+                        onTap: () async {
+                          setState(() => _busy = true);
+                          await AttendanceActions.approveUnscheduled(
+                            context: context,
+                            staffService: widget.staffService,
+                            docId: docId,
+                            managerEmail: widget.managerEmail,
+                            allowedBranchIds: widget.allowedBranchIds,
+                          );
+                          if (mounted) setState(() => _busy = false);
+                        },
+                      ),
+                      _actionChip(
+                        icon: Icons.cancel_rounded,
+                        color: Colors.red,
+                        label: 'Reject',
+                        onTap: () async {
+                          setState(() => _busy = true);
+                          await AttendanceActions.rejectUnscheduled(
+                            context: context,
+                            staffService: widget.staffService,
+                            docId: docId,
+                            managerEmail: widget.managerEmail,
+                            allowedBranchIds: widget.allowedBranchIds,
+                          );
+                          if (mounted) setState(() => _busy = false);
+                        },
+                      ),
+                    ],
                   ],
                 ],
               ),

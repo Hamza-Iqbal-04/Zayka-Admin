@@ -181,6 +181,8 @@ class DishStockService {
   }
 
   /// Updates transaction to receive dish portions into destination portion stock.
+  /// If [inTransitQuantityToClear] is provided, clears that amount from in-transit stock,
+  /// allowing proper accounting when items are damaged/short in transit (e.g. dispatched 10, received 8).
   static void receivePortions(
     Transaction txn, {
     required String menuItemId,
@@ -190,9 +192,11 @@ class DishStockService {
     String? linkedBulkOrderId,
     DateTime? expiresAt,
     required bool ensureBranchLinked,
+    double? inTransitQuantityToClear,
   }) {
     final docRef = _menuItemsCol.doc(menuItemId);
     final effectivePurpose = (purpose.isEmpty ? purposePosOrOnline : purpose);
+    final clearQty = inTransitQuantityToClear ?? quantity;
 
     final updates = <String, dynamic>{
       'updatedAt': FieldValue.serverTimestamp(),
@@ -207,11 +211,19 @@ class DishStockService {
     }
 
     if (effectivePurpose == purposeBulkOrder && linkedBulkOrderId != null && linkedBulkOrderId.isNotEmpty) {
-      updates['branchPortionStocks.$destBranchId.$effectivePurpose.$linkedBulkOrderId'] = FieldValue.increment(quantity);
-      updates['branchPortionInTransit.$destBranchId.$effectivePurpose.$linkedBulkOrderId'] = FieldValue.increment(-quantity);
+      if (quantity > 0) {
+        updates['branchPortionStocks.$destBranchId.$effectivePurpose.$linkedBulkOrderId'] = FieldValue.increment(quantity);
+      }
+      if (clearQty > 0) {
+        updates['branchPortionInTransit.$destBranchId.$effectivePurpose.$linkedBulkOrderId'] = FieldValue.increment(-clearQty);
+      }
     } else {
-      updates['branchPortionStocks.$destBranchId.$effectivePurpose'] = FieldValue.increment(quantity);
-      updates['branchPortionInTransit.$destBranchId.$effectivePurpose'] = FieldValue.increment(-quantity);
+      if (quantity > 0) {
+        updates['branchPortionStocks.$destBranchId.$effectivePurpose'] = FieldValue.increment(quantity);
+      }
+      if (clearQty > 0) {
+        updates['branchPortionInTransit.$destBranchId.$effectivePurpose'] = FieldValue.increment(-clearQty);
+      }
     }
 
     txn.update(docRef, updates);
@@ -240,17 +252,43 @@ class DishStockService {
     }
   }
 
+  /// Updates transaction to restore dish portions back to portion stock upon order cancellation/restoration.
+  static void restorePortions(
+    Transaction txn, {
+    required String menuItemId,
+    required String branchId,
+    required double quantity,
+    String purpose = purposePosOrOnline,
+    String? linkedBulkOrderId,
+  }) {
+    final docRef = _menuItemsCol.doc(menuItemId);
+    if (purpose == purposeBulkOrder && linkedBulkOrderId != null && linkedBulkOrderId.isNotEmpty) {
+      txn.update(docRef, {
+        'branchPortionStocks.$branchId.$purpose.$linkedBulkOrderId': FieldValue.increment(quantity),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      txn.update(docRef, {
+        'branchPortionStocks.$branchId.$purpose': FieldValue.increment(quantity),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
   /// Releases bulk-order portions back to pos_sale pool when a bulk order is cancelled.
+  /// If [preloadedSnap] is provided, uses it instead of calling `txn.get()`,
+  /// ensuring compliance with Firestore transaction ordering rules (reads before writes).
   static Future<void> releaseBulkOrderPortions(
     Transaction txn, {
     required String menuItemId,
     required String branchId,
     required String bulkOrderId,
+    DocumentSnapshot<Map<String, dynamic>>? preloadedSnap,
   }) async {
     if (menuItemId.isEmpty || branchId.isEmpty || bulkOrderId.isEmpty) return;
 
     final docRef = _menuItemsCol.doc(menuItemId);
-    final snap = await txn.get(docRef);
+    final snap = preloadedSnap ?? await txn.get(docRef);
     if (!snap.exists) return;
 
     final data = snap.data() ?? {};
@@ -271,5 +309,76 @@ class DishStockService {
         }
       }
     }
+  }
+
+  /// Releases all orphan or active bulk-order portions back to pos_sale pool
+  /// across all menu items for a branch.
+  /// If [activeBulkOrderIds] is provided, only portions for orders NOT in this set are released.
+  /// If [activeBulkOrderIds] is null, ALL bulk order portions are released (force reset).
+  static Future<int> releaseBulkOrderPortionsForBranch({
+    required String branchId,
+    Set<String>? activeBulkOrderIds,
+  }) async {
+    if (branchId.isEmpty) return 0;
+    final snap = await _menuItemsCol
+        .where('branchIds', arrayContains: branchId)
+        .get();
+
+    int cleanedDishes = 0;
+    final chunks = <List<DocumentSnapshot<Map<String, dynamic>>>>[];
+    const chunkSize = 400;
+    for (var i = 0; i < snap.docs.length; i += chunkSize) {
+      chunks.add(snap.docs.sublist(
+        i,
+        i + chunkSize > snap.docs.length ? snap.docs.length : i + chunkSize,
+      ));
+    }
+
+    for (final chunk in chunks) {
+      final batch = FirebaseFirestore.instance.batch();
+      int batchCount = 0;
+      for (final doc in chunk) {
+        final data = doc.data();
+        if (data == null) continue;
+        final stocksMap = data['branchPortionStocks'] as Map<String, dynamic>?;
+        if (stocksMap == null || stocksMap[branchId] == null) continue;
+
+        final branchPools = stocksMap[branchId];
+        if (branchPools is! Map) continue;
+        final bulkOrdersMap = branchPools[purposeBulkOrder];
+        if (bulkOrdersMap is! Map || bulkOrdersMap.isEmpty) continue;
+
+        double totalPortionsToReturn = 0.0;
+        final updates = <String, dynamic>{};
+
+        for (final entry in bulkOrdersMap.entries) {
+          final orderId = entry.key.toString();
+          final qty = (entry.value as num?)?.toDouble() ?? 0.0;
+          if (activeBulkOrderIds == null || !activeBulkOrderIds.contains(orderId)) {
+            if (qty > 0) {
+              totalPortionsToReturn += qty;
+            }
+            updates['branchPortionStocks.$branchId.$purposeBulkOrder.$orderId'] =
+                FieldValue.delete();
+          }
+        }
+
+        if (updates.isNotEmpty) {
+          if (totalPortionsToReturn > 0) {
+            updates['branchPortionStocks.$branchId.$purposePosOrOnline'] =
+                FieldValue.increment(totalPortionsToReturn);
+          }
+          updates['updatedAt'] = FieldValue.serverTimestamp();
+          batch.update(doc.reference, updates);
+          batchCount++;
+          cleanedDishes++;
+        }
+      }
+      if (batchCount > 0) {
+        await batch.commit();
+      }
+    }
+
+    return cleanedDishes;
   }
 }

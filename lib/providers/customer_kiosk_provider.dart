@@ -15,7 +15,25 @@ enum KioskOrderType { takeaway, dineIn }
 
 enum KioskLanguage { english, arabic }
 
-enum KioskPage { attract, menu, cart, confirmation }
+enum KioskPage { attract, diningOption, menu, cart, confirmation }
+
+enum KioskPaymentChoice { none, counter, payHere }
+
+enum KioskGatewayStatus {
+  idle,
+  connecting,
+  waitingForCard,
+  processing,
+  approved,
+  declined,
+  error,
+}
+
+enum KioskComboMealType {
+  none,
+  mediumMeal,
+  largeMeal,
+}
 
 // ── Cart Item ─────────────────────────────────────────────────────────────────
 
@@ -32,6 +50,13 @@ class KioskCartItem {
   List<PosAddon> addons;
   final double? dishCost;
 
+  // McDonald's combo meal & customization support
+  final KioskComboMealType comboType;
+  final double comboPriceAddition;
+  final String? selectedDrink;
+  final String? selectedSide;
+  final List<String> removedIngredients;
+
   KioskCartItem({
     required this.productId,
     required this.name,
@@ -44,16 +69,26 @@ class KioskCartItem {
     this.notes = '',
     this.addons = const [],
     this.dishCost,
+    this.comboType = KioskComboMealType.none,
+    this.comboPriceAddition = 0.0,
+    this.selectedDrink,
+    this.selectedSide,
+    this.removedIngredients = const [],
   });
 
+  bool get isCombo => comboType != KioskComboMealType.none;
+
   double get unitPrice {
-    final addonTotal = addons.fold(0.0, (acc, a) => acc + a.price);
-    return price + addonTotal;
+    final addonTotal =
+        addons.fold(0.0, (acc, a) => acc + (a.price * a.count));
+    return price + comboPriceAddition + addonTotal;
   }
 
   double get subtotal {
-    final addonTotal = addons.fold(0.0, (acc, a) => acc + a.price * quantity);
-    return double.parse((price * quantity + addonTotal).toStringAsFixed(2));
+    final addonTotal = addons.fold(
+        0.0, (acc, a) => acc + (a.price * a.count * quantity));
+    final baseAndCombo = (price + comboPriceAddition) * quantity;
+    return double.parse((baseAndCombo + addonTotal).toStringAsFixed(2));
   }
 
   KioskCartItem copyWith({
@@ -61,6 +96,11 @@ class KioskCartItem {
     String? notes,
     List<PosAddon>? addons,
     double? dishCost,
+    KioskComboMealType? comboType,
+    double? comboPriceAddition,
+    String? selectedDrink,
+    String? selectedSide,
+    List<String>? removedIngredients,
   }) {
     return KioskCartItem(
       productId: productId,
@@ -74,21 +114,36 @@ class KioskCartItem {
       notes: notes ?? this.notes,
       addons: addons ?? this.addons,
       dishCost: dishCost ?? this.dishCost,
+      comboType: comboType ?? this.comboType,
+      comboPriceAddition: comboPriceAddition ?? this.comboPriceAddition,
+      selectedDrink: selectedDrink ?? this.selectedDrink,
+      selectedSide: selectedSide ?? this.selectedSide,
+      removedIngredients: removedIngredients ?? this.removedIngredients,
     );
   }
 
   /// Convert to PosCartItem for submission via PosFirestoreMutationService
   PosCartItem toPosCartItem() {
+    final parts = <String>[];
+    if (notes.trim().isNotEmpty) parts.add(notes.trim());
+    if (comboType == KioskComboMealType.mediumMeal) parts.add('[Medium Meal]');
+    if (comboType == KioskComboMealType.largeMeal) parts.add('[Large Meal]');
+    if (selectedSide != null && selectedSide!.trim().isNotEmpty) parts.add('Side: ${selectedSide!.trim()}');
+    if (selectedDrink != null && selectedDrink!.trim().isNotEmpty) parts.add('Drink: ${selectedDrink!.trim()}');
+    if (removedIngredients.isNotEmpty) parts.add('No: ${removedIngredients.join(', ')}');
+
+    final fullNotes = parts.join(' • ');
+
     return PosCartItem(
       productId: productId,
       name: name,
       nameAr: nameAr.isEmpty ? null : nameAr,
-      price: price,
+      price: price + comboPriceAddition,
       imageUrl: imageUrl,
       categoryId: categoryId,
       categoryName: categoryName,
       quantity: quantity,
-      notes: notes,
+      notes: fullNotes,
       addons: List<PosAddon>.from(addons),
       dishCost: dishCost,
     );
@@ -110,6 +165,23 @@ class CustomerKioskProvider extends ChangeNotifier {
   bool _isBranchOpen = true;
   KioskSettings _settings = const KioskSettings();
 
+  // ── Reachability & Accessibility ──
+  bool _isAccessibilityMode = false;
+
+  // ── Out-of-Service / Maintenance mode ──
+  bool _isOutOfService = false;
+  String _outOfServiceReason = '';
+
+  // ── Inactivity Countdown Warning ──
+  bool _inactivityWarningVisible = false;
+  int _inactivityCountdown = 15;
+
+  // ── Payment state ──
+  KioskPaymentChoice _paymentChoice = KioskPaymentChoice.none;
+  KioskGatewayStatus _gatewayStatus = KioskGatewayStatus.idle;
+  String? _gatewayTransactionId;
+  String? _gatewayErrorMessage;
+
   StreamSubscription<bool>? _branchStatusSub;
 
   // ── Cart state ──
@@ -127,6 +199,8 @@ class CustomerKioskProvider extends ChangeNotifier {
   // ── Getters ──────────────────────────────────────────────────────────────────
   bool get isActive => _isActive;
   String get activeBranchId => _activeBranchId;
+  List<String> get activeBranchIds =>
+      _activeBranchId.isNotEmpty ? [_activeBranchId] : const [];
   KioskOrderType get orderType => _orderType;
   KioskLanguage get language => _language;
   KioskPage get currentPage => _currentPage;
@@ -136,6 +210,21 @@ class CustomerKioskProvider extends ChangeNotifier {
   bool get isBranchOpen => _isBranchOpen;
   String? get lastOrderId => _lastOrderId;
   KioskSettings get settings => _settings;
+
+  bool get isAccessibilityMode => _isAccessibilityMode;
+  bool get isOutOfService => _isOutOfService;
+  String get outOfServiceReason => _outOfServiceReason;
+  bool get inactivityWarningVisible => _inactivityWarningVisible;
+  int get inactivityCountdown => _inactivityCountdown;
+
+  KioskPaymentChoice get paymentChoice => _paymentChoice;
+  KioskGatewayStatus get gatewayStatus => _gatewayStatus;
+  bool get isPaymentInProgress =>
+      _gatewayStatus == KioskGatewayStatus.connecting ||
+      _gatewayStatus == KioskGatewayStatus.waitingForCard ||
+      _gatewayStatus == KioskGatewayStatus.processing;
+  String? get gatewayTransactionId => _gatewayTransactionId;
+  String? get gatewayErrorMessage => _gatewayErrorMessage;
 
   List<KioskCartItem> get cartItems => List.unmodifiable(_cartItems);
 
@@ -154,7 +243,11 @@ class CustomerKioskProvider extends ChangeNotifier {
 
   // ── Session control ───────────────────────────────────────────────────────────
 
-  void activate({required String branchId, KioskOrderType orderType = KioskOrderType.takeaway, required KioskSettings settings}) {
+  void activate({
+    required String branchId,
+    KioskOrderType orderType = KioskOrderType.takeaway,
+    required KioskSettings settings,
+  }) {
     _isActive = true;
     _settings = settings;
     _activeBranchId = branchId;
@@ -166,12 +259,24 @@ class CustomerKioskProvider extends ChangeNotifier {
     _tableNumber = null;
     _customerName = '';
     _customerPhone = '';
+    _isAccessibilityMode = false;
+    _isOutOfService = settings.isOutOfService;
+    _outOfServiceReason = settings.outOfServiceMessage;
+    _inactivityWarningVisible = false;
+    _paymentChoice = KioskPaymentChoice.none;
+    _gatewayStatus = KioskGatewayStatus.idle;
+    _gatewayTransactionId = null;
+    _gatewayErrorMessage = null;
     
-    _branchStatusSub?.cancel();
-    _branchStatusSub = CustomerKioskService.instance.watchBranchStatus(branchId).listen((isOpen) {
-      _isBranchOpen = isOpen;
-      notifyListeners();
-    });
+    try {
+      _branchStatusSub?.cancel();
+      _branchStatusSub = CustomerKioskService.instance
+          .watchBranchStatus(branchId)
+          .listen((isOpen) {
+        _isBranchOpen = isOpen;
+        notifyListeners();
+      });
+    } catch (_) {}
 
     notifyListeners();
   }
@@ -185,6 +290,10 @@ class CustomerKioskProvider extends ChangeNotifier {
     _customerName = '';
     _customerPhone = '';
     _currentPage = KioskPage.attract;
+    _isAccessibilityMode = false;
+    _inactivityWarningVisible = false;
+    _paymentChoice = KioskPaymentChoice.none;
+    _gatewayStatus = KioskGatewayStatus.idle;
     
     _branchStatusSub?.cancel();
     _branchStatusSub = null;
@@ -192,10 +301,70 @@ class CustomerKioskProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ── Accessibility & Reachability ──────────────────────────────────────────────
+
+  void toggleAccessibilityMode() {
+    _isAccessibilityMode = !_isAccessibilityMode;
+    notifyListeners();
+  }
+
+  // ── Out-of-Service / Maintenance ──────────────────────────────────────────────
+
+  void setOutOfService(bool outOfService, {String reason = ''}) {
+    _isOutOfService = outOfService;
+    _outOfServiceReason = reason;
+    notifyListeners();
+  }
+
+  // ── Inactivity Countdown Warning ──────────────────────────────────────────────
+
+  void showInactivityWarning(int seconds) {
+    _inactivityWarningVisible = true;
+    _inactivityCountdown = seconds;
+    notifyListeners();
+  }
+
+  void updateInactivityCountdown(int seconds) {
+    _inactivityCountdown = seconds;
+    notifyListeners();
+  }
+
+  void hideInactivityWarning() {
+    _inactivityWarningVisible = false;
+    notifyListeners();
+  }
+
+  // ── Payment Choice & Gateway ──────────────────────────────────────────────────
+
+  void setPaymentChoice(KioskPaymentChoice choice) {
+    _paymentChoice = choice;
+    notifyListeners();
+  }
+
+  void setGatewayStatus(
+    KioskGatewayStatus status, {
+    String? txId,
+    String? error,
+  }) {
+    _gatewayStatus = status;
+    if (txId != null) _gatewayTransactionId = txId;
+    if (error != null) _gatewayErrorMessage = error;
+    notifyListeners();
+  }
+
+  void resetPayment() {
+    _paymentChoice = KioskPaymentChoice.none;
+    _gatewayStatus = KioskGatewayStatus.idle;
+    _gatewayTransactionId = null;
+    _gatewayErrorMessage = null;
+    notifyListeners();
+  }
+
   // ── Navigation ────────────────────────────────────────────────────────────────
 
   void goToPage(KioskPage page) {
     _currentPage = page;
+    _inactivityWarningVisible = false;
     notifyListeners();
   }
 
@@ -243,9 +412,13 @@ class CustomerKioskProvider extends ChangeNotifier {
   void addItem(KioskCartItem item) {
     if (item.productId.trim().isEmpty) return;
 
-    // Merge if same product + same addons
+    // Merge if same product + same combo type + same addons + same removals + same drink/side
     final existingIndex = _cartItems.indexWhere((i) {
       if (i.productId != item.productId) return false;
+      if (i.comboType != item.comboType) return false;
+      if (i.selectedDrink != item.selectedDrink) return false;
+      if (i.selectedSide != item.selectedSide) return false;
+      if (i.removedIngredients.length != item.removedIngredients.length) return false;
       if (i.addons.length != item.addons.length) return false;
 
       // Sort addons by name to ensure consistent matching regardless of order
@@ -254,8 +427,16 @@ class CustomerKioskProvider extends ChangeNotifier {
 
       for (int k = 0; k < iAddons.length; k++) {
         if (iAddons[k].name != itemAddons[k].name ||
-            iAddons[k].price != itemAddons[k].price) return false;
+            iAddons[k].price != itemAddons[k].price) {
+          return false;
+        }
       }
+
+      // Check removals
+      final iRemovals = Set.from(i.removedIngredients);
+      final itemRemovals = Set.from(item.removedIngredients);
+      if (!iRemovals.containsAll(itemRemovals)) return false;
+
       return true;
     });
 
@@ -314,6 +495,11 @@ class CustomerKioskProvider extends ChangeNotifier {
     _customerName = '';
     _customerPhone = '';
     _lastOrderId = null;
+    _paymentChoice = KioskPaymentChoice.none;
+    _gatewayStatus = KioskGatewayStatus.idle;
+    _gatewayTransactionId = null;
+    _gatewayErrorMessage = null;
+    _inactivityWarningVisible = false;
     notifyListeners();
   }
 
@@ -323,6 +509,7 @@ class CustomerKioskProvider extends ChangeNotifier {
     _lastOrderId = orderId;
     _cartItems.clear();
     _currentPage = KioskPage.confirmation;
+    _inactivityWarningVisible = false;
     notifyListeners();
   }
 
@@ -331,6 +518,11 @@ class CustomerKioskProvider extends ChangeNotifier {
     _tableNumber = null;
     _customerName = '';
     _customerPhone = '';
+    _paymentChoice = KioskPaymentChoice.none;
+    _gatewayStatus = KioskGatewayStatus.idle;
+    _gatewayTransactionId = null;
+    _gatewayErrorMessage = null;
+    _inactivityWarningVisible = false;
     _currentPage = KioskPage.attract;
     notifyListeners();
   }

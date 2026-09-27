@@ -176,8 +176,13 @@ class AttendanceRowModel {
     if (storedHours != null && storedHours > 0) {
       totalHours = storedHours;
     } else if (clockIn != null && clockOut != null) {
-      totalHours = clockOut.difference(clockIn).inSeconds / 3600.0;
-      if (totalHours < 0) totalHours = 0.0;
+      final rawDiff = clockOut.difference(clockIn).inSeconds / 3600.0;
+      final rawBreak = data['totalBreakMinutes'];
+      final breakMinutes = rawBreak is num
+          ? rawBreak.toInt()
+          : (int.tryParse(rawBreak?.toString() ?? '') ?? 0);
+      final net = rawDiff - (breakMinutes / 60.0);
+      totalHours = net < 0 ? 0.0 : net;
     }
     return AttendanceRowModel(
       date: date,

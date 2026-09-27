@@ -19,6 +19,7 @@ import '../../theme/app_theme_tokens.dart';
 import '../../utils/currency_formatter.dart';
 import '../../constants.dart';
 import '../../Widgets/AppCachedImage.dart';
+import '../../utils/responsive_helper.dart';
 
 String? _firstScopedBranch(UserScopeService userScope) {
   for (final id in userScope.branchIds) {
@@ -733,212 +734,254 @@ class _CategoryDialogState extends State<CategoryDialog> {
     final isSuperAdmin = userScope.isSuperAdmin;
     final colors = context.appColors;
 
-    return Dialog(
-      insetPadding: const EdgeInsets.all(20),
-      backgroundColor: colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colors.border),
-      ),
-      child: SingleChildScrollView(
+    final isLarge = ResponsiveHelper.isLargeWorkspace(context);
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final safeHeight = screenHeight -
+        MediaQuery.paddingOf(context).vertical -
+        viewInsets.bottom -
+        (isLarge ? 64 : 48);
+
+    final maxDialogHeight = isLarge
+        ? safeHeight.clamp(400.0, 920.0)
+        : safeHeight.clamp(360.0, 850.0);
+    final maxDialogWidth = isLarge ? 640.0 : 600.0;
+
+    return SafeArea(
+      child: Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        backgroundColor: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.border),
+        ),
         child: Container(
-          padding: const EdgeInsets.all(24),
-          constraints: const BoxConstraints(maxWidth: 600),
+          width: maxDialogWidth,
+          constraints: BoxConstraints(
+            maxWidth: maxDialogWidth,
+            maxHeight: maxDialogHeight,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                _isEdit ? 'Edit Category' : 'Add Category',
-                style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: colors.primary),
-              ),
-              const SizedBox(height: 20),
-              Form(
-                key: _formKey,
-                child: Column(
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 16, 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    TextFormField(
-                      controller: _nameController,
-                      style: TextStyle(color: colors.textPrimary),
-                      decoration: AppFormStyles.inputDecoration(
-                        context,
-                        label: 'Category Name *',
-                        icon: Icons.label_outline,
+                    Text(
+                      _isEdit ? 'Edit Category' : 'Add Category',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: colors.primary,
                       ),
-                      validator: (val) => (val == null || val.trim().isEmpty)
-                          ? 'Name is required'
-                          : null,
                     ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _nameArController,
-                      style: TextStyle(color: colors.textPrimary),
-                      decoration: AppFormStyles.inputDecoration(
-                        context,
-                        label: 'Name (Arabic)',
-                        icon: Icons.translate,
-                      ),
-                      textDirection: TextDirection.rtl,
+                    IconButton(
+                      icon: Icon(Icons.close, size: 20, color: colors.textSecondary),
+                      onPressed: () => Navigator.pop(context),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            controller: _imageUrlController,
-                            style: TextStyle(color: colors.textPrimary),
-                            decoration: AppFormStyles.inputDecoration(
-                              context,
-                              label: 'Image URL',
-                              icon: Icons.image_outlined,
-                            ),
-                            validator: (val) {
-                              if (val == null || val.trim().isEmpty) return null;
-                              final uri = Uri.tryParse(val.trim());
-                              if (uri == null || !uri.scheme.startsWith('http')) {
-                                return 'Enter a valid http/https URL';
-                              }
-                              return null;
-                            },
-                            onChanged: _handleCategoryImageUrlChanged,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        ElevatedButton.icon(
-                          onPressed: (_isLoading || _isUploadingImage)
-                              ? null
-                              : _uploadCategoryImage,
-                          icon: _isUploadingImage
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.cloud_upload, size: 18),
-                          label: Text(
-                              _isUploadingImage ? 'Uploading...' : 'Upload'),
-                          style: AppFormStyles.primaryButton(context),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _sortOrderController,
-                      style: TextStyle(color: colors.textPrimary),
-                      decoration: AppFormStyles.inputDecoration(
-                        context,
-                        label: 'Sort Order',
-                        helperText: 'Lower numbers appear first',
-                        icon: Icons.sort,
-                      ),
-                      keyboardType: TextInputType.number,
-                      validator: (val) {
-                        if (val == null || val.trim().isEmpty) return null;
-                        final numVal = int.tryParse(val.trim());
-                        if (numVal == null) return 'Must be a valid number';
-                        if (numVal < 0) return 'Cannot be negative';
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    SwitchListTile.adaptive(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(
-                        'Active Category',
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      subtitle: Text(
-                        _isActive
-                            ? 'Visible for menu ordering'
-                            : 'Hidden from menu ordering',
-                        style: TextStyle(color: colors.textSecondary),
-                      ),
-                      value: _isActive,
-                      activeColor: colors.primary,
-                      onChanged: _isLoading
-                          ? null
-                          : (value) => setState(() => _isActive = value),
-                    ),
-                    if (isSuperAdmin) ...[
-                      const SizedBox(height: 12),
-                      MultiBranchSelector(
-                        selectedIds: _selectedBranchIds,
-                        onChanged: (selected) =>
-                            setState(() => _selectedBranchIds = selected),
-                      ),
-                    ] else ...[
-                      const SizedBox(height: 12),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: colors.primary.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                              color: colors.primary.withValues(alpha: 0.2)),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.business_outlined,
-                                size: 16, color: colors.primary),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Assigned Branch: ${context.watch<BranchFilterService>().getBranchName(_firstScopedBranch(userScope) ?? '')}',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: colors.textPrimary,
-                                    fontWeight: FontWeight.w500),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                    if (_isEdit) ...[
-                      const SizedBox(height: 16),
-                      _buildActiveOffersCard(context),
-                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed:
-                          _isLoading ? null : () => Navigator.pop(context),
-                      style: AppFormStyles.outlineButton(context),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isLoading ? null : _saveCategory,
-                      style: AppFormStyles.primaryButton(context),
-                      child: _isLoading
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
+              Divider(height: 1, color: colors.border),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 20),
+                  child: Form(
+                    key: _formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextFormField(
+                          controller: _nameController,
+                          style: TextStyle(color: colors.textPrimary),
+                          decoration: AppFormStyles.inputDecoration(
+                            context,
+                            label: 'Category Name *',
+                            icon: Icons.label_outline,
+                          ),
+                          validator: (val) => (val == null || val.trim().isEmpty)
+                              ? 'Name is required'
+                              : null,
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _nameArController,
+                          style: TextStyle(color: colors.textPrimary),
+                          decoration: AppFormStyles.inputDecoration(
+                            context,
+                            label: 'Name (Arabic)',
+                            icon: Icons.translate,
+                          ),
+                          textDirection: TextDirection.rtl,
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextFormField(
+                                controller: _imageUrlController,
+                                style: TextStyle(color: colors.textPrimary),
+                                decoration: AppFormStyles.inputDecoration(
+                                  context,
+                                  label: 'Image URL',
+                                  icon: Icons.image_outlined,
+                                ),
+                                validator: (val) {
+                                  if (val == null || val.trim().isEmpty) return null;
+                                  final uri = Uri.tryParse(val.trim());
+                                  if (uri == null || !uri.scheme.startsWith('http')) {
+                                    return 'Enter a valid http/https URL';
+                                  }
+                                  return null;
+                                },
+                                onChanged: _handleCategoryImageUrlChanged,
                               ),
-                            )
-                          : Text(_isEdit ? 'Update' : 'Add'),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton.icon(
+                              onPressed: (_isLoading || _isUploadingImage)
+                                  ? null
+                                  : _uploadCategoryImage,
+                              icon: _isUploadingImage
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_upload, size: 18),
+                              label: Text(
+                                  _isUploadingImage ? 'Uploading...' : 'Upload'),
+                              style: AppFormStyles.primaryButton(context),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _sortOrderController,
+                          style: TextStyle(color: colors.textPrimary),
+                          decoration: AppFormStyles.inputDecoration(
+                            context,
+                            label: 'Sort Order',
+                            helperText: 'Lower numbers appear first',
+                            icon: Icons.sort,
+                          ),
+                          keyboardType: TextInputType.number,
+                          validator: (val) {
+                            if (val == null || val.trim().isEmpty) return null;
+                            final numVal = int.tryParse(val.trim());
+                            if (numVal == null) return 'Must be a valid number';
+                            if (numVal < 0) return 'Cannot be negative';
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 12),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            'Active Category',
+                            style: TextStyle(
+                              color: colors.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _isActive
+                                ? 'Visible for menu ordering'
+                                : 'Hidden from menu ordering',
+                            style: TextStyle(color: colors.textSecondary),
+                          ),
+                          value: _isActive,
+                          activeColor: colors.primary,
+                          onChanged: _isLoading
+                              ? null
+                              : (value) => setState(() => _isActive = value),
+                        ),
+                        if (isSuperAdmin) ...[
+                          const SizedBox(height: 16),
+                          MultiBranchSelector(
+                            selectedIds: _selectedBranchIds,
+                            shrinkWrap: true,
+                            onChanged: (selected) =>
+                                setState(() => _selectedBranchIds = selected),
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: colors.primary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                  color: colors.primary.withValues(alpha: 0.2)),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.business_outlined,
+                                    size: 16, color: colors.primary),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Assigned Branch: ${context.watch<BranchFilterService>().getBranchName(_firstScopedBranch(userScope) ?? '')}',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.textPrimary,
+                                        fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (_isEdit) ...[
+                          const SizedBox(height: 16),
+                          _buildActiveOffersCard(context),
+                        ],
+                        const SizedBox(height: 16),
+                      ],
                     ),
                   ),
-                ],
+                ),
+              ),
+              Divider(height: 1, color: colors.border),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed:
+                            _isLoading ? null : () => Navigator.pop(context),
+                        style: AppFormStyles.outlineButton(context),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: _isLoading ? null : _saveCategory,
+                        style: AppFormStyles.primaryButton(context),
+                        child: _isLoading
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Text(_isEdit ? 'Update' : 'Add'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

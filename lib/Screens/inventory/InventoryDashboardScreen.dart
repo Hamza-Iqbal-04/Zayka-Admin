@@ -36,7 +36,6 @@ import '../../Widgets/Permissions.dart';
 
 import 'GlobalStockVisibilityScreen.dart';
 import 'ActualVsTheoreticalScreen.dart';
-import 'InventoryDiagnosticsScreen.dart';
 import 'components/expired_stock_review_panel.dart';
 import '../../Widgets/ai/reorder_predictions_panel.dart';
 import '../../Widgets/ai/trending_suggestions_panel.dart';
@@ -74,10 +73,8 @@ class _InvColors {
       Theme.of(context).scaffoldBackgroundColor;
   static Color surface(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark
-          ? Colors.white.withOpacity(0.02)
-          : Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white;
+          ? const Color(0xFF303134)
+          : Colors.white;
   static Color border(BuildContext context) => Theme.of(context).dividerColor;
   static Color primary(BuildContext context) => const Color(0xFF4A148C);
   static Color textMain(BuildContext context) =>
@@ -151,11 +148,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         routeKey: 'inventory_audit',
         label: 'Audit',
         icon: Icons.analytics_outlined,
-      ),
-      const _InventoryTabSpec(
-        routeKey: 'inventory_diagnostics',
-        label: 'Diagnostics',
-        icon: Icons.health_and_safety_outlined,
       ),
       const _InventoryTabSpec(
         routeKey: 'menu_categories',
@@ -686,8 +678,6 @@ class _InventoryDashboardScreenState extends State<InventoryDashboardScreen>
         return const WasteDashboardScreen();
       case 'inventory_audit':
         return const ActualVsTheoreticalScreen();
-      case 'inventory_diagnostics':
-        return const InventoryDiagnosticsScreen();
       case 'menu_categories':
         return _CategoriesManagementTab(searchQuery: currentSearchQuery);
       case 'menu_items':
@@ -1131,83 +1121,110 @@ class _StockOverviewTabState extends State<_StockOverviewTab>
                         ],
                         const SizedBox(height: 24),
                         // ─── AI Reorder + Stock Movement Side-by-Side ──
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (widget.showAiReorder) ...[
-                              Expanded(
-                                flex: 3,
-                                child: _safeStockSection(
-                                  source:
-                                      'InventoryDashboardScreen.stockOverview.aiReorder',
-                                  title: 'Stock analyzer could not refresh',
-                                  childBuilder: () => ConstrainedBox(
-                                    constraints:
-                                        const BoxConstraints(maxHeight: 580),
-                                    child: _card(
-                                      title: 'Smart Stock & Reorder Analyzer',
-                                      fillContent: true,
-                                      trailing: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          gradient: LinearGradient(
-                                            colors: [
-                                              Theme.of(context)
-                                                  .colorScheme
-                                                  .primary
-                                                  .withOpacity(0.8),
-                                              Theme.of(context)
-                                                  .colorScheme
-                                                  .primary,
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final isStacked = constraints.maxWidth < 950;
+                            final reorderCard = widget.showAiReorder
+                                ? _safeStockSection(
+                                    source:
+                                        'InventoryDashboardScreen.stockOverview.aiReorder',
+                                    title: 'Stock analyzer could not refresh',
+                                    childBuilder: () => ConstrainedBox(
+                                      constraints:
+                                          const BoxConstraints(maxHeight: 580),
+                                      child: _card(
+                                        title:
+                                            'Smart Stock & Reorder Analyzer',
+                                        fillContent: true,
+                                        trailing: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 10, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              colors: [
+                                                Theme.of(context)
+                                                    .colorScheme
+                                                    .primary
+                                                    .withOpacity(0.8),
+                                                Theme.of(context)
+                                                    .colorScheme
+                                                    .primary,
+                                              ],
+                                            ),
+                                            borderRadius:
+                                                BorderRadius.circular(20),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: const [
+                                              Icon(Icons.speed_rounded,
+                                                  color: Colors.white,
+                                                  size: 12),
+                                              SizedBox(width: 4),
+                                              Text('Live Stock Monitor',
+                                                  style: TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w600)),
                                             ],
                                           ),
-                                          borderRadius:
-                                              BorderRadius.circular(20),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: const [
-                                            Icon(Icons.speed_rounded,
-                                                color: Colors.white, size: 12),
-                                            SizedBox(width: 4),
-                                            Text('Live Stock Monitor',
-                                                style: TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 11,
-                                                    fontWeight:
-                                                        FontWeight.w600)),
-                                          ],
-                                        ),
+                                        child:
+                                            const ReorderPredictionsPanel(),
                                       ),
-                                      child: const ReorderPredictionsPanel(),
                                     ),
-                                  ),
-                                ),
+                                  )
+                                : null;
+
+                            final movementCard = _safeStockSection(
+                              source:
+                                  'InventoryDashboardScreen.stockOverview.movementSummary',
+                              title:
+                                  'Stock movement summary could not refresh',
+                              childBuilder: () =>
+                                  _buildMovementSummaryCard(
+                                context: context,
+                                ranged: ranged,
+                                movements: movements,
+                                movementStreamFailed:
+                                    movementStreamFailed,
+                                malformedMovementCount:
+                                    malformedMovementCount,
+                                received: received,
+                                deducted: deducted,
+                                adjusted: adjusted,
                               ),
-                              const SizedBox(width: 20),
-                            ],
-                            Expanded(
-                              flex: widget.showAiReorder ? 2 : 1,
-                              child: _safeStockSection(
-                                source:
-                                    'InventoryDashboardScreen.stockOverview.movementSummary',
-                                title:
-                                    'Stock movement summary could not refresh',
-                                childBuilder: () => _buildMovementSummaryCard(
-                                  context: context,
-                                  ranged: ranged,
-                                  movements: movements,
-                                  movementStreamFailed: movementStreamFailed,
-                                  malformedMovementCount:
-                                      malformedMovementCount,
-                                  received: received,
-                                  deducted: deducted,
-                                  adjusted: adjusted,
+                            );
+
+                            if (isStacked) {
+                              return Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.stretch,
+                                children: [
+                                  if (reorderCard != null) ...[
+                                    reorderCard,
+                                    const SizedBox(height: 20),
+                                  ],
+                                  movementCard,
+                                ],
+                              );
+                            }
+
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (reorderCard != null) ...[
+                                  Expanded(flex: 3, child: reorderCard),
+                                  const SizedBox(width: 20),
+                                ],
+                                Expanded(
+                                  flex: widget.showAiReorder ? 2 : 1,
+                                  child: movementCard,
                                 ),
-                              ),
-                            )
-                          ],
+                              ],
+                            );
+                          },
                         ),
                         if (quickActions.isNotEmpty) ...[
                           const SizedBox(height: 20),
@@ -2443,7 +2460,16 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                       ),
                     ],
                   ),
-                  child: Column(
+                  child: LayoutBuilder(
+                    builder: (context, catConstraints) {
+                      final tableWidth = catConstraints.maxWidth > 800
+                          ? catConstraints.maxWidth
+                          : 800.0;
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: tableWidth,
+                          child: Column(
                     children: [
                       // Header row
                       Container(
@@ -2719,6 +2745,10 @@ class _CategoriesManagementTabState extends State<_CategoriesManagementTab> {
                 ),
               );
             },
+          ),
+        ),
+      );
+            },
           );
         },
       ),
@@ -2990,7 +3020,16 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                       ),
                     ],
                   ),
-                  child: Column(
+                  child: LayoutBuilder(
+                    builder: (context, menuConstraints) {
+                      final tableWidth = menuConstraints.maxWidth > 900
+                          ? menuConstraints.maxWidth
+                          : 900.0;
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: tableWidth,
+                          child: Column(
                     children: [
                       // Header row
                       Container(
@@ -3465,6 +3504,10 @@ class _MenuItemsManagementTabState extends State<_MenuItemsManagementTab> {
                   ),
                 ),
               );
+            },
+          ),
+        ),
+      );
             },
           );
         },

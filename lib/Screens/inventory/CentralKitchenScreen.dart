@@ -1032,6 +1032,35 @@ class _TransferListViewState extends State<_TransferListView> {
                                 fontStyle: FontStyle.italic,
                                 color: theme.textTheme.bodySmall?.color)),
                       ),
+                    if (t['batchAllocationsByIngredient'] != null &&
+                        (t['batchAllocationsByIngredient'] as Map).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: const [
+                              Icon(Icons.layers_outlined,
+                                  size: 11, color: Colors.teal),
+                              SizedBox(width: 4),
+                              Text(
+                                'Batches & Expiry (FEFO) Transferred',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.teal,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1184,6 +1213,7 @@ class _TransferListViewState extends State<_TransferListView> {
     try {
       await widget.ckService.approveAndDispatch(
           transferId: transferId, approvedBy: widget.userEmail);
+      await Future.delayed(const Duration(milliseconds: 1000));
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
           content: Text('✅ Transfer approved and dispatched!'),
@@ -1204,6 +1234,7 @@ class _TransferListViewState extends State<_TransferListView> {
     try {
       await widget.ckService.receiveTransfer(
           transferId: transferId, receivedBy: widget.userEmail);
+      await Future.delayed(const Duration(milliseconds: 1000));
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
           content: Text('✅ Transfer received successfully!'),
@@ -1253,6 +1284,7 @@ class _TransferListViewState extends State<_TransferListView> {
     try {
       await widget.ckService.cancelTransfer(
           transferId: transferId, cancelledBy: widget.userEmail);
+      await Future.delayed(const Duration(milliseconds: 1000));
       if (mounted) {
         messenger.showSnackBar(const SnackBar(
           content: Text('Transfer cancelled. Stock & dish portions restored.'),
@@ -1475,7 +1507,7 @@ class _TransferListViewState extends State<_TransferListView> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        'Total: QAR ${total.toStringAsFixed(2)}',
+                                        'Total: QAR ${total.toStringAsFixed(2)} • $qty ${_safeText(item['unit'])}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
@@ -1484,6 +1516,73 @@ class _TransferListViewState extends State<_TransferListView> {
                                           fontWeight: FontWeight.w700,
                                         ),
                                       ),
+                                      if (!isDish) ...[
+                                        () {
+                                          final ingId = (item['ingredientId'] ?? '').toString();
+                                          final batchMap = transfer['batchAllocationsByIngredient'] as Map?;
+                                          final allocs = (batchMap?[ingId] as List?) ?? const [];
+                                          if (allocs.isEmpty) return const SizedBox.shrink();
+                                          return Padding(
+                                            padding: const EdgeInsets.only(top: 8),
+                                            child: Wrap(
+                                              spacing: 6,
+                                              runSpacing: 4,
+                                              children: allocs.map<Widget>((rawAlloc) {
+                                                final alloc = rawAlloc is Map ? Map<String, dynamic>.from(rawAlloc) : <String, dynamic>{};
+                                                final bId = alloc['batchId']?.toString() ?? '';
+                                                final vBatch = alloc['vendorBatchNumber']?.toString() ?? '';
+                                                final allocQty = (alloc['quantity'] as num?)?.toDouble() ?? 0.0;
+                                                final rawExp = alloc['expiryDate'];
+                                                DateTime? expDate;
+                                                if (rawExp is Timestamp) {
+                                                  expDate = rawExp.toDate();
+                                                } else if (rawExp is String) {
+                                                  expDate = DateTime.tryParse(rawExp);
+                                                }
+                                                final expText = expDate != null
+                                                    ? '${expDate.day}/${expDate.month}/${expDate.year}'
+                                                    : 'No Expiry';
+                                                return Container(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.teal.withOpacity(0.08),
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    border: Border.all(color: Colors.teal.withOpacity(0.2)),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    children: [
+                                                      const Icon(Icons.layers_outlined, size: 12, color: Colors.teal),
+                                                      const SizedBox(width: 4),
+                                                      Text(
+                                                        'Batch: ${vBatch.isNotEmpty ? vBatch : (bId.length > 12 ? bId.substring(0, 12) : bId)}',
+                                                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.teal),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Text(
+                                                        '$allocQty ${_safeText(item['unit'])}',
+                                                        style: TextStyle(fontSize: 11, color: theme.textTheme.bodySmall?.color),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                                        decoration: BoxDecoration(
+                                                          color: Colors.orange.withOpacity(0.12),
+                                                          borderRadius: BorderRadius.circular(4),
+                                                        ),
+                                                        child: Text(
+                                                          'Exp: $expText (FEFO)',
+                                                          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: Colors.orange),
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                );
+                                              }).toList(),
+                                            ),
+                                          );
+                                        }(),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -1795,7 +1894,7 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
         ? const Color(0xFF3C4043).withOpacity(0.15)
         : Colors.black.withOpacity(0.06);
     final dialogWidth =
-        (MediaQuery.of(context).size.width - 48).clamp(320.0, 560.0);
+        (MediaQuery.of(context).size.width - 48).clamp(320.0, 840.0);
 
     final isBranchRequest = _transferType == AppConstants.transferTypeBranchRequest;
 
@@ -2198,6 +2297,33 @@ class _CreateTransferDialogState extends State<_CreateTransferDialog> {
                   ),
                 ]),
                 const SizedBox(height: 20),
+
+                // FEFO Guidance Banner
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.withOpacity(0.08),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.teal.withOpacity(0.2)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.auto_mode_rounded, size: 18, color: Colors.teal),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'FEFO Batch Transfer: Stock is dispatched from earliest-expiring batches. Batch IDs, shelf life, and expiry dates transfer seamlessly to the destination branch.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: theme.textTheme.bodyMedium?.color,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
 
                 // Items
                 Row(children: [

@@ -388,9 +388,6 @@ class ReservationService {
         final table = _readTable(tables[cleanTableId]);
         if (table != null) {
           targetResId = table['occupiedReservationId']?.toString().trim();
-          if (targetResId == null || targetResId.isEmpty) {
-            targetResId = table['reservationId']?.toString().trim();
-          }
         }
       }
 
@@ -401,8 +398,8 @@ class ReservationService {
       if (!resSnap.exists) return;
       final reservation = TableReservation.fromFirestore(resSnap);
 
-      // Only complete if not already terminal
-      if (reservation.isTerminal) return;
+      // Only complete if reservation was actually seated (never complete unseated/upcoming reservations)
+      if (reservation.status != ReservationStatus.seated) return;
 
       await completeReservation(
         branchId: cleanBranchId,

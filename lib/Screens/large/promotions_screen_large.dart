@@ -3757,7 +3757,7 @@ class _PromotionItemPickerDialogState
               return Padding(
                 padding: const EdgeInsets.all(24),
                 child: Center(
-                  child: Text('Failed to load menu items: ${snapshot.error}'),
+                  child: Text('Failed to load menu items. Please try again.'),
                 ),
               );
             }
@@ -4137,7 +4137,7 @@ class _PromotionCategoryPickerDialogState
                 padding: const EdgeInsets.all(24),
                 child: Center(
                   child:
-                      Text('Failed to load categories: ${snapshot.error}'),
+                      const Text('Failed to load categories. Please try again.'),
                 ),
               );
             }

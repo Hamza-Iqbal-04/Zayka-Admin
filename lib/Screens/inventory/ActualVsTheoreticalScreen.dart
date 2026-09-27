@@ -40,6 +40,13 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
 
   bool _initialized = false;
 
+  static String _formatNum(num? val, [int decimals = 3]) {
+    if (val == null) return (0.0).toStringAsFixed(decimals);
+    final d = val.toDouble();
+    if (!d.isFinite) return (0.0).toStringAsFixed(decimals);
+    return d.toStringAsFixed(decimals);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -52,16 +59,28 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
       if (ids.isNotEmpty) {
         _selectedBranchId = ids.first;
         _loadReport();
+      } else if (userScope.branchIds.isNotEmpty) {
+        _selectedBranchId = userScope.branchIds.first;
+        _loadReport();
       }
     }
   }
 
   Future<void> _loadBranchNames() async {
-    final names = await _replenishmentService.getBranchNames();
-    if (mounted) {
-      setState(() {
-        _branchNames = names;
-      });
+    try {
+      final names = await _replenishmentService.getBranchNames();
+      if (mounted) {
+        setState(() {
+          _branchNames = names;
+          if ((_selectedBranchId == null || _selectedBranchId!.isEmpty) &&
+              names.isNotEmpty) {
+            _selectedBranchId = names.keys.first;
+            _loadReport();
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('[ActualVsTheoreticalScreen] Failed to load branch names: $e');
     }
   }
 
@@ -93,7 +112,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         ? '${_customDateRange!.start.millisecondsSinceEpoch}_${_customDateRange!.end.millisecondsSinceEpoch}'
         : _selectedPeriod;
     final key = '$_selectedBranchId|$rangeKey';
-    if (_reportBranchId == key && !_isLoading) return;
+    if (_reportBranchId == key && !_isLoading && _report != null) return;
     _reportBranchId = key;
     setState(() {
       _isLoading = true;
@@ -106,12 +125,14 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         startDate: range.start,
         endDate: range.end,
       );
-      if (mounted)
+      if (mounted) {
         setState(() {
           _report = report;
           _isLoading = false;
         });
-    } catch (e) {
+      }
+    } catch (e, stack) {
+      debugPrint('[ActualVsTheoreticalScreen] Error loading report: $e\n$stack');
       // FIX H15: expose the error so the user can see what went wrong
       // and retry, instead of showing a blank screen silently.
       if (mounted) {
@@ -181,13 +202,13 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         rows.add([
           v.ingredientName,
           v.unit,
-          v.openingStock,
-          v.stockIn,
-          v.stockOut,
-          v.theoreticalStock,
-          v.actualStock,
-          v.variance,
-          '${v.variancePercent.toStringAsFixed(1)}%',
+          _formatNum(v.openingStock, 2),
+          _formatNum(v.stockIn, 2),
+          _formatNum(v.stockOut, 2),
+          _formatNum(v.theoreticalStock, 2),
+          _formatNum(v.actualStock, 2),
+          _formatNum(v.variance, 2),
+          '${_formatNum(v.variancePercent, 1)}%',
           v.varianceCategory.toUpperCase(),
         ]);
       }
@@ -255,13 +276,13 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
               data: items
                   .map((v) => [
                         v.ingredientName,
-                        '${v.openingStock.toStringAsFixed(2)} ${v.unit}',
-                        '${v.stockIn.toStringAsFixed(2)} ${v.unit}',
-                        '${v.stockOut.toStringAsFixed(2)} ${v.unit}',
-                        '${v.theoreticalStock.toStringAsFixed(2)} ${v.unit}',
-                        '${v.actualStock.toStringAsFixed(2)} ${v.unit}',
-                        '${v.variance.toStringAsFixed(2)} ${v.unit}',
-                        '${v.variancePercent.toStringAsFixed(1)}%',
+                        '${_formatNum(v.openingStock, 2)} ${v.unit}',
+                        '${_formatNum(v.stockIn, 2)} ${v.unit}',
+                        '${_formatNum(v.stockOut, 2)} ${v.unit}',
+                        '${_formatNum(v.theoreticalStock, 2)} ${v.unit}',
+                        '${_formatNum(v.actualStock, 2)} ${v.unit}',
+                        '${_formatNum(v.variance, 2)} ${v.unit}',
+                        '${_formatNum(v.variancePercent, 1)}%',
                         v.varianceCategory.toUpperCase(),
                       ])
                   .toList(),
@@ -288,18 +309,36 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
         .map((id) => id.trim())
         .where((id) => id.isNotEmpty)
         .toList();
-    if (branchIds.isNotEmpty &&
-        (_selectedBranchId == null || !branchIds.contains(_selectedBranchId))) {
+
+    List<String> effectiveBranchIds = branchIds;
+    if (effectiveBranchIds.isEmpty) {
+      if (userScope.branchIds.isNotEmpty) {
+        effectiveBranchIds = userScope.branchIds
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toList();
+      }
+      if (effectiveBranchIds.isEmpty && _branchNames.isNotEmpty) {
+        effectiveBranchIds = _branchNames.keys
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toList();
+      }
+    }
+
+    if (effectiveBranchIds.isNotEmpty &&
+        (_selectedBranchId == null ||
+            !effectiveBranchIds.contains(_selectedBranchId))) {
       // FIX H16: only schedule this once; _loadReport itself guards against
       // duplicate calls via _reportBranchId so repeated builds are safe.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        setState(() => _selectedBranchId = branchIds.first);
+        setState(() => _selectedBranchId = effectiveBranchIds.first);
         _loadReport();
       });
     }
     final branchItems = SafeDropdown.uniqueItems(
-      branchIds.map(
+      effectiveBranchIds.map(
         (bid) => DropdownMenuItem<String>(
           value: bid,
           child: Text(_branchNames[bid] ?? bid),
@@ -322,135 +361,155 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
                   : Colors.black.withOpacity(0.06),
             )),
           ),
-          child: Row(
-            children: [
-              // Branch selector
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(
-                  border: Border.all(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 820;
+              final controls = <Widget>[
+                // Branch selector
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF3C4043).withOpacity(0.15)
+                          : Colors.black.withOpacity(0.06),
+                    ),
+                    borderRadius: BorderRadius.circular(16),
                     color: isDark
-                        ? const Color(0xFF3C4043).withOpacity(0.15)
-                        : Colors.black.withOpacity(0.06),
+                        ? const Color(0xFF202124)
+                        : const Color(0xFFF9FAFB),
                   ),
-                  borderRadius: BorderRadius.circular(16),
-                  color: isDark
-                      ? const Color(0xFF202124)
-                      : const Color(0xFFF9FAFB),
-                ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: selectedBranchId,
-                    hint: const Text('Select Branch',
-                        style: TextStyle(fontSize: 14)),
-                    isDense: true,
-                    style: TextStyle(
-                        fontSize: 14, color: theme.textTheme.bodyMedium?.color),
-                    items: branchItems,
-                    onChanged: (v) {
-                      setState(() => _selectedBranchId = v);
-                      _loadReport();
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              // Period selector
-              ...['7d', '14d', '30d'].map((p) => Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(
-                          p == '7d'
-                              ? '7 Days'
-                              : p == '14d'
-                                  ? '14 Days'
-                                  : '30 Days',
-                          style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: _selectedPeriod == p
-                                  ? Colors.white
-                                  : theme.textTheme.bodyMedium?.color)),
-                      selected: _selectedPeriod == p,
-                      selectedColor: primary,
-                      onSelected: (_) {
-                        // FIX M10: setState so the chip highlight updates
-                        // immediately, before the async _loadReport completes.
-                        setState(() {
-                          _selectedPeriod = p;
-                          _reportBranchId = null; // force reload
-                        });
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: selectedBranchId,
+                      hint: const Text('Select Branch',
+                          style: TextStyle(fontSize: 14)),
+                      isDense: true,
+                      style: TextStyle(
+                          fontSize: 14,
+                          color: theme.textTheme.bodyMedium?.color),
+                      items: branchItems,
+                      onChanged: (v) {
+                        setState(() => _selectedBranchId = v);
                         _loadReport();
                       },
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  )),
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ChoiceChip(
-                  label: Text(
-                    _selectedPeriod == 'custom' && _customDateRange != null
-                        ? '${DateFormat('MM/dd').format(_customDateRange!.start)} - ${DateFormat('MM/dd').format(_customDateRange!.end)}'
-                        : 'Custom',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: _selectedPeriod == 'custom'
-                          ? Colors.white
-                          : theme.textTheme.bodyMedium?.color,
                     ),
                   ),
-                  selected: _selectedPeriod == 'custom',
-                  selectedColor: primary,
-                  onSelected: (_) async {
-                    final picked = await showDateRangePicker(
-                      context: context,
-                      firstDate: DateTime(2022),
-                      lastDate: DateTime.now(),
-                      initialDateRange: _customDateRange ??
-                          DateTimeRange(
-                            start: DateTime.now().subtract(const Duration(days: 7)),
-                            end: DateTime.now(),
-                          ),
-                    );
-                    if (picked != null) {
-                      setState(() {
-                        _selectedPeriod = 'custom';
-                        _customDateRange = picked;
-                        _reportBranchId = null;
-                      });
-                      _loadReport();
-                    }
-                  },
-                  visualDensity: VisualDensity.compact,
                 ),
-              ),
-              const Spacer(),
-              if (_report != null)
-                OutlinedButton.icon(
-                  onPressed: _isLoading
-                      ? null
-                      : () {
-                          final items = (_report!['report'] as List<StockVariance>?) ?? <StockVariance>[];
-                          final bName = _selectedBranchId != null ? (_branchNames[_selectedBranchId!] ?? _selectedBranchId!) : 'Branch';
-                          _exportVarianceReport(context, items, bName, _getDateRange());
+                const SizedBox(width: 12),
+                // Period selector
+                ...['7d', '14d', '30d'].map((p) => Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(
+                            p == '7d'
+                                ? '7 Days'
+                                : p == '14d'
+                                    ? '14 Days'
+                                    : '30 Days',
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                                color: _selectedPeriod == p
+                                    ? Colors.white
+                                    : theme.textTheme.bodyMedium?.color)),
+                        selected: _selectedPeriod == p,
+                        selectedColor: primary,
+                        onSelected: (_) {
+                          // FIX M10: setState so the chip highlight updates
+                          // immediately, before the async _loadReport completes.
+                          setState(() {
+                            _selectedPeriod = p;
+                            _reportBranchId = null; // force reload
+                          });
+                          _loadReport();
                         },
-                  icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('Export Audit'),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    )),
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(
+                      _selectedPeriod == 'custom' && _customDateRange != null
+                          ? '${DateFormat('MM/dd').format(_customDateRange!.start)} - ${DateFormat('MM/dd').format(_customDateRange!.end)}'
+                          : 'Custom',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: _selectedPeriod == 'custom'
+                            ? Colors.white
+                            : theme.textTheme.bodyMedium?.color,
+                      ),
+                    ),
+                    selected: _selectedPeriod == 'custom',
+                    selectedColor: primary,
+                    onSelected: (_) async {
+                      final picked = await showDateRangePicker(
+                        context: context,
+                        firstDate: DateTime(2022),
+                        lastDate: DateTime.now(),
+                        initialDateRange: _customDateRange ??
+                            DateTimeRange(
+                              start: DateTime.now()
+                                  .subtract(const Duration(days: 7)),
+                              end: DateTime.now(),
+                            ),
+                      );
+                      if (picked != null) {
+                        setState(() {
+                          _selectedPeriod = 'custom';
+                          _customDateRange = picked;
+                          _reportBranchId = null;
+                        });
+                        _loadReport();
+                      }
+                    },
+                    visualDensity: VisualDensity.compact,
                   ),
                 ),
-              const SizedBox(width: 8),
-              IconButton(
-                  onPressed: () {
-                    setState(() => _reportBranchId = null);
-                    _loadReport();
-                  },
-                  icon: const Icon(Icons.refresh, size: 18),
-                  tooltip: 'Refresh'),
-            ],
+                if (!isNarrow) const Spacer() else const SizedBox(width: 16),
+                if (_report != null)
+                  OutlinedButton.icon(
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            final items =
+                                (_report!['report'] as List<StockVariance>?) ??
+                                    <StockVariance>[];
+                            final bName = _selectedBranchId != null
+                                ? (_branchNames[_selectedBranchId!] ??
+                                    _selectedBranchId!)
+                                : 'Branch';
+                            _exportVarianceReport(
+                                context, items, bName, _getDateRange());
+                          },
+                    icon: const Icon(Icons.download_rounded, size: 16),
+                    label: const Text('Export Audit'),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16)),
+                    ),
+                  ),
+                const SizedBox(width: 8),
+                IconButton(
+                    onPressed: () {
+                      setState(() => _reportBranchId = null);
+                      _loadReport();
+                    },
+                    icon: const Icon(Icons.refresh, size: 18),
+                    tooltip: 'Refresh'),
+              ];
+              if (isNarrow) {
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: controls),
+                );
+              }
+              return Row(children: controls);
+            },
           ),
         ),
         // Content
@@ -503,7 +562,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
     final acceptable =
         items.where((v) => v.varianceCategory == 'acceptable').length;
     final total = (_report!['totalItems'] as int?) ?? items.length;
-    final avgVariance = (_report!['avgVariancePercent'] as double?) ?? 0.0;
+    final avgVariance = (_report!['avgVariancePercent'] as num?)?.toDouble() ?? 0.0;
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -528,7 +587,7 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
             _summaryCard('Critical', '$critical', Icons.error, Colors.red, theme),
             _summaryCard('Concerning', '$concerning', Icons.warning, Colors.orange, theme),
             _summaryCard('Acceptable', '$acceptable', Icons.check_circle, Colors.green, theme),
-            _summaryCard('Avg Difference', '${avgVariance.toStringAsFixed(3)}%', Icons.analytics, Colors.blue, theme),
+            _summaryCard('Avg Difference', '${_formatNum(avgVariance, 2)}%', Icons.analytics, Colors.blue, theme),
           ],
         ),
         const SizedBox(height: 16),
@@ -556,186 +615,220 @@ class _ActualVsTheoreticalScreenState extends State<ActualVsTheoreticalScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        // Table header
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: primary.withOpacity(0.05),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          ),
-          child: Row(
-            children: [
-              const Expanded(
-                  flex: 3,
-                  child: Text('INGREDIENT',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5))),
-              const Expanded(
-                  flex: 2,
-                  child: Text('OPENING',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-              const Expanded(
-                  flex: 2,
-                  child: Text('IN (+)',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-              const Expanded(
-                  flex: 2,
-                  child: Text('OUT (−)',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-              const Expanded(
-                  flex: 2,
-                  child: Text('THEORETICAL',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-              const Expanded(
-                  flex: 2,
-                  child: Text('ACTUAL',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-              const Expanded(
-                  flex: 2,
-                  child: Text('DIFFERENCE',
-                      style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5),
-                      textAlign: TextAlign.right)),
-            ],
-          ),
-        ),
-        // Rows
-        if (items.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(64.0),
-            child: Center(
-              child: Column(
-                children: [
-                  Icon(Icons.inventory_2_outlined, size: 48, color: Colors.grey.shade400),
-                  const SizedBox(height: 16),
-                  Text('No variance records found.', style: TextStyle(color: Colors.grey.shade600, fontSize: 16)),
-                ],
-              ),
-            ),
-          )
-        else
-          ...items.map((v) {
-          Color vColor;
-          switch (v.varianceCategory) {
-            case 'critical':
-              vColor = Colors.red;
-              break;
-            case 'concerning':
-              vColor = Colors.orange;
-              break;
-            case 'warning':
-              vColor = Colors.amber.shade700;
-              break;
-            default:
-              vColor = Colors.green;
-          }
-          final totalIn = v.purchases + v.transfersIn;
-          final totalOut = v.posDeductions + v.transfersOut + v.wasteLogged;
-
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              border: Border(
-                  bottom:
-                      BorderSide(color: theme.dividerColor.withOpacity(0.5))),
-              color: v.hasSignificantVariance ? vColor.withOpacity(0.03) : null,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                    flex: 3,
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(v.ingredientName,
-                              style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: theme.textTheme.bodyLarge?.color)),
-                          Text(v.unit,
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: theme.textTheme.bodySmall?.color)),
-                        ])),
-                Expanded(
-                    flex: 2,
-                    child: Text(v.openingStock.toStringAsFixed(3),
-                        style: TextStyle(
-                            fontSize: 14,
-                            color: theme.textTheme.bodyMedium?.color),
-                        textAlign: TextAlign.right)),
-                Expanded(
-                    flex: 2,
-                    child: Text('+${totalIn.toStringAsFixed(3)}',
-                        style:
-                            const TextStyle(fontSize: 14, color: Colors.green),
-                        textAlign: TextAlign.right)),
-                Expanded(
-                    flex: 2,
-                    child: Text('-${totalOut.toStringAsFixed(3)}',
-                        style: const TextStyle(fontSize: 14, color: Colors.red),
-                        textAlign: TextAlign.right)),
-                Expanded(
-                    flex: 2,
-                    child: Text(v.theoreticalClosing.toStringAsFixed(3),
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: theme.textTheme.bodyLarge?.color),
-                        textAlign: TextAlign.right)),
-                Expanded(
-                    flex: 2,
-                    child: Text(v.actualClosing.toStringAsFixed(3),
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: theme.textTheme.bodyLarge?.color),
-                        textAlign: TextAlign.right)),
-                Expanded(
-                    flex: 2,
-                    child: Container(
+        // Table header & rows wrapped in responsive horizontal scroll
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final tableWidth =
+                constraints.maxWidth > 1050 ? constraints.maxWidth : 1050.0;
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: tableWidth,
+                child: Column(
+                  children: [
+                    Container(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
+                          horizontal: 16, vertical: 12),
                       decoration: BoxDecoration(
-                          color: vColor.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(4)),
-                      child: Text(
-                        '${v.variance >= 0 ? '+' : ''}${v.variance.toStringAsFixed(3)} (${v.variancePercent.toStringAsFixed(3)}%)',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: vColor),
-                        textAlign: TextAlign.right,
+                        color: primary.withOpacity(0.05),
+                        borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(24)),
                       ),
-                    )),
-              ],
-            ),
-          );
-        }),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                              flex: 3,
+                              child: Text('INGREDIENT',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5))),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('OPENING',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('IN (+)',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('OUT (−)',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('THEORETICAL',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('ACTUAL',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                          const Expanded(
+                              flex: 2,
+                              child: Text('DIFFERENCE',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                      letterSpacing: 0.5),
+                                  textAlign: TextAlign.right)),
+                        ],
+                      ),
+                    ),
+                    if (items.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(64.0),
+                        child: Center(
+                          child: Column(
+                            children: [
+                              Icon(Icons.inventory_2_outlined,
+                                  size: 48, color: Colors.grey.shade400),
+                              const SizedBox(height: 16),
+                              Text('No variance records found.',
+                                  style: TextStyle(
+                                      color: Colors.grey.shade600,
+                                      fontSize: 16)),
+                            ],
+                          ),
+                        ),
+                      )
+                    else
+                      ...items.map((v) {
+                        Color vColor;
+                        switch (v.varianceCategory) {
+                          case 'critical':
+                            vColor = Colors.red;
+                            break;
+                          case 'concerning':
+                            vColor = Colors.orange;
+                            break;
+                          case 'warning':
+                            vColor = Colors.amber.shade700;
+                            break;
+                          default:
+                            vColor = Colors.green;
+                        }
+                        final totalIn = v.purchases + v.transfersIn;
+                        final totalOut =
+                            v.posDeductions + v.transfersOut + v.wasteLogged;
+
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 10),
+                          decoration: BoxDecoration(
+                            border: Border(
+                                bottom: BorderSide(
+                                    color: theme.dividerColor.withOpacity(0.5))),
+                            color: v.hasSignificantVariance
+                                ? vColor.withOpacity(0.03)
+                                : null,
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                  flex: 3,
+                                  child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(v.ingredientName,
+                                            style: TextStyle(
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w600,
+                                                color: theme
+                                                    .textTheme.bodyLarge?.color)),
+                                        Text(v.unit,
+                                            style: TextStyle(
+                                                fontSize: 12,
+                                                color: theme
+                                                    .textTheme.bodySmall?.color)),
+                                      ])),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text(_formatNum(v.openingStock, 3),
+                                      style: TextStyle(
+                                          fontSize: 14,
+                                          color: theme
+                                              .textTheme.bodyMedium?.color),
+                                      textAlign: TextAlign.right)),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text('+${_formatNum(totalIn, 3)}',
+                                      style: const TextStyle(
+                                          fontSize: 14, color: Colors.green),
+                                      textAlign: TextAlign.right)),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text('-${_formatNum(totalOut, 3)}',
+                                      style: const TextStyle(
+                                          fontSize: 14, color: Colors.red),
+                                      textAlign: TextAlign.right)),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text(
+                                      _formatNum(v.theoreticalClosing, 3),
+                                      style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: theme
+                                              .textTheme.bodyLarge?.color),
+                                      textAlign: TextAlign.right)),
+                              Expanded(
+                                  flex: 2,
+                                  child: Text(_formatNum(v.actualClosing, 3),
+                                      style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: theme
+                                              .textTheme.bodyLarge?.color),
+                                      textAlign: TextAlign.right)),
+                              Expanded(
+                                  flex: 2,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                        color: vColor.withOpacity(0.1),
+                                        borderRadius:
+                                            BorderRadius.circular(4)),
+                                    child: Text(
+                                      '${v.variance >= 0 ? '+' : ''}${_formatNum(v.variance, 3)} (${_formatNum(v.variancePercent, 2)}%)',
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: vColor),
+                                      textAlign: TextAlign.right,
+                                    ),
+                                  )),
+                            ],
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
       ],
     );
   }

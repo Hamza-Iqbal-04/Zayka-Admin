@@ -13,6 +13,7 @@ import '../large/ManualAssignmentScreenLarge.dart';
 import '../../utils/currency_formatter.dart';
 import '../../services/aggregators/aggregator_service.dart';
 import '../../services/core/app_feature_service.dart';
+import '../../utils/rider_status_utils.dart';
 
 class ManualAssignmentScreen extends StatefulWidget {
   const ManualAssignmentScreen({super.key});
@@ -834,23 +835,29 @@ class RiderSelectionDialog extends StatelessWidget {
                         ),
                       ],
                     ),
-                    trailing: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.green.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Text(
-                        'Available',
-                        style: TextStyle(
-                          color: Colors.green,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+                    trailing: Builder(
+                      builder: (context) {
+                        final String chipLabel = RiderStatusUtils.label(data);
+                        final Color chipColor = RiderStatusUtils.color(data);
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: chipColor.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            chipLabel,
+                            style: TextStyle(
+                              color: chipColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     onTap: () {
                       Navigator.of(context).pop(driverDoc.id);

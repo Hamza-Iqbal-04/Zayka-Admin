@@ -24,6 +24,9 @@ import 'components/delivery_details_modal.dart';
 import 'force_clear_pin_dialog.dart';
 import '../../services/core/industry_context_service.dart';
 import '../../Models/industry_model.dart';
+import '../../services/pos/reservation_model.dart';
+import '../../services/pos/reservation_service.dart';
+import 'components/reserved_table_action_dialog.dart';
 
 class _CartQuantityFlushRegistry {
   static final Set<VoidCallback> _flushers = <VoidCallback>{};
@@ -66,6 +69,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
   Widget build(BuildContext context) {
     final pos = context.watch<PosService>();
     final colors = context.appColors;
+    final hasItems = !pos.isEmpty || pos.isAppendMode;
 
     return Stack(
       children: [
@@ -73,29 +77,65 @@ class _PosCartPanelState extends State<PosCartPanel> {
           color: Colors.transparent,
           child: Column(
             children: [
-              // ── Order Type Selector ──
-              _buildOrderTypeSelector(context, pos),
-              const Divider(height: 1),
-
-              // ── Table / Customer Info + Clear Cart ──
-              _buildCustomerInfo(context, pos),
-              const Divider(height: 1),
-
-              // ── Cart Header with item count ──
-              if (!pos.isEmpty || pos.isAppendMode || pos.hasInFlightCart)
-                _buildCartHeader(context, pos),
-
-              // ── Cart Items List (Partitioned) ──
+              // ── Unified Scrollable Area: Order Type, Customer/Table Info, Cart Items, Order Summary ──
               Expanded(
-                child: (pos.isEmpty && !pos.isAppendMode && !pos.hasInFlightCart)
-                    ? _buildEmptyCart()
-                    : _buildPartitionedCartList(context, pos),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (!hasItems) {
+                      return SingleChildScrollView(
+                        child: ConstrainedBox(
+                          constraints:
+                              BoxConstraints(minHeight: constraints.maxHeight),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildOrderTypeSelector(context, pos),
+                                  const Divider(height: 1),
+                                  _buildCustomerInfo(context, pos),
+                                  const Divider(height: 1),
+                                ],
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 32),
+                                child: _buildEmptyCart(),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    return ListView(
+                      padding: EdgeInsets.zero,
+                      children: [
+                        // ── Order Type Selector ──
+                        _buildOrderTypeSelector(context, pos),
+                        const Divider(height: 1),
+
+                        // ── Table / Customer Info + Clear Cart ──
+                        _buildCustomerInfo(context, pos),
+                        const Divider(height: 1),
+
+                        // ── Cart Header with item count ──
+                        _buildCartHeader(context, pos),
+
+                        // ── Cart Items (Partitioned) ──
+                        ..._buildPartitionedCartItemWidgets(context, pos),
+
+                        // ── Order Summary ──
+                        _buildOrderSummary(pos),
+                      ],
+                    );
+                  },
+                ),
               ),
 
-              // ── Order Summary ──
-              if (!pos.isEmpty || pos.isAppendMode || pos.hasInFlightCart) _buildOrderSummary(pos),
-
-              // ── Action Buttons ──
+              // ── Action Buttons (Fixed at Bottom) ──
               _buildActionButtons(context, pos),
             ],
           ),
@@ -633,202 +673,112 @@ class _PosCartPanelState extends State<PosCartPanel> {
     );
   }
 
-  Widget _buildPartitionedCartList(BuildContext context, PosService pos) {
-    return ListView(
-      padding: const EdgeInsets.symmetric(vertical: 0),
-      children: [
-        if (pos.hasInFlightCart) ...[
-          _buildSectionHeader(
-            'Sending to Kitchen...',
-            Icons.cloud_upload_rounded,
-            Colors.blueAccent,
-          ),
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.blueAccent.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: Colors.blueAccent.withValues(alpha: 0.3),
-              ),
-            ),
-            child: Row(
-              children: [
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.blueAccent),
-                  ),
+  List<Widget> _buildPartitionedCartItemWidgets(
+      BuildContext context, PosService pos) {
+    int maxOngoingRound = 1;
+    for (final doc in pos.ongoingOrders) {
+      final raw = doc.data();
+      if (raw is Map) {
+        final r = (raw['addOnRound'] as num?)?.toInt() ?? 1;
+        if (r > maxOngoingRound) maxOngoingRound = r;
+      }
+    }
+
+    return [
+      if (pos.isAppendMode) ...[
+        ...pos.ongoingOrders.map((doc) {
+          final rawData = doc.data();
+          final data = rawData is Map<String, dynamic>
+              ? PosService.normalizeOrderDataForPos(
+                  rawData,
+                  fallbackOrderId: doc.id,
+                )
+              : rawData is Map
+                  ? PosService.normalizeOrderDataForPos(
+                      Map<String, dynamic>.from(rawData),
+                      fallbackOrderId: doc.id,
+                    )
+                  : PosService.normalizeOrderDataForPos(
+                      <String, dynamic>{},
+                      fallbackOrderId: doc.id,
+                    );
+          final items = PosService.safeOrderItemsFromData(data);
+          final orderStatus =
+              data['status']?.toString() ?? AppConstants.statusPending;
+          final hasPendingCancel =
+              PosService.hasPendingCancellationRequest(data);
+          final branchIds = _orderBranchIds(data, pos) ?? const <String>[];
+          final orderNotes = data['notes']?.toString() ?? '';
+          final int orderRound = (data['addOnRound'] as num?)?.toInt() ?? 1;
+          final roundHeader = orderRound > 1
+              ? 'Ongoing Order (Round #$orderRound)'
+              : 'Ongoing Order';
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildSectionHeader(
+                  roundHeader, Icons.hourglass_top_rounded, Colors.amber[800]!),
+              if (hasPendingCancel)
+                _buildCancellationRequestBanner(
+                  data: data,
+                  orderId: doc.id,
+                  pos: pos,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Order placed! Transmitting tickets to kitchen display...',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.blueAccent.shade700,
-                    ),
+              if (orderNotes.isNotEmpty)
+                Container(
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color: Colors.amber.shade700.withValues(alpha: 0.3)),
                   ),
-                ),
-              ],
-            ),
-          ),
-          ...pos.inFlightCartItems.asMap().entries.map((entry) {
-            final item = entry.value;
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.blueAccent.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      '${item.quantity}x',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.blueAccent,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          item.name,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.notes, size: 16, color: Colors.amber[800]),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Order Note: $orderNotes',
                           style: TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey[700],
+                            fontSize: 12,
                             fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (item.addons.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              '+ ${item.addons.map((a) => a.name).join(', ')}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Color(0xFF8AB4F8),
-                                fontWeight: FontWeight.w500,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Text(
-                    '${AppConstants.currencySymbol}${item.subtotal.toStringAsFixed(2)}',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.grey[600],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
-          const Divider(height: 24, indent: 16, endIndent: 16),
-        ],
-        if (pos.isAppendMode) ...[
-          _buildSectionHeader(
-              'Ongoing Order', Icons.hourglass_top_rounded, Colors.amber[800]!),
-          ...pos.ongoingOrders.map((doc) {
-            final rawData = doc.data();
-            final data = rawData is Map<String, dynamic>
-                ? PosService.normalizeOrderDataForPos(
-                    rawData,
-                    fallbackOrderId: doc.id,
-                  )
-                : rawData is Map
-                    ? PosService.normalizeOrderDataForPos(
-                        Map<String, dynamic>.from(rawData),
-                        fallbackOrderId: doc.id,
-                      )
-                    : PosService.normalizeOrderDataForPos(
-                        <String, dynamic>{},
-                        fallbackOrderId: doc.id,
-                      );
-            final items = PosService.safeOrderItemsFromData(data);
-            final orderStatus =
-                data['status']?.toString() ?? AppConstants.statusPending;
-            final hasPendingCancel =
-                PosService.hasPendingCancellationRequest(data);
-            final branchIds = _orderBranchIds(data, pos) ?? const <String>[];
-            final orderNotes = data['notes']?.toString() ?? '';
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (hasPendingCancel)
-                  _buildCancellationRequestBanner(
-                    data: data,
-                    orderId: doc.id,
-                    pos: pos,
-                  ),
-                if (orderNotes.isNotEmpty)
-                  Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                          color: Colors.amber.shade700.withValues(alpha: 0.3)),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(Icons.notes, size: 16, color: Colors.amber[800]),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Order Note: $orderNotes',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.amber[900],
-                            ),
+                            color: Colors.amber[900],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ...items.asMap().entries.map((entry) {
-                  return _OngoingOrderItemTile(
-                    item: entry.value,
-                    orderId: doc.id,
-                    itemIndex: entry.key,
-                    orderStatus: orderStatus,
-                    branchIds: branchIds,
-                    onLoadingChanged: _setLoading,
-                  );
-                }),
-              ],
-            );
-          }),
-          const Divider(height: 24, indent: 16, endIndent: 16),
-        ],
-        if (!pos.isEmpty) ...[
-          _buildSectionHeader('In Cart (New Items)',
-              Icons.shopping_cart_outlined, const Color(0xFF8AB4F8)),
-          _buildCartItemsList(context, pos),
-        ],
+                ),
+              ...items.asMap().entries.map((entry) {
+                return _OngoingOrderItemTile(
+                  item: entry.value,
+                  orderId: doc.id,
+                  itemIndex: entry.key,
+                  orderStatus: orderStatus,
+                  branchIds: branchIds,
+                  onLoadingChanged: _setLoading,
+                );
+              }),
+            ],
+          );
+        }),
+        const Divider(height: 24, indent: 16, endIndent: 16),
       ],
-    );
+      if (!pos.isEmpty) ...[
+        _buildSectionHeader(
+            pos.isAppendMode
+                ? 'In Cart (Round #${maxOngoingRound + 1} Add-on)'
+                : 'In Cart (New Items)',
+            Icons.shopping_cart_outlined,
+            const Color(0xFF8AB4F8)),
+        _buildCartItemsList(context, pos),
+      ],
+    ];
   }
 
   Widget _buildSectionHeader(String title, IconData icon, Color color) {
@@ -1101,7 +1051,7 @@ class _PosCartPanelState extends State<PosCartPanel> {
                       .textTheme
                       .bodyLarge
                       ?.color
-                      ?.withOpacity(0.87),
+                      ?.withValues(alpha: 0.87),
                 ),
               ),
               Text(
@@ -1230,17 +1180,15 @@ class _PosCartPanelState extends State<PosCartPanel> {
           LayoutBuilder(
             builder: (context, constraints) {
               final compactActions = constraints.maxWidth < 360;
-              final ultraCompactActions = constraints.maxWidth < 285;
               final buttonHeight = compactActions ? 46.0 : 52.0;
               final fontSize = compactActions ? 12.0 : 16.0;
-              final iconSize = compactActions ? 17.0 : 20.0;
               final actionGap = compactActions ? 8.0 : 12.0;
               final horizontalPadding = compactActions ? 8.0 : 16.0;
 
               final orderButton = SizedBox(
                 width: double.infinity,
                 height: buttonHeight,
-                child: ElevatedButton.icon(
+                child: ElevatedButton(
                   onPressed: (pos.isEmpty || isActionBusy)
                       ? null
                       : needsTable
@@ -1251,42 +1199,6 @@ class _PosCartPanelState extends State<PosCartPanel> {
                                   _CartQuantityFlushRegistry.flushAll();
                                   widget.onOrderSubmit();
                                 },
-                  icon: isActionBusy
-                      ? SizedBox(
-                          width: iconSize,
-                          height: iconSize,
-                          child: const CircularProgressIndicator(
-                            strokeWidth: 2,
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(Colors.white),
-                          ),
-                        )
-                      : Icon(
-                          needsTable
-                              ? Icons.table_bar
-                              : needsDeliveryDetails
-                                  ? Icons.edit_location_alt_rounded
-                                  : Icons.restaurant_menu,
-                          size: iconSize,
-                        ),
-                  label: Text(
-                    ultraCompactActions
-                        ? ''
-                        : isActionBusy
-                            ? 'Sending...'
-                            : needsTable
-                                ? 'Select'
-                                : needsDeliveryDetails
-                                    ? 'Details'
-                                    : pos.isAppendMode
-                                        ? 'Add'
-                                        : 'Order',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: fontSize,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: (needsTable || needsDeliveryDetails)
                         ? Colors.orange
@@ -1302,6 +1214,31 @@ class _PosCartPanelState extends State<PosCartPanel> {
                     minimumSize: Size(0, buttonHeight),
                     elevation: 0,
                   ),
+                  child: isActionBusy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            valueColor:
+                                AlwaysStoppedAnimation<Color>(Colors.white),
+                          ),
+                        )
+                      : Text(
+                          needsTable
+                              ? 'Select'
+                              : needsDeliveryDetails
+                                  ? 'Details'
+                                  : pos.isAppendMode
+                                      ? 'Add'
+                                      : 'Order',
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: fontSize,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                 ),
               );
 
@@ -1313,12 +1250,19 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           ? 'Enter delivery details'
                           : '';
 
+              final displayAmount = pos.grandTotal % 1 == 0
+                  ? pos.grandTotal.toStringAsFixed(0)
+                  : pos.grandTotal.toStringAsFixed(2);
+              final paymentLabel = pos.grandTotal > 0
+                  ? '${AppConstants.currencySymbol.trim()} $displayAmount'
+                  : 'Payment';
+
               final paymentButton = Tooltip(
                 message: paymentTooltipMessage,
                 child: SizedBox(
                   width: double.infinity,
                   height: buttonHeight,
-                  child: ElevatedButton.icon(
+                  child: ElevatedButton(
                     onPressed: (isActionBusy ||
                             needsTable ||
                             needsDeliveryDetails ||
@@ -1329,15 +1273,6 @@ class _PosCartPanelState extends State<PosCartPanel> {
                             _CartQuantityFlushRegistry.flushAll();
                             widget.onPaymentTap();
                           },
-                    icon: Icon(Icons.payments_rounded, size: iconSize),
-                    label: Text(
-                      ultraCompactActions ? '' : 'Payment',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: fontSize,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green[600],
                       foregroundColor: Colors.white,
@@ -1350,6 +1285,15 @@ class _PosCartPanelState extends State<PosCartPanel> {
                           EdgeInsets.symmetric(horizontal: horizontalPadding),
                       minimumSize: Size(0, buttonHeight),
                       elevation: 0,
+                    ),
+                    child: Text(
+                      paymentLabel,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: fontSize,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                 ),
@@ -1522,6 +1466,33 @@ class _PosCartPanelState extends State<PosCartPanel> {
       builder: (dialogContext) => ChangeNotifierProvider.value(
         value: pos,
         child: _FloorPlanDialog(
+          branchId: resolvedBranchId,
+          onSeatReservation: (hold) async {
+            final userScope = context.read<UserScopeService>();
+            final result = await ReservationService().seatReservation(
+              branchId: resolvedBranchId,
+              reservationId: hold.id,
+              tableId: hold.tableId,
+              handledBy: userScope.userIdentifier.isNotEmpty
+                  ? userScope.userIdentifier
+                  : 'Staff',
+            );
+            if (!context.mounted) return;
+            if (result.status != ReservationStatus.seated) {
+              showAppErrorDialog(
+                context,
+                Exception(result.message),
+              );
+              return;
+            }
+            pos.setCustomer(hold.customerName, phone: hold.customerPhone);
+            pos.setSelectedReservationId(hold.id);
+            pos.loadTableContext(hold.tableId, hold.tableName,
+                guestCount: hold.partySize, branchIds: [resolvedBranchId]);
+            if (dialogContext.mounted) {
+              Navigator.pop(dialogContext);
+            }
+          },
           onSelect: (tableId, tableName, [int? seats]) async {
             // Pre-fill guest count: same table → keep existing, otherwise use
             // the table's configured seat count (sensible real-world default).
@@ -1585,11 +1556,27 @@ class _PosCartPanelState extends State<PosCartPanel> {
             );
 
             if (confirmed == true && context.mounted) {
-              pos.loadTableContext(tableId, tableName,
-                  guestCount: guestCount, branchIds: [resolvedBranchId]);
+              if (pos.customerName.isEmpty || pos.customerName == 'Walk-in Customer') {
+                pos.setCustomer('Walk-in Customer', phone: '');
+              }
+              pos.setSelectedReservationId(null);
               if (dialogContext.mounted) {
                 Navigator.pop(dialogContext);
               }
+              unawaited(pos.switchToTable(tableId, tableName,
+                  guestCount: guestCount, branchIds: [resolvedBranchId]));
+
+              unawaited(pos.seatTableDirectFirestore(
+                branchId: resolvedBranchId,
+                tableId: tableId,
+                tableName: tableName,
+                guestCount: guestCount,
+                allowReservedOverride: true,
+              ).catchError((e) {
+                debugPrint(
+                    'PosCartPanel: seatTableDirectFirestore non-fatal or offline: $e');
+                return <String, dynamic>{};
+              }));
             }
           },
           onOccupiedTableTap: (tableId, tableName) {
@@ -2792,12 +2779,14 @@ class _QuantityButton extends StatelessWidget {
 
 // ── Floor Plan Dialog ───────────────────────────────────────
 class _FloorPlanDialog extends StatefulWidget {
-  /// Called when a free table is tapped. The optional [seats] value is the
-  /// table's configured seat count, used to pre-fill the guest count dialog.
+  final String branchId;
+  final void Function(TableReservation hold)? onSeatReservation;
   final void Function(String tableId, String tableName, [int? seats]) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTableTap;
 
   const _FloorPlanDialog({
+    required this.branchId,
+    this.onSeatReservation,
     required this.onSelect,
     required this.onOccupiedTableTap,
   });
@@ -3059,6 +3048,8 @@ class _FloorPlanDialogState extends State<_FloorPlanDialog> {
                                   tableId: entry.key,
                                   tableData: tableData,
                                   occupiedTableIds: occupiedTableIds,
+                                  branchId: widget.branchId,
+                                  onSeatReservation: widget.onSeatReservation,
                                   onSelect: widget.onSelect,
                                   onOccupiedTap: widget.onOccupiedTableTap,
                                   onLongPress: (tableId, tableName) {
@@ -3229,8 +3220,8 @@ class _FloorPlanTable extends StatelessWidget {
   final String tableId;
   final Map<String, dynamic> tableData;
   final Set<String> occupiedTableIds;
-  /// Receives an optional seats count so the parent can pre-fill the guest
-  /// count dialog with the table's configured capacity.
+  final String branchId;
+  final void Function(TableReservation hold)? onSeatReservation;
   final void Function(String tableId, String tableName, [int? seats]) onSelect;
   final void Function(String tableId, String tableName) onOccupiedTap;
   final void Function(String tableId, String tableName)? onLongPress;
@@ -3239,6 +3230,8 @@ class _FloorPlanTable extends StatelessWidget {
     required this.tableId,
     required this.tableData,
     required this.occupiedTableIds,
+    required this.branchId,
+    this.onSeatReservation,
     required this.onSelect,
     required this.onOccupiedTap,
     this.onLongPress,
@@ -3385,40 +3378,50 @@ class _FloorPlanTable extends StatelessWidget {
               // Pass seats so parent can pre-fill the guest count dialog.
               onSelect(tableId, tableName, seats);
             } else if (isReserved) {
-              final proceed = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded,
-                          color: Colors.orange[800]),
-                      const SizedBox(width: 8),
-                      const Text('Table Reserved'),
-                    ],
-                  ),
-                  content: Text(
-                      'Table $tableName is marked as reserved.\n\nUse anyway?'),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Cancel'),
-                    ),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          foregroundColor: Colors.white),
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Use Table'),
-                    ),
-                  ],
-                ),
+              final reservationService = ReservationService();
+              final hold = await reservationService.getCurrentTableHold(
+                branchId: branchId,
+                tableId: tableId,
               );
-              if (proceed == true) {
-                if (isOccupiedByOrder) {
-                  onOccupiedTap(tableId, tableName);
-                } else {
-                  onSelect(tableId, tableName, seats);
+              if (!context.mounted) return;
+              if (hold == null && !isOccupiedByOrder && tableStatus != 'reserved') {
+                onSelect(tableId, tableName, seats);
+                return;
+              }
+
+              final action = await showReservedTableActionDialog(
+                context: context,
+                tableName: tableName,
+                hold: hold,
+              );
+              if (action == null || !context.mounted) return;
+
+              if (action == ReservedTableAction.seatReservation) {
+                if (hold != null) {
+                  onSeatReservation?.call(hold);
                 }
+              } else if (action == ReservedTableAction.seatWalkInCancelReservation) {
+                if (hold != null) {
+                  final userScope = context.read<UserScopeService>();
+                  unawaited(reservationService.cancelReservation(
+                    branchId: branchId,
+                    reservationId: hold.id,
+                    tableId: tableId,
+                    handledBy: userScope.userIdentifier.isNotEmpty
+                        ? userScope.userIdentifier
+                        : 'Staff',
+                  ));
+                }
+                if (!context.mounted) return;
+                final pos = context.read<PosService>();
+                pos.setCustomer('Walk-in Customer', phone: '');
+                pos.setSelectedReservationId(null);
+                onSelect(tableId, tableName, seats);
+              } else if (action == ReservedTableAction.seatWalkInKeepReservation) {
+                final pos = context.read<PosService>();
+                pos.setCustomer('Walk-in Customer', phone: '');
+                pos.setSelectedReservationId(null);
+                onSelect(tableId, tableName, seats);
               }
             } else if (isOccupiedByOrder) {
               onOccupiedTap(tableId, tableName);

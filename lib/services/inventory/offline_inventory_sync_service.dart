@@ -59,6 +59,31 @@ class OfflineInventorySyncService extends ChangeNotifier {
     var failed = 0;
     try {
       final allowedBranches = branchIds.toSet();
+
+      // 1. Reclaim stale processing operations (>5 minutes old)
+      final fiveMinutesAgo = DateTime.now().subtract(const Duration(minutes: 5));
+      try {
+        final staleProcessingSnap = await _db
+            .collection(OfflineInventoryQueue.collection)
+            .where('status', isEqualTo: OfflineInventoryQueue.processing)
+            .limit(20)
+            .get();
+        for (final doc in staleProcessingSnap.docs) {
+          final procTime = SafeFirestoreValue.timestamp(
+              doc.data()['processingAt'] ?? doc.data()['updatedAt']);
+          if (procTime != null && procTime.isBefore(fiveMinutesAgo)) {
+            await doc.reference.update({
+              'status': OfflineInventoryQueue.pending,
+              'reclaimedAt': FieldValue.serverTimestamp(),
+              'reclaimReason': 'Stale processing lease expired (>5m)',
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+          }
+        }
+      } catch (staleErr) {
+        debugPrint('⚠️ Stale processing check failed (continuing): $staleErr');
+      }
+
       final snap = await _db
           .collection(OfflineInventoryQueue.collection)
           .where('status', isEqualTo: OfflineInventoryQueue.pending)
@@ -160,6 +185,26 @@ class OfflineInventorySyncService extends ChangeNotifier {
       });
       return false;
     }
+  }
+
+  Future<bool> retryFailedOperation({
+    required String operationId,
+    required String performedBy,
+  }) async {
+    final ref =
+        _db.collection(OfflineInventoryQueue.collection).doc(operationId);
+    final snap = await ref.get();
+    if (!snap.exists) return false;
+    final data = snap.data()!;
+    await ref.update({
+      'status': OfflineInventoryQueue.pending,
+      'attempts': 0,
+      'lastError': null,
+      'retriedBy': performedBy,
+      'retriedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    return await _processOperation(ref, data, performedBy: performedBy);
   }
 
   Future<void> _applyOperation(
@@ -336,6 +381,8 @@ class OfflineInventorySyncService extends ChangeNotifier {
           supplierRating: payload['supplierRating'] is Map
               ? _map(payload['supplierRating'])
               : null,
+          receiptOperationId: _optionalStr(payload['receiptOperationId']),
+          photoUrl: _optionalStr(payload['photoUrl']),
         );
         return;
       case 'purchase_order.direct_receive':
@@ -368,6 +415,9 @@ class OfflineInventorySyncService extends ChangeNotifier {
           transferId: _str(payload['transferId']),
           receivedBy: _str(payload['receivedBy']),
           notes: _optionalStr(payload['notes']),
+          receivedItems: payload['receivedItems'] is List
+              ? _mapList(payload['receivedItems'])
+              : null,
         );
         return;
       case 'central_kitchen.cancel':

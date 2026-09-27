@@ -531,6 +531,26 @@ class InventoryService {
 
     // 3. Perform WRITES in batched chunks to avoid 500-write limit
     if (!needsApproval) {
+      // First, write stocktake record in 'applying' state so operation is tracked
+      await stRef.set({
+        'branchIds': scopedBranchIds,
+        'recordedBy': recordedBy,
+        if (recordedByName?.trim().isNotEmpty ?? false)
+          'recordedByName': recordedByName!.trim(),
+        if (recordedByEmail?.trim().isNotEmpty ?? false)
+          'recordedByEmail': recordedByEmail!.trim(),
+        if (recordedByUid?.trim().isNotEmpty ?? false)
+          'recordedByUid': recordedByUid!.trim(),
+        'status': 'applying',
+        'items': itemsList,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+        'totalVarianceValue': totalVarianceValue,
+        'needsApproval': false,
+        'offlineQueued': false,
+        'offlineSyncStatus': 'synced',
+      });
+
       final int maxWritesPerBatch = 400; // Safe threshold below 500
       WriteBatch batch = _db.batch();
       int currentWrites = 0;
@@ -559,23 +579,10 @@ class InventoryService {
         }
       }
       
-      batch.set(stRef, {
-        'branchIds': scopedBranchIds,
-        'recordedBy': recordedBy,
-        if (recordedByName?.trim().isNotEmpty ?? false)
-          'recordedByName': recordedByName!.trim(),
-        if (recordedByEmail?.trim().isNotEmpty ?? false)
-          'recordedByEmail': recordedByEmail!.trim(),
-        if (recordedByUid?.trim().isNotEmpty ?? false)
-          'recordedByUid': recordedByUid!.trim(),
+      batch.update(stRef, {
         'status': 'completed',
-        'items': itemsList,
-        'createdAt': FieldValue.serverTimestamp(),
+        'appliedAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
-        'totalVarianceValue': totalVarianceValue,
-        'needsApproval': false,
-        'offlineQueued': false,
-        'offlineSyncStatus': 'synced',
       });
       await batch.commit();
     } else {
@@ -595,7 +602,6 @@ class InventoryService {
         'totalVarianceValue': totalVarianceValue,
         'needsApproval': true,
         'offlineQueued': false,
-        'offlineSyncStatus': 'synced',
       });
     }
 
@@ -633,17 +639,34 @@ class InventoryService {
     final stRef =
         _db.collection(AppConstants.collectionStocktakes).doc(stocktakeId);
 
-    final stSnap = await stRef.get();
-    if (!stSnap.exists) {
-      throw Exception('Stocktake not found.');
-    }
-    final currentStatus = stSnap.data()?['status'];
-    if (currentStatus == 'completed') {
+    // Atomically claim approval state to prevent concurrent approval races
+    final DocumentSnapshot<Map<String, dynamic>> stSnap =
+        await _db.runTransaction((tx) async {
+      final snap = await tx.get(stRef);
+      if (!snap.exists) {
+        throw Exception('Stocktake not found.');
+      }
+      final currentStatus = snap.data()?['status'];
+      if (currentStatus == 'completed') {
+        return snap;
+      }
+      if (currentStatus == 'approving') {
+        throw Exception('Stocktake is currently being approved by another process. Please wait.');
+      }
+      if (currentStatus != 'pending_approval') {
+        throw Exception('Stocktake is not pending approval (status: $currentStatus).');
+      }
+      tx.update(stRef, {
+        'status': 'approving',
+        'approvalClaimedAt': FieldValue.serverTimestamp(),
+        'approvedBy': approvedBy,
+      });
+      return snap;
+    });
+
+    if (stSnap.data()?['status'] == 'completed') {
       // Already approved and applied — idempotent no-op
       return;
-    }
-    if (currentStatus != 'pending_approval') {
-      throw Exception('Stocktake is not pending approval.');
     }
 
     final data = stSnap.data()!;
@@ -681,7 +704,9 @@ class InventoryService {
           : _safeDouble(item['systemStock']);
       final storedSystemStock = _safeDouble(item['systemStock']);
       final physicalDelta = actual - storedSystemStock;
-      final newStock = liveStock + physicalDelta;
+      final rawNewStock = liveStock + physicalDelta;
+      final newStock = max(0.0, rawNewStock);
+      final wasClamped = rawNewStock < 0;
       final current = liveStock;
 
       if (physicalDelta != 0) {
@@ -736,6 +761,9 @@ class InventoryService {
           'balanceAfter': newStock,
           'referenceId': stocktakeId,
           'reason': 'Stocktake Approval | ${item['reason'] ?? ''}',
+          if (wasClamped)
+            'warning':
+                'Stock clamped to 0 upon approval (stock dropped during approval delay)',
           'recordedBy': approvedBy,
           if (approvedByName?.trim().isNotEmpty ?? false)
             'recordedByName': approvedByName!.trim(),
@@ -750,46 +778,55 @@ class InventoryService {
     }
 
     // Write everything in chunks
-    final int maxWritesPerBatch = 400; // Safe threshold below 500
-    WriteBatch batch = _db.batch();
-    int currentWrites = 0;
+    try {
+      final int maxWritesPerBatch = 400; // Safe threshold below 500
+      WriteBatch batch = _db.batch();
+      int currentWrites = 0;
 
-    for (int i = 0; i < updates.length; i++) {
-      if (currentWrites + 2 >= maxWritesPerBatch) {
-        await batch.commit();
-        batch = _db.batch();
-        currentWrites = 0;
-      }
+      for (int i = 0; i < updates.length; i++) {
+        if (currentWrites + 2 >= maxWritesPerBatch) {
+          await batch.commit();
+          batch = _db.batch();
+          currentWrites = 0;
+        }
 
-      final update = updates[i];
-      batch.update(update['ref'] as DocumentReference,
-          update['data'] as Map<String, dynamic>);
-      currentWrites++;
-
-      if (i < movements.length) {
-        final mov = movements[i];
-        final movRef = _movementsCol.doc();
-        batch.set(movRef, {
-          ...mov,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+        final update = updates[i];
+        batch.update(update['ref'] as DocumentReference,
+            update['data'] as Map<String, dynamic>);
         currentWrites++;
+
+        if (i < movements.length) {
+          final mov = movements[i];
+          final movRef = _movementsCol.doc();
+          batch.set(movRef, {
+            ...mov,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+          currentWrites++;
+        }
       }
+
+      batch.update(stRef, {
+        'status': 'completed',
+        'approvedBy': approvedBy,
+        if (approvedByName?.trim().isNotEmpty ?? false)
+          'approvedByName': approvedByName!.trim(),
+        if (approvedByEmail?.trim().isNotEmpty ?? false)
+          'approvedByEmail': approvedByEmail!.trim(),
+        if (approvedByUid?.trim().isNotEmpty ?? false)
+          'approvedByUid': approvedByUid!.trim(),
+        'approvedAt': FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+    } catch (e) {
+      await stRef.update({
+        'status': 'pending_approval',
+        'lastApprovalError': e.toString(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      rethrow;
     }
-
-    batch.update(stRef, {
-      'status': 'completed',
-      'approvedBy': approvedBy,
-      if (approvedByName?.trim().isNotEmpty ?? false)
-        'approvedByName': approvedByName!.trim(),
-      if (approvedByEmail?.trim().isNotEmpty ?? false)
-        'approvedByEmail': approvedByEmail!.trim(),
-      if (approvedByUid?.trim().isNotEmpty ?? false)
-        'approvedByUid': approvedByUid!.trim(),
-      'approvedAt': FieldValue.serverTimestamp(),
-    });
-
-    await batch.commit();
   }
 
   /// Rejects a pending stocktake without applying changes.
@@ -1199,6 +1236,41 @@ class InventoryService {
     );
   }
 
+  /// Restores inventory for specific cancelled or voided items outside an existing
+  /// transaction, pre-resolving recipes to ensure Firestore transaction safety.
+  Future<void> restoreSpecificItems({
+    required String orderId,
+    required List<Map<String, dynamic>> items,
+    required List<String> branchIds,
+    required String recordedBy,
+    String reason = 'Dish cancellation restoration',
+  }) async {
+    final allowsIntegration =
+        await InventoryFeatureGuard.isRecipeStockControlEnabled(
+      action: 'restoring item inventory',
+    );
+    if (!allowsIntegration || items.isEmpty) return;
+
+    try {
+      final fallbackRecipeIds = await _resolveFallbackRecipeIds(items);
+      await _db.runTransaction<void>((transaction) async {
+        await restoreItemsInTransaction(
+          transaction: transaction,
+          items: items,
+          branchIds: branchIds,
+          orderId: orderId,
+          recordedBy: recordedBy,
+          reason: reason,
+          batchKey:
+              'dish_cancellation_${DateTime.now().millisecondsSinceEpoch}',
+          fallbackRecipeIds: fallbackRecipeIds,
+        );
+      }).timeout(const Duration(seconds: 15));
+    } catch (e, stack) {
+      debugPrint('❌ InventoryService.restoreSpecificItems error: $e\n$stack');
+    }
+  }
+
   /// Pre-fetches a map of menuItemId → recipeId for items that do not have
   /// a recipeId field stored directly on the order item.  This query runs
   /// OUTSIDE the Firestore transaction so we can still use it as a doc-ref
@@ -1297,6 +1369,7 @@ class InventoryService {
     }
     final restoreAllocationsByIngredient =
         <String, List<Map<String, dynamic>>>{};
+    final restorePortionDeductionsByMenuItem = <String, Map<String, dynamic>>{};
     if (direction > 0) {
       final deductionSnap = await transaction.get(orderDocRef
           .collection('inventoryOperations')
@@ -1304,6 +1377,15 @@ class InventoryService {
       restoreAllocationsByIngredient.addAll(_batchAllocationsByIngredient(
         deductionSnap.data()?['batchAllocationsByIngredient'],
       ));
+      final rawPortions = deductionSnap.data()?['portionDeductionsByMenuItem'];
+      if (rawPortions is Map) {
+        rawPortions.forEach((key, val) {
+          if (key != null && val is Map) {
+            restorePortionDeductionsByMenuItem[key.toString()] =
+                Map<String, dynamic>.from(val);
+          }
+        });
+      }
     }
     final targetBranch = InventoryBranchQueryHelper.requireSingleBranchId(
       branchIds,
@@ -1314,6 +1396,7 @@ class InventoryService {
     final Map<String, List<Map<String, dynamic>>> runningBatches = {};
     final Map<String, List<Map<String, dynamic>>> operationBatchAllocations =
         {};
+    final Map<String, Map<String, dynamic>> operationPortionDeductions = {};
     final List<Function()> pendingWrites = [];
 
     for (int itemIndex = 0; itemIndex < items.length; itemIndex++) {
@@ -1363,6 +1446,12 @@ class InventoryService {
               purpose: DishStockService.purposeBulkOrder,
               linkedBulkOrderId: bulkOrderId,
             );
+
+            operationPortionDeductions[menuItemId] = {
+              'quantity': portionDeductQty,
+              'purpose': DishStockService.purposeBulkOrder,
+              'linkedBulkOrderId': bulkOrderId,
+            };
             
             // Log dish portion deduction in stock_movements
             final dishMovRef = _movementsCol.doc();
@@ -1400,6 +1489,11 @@ class InventoryService {
               quantity: portionDeductQty,
             );
 
+            operationPortionDeductions[menuItemId] = {
+              'quantity': portionDeductQty,
+              'purpose': DishStockService.purposePosOrOnline,
+            };
+
             // Log dish portion deduction in stock_movements
             final dishMovRef = _movementsCol.doc();
             transaction.set(dishMovRef, {
@@ -1422,6 +1516,58 @@ class InventoryService {
             remainingItemQuantity -= portionDeductQty;
             if (remainingItemQuantity <= 0) {
               continue; // Portion stock fully covers item sale — skip raw ingredient deduction!
+            }
+          }
+        }
+      } else if (menuData != null && direction > 0) {
+        // Order restoration: restore portions if this item had portion deductions
+        final portionDeduction = restorePortionDeductionsByMenuItem[menuItemId];
+        if (portionDeduction != null) {
+          final double portionRestoreQty =
+              _safeDouble(portionDeduction['quantity']);
+          final String restorePurpose =
+              (portionDeduction['purpose'] ?? DishStockService.purposePosOrOnline).toString();
+          final String? restoreBulkOrderId =
+              portionDeduction['linkedBulkOrderId']?.toString();
+
+          if (portionRestoreQty > 0) {
+            final double balanceBefore = restorePurpose == DishStockService.purposeBulkOrder &&
+                    restoreBulkOrderId != null
+                ? DishStockService.getBulkOrderStockFromData(menuData, targetBranch, restoreBulkOrderId)
+                : DishStockService.getSellableStockFromData(menuData, targetBranch);
+
+            DishStockService.restorePortions(
+              transaction,
+              menuItemId: menuItemId,
+              branchId: targetBranch,
+              quantity: portionRestoreQty,
+              purpose: restorePurpose,
+              linkedBulkOrderId: restoreBulkOrderId,
+            );
+
+            // Log dish portion restoration in stock_movements
+            final dishRestoreMovRef = _movementsCol.doc();
+            transaction.set(dishRestoreMovRef, {
+              'branchIds': branchIds,
+              'menuItemId': menuItemId,
+              'ingredientName': (menuData['name'] ?? item['name'] ?? menuItemId).toString(),
+              'movementType': 'order_restoration',
+              'itemType': AppConstants.transferItemTypeDish,
+              'quantity': portionRestoreQty,
+              'unit': 'portions',
+              'balanceBefore': balanceBefore,
+              'balanceAfter': balanceBefore + portionRestoreQty,
+              'referenceId': orderId,
+              'reason': 'Order cancellation dish portion restoration',
+              'recordedBy': recordedBy,
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+
+            debugPrint(
+                '✅ [INVENTORY RESTORATION] Restored $portionRestoreQty portions for "$menuItemId" at branch $targetBranch');
+            remainingItemQuantity -= portionRestoreQty;
+            if (remainingItemQuantity <= 0) {
+              continue; // Portion stock fully restored — skip recipe raw ingredient restoration!
             }
           }
         }
@@ -1770,6 +1916,8 @@ class InventoryService {
       'reason': reason,
       if (operationBatchAllocations.isNotEmpty)
         'batchAllocationsByIngredient': operationBatchAllocations,
+      if (operationPortionDeductions.isNotEmpty)
+        'portionDeductionsByMenuItem': operationPortionDeductions,
     });
   }
 }

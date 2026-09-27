@@ -367,10 +367,17 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         return;
       }
 
+      if (!mounted) return;
+      final userScope = context.read<UserScopeService>();
+      final actorName = userScope.displayName.trim().isNotEmpty
+          ? userScope.displayName.trim()
+          : (userScope.userEmail.trim().isNotEmpty ? userScope.userEmail.trim() : 'Admin');
+
       await RestaurantStatusService.updateTimingConfig(
         branchId: _selectedBranchId!,
         updates: {'workingHours': validation.normalizedWorkingHours},
         description: 'Updated working hours',
+        actorName: actorName,
       ).timeout(const Duration(seconds: 15));
 
       if (mounted) {
@@ -523,10 +530,16 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   /// Performs the Firestore update with exponential backoff retry logic
   Future<void> _performUpdateWithRetry(int clampedValue) async {
     try {
+      final userScope = context.read<UserScopeService>();
+      final actorName = userScope.displayName.trim().isNotEmpty
+          ? userScope.displayName.trim()
+          : (userScope.userEmail.trim().isNotEmpty ? userScope.userEmail.trim() : 'Admin');
+
       await RestaurantStatusService.updateTimingConfig(
         branchId: _selectedBranchId!,
         updates: {'estimatedTime': clampedValue},
         description: 'Updated estimated prep time to $clampedValue mins',
+        actorName: actorName,
       ).timeout(const Duration(seconds: 10));
 
       // Update last saved value and timestamp on success
@@ -1046,15 +1059,28 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   Widget build(BuildContext context) {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
-    String? desktopBranchId = _selectedBranchId;
+
+    final activeFilterBranch =
+        branchFilter.effectiveSelectedBranchId(userScope.branchIds);
+    if (activeFilterBranch != null &&
+        activeFilterBranch != _selectedBranchId &&
+        !_hasUnsavedChanges) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedBranchId != activeFilterBranch) {
+          setState(() {
+            _selectedBranchId = activeFilterBranch;
+            _isLoading = true;
+          });
+          _loadTimings();
+        }
+      });
+    }
+
+    String? desktopBranchId = activeFilterBranch ?? _selectedBranchId;
     if (desktopBranchId == null ||
         desktopBranchId.isEmpty ||
         (!userScope.isSuperAdmin && !userScope.branchIds.contains(desktopBranchId))) {
-      if (branchFilter.selectedBranchId != null &&
-          branchFilter.selectedBranchId!.isNotEmpty &&
-          (userScope.isSuperAdmin || userScope.branchIds.contains(branchFilter.selectedBranchId))) {
-        desktopBranchId = branchFilter.selectedBranchId;
-      } else if (userScope.branchIds.isNotEmpty) {
+      if (userScope.branchIds.isNotEmpty) {
         desktopBranchId = userScope.branchIds.first;
       }
     }
@@ -1268,6 +1294,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         _selectedBranchId = result.first;
         _isLoading = true;
       });
+      if (mounted) {
+        context.read<BranchFilterService>().selectBranch(result.first);
+      }
       _loadTimings();
     }
   }

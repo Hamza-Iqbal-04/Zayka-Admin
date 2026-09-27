@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import '../Widgets/AttendanceErrorDialog.dart';
 import '../Widgets/BranchFilterService.dart';
@@ -9,6 +10,7 @@ import '../services/firestore_index_logger.dart';
 import '../services/core/app_feature_service.dart';
 import '../services/staff/hr_safety.dart';
 import '../services/staff/staff_service.dart';
+import '../theme/app_theme_tokens.dart';
 import '../main.dart'; // For UserScopeService
 
 class MyTimeClockWidget extends StatefulWidget {
@@ -66,12 +68,16 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
   ) {
     final selectedBranchId = branchFilter.selectedBranchId;
     if (selectedBranchId != null &&
-        userScope.branchIds.contains(selectedBranchId)) {
+        (userScope.isSuperAdmin || userScope.branchIds.contains(selectedBranchId))) {
       return [selectedBranchId];
     }
-    if (userScope.branchIds.isNotEmpty) {
+    // If staff has exactly one assigned branch, use it unambiguously
+    if (userScope.branchIds.length == 1 &&
+        userScope.branchIds.first != 'all' &&
+        userScope.branchIds.first != '*') {
       return [userScope.branchIds.first];
     }
+    // Multi-branch staff must explicitly select their branch
     return const [];
   }
 
@@ -85,15 +91,30 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
     final clockInBranchIds = _resolveClockInBranchIds(userScope, branchFilter);
     if (clockInBranchIds.isEmpty) {
+      final msg = userScope.branchIds.length > 1
+          ? 'You are assigned to multiple branches. Please select your branch filter before clocking in.'
+          : 'No branch is assigned or selected for this attendance action.';
       await showAttendanceErrorDialog(
         context,
-        Exception('No branch is assigned for this attendance action.'),
+        Exception(msg),
       );
       return;
     }
 
     setState(() => _isSubmitting = true);
     try {
+      double? lat;
+      double? lng;
+      double? acc;
+      try {
+        final pos = await Geolocator.getCurrentPosition(
+          timeLimit: const Duration(seconds: 4),
+        );
+        lat = pos.latitude;
+        lng = pos.longitude;
+        acc = pos.accuracy;
+      } catch (_) {}
+
       await staffService.clockIn(
         staffId: userScope.userIdentifier,
         staffEmail: userScope.userEmail,
@@ -103,6 +124,9 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 ? userScope.userEmail.split('@').first
                 : userScope.userIdentifier,
         branchIds: clockInBranchIds,
+        latitude: lat,
+        longitude: lng,
+        accuracy: acc,
       );
     } catch (e, stackTrace) {
       FirestoreIndexLogger.logIfMissingIndex(
@@ -110,6 +134,49 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
         operation: 'MyTimeClockWidget.clockIn',
         stackTrace: stackTrace,
       );
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+  }
+
+  Future<void> _handleStartBreak(
+    BuildContext context,
+    StaffService staffService,
+    String docId, {
+    String breakType = 'meal',
+  }) async {
+    if (_isSubmitting) return;
+
+    setState(() => _isSubmitting = true);
+    try {
+      await staffService.startBreak(docId, breakType: breakType);
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
+  }
+
+  Future<void> _handleEndBreak(
+    BuildContext context,
+    StaffService staffService,
+    String docId,
+  ) async {
+    if (_isSubmitting) return;
+
+    setState(() => _isSubmitting = true);
+    try {
+      await staffService.endBreak(docId);
+    } catch (e) {
       if (context.mounted) {
         await showAttendanceErrorDialog(context, e);
       }
@@ -157,31 +224,136 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     BuildContext context,
     StaffService staffService,
     String docId,
-    Duration elapsed,
-  ) {
+    Duration elapsed, {
+    bool isCompact = false,
+  }) {
+    final colors = context.appColors;
+    final errorColor = colors.danger;
+    final warningColor = colors.warning;
+
+    if (isCompact) {
+      return Container(
+        key: const ValueKey('time-clock-active-compact'),
+        margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: errorColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: errorColor.withValues(alpha: 0.3)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.timer, color: errorColor, size: 14),
+            const SizedBox(width: 4),
+            Text(
+              _formatDuration(elapsed),
+              style: TextStyle(
+                color: errorColor,
+                fontWeight: FontWeight.bold,
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(width: 5),
+            // Break button (compact)
+            InkWell(
+              onTap: _isSubmitting
+                  ? null
+                  : () => _handleStartBreak(context, staffService, docId),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                decoration: BoxDecoration(
+                  color: warningColor.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: warningColor.withValues(alpha: 0.4)),
+                ),
+                child: Icon(Icons.coffee, color: warningColor, size: 11),
+              ),
+            ),
+            const SizedBox(width: 5),
+            InkWell(
+              onTap: _isSubmitting
+                  ? null
+                  : () => _confirmClockOut(context, staffService, docId),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: errorColor,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: _isSubmitting
+                    ? const SizedBox(
+                        width: 10,
+                        height: 10,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.5,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.logout, color: Colors.white, size: 11),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     return Container(
       key: const ValueKey('time-clock-active'),
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: Colors.red.withValues(alpha: 0.1),
+        color: errorColor.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
+        border: Border.all(color: errorColor.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.timer, color: Colors.red, size: 16),
+          Icon(Icons.timer, color: errorColor, size: 16),
           const SizedBox(width: 6),
           Text(
             _formatDuration(elapsed),
-            style: const TextStyle(
-              color: Colors.red,
+            style: TextStyle(
+              color: errorColor,
               fontWeight: FontWeight.bold,
               fontSize: 13,
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
+          // Take break button
+          InkWell(
+            onTap: _isSubmitting
+                ? null
+                : () => _handleStartBreak(context, staffService, docId),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              decoration: BoxDecoration(
+                color: warningColor.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: warningColor.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.coffee, size: 12, color: warningColor),
+                  const SizedBox(width: 3),
+                  Text(
+                    'BREAK',
+                    style: TextStyle(
+                      color: warningColor,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           InkWell(
             onTap: _isSubmitting
                 ? null
@@ -190,7 +362,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: Colors.red,
+                color: errorColor,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: _isSubmitting
@@ -217,12 +389,186 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
     );
   }
 
+  Widget _buildOnBreakChip(
+    BuildContext context,
+    StaffService staffService,
+    String docId,
+    Map<String, dynamic> data, {
+    bool isCompact = false,
+  }) {
+    final colors = context.appColors;
+    final warningColor = colors.warning;
+    final breakType =
+        (data['currentBreakType'] as String? ?? 'meal').toUpperCase();
+
+    if (isCompact) {
+      return Container(
+        key: const ValueKey('time-clock-break-compact'),
+        margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: warningColor.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: warningColor.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.coffee, color: warningColor, size: 14),
+            const SizedBox(width: 4),
+            Text(
+              'BREAK',
+              style: TextStyle(
+                color: warningColor,
+                fontWeight: FontWeight.bold,
+                fontSize: 10,
+              ),
+            ),
+            const SizedBox(width: 6),
+            InkWell(
+              onTap: _isSubmitting
+                  ? null
+                  : () => _handleEndBreak(context, staffService, docId),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                decoration: BoxDecoration(
+                  color: warningColor,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  'RESUME',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('time-clock-break'),
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: warningColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: warningColor.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.coffee, color: warningColor, size: 16),
+          const SizedBox(width: 6),
+          Text(
+            'ON $breakType',
+            style: TextStyle(
+              color: warningColor,
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: _isSubmitting
+                ? null
+                : () => _handleEndBreak(context, staffService, docId),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: warningColor,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: _isSubmitting
+                  ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text(
+                      'RESUME',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildClockInButton(
     BuildContext context,
     StaffService staffService,
     UserScopeService userScope,
-    BranchFilterService branchFilter,
-  ) {
+    BranchFilterService branchFilter, {
+    bool isCompact = false,
+  }) {
+    final colors = context.appColors;
+    final successColor = colors.success;
+
+    if (isCompact) {
+      return Tooltip(
+        message: 'Clock In for Today',
+        child: Container(
+          key: const ValueKey('time-clock-idle-compact'),
+          margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          child: ElevatedButton(
+            onPressed: _isSubmitting
+                ? null
+                : () => _handleClockIn(
+                      context,
+                      staffService,
+                      userScope,
+                      branchFilter,
+                    ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: successColor,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+              minimumSize: const Size(36, 32),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              textStyle: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.5,
+                      color: Colors.white,
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      Icon(Icons.login, size: 14),
+                      SizedBox(width: 4),
+                      Text('IN'),
+                    ],
+                  ),
+          ),
+        ),
+      );
+    }
+
     return Container(
       key: const ValueKey('time-clock-idle'),
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -247,7 +593,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             : const Icon(Icons.login, size: 16),
         label: Text(_isSubmitting ? 'CLOCKING IN...' : 'CLOCK IN'),
         style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.green,
+          backgroundColor: successColor,
           foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
           shape: RoundedRectangleBorder(
@@ -265,51 +611,114 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
   Widget _buildCompletedTodayChip(
     BuildContext context,
     Map<String, dynamic> data,
-  ) {
+    StaffService staffService,
+    UserScopeService userScope,
+    BranchFilterService branchFilter, {
+    bool isCompact = false,
+  }) {
     final clockOut = HrSafety.date(data['clockOut']);
-    final label = clockOut == null
-        ? 'CLOCKED OUT TODAY'
-        : 'CLOCKED OUT ${_formatClockTime(clockOut)}';
-    return Material(
-      color: Colors.transparent,
-      child: Tooltip(
-        message:
-            'Attendance is already completed for today. Use Attendance > Regularize to edit this record.',
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: () => showAttendanceErrorDialog(
-            context,
-            Exception('already has a completed attendance record'),
-          ),
-          child: Container(
-            key: const ValueKey('time-clock-completed'),
-            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: Colors.blueGrey.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(20),
-              border:
-                  Border.all(color: Colors.blueGrey.withValues(alpha: 0.28)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.check_circle_outline,
-                    color: Colors.blueGrey, size: 16),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: const TextStyle(
-                    color: Colors.blueGrey,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11,
+    final formattedTime = clockOut != null ? _formatClockTime(clockOut) : '';
+    final label = isCompact
+        ? 'DONE'
+        : clockOut == null
+            ? 'CLOCKED OUT TODAY'
+            : 'CLOCKED OUT $formattedTime';
+    final colors = context.appColors;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: Tooltip(
+            message: clockOut == null
+                ? 'Attendance completed for today.'
+                : 'Attendance completed at $formattedTime.',
+            child: Container(
+              key: ValueKey(isCompact
+                  ? 'time-clock-completed-compact'
+                  : 'time-clock-completed'),
+              margin: EdgeInsets.symmetric(
+                horizontal: isCompact ? 2 : 4,
+                vertical: 8,
+              ),
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 8 : 10,
+                vertical: isCompact ? 5 : 6,
+              ),
+              decoration: BoxDecoration(
+                color: colors.textMuted.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+                border:
+                    Border.all(color: colors.textMuted.withValues(alpha: 0.28)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.check_circle_outline,
+                    color: colors.textMuted,
+                    size: isCompact ? 13 : 15,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: colors.textMuted,
+                      fontWeight: FontWeight.bold,
+                      fontSize: isCompact ? 10 : 11,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-      ),
+        // Split-shift clock in button
+        Tooltip(
+          message: 'Clock in for your next shift session today',
+          child: InkWell(
+            onTap: _isSubmitting
+                ? null
+                : () => _handleClockIn(
+                      context,
+                      staffService,
+                      userScope,
+                      branchFilter,
+                    ),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
+              padding: EdgeInsets.symmetric(
+                horizontal: isCompact ? 7 : 9,
+                vertical: isCompact ? 5 : 6,
+              ),
+              decoration: BoxDecoration(
+                color: colors.success.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(16),
+                border:
+                    Border.all(color: colors.success.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.login,
+                      size: isCompact ? 11 : 13, color: colors.success),
+                  const SizedBox(width: 3),
+                  Text(
+                    isCompact ? 'NEXT' : 'NEXT SHIFT',
+                    style: TextStyle(
+                      fontSize: isCompact ? 9 : 10,
+                      fontWeight: FontWeight.w800,
+                      color: colors.success,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -330,6 +739,9 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
     if (!userScope.isLoaded) return const SizedBox.shrink();
     if (!HrSafety.attendanceOperational(features)) return const SizedBox.shrink();
+
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 520;
 
     return StreamBuilder<QuerySnapshot>(
       stream: staffService.getTodayAttendanceStream(
@@ -389,6 +801,20 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             // [FIX] Use Qatar timezone for elapsed calculation — clockIn is
             // stored in Qatar time, so the diff must be against Qatar now.
             final elapsed = TimeUtils.nowQatar().difference(clockIn);
+
+            if (data['isOnBreak'] == true) {
+              return AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                child: _buildOnBreakChip(
+                  context,
+                  staffService,
+                  activeRecord.id,
+                  data,
+                  isCompact: isCompact,
+                ),
+              );
+            }
+
             return AnimatedSwitcher(
               duration: const Duration(milliseconds: 180),
               child: _buildClockOutChip(
@@ -396,6 +822,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
                 staffService,
                 activeRecord.id,
                 elapsed,
+                isCompact: isCompact,
               ),
             );
           }
@@ -410,6 +837,10 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             child: _buildCompletedTodayChip(
               context,
               completedTodayRecord.data() as Map<String, dynamic>,
+              staffService,
+              userScope,
+              branchFilter,
+              isCompact: isCompact,
             ),
           );
         }
@@ -425,6 +856,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
             staffService,
             userScope,
             branchFilter,
+            isCompact: isCompact,
           ),
         );
       },
@@ -433,6 +865,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
 
   void _confirmClockOut(
       BuildContext context, StaffService staffService, String docId) {
+    final colors = context.appColors;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -448,7 +881,7 @@ class _MyTimeClockWidgetState extends State<MyTimeClockWidget> {
               Navigator.pop(ctx);
               await _handleClockOut(context, staffService, docId);
             },
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(backgroundColor: colors.danger),
             child: const Text('Clock Out'),
           ),
         ],

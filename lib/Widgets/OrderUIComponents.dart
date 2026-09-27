@@ -94,7 +94,7 @@ class OrderSourceUtils {
 /// Centralized status color and display logic
 class StatusUtils {
   /// Get the color for a given order status
-  static Color getColor(String status) {
+  static Color getColor(String status, {String? orderType}) {
     switch (status.toLowerCase()) {
       case 'pending':
         return Colors.orange;
@@ -111,6 +111,9 @@ class StatusUtils {
       case 'rider_assigned':
         return Colors.purple;
       case 'needs_rider_assignment':
+        if (orderType != null && !AppConstants.isDeliveryOrder(orderType)) {
+          return Colors.teal;
+        }
         return Colors.orange.shade700;
       case 'pickedup':
         return const Color(0xFF8AB4F8);
@@ -127,8 +130,7 @@ class StatusUtils {
 
   /// Get status color considering order type
   static Color getColorForOrderType(String status, String orderType) {
-    // All statuses now have proper colors, no special handling needed
-    return getColor(status);
+    return getColor(status, orderType: orderType);
   }
 
   /// Get display text for a status
@@ -157,6 +159,9 @@ class StatusUtils {
       case 'collected':
         return 'COLLECTED';
       case 'needs_rider_assignment':
+        if (orderType != null && !AppConstants.isDeliveryOrder(orderType)) {
+          return 'PREPARED';
+        }
         return 'NEEDS RIDER';
       case 'rider_assigned':
         return 'RIDER ASSIGNED';

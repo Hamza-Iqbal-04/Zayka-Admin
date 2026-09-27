@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 /// Service to manage branch filter state across Dashboard and Orders screens.
 /// Only relevant for SuperAdmin users with multiple branches.
 class BranchFilterService with ChangeNotifier {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
 
   /// Sentinel value for "All Branches" selection (used because PopupMenuButton
   /// doesn't fire onSelected for null values)
@@ -43,6 +43,9 @@ class BranchFilterService with ChangeNotifier {
     debugPrint('BranchFilterService: Selected branch = $_selectedBranchId');
     notifyListeners();
   }
+
+  /// Convenience method to clear the branch filter selection
+  void clearSelection() => selectBranch(null);
 
   /// Get branchIds to filter by based on selection
   /// - If a specific branch is selected, return [selectedBranchId]

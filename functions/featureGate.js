@@ -157,6 +157,7 @@ const SERVER_FUNCTION_FEATURE_REQUIREMENTS = Object.freeze({
     closeQrSession: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     rotateQrToken: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
     qrSessionTimeoutCheck: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
+    batchResolveServiceRequests: { mode: 'any', keys: SERVER_FEATURE_GATES.posQrOrdering, label: 'QR Ordering', reason: 'qr_ordering_disabled' },
 });
 
 const SERVER_FUNCTION_ENFORCEMENT_EXEMPTIONS = Object.freeze({

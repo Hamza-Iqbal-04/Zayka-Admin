@@ -129,9 +129,13 @@ class TodayTab extends StatefulWidget {
   State<TodayTab> createState() => _TodayTabState();
 }
 
-class _TodayTabState extends State<TodayTab> {
+class _TodayTabState extends State<TodayTab>
+    with AutomaticKeepAliveClientMixin {
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void dispose() {
@@ -141,6 +145,7 @@ class _TodayTabState extends State<TodayTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return StreamBuilder<QuerySnapshot>(
       stream: widget.todayStream,
       initialData: widget.initialTodaySnapshot,
@@ -165,13 +170,22 @@ class _TodayTabState extends State<TodayTab> {
             recordsFromAttendanceSnapshot(snap.data!, widget.filterBranchIds);
 
         // Compute KPI counts across all branch records
-        int present = 0, late = 0, absent = 0, pending = 0, overtime = 0;
+        int present = 0, late = 0, absent = 0, pending = 0, overtime = 0, onLeave = 0, onBreak = 0;
         for (final r in allRecords) {
           final s = r['status'] as String? ?? '';
-          if (s == 'present' ||
+          if (r['isOnBreak'] == true) {
+            onBreak++;
+          }
+          if (s == 'approved_leave') {
+            onLeave++;
+          } else if (s == 'present' ||
               s == 'early' ||
               s == 'regularized' ||
-              s == 'approved_leave') {
+              s == 'late' ||
+              s == 'very_late' ||
+              s == 'partial_shift' ||
+              s == 'overtime' ||
+              s == 'suspicious') {
             present++;
           }
           if (s == 'late' || s == 'very_late' || s == 'partial_shift') {
@@ -185,7 +199,6 @@ class _TodayTabState extends State<TodayTab> {
           }
           if (s == 'overtime') {
             overtime++;
-            present++;
           }
         }
 
@@ -213,6 +226,8 @@ class _TodayTabState extends State<TodayTab> {
               // KPI Row
               TodayKpiRow(
                 present: present,
+                onBreak: onBreak,
+                onLeave: onLeave,
                 late: late,
                 absent: absent,
                 pending: pending,
@@ -259,12 +274,20 @@ class _TodayTabState extends State<TodayTab> {
                 initialData: widget.initialPendingSnapshot,
                 builder: (context, ps) {
                   if (ps.hasError) return const SizedBox.shrink();
-                  final pendingRecords = ps.data == null
+                  final pendingFromStream = ps.data == null
                       ? <Map<String, dynamic>>[]
                       : recordsFromAttendanceSnapshot(
                           ps.data!,
                           widget.filterBranchIds,
                         );
+                  final pendingFromToday = allRecords
+                      .where((r) =>
+                          r['status'] == 'unscheduled_present' &&
+                          r['isApproved'] != true)
+                      .toList();
+                  final pendingRecords = pendingFromStream.isNotEmpty
+                      ? pendingFromStream
+                      : pendingFromToday;
                   if (pendingRecords.isEmpty) return const SizedBox.shrink();
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -375,7 +398,7 @@ class _TodayTabState extends State<TodayTab> {
 }
 
 class TodayKpiRow extends StatelessWidget {
-  final int present, late, absent, pending, overtime;
+  final int present, late, absent, pending, overtime, onLeave, onBreak;
   final Color primaryColor;
 
   const TodayKpiRow({
@@ -385,6 +408,8 @@ class TodayKpiRow extends StatelessWidget {
     required this.absent,
     required this.pending,
     required this.overtime,
+    this.onLeave = 0,
+    this.onBreak = 0,
     required this.primaryColor,
   });
 
@@ -397,6 +422,21 @@ class TodayKpiRow extends StatelessWidget {
         present.toString(),
         Icons.check_circle_rounded,
         const Color(0xFF22C55E),
+      ),
+      _kpi(
+        context,
+        'On Break',
+        onBreak.toString(),
+        Icons.coffee_rounded,
+        const Color(0xFFF97316),
+        highlight: onBreak > 0,
+      ),
+      _kpi(
+        context,
+        'On Leave',
+        onLeave.toString(),
+        Icons.beach_access_rounded,
+        const Color(0xFF0EA5E9),
       ),
       _kpi(
         context,
@@ -629,84 +669,141 @@ class _PendingApprovalCardState extends State<PendingApprovalCard> {
     final clockIn = HrSafety.date(widget.data['clockIn']);
     final timeStr = clockIn != null ? fmtAttendanceTime(clockIn) : 'Unknown time';
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Theme.of(context).brightness == Brightness.dark
-            ? const Color(0xFF303134)
-            : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFFCD34D).withValues(alpha: 0.4)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: const Color(0xFFFCD34D).withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(
-              Icons.help_rounded,
-              color: Color(0xFFF59E0B),
-              size: 22,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                    color: theme.textTheme.bodyLarge?.color,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 480;
+
+        final actions = _processing
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : Row(
+                mainAxisSize: isNarrow ? MainAxisSize.max : MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _reject,
+                    style: TextButton.styleFrom(foregroundColor: Colors.red),
+                    child: const Text(
+                      'REJECT',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
+                    ),
                   ),
-                ),
-                Text(
-                  '$email  •  Clocked in at $timeStr — No shift assigned',
-                  style: TextStyle(fontSize: 11, color: theme.hintColor),
-                ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: _approve,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF22C55E),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
+                      elevation: 0,
+                    ),
+                    child: const Text('APPROVE'),
+                  ),
+                ],
+              );
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF303134)
+                : Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFFCD34D).withValues(alpha: 0.4)),
           ),
-          if (_processing)
-            const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          else ...[
-            TextButton(
-              onPressed: _reject,
-              style: TextButton.styleFrom(foregroundColor: Colors.red),
-              child: const Text(
-                'REJECT',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
-              ),
-            ),
-            const SizedBox(width: 8),
-            ElevatedButton(
-              onPressed: _approve,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF22C55E),
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+          child: isNarrow
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFCD34D).withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(
+                            Icons.help_rounded,
+                            color: Color(0xFFF59E0B),
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                name,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 14,
+                                  color: theme.textTheme.bodyLarge?.color,
+                                ),
+                              ),
+                              Text(
+                                '$email  •  Clocked in at $timeStr',
+                                style: TextStyle(fontSize: 11, color: theme.hintColor),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    actions,
+                  ],
+                )
+              : Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFCD34D).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.help_rounded,
+                        color: Color(0xFFF59E0B),
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                              color: theme.textTheme.bodyLarge?.color,
+                            ),
+                          ),
+                          Text(
+                            '$email  •  Clocked in at $timeStr — No shift assigned',
+                            style: TextStyle(fontSize: 11, color: theme.hintColor),
+                          ),
+                        ],
+                      ),
+                    ),
+                    actions,
+                  ],
                 ),
-                textStyle: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900),
-                elevation: 0,
-              ),
-              child: const Text('APPROVE'),
-            ),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 }

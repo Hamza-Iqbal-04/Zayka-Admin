@@ -65,23 +65,28 @@ class AIDataFetcher {
 
       if (!isBillable) continue;
 
-      // 2. Branch Match (Extreme Case-Insensitive Check)
-      bool branchMatch = false;
-      final docBranchIds = data['branchIds'] is List
-          ? (data['branchIds'] as List)
-              .map((e) => e.toString().toLowerCase())
-              .toList()
-          : <String>[];
-
-      final normalizedFilterIds =
-          branchIds.map((e) => e.toLowerCase()).toList();
-
-      if (normalizedFilterIds.isEmpty) {
-        branchMatch = true;
-      } else {
-        branchMatch =
-            docBranchIds.any((id) => normalizedFilterIds.contains(id));
+      // 2. Branch Match (Extreme Case-Insensitive Check supporting both branchIds list and branchId string)
+      final List<String> docBranchIds = [];
+      if (data['branchIds'] is List) {
+        docBranchIds.addAll((data['branchIds'] as List)
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty));
       }
+      final singleBranch =
+          (data['branchId'] ?? data['assignedBranch'])?.toString().trim().toLowerCase();
+      if (singleBranch != null &&
+          singleBranch.isNotEmpty &&
+          !docBranchIds.contains(singleBranch)) {
+        docBranchIds.add(singleBranch);
+      }
+
+      final normalizedFilterIds = branchIds
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+
+      bool branchMatch = normalizedFilterIds.isEmpty ||
+          docBranchIds.any((id) => normalizedFilterIds.contains(id));
 
       if (!branchMatch) continue;
 
@@ -526,25 +531,41 @@ class AIDataFetcher {
     final now = DateTime.now();
     final startTime = DateTime(now.year, now.month, now.day - days, 0, 0, 0);
 
-    Query query = _db.collection(AppConstants.collectionOrders);
-
-    if (branchIds.length == 1) {
-      query = query.where('branchIds', arrayContains: branchIds.first);
-    } else if (branchIds.length <= 10) {
-      query = query.where('branchIds', arrayContainsAny: branchIds);
-    } else {
-      query = query.where('branchIds',
-          arrayContainsAny: branchIds.take(10).toList());
-    }
-
-    query = query.where('timestamp', isGreaterThanOrEqualTo: startTime);
+    final query = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startTime));
 
     final snapshot = await query.get();
+
+    final normalizedFilterIds = branchIds
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
 
     Map<String, Map<String, dynamic>> dailyStats = {};
 
     for (var doc in snapshot.docs) {
-      final data = doc.data() as Map<String, dynamic>;
+      final data = doc.data();
+
+      // Branch matching for single-branch, multi-branch, and all-branch scenarios
+      final List<String> docBranchIds = [];
+      if (data['branchIds'] is List) {
+        docBranchIds.addAll((data['branchIds'] as List)
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty));
+      }
+      final singleBranch =
+          (data['branchId'] ?? data['assignedBranch'])?.toString().trim().toLowerCase();
+      if (singleBranch != null &&
+          singleBranch.isNotEmpty &&
+          !docBranchIds.contains(singleBranch)) {
+        docBranchIds.add(singleBranch);
+      }
+
+      if (normalizedFilterIds.isNotEmpty &&
+          !docBranchIds.any((id) => normalizedFilterIds.contains(id))) {
+        continue;
+      }
       final status = (data['status'] ?? '').toString().toLowerCase();
 
       // Look at completed/paid/delivered OR cancelled/refunded

@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import '../../constants.dart';
+import 'inventory_branch_query_helper.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// PRODUCTION SERVICE
@@ -48,6 +49,7 @@ class ProductionService {
     await doc.set({
       'batchNumber': batchNumber,
       'branchId': branchId,
+      'branchIds': [branchId],
       'branchName': branchName,
       'status': AppConstants.productionStatusPlanned,
       'productionDate': Timestamp.fromDate(productionDate),
@@ -258,17 +260,22 @@ class ProductionService {
   /// Stream production batches for a branch.
   Stream<List<Map<String, dynamic>>> streamBatches({
     required String branchId,
+    List<String>? branchIds,
     String? statusFilter,
+    bool isSuperAdmin = false,
   }) {
-    Query<Map<String, dynamic>> q =
-        _batchesCol.where('branchId', isEqualTo: branchId);
-
+    final targetBranchIds = branchIds ?? (branchId.trim().isNotEmpty ? [branchId.trim()] : const <String>[]);
+    Query<Map<String, dynamic>> baseQuery = _batchesCol;
     if (statusFilter != null && statusFilter.isNotEmpty) {
-      q = q.where('status', isEqualTo: statusFilter);
+      baseQuery = baseQuery.where('status', isEqualTo: statusFilter);
     }
 
-    return q.snapshots().map((snap) {
-      final list = snap.docs.map((d) => {'id': d.id, ...d.data()}).toList();
+    return InventoryBranchQueryHelper.streamBranchDocs(
+      baseQuery: baseQuery,
+      branchIds: targetBranchIds,
+      isSuperAdmin: isSuperAdmin,
+    ).map((docs) {
+      final list = docs.map((d) => {'id': d.id, ...d.data()}).toList();
       list.sort((a, b) {
         final da = (a['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
         final db = (b['createdAt'] as Timestamp?)?.toDate() ?? DateTime(0);
@@ -298,19 +305,22 @@ class ProductionService {
   }
 
   /// Get production yield statistics for a branch.
-  Future<Map<String, dynamic>> getYieldStats(String branchId) async {
-    final snap = await _batchesCol
-        .where('branchId', isEqualTo: branchId)
-        .where('status', isEqualTo: AppConstants.productionStatusCompleted)
-        .get();
+  Future<Map<String, dynamic>> getYieldStats(String branchId, {List<String>? branchIds, bool isSuperAdmin = false}) async {
+    final targetBranchIds = branchIds ?? (branchId.trim().isNotEmpty ? [branchId.trim()] : const <String>[]);
+    final baseQuery = _batchesCol.where('status', isEqualTo: AppConstants.productionStatusCompleted);
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: baseQuery,
+      branchIds: targetBranchIds,
+      isSuperAdmin: isSuperAdmin,
+    );
 
-    if (snap.docs.isEmpty) {
+    if (docs.isEmpty) {
       return {'totalBatches': 0, 'avgYieldVariance': 0.0, 'totalInputCost': 0.0, 'totalOutputValue': 0.0};
     }
 
     double totalExpected = 0, totalActual = 0, totalInputCost = 0, totalOutputValue = 0;
 
-    for (final doc in snap.docs) {
+    for (final doc in docs) {
       final data = doc.data();
       totalExpected += (data['expectedYield'] as num?)?.toDouble() ?? 0;
       totalActual += (data['actualYield'] as num?)?.toDouble() ?? 0;
@@ -339,7 +349,7 @@ class ProductionService {
         : 0.0;
 
     return {
-      'totalBatches': snap.docs.length,
+      'totalBatches': docs.length,
       'avgYieldVariance': avgYieldVariance,
       'totalInputCost': totalInputCost,
       'totalOutputValue': totalOutputValue,
@@ -351,9 +361,10 @@ class ProductionService {
   Future<String> _generateBatchNumber(String branchId) async {
     final now = DateTime.now();
     final prefix = 'PB-${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final snap = await _batchesCol
-        .where('branchId', isEqualTo: branchId)
-        .get();
-    return '$prefix-${(snap.docs.length + 1).toString().padLeft(3, '0')}';
+    final docs = await InventoryBranchQueryHelper.getBranchDocs(
+      baseQuery: _batchesCol,
+      branchIds: [branchId],
+    );
+    return '$prefix-${(docs.length + 1).toString().padLeft(3, '0')}';
   }
 }

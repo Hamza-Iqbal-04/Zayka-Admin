@@ -51,10 +51,19 @@ function isAggregatorOrder(data) {
 function isBillable(order) {
     if (!order) return false;
     const status = normalizeStatus(order.status || order.orderStatus);
-    const billable = new Set(['delivered', 'paid', 'completed', 'collected', 'done', 'served', 'settled', 'closed']);
+    const billable = new Set([
+        'delivered', 'paid', 'completed', 'collected', 'done', 'served', 'settled', 'closed',
+        'pickedup', 'picked_up'
+    ]);
     if (billable.has(status)) return true;
     if (order.isExchange === true && status === 'preparing') return true;
     return false;
+}
+
+function isCancelledOrRefunded(order) {
+    if (!order) return false;
+    const status = normalizeStatus(order.status || order.orderStatus);
+    return ['cancelled', 'canceled', 'refunded', 'voided', 'rejected'].includes(status);
 }
 
 function isActive(order) {
@@ -102,7 +111,7 @@ function getQatarWindowForDateStr(dateStr) {
 
 function calculateStatsFromOrders(orders, nowQatarMs) {
     let totalRevenue = 0;
-    let orderCount = orders.length;
+    let orderCount = 0;
     let activeOrders = 0;
     let deliveredOrders = 0;
     let delayedOrders = 0;
@@ -121,10 +130,20 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
     let aggActiveOrders = 0;
     let aggDeliveredOrders = 0;
     let aggGrossSales = 0;
+    let aggDeductions = 0;
 
     for (const order of orders) {
-        const amount = Number(order.totalAmount || order.total) || 0;
+        // Critical: Exclude cancelled and refunded orders from all analytical totals
+        if (isCancelledOrRefunded(order)) {
+            continue;
+        }
+
+        const amount = Number(
+            order.totalAmount || order.grandTotal || order.finalTotal || order.amount || order.total
+        ) || 0;
         const dateObj = parseOrderDate(order);
+
+        orderCount++;
 
         if (isActive(order)) {
             activeOrders++;
@@ -171,18 +190,30 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             aggTotalOrders++;
             if (isActive(order)) aggActiveOrders++;
             if (isDelivered(order)) aggDeliveredOrders++;
-            if (isBillable(order)) aggGrossSales += amount;
+            if (isBillable(order)) {
+                aggGrossSales += amount;
+                const orderDeduction = Number(
+                    order.aggregatorTotalDeduction ||
+                    order.aggregatorDeductionAmount ||
+                    order.commissionAmount ||
+                    order.aggregatorCommissionAmount ||
+                    0
+                );
+                aggDeductions += orderDeduction;
+            }
         }
 
-        // Best seller tracking
-        const rawItems = order.items || order.orderItems || order.cartItems;
-        if (Array.isArray(rawItems)) {
-            for (const item of rawItems) {
-                if (item && typeof item === 'object') {
-                    const name = (item.name || item.itemName || item.menuItemName || item.dishName || item.title || '').toString().trim();
-                    if (name) {
-                        const qty = Number(item.quantity || item.qty) || 1;
-                        quantities[name] = (quantities[name] || 0) + (qty <= 0 ? 1 : qty);
+        // Best seller tracking: ONLY count items from billable orders!
+        if (isBillable(order)) {
+            const rawItems = order.items || order.orderItems || order.cartItems;
+            if (Array.isArray(rawItems)) {
+                for (const item of rawItems) {
+                    if (item && typeof item === 'object') {
+                        const name = (item.name || item.itemName || item.menuItemName || item.dishName || item.title || '').toString().trim();
+                        if (name) {
+                            const qty = Number(item.quantity || item.qty) || 1;
+                            quantities[name] = (quantities[name] || 0) + (qty <= 0 ? 1 : qty);
+                        }
                     }
                 }
             }
@@ -216,8 +247,8 @@ function calculateStatsFromOrders(orders, nowQatarMs) {
             activeOrders: aggActiveOrders,
             deliveredOrders: aggDeliveredOrders,
             grossSales: Math.round(aggGrossSales * 100) / 100,
-            deductions: 0,
-            netReceivable: Math.round(aggGrossSales * 100) / 100,
+            deductions: Math.round(aggDeductions * 100) / 100,
+            netReceivable: Math.round((aggGrossSales - aggDeductions) * 100) / 100,
             companies: [],
         },
     };
@@ -289,6 +320,20 @@ exports.onOrderWritten = onDocumentWritten({
 });
 
 exports.backfillDashboardStats = onCall(async (request) => {
+    if (!request.auth) {
+        throw new HttpsError('unauthenticated', 'User must be authenticated.');
+    }
+
+    const callerUid = request.auth.uid;
+    const staffDoc = await db.collection('staff').doc(callerUid).get();
+    const staffData = staffDoc.exists ? staffDoc.data() : (request.auth.token || {});
+    const role = (staffData.role || '').toLowerCase();
+    const isSuperAdmin = role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
+
+    if (!isSuperAdmin) {
+        throw new HttpsError('permission-denied', 'Only administrators can backfill dashboard statistics.');
+    }
+
     const data = request.data || {};
     const startDateStr = data.startDate; // YYYY-MM-DD
     const endDateStr = data.endDate || startDateStr; // YYYY-MM-DD
@@ -300,6 +345,18 @@ exports.backfillDashboardStats = onCall(async (request) => {
 
     let current = DateTime.fromISO(startDateStr, { zone: 'Asia/Qatar' });
     const end = DateTime.fromISO(endDateStr, { zone: 'Asia/Qatar' });
+
+    if (!current.isValid || !end.isValid) {
+        throw new HttpsError('invalid-argument', 'Invalid date format (use YYYY-MM-DD)');
+    }
+
+    const diffDays = end.diff(current, 'days').days;
+    if (diffDays < 0) {
+        throw new HttpsError('invalid-argument', 'endDate cannot be before startDate.');
+    }
+    if (diffDays > 90) {
+        throw new HttpsError('invalid-argument', 'Date range cannot exceed 90 days per backfill request.');
+    }
 
     let processedDays = 0;
     while (current <= end) {
@@ -317,6 +374,10 @@ exports.backfillDashboardStats = onCall(async (request) => {
 });
 
 exports.getDashboardStats = onCall(async (request) => {
+    if (!request.auth) {
+        throw new HttpsError('unauthenticated', 'User must be authenticated.');
+    }
+
     const data = request.data || {};
     const branchIds = data.branchIds || [];
     const dateStr = data.date; // YYYY-MM-DD
@@ -325,7 +386,21 @@ exports.getDashboardStats = onCall(async (request) => {
         throw new HttpsError('invalid-argument', 'Missing date');
     }
 
+    const callerUid = request.auth.uid;
+    const staffDoc = await db.collection('staff').doc(callerUid).get();
+    const staffData = staffDoc.exists ? staffDoc.data() : (request.auth.token || {});
+    const role = (staffData.role || '').toLowerCase();
+    const isSuperAdmin = role === 'superadmin' || role === 'admin' || request.auth.token?.admin === true;
+
     const branchId = (branchIds.length === 1) ? branchIds[0] : 'all';
+
+    if (!isSuperAdmin && branchId !== 'all') {
+        const staffBranches = Array.isArray(staffData.branchIds) ? staffData.branchIds : (staffData.branchId ? [staffData.branchId] : []);
+        if (!staffBranches.includes(branchId) && !staffBranches.includes('all') && !staffBranches.includes('*')) {
+            throw new HttpsError('permission-denied', 'You do not have access to this branch data.');
+        }
+    }
+
     const cacheKey = branchId === 'all' ? `all_${dateStr}` : `branch_${branchId}_${dateStr}`;
     const cacheRef = db.collection('DashboardStats').doc(cacheKey);
 

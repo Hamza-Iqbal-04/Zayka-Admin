@@ -97,7 +97,7 @@ class PerishableBatchUtils {
           stockUnit: unit,
           costPerUnit: costPerUnit,
           fallbackQuantity: branchStock - normalizedTotal,
-          fallbackExpiryDate: normalized.isEmpty ? fallbackExpiry : null,
+          fallbackExpiryDate: fallbackExpiry,
           shelfLifeDays: shelfLifeDays,
         ));
       }
@@ -195,8 +195,7 @@ class PerishableBatchUtils {
         stockUnit: (ingredientData['unit'] ?? '').toString(),
         costPerUnit: _safeDouble(ingredientData['costPerUnit']),
         fallbackQuantity: stock - normalizedTotal,
-        fallbackExpiryDate:
-            normalized.isEmpty ? _safeDate(ingredientData['expiryDate']) : null,
+        fallbackExpiryDate: _safeDate(ingredientData['expiryDate']),
         shelfLifeDays: _safeInt(ingredientData['shelfLifeDays']),
       ));
     }
@@ -221,12 +220,15 @@ class PerishableBatchUtils {
       final qty = _safeDouble(batch['quantity']);
       if (qty <= 0) continue;
       total += qty;
-      final expiry = _safeDate(batch['expiryDate']);
-      final status = (batch['status'] ?? '').toString();
-      if (expiry == null || status == statusUnknownExpiry) {
+      final rawExpiry = _safeDate(batch['expiryDate']);
+      if (rawExpiry == null) {
         unknown += qty;
         continue;
       }
+      final expiry = (rawExpiry.hour == 0 && rawExpiry.minute == 0 && rawExpiry.second == 0)
+          ? DateTime(rawExpiry.year, rawExpiry.month, rawExpiry.day, 23, 59, 59, 999)
+          : rawExpiry;
+
       if (isExpired(expiry, now: current)) {
         expired += qty;
         continue;
@@ -259,7 +261,10 @@ class PerishableBatchUtils {
 
   static bool isExpired(DateTime expiryDate, {DateTime? now}) {
     final current = now ?? TimeUtils.nowQatar();
-    return expiryDate.isBefore(current);
+    final effectiveExpiry = (expiryDate.hour == 0 && expiryDate.minute == 0 && expiryDate.second == 0)
+        ? DateTime(expiryDate.year, expiryDate.month, expiryDate.day, 23, 59, 59, 999)
+        : expiryDate;
+    return effectiveExpiry.isBefore(current);
   }
 
   static PerishableBatchMutation addBatch(
@@ -272,8 +277,10 @@ class PerishableBatchUtils {
     required String sourceType,
     String? sourceId,
     DateTime? expiryDate,
+    DateTime? fallbackExpiryDate,
     int? shelfLifeDaysSnapshot,
     String? batchId,
+    String? vendorBatchNumber,
     String? status,
     String? warning,
   }) {
@@ -291,15 +298,22 @@ class PerishableBatchUtils {
         expiryFromShelfLife(
           receivedAt: receivedAt,
           shelfLifeDays: shelfLifeDaysSnapshot,
-        );
-    final resolvedStatus =
-        status ?? (resolvedExpiry == null ? statusUnknownExpiry : statusActive);
+        ) ??
+        fallbackExpiryDate;
+    final resolvedStatus = status ??
+        (resolvedExpiry == null
+            ? statusUnknownExpiry
+            : (isExpired(resolvedExpiry, now: receivedAt)
+                ? statusExpired
+                : statusActive));
     final resolvedBatchId = batchId?.trim().isNotEmpty == true
         ? batchId!.trim()
         : _newBatchId(branchId, sourceType, sourceId, receivedAt);
 
     final batch = <String, dynamic>{
       'batchId': resolvedBatchId,
+      if (vendorBatchNumber?.trim().isNotEmpty == true)
+        'vendorBatchNumber': vendorBatchNumber!.trim(),
       'quantity': quantity,
       'initialQuantity': quantity,
       'receivedAt': receivedAt,
@@ -380,6 +394,8 @@ class PerishableBatchUtils {
     required String sourceType,
     String? sourceId,
     double fallbackQuantity = 0,
+    DateTime? fallbackExpiryDate,
+    int? shelfLifeDaysSnapshot,
   }) {
     final batches = existing.map((e) => Map<String, dynamic>.from(e)).toList();
     final restored = <Map<String, dynamic>>[];
@@ -402,18 +418,35 @@ class PerishableBatchUtils {
         }
       }
       if (!matched) {
-        final expiry = _safeDate(allocation['expiryDate']);
+        final rawExpiry = _safeDate(allocation['expiryDate']);
+        final shelfLife = _safeInt(allocation['shelfLifeDaysSnapshot']) ?? shelfLifeDaysSnapshot;
+        final expiry = rawExpiry ??
+            (shelfLife != null && shelfLife > 0
+                ? expiryFromShelfLife(receivedAt: receivedAt, shelfLifeDays: shelfLife)
+                : fallbackExpiryDate);
         final status = (allocation['status'] ?? '').toString();
+        final resolvedStatus = status.isNotEmpty
+            ? status
+            : (expiry == null
+                ? statusUnknownExpiry
+                : (isExpired(expiry, now: receivedAt)
+                    ? statusExpired
+                    : statusActive));
+        final vendorBatch = (allocation['vendorBatchNumber'] ?? allocation['lotNumber'])
+            ?.toString()
+            .trim();
         final restoredBatch = <String, dynamic>{
           'batchId': batchId.isNotEmpty
               ? batchId
               : _newBatchId(branchId, sourceType, sourceId, receivedAt),
+          if (vendorBatch != null && vendorBatch.isNotEmpty)
+            'vendorBatchNumber': vendorBatch,
           'quantity': qty,
           'initialQuantity': qty,
           'receivedAt': _safeDate(allocation['receivedAt']) ?? receivedAt,
           if (expiry != null) 'expiryDate': expiry,
-          'shelfLifeDaysSnapshot':
-              _safeInt(allocation['shelfLifeDaysSnapshot']),
+          if (shelfLife != null && shelfLife > 0)
+            'shelfLifeDaysSnapshot': shelfLife,
           'sourceType': allocation['sourceType'] ?? sourceType,
           if ((allocation['sourceId'] ?? sourceId)
                   ?.toString()
@@ -425,9 +458,7 @@ class PerishableBatchUtils {
           'costPerUnit': _safeDouble(allocation['costPerUnit']) > 0
               ? _safeDouble(allocation['costPerUnit'])
               : costPerUnit,
-          'status': status.isNotEmpty
-              ? status
-              : (expiry == null ? statusUnknownExpiry : statusActive),
+          'status': resolvedStatus,
         };
         batches.add(restoredBatch);
       }
@@ -444,7 +475,8 @@ class PerishableBatchUtils {
         receivedAt: receivedAt,
         sourceType: sourceType,
         sourceId: sourceId,
-        status: statusUnknownExpiry,
+        expiryDate: fallbackExpiryDate,
+        shelfLifeDaysSnapshot: shelfLifeDaysSnapshot,
       );
       return add;
     }
@@ -464,8 +496,13 @@ class PerishableBatchUtils {
   ) {
     final expiry = _safeDate(batch['expiryDate']);
     final receivedAt = _safeDate(batch['receivedAt']);
+    final vendorBatch = (batch['vendorBatchNumber'] ?? batch['lotNumber'])
+        ?.toString()
+        .trim();
     return {
       'batchId': (batch['batchId'] ?? '').toString(),
+      if (vendorBatch != null && vendorBatch.isNotEmpty)
+        'vendorBatchNumber': vendorBatch,
       'quantity': quantity,
       if (expiry != null) 'expiryDate': Timestamp.fromDate(expiry),
       if (receivedAt != null) 'receivedAt': Timestamp.fromDate(receivedAt),
@@ -495,15 +532,39 @@ class PerishableBatchUtils {
         ) ??
         TimeUtils.nowQatar();
     final status = (raw['status'] ?? '').toString().trim();
-    final resolvedStatus = status.isNotEmpty
-        ? status
-        : (expiry == null ? statusUnknownExpiry : statusActive);
+    final String resolvedStatus;
+    if (expiry == null) {
+      resolvedStatus = statusUnknownExpiry;
+    } else if (status.isNotEmpty && status != statusUnknownExpiry) {
+      resolvedStatus = status;
+    } else {
+      final now = TimeUtils.nowQatar();
+      resolvedStatus = isExpired(expiry, now: now)
+          ? statusExpired
+          : (expiry.isBefore(now.add(const Duration(days: 3)))
+              ? 'expiring_soon'
+              : statusActive);
+    }
     final batchId = (raw['batchId'] ?? '').toString().trim().isNotEmpty
         ? raw['batchId'].toString().trim()
         : 'legacy_${branchId}_${index}_${expiry?.millisecondsSinceEpoch ?? 'unknown'}';
 
+    final vendorBatch = (raw['vendorBatchNumber'] ?? raw['lotNumber'])
+        ?.toString()
+        .trim();
+
+    final rawWarning = (raw['warning'] ?? '').toString().trim();
+    final effectiveWarning = resolvedStatus == statusUnknownExpiry
+        ? 'Expiry date is unknown. This stock is not orderable.'
+        : (rawWarning.isNotEmpty &&
+                !rawWarning.toLowerCase().contains('unknown')
+            ? rawWarning
+            : null);
+
     return {
       'batchId': batchId,
+      if (vendorBatch != null && vendorBatch.isNotEmpty)
+        'vendorBatchNumber': vendorBatch,
       'quantity': quantity,
       'initialQuantity': max(_safeDouble(raw['initialQuantity']), quantity),
       'receivedAt': receivedAt,
@@ -519,8 +580,8 @@ class PerishableBatchUtils {
           ? _safeDouble(raw['costPerUnit'])
           : costPerUnit,
       'status': resolvedStatus,
-      if (resolvedStatus == statusUnknownExpiry)
-        'warning': 'Expiry date is unknown. This stock is not orderable.',
+      if (effectiveWarning != null && effectiveWarning.isNotEmpty)
+        'warning': effectiveWarning,
     };
   }
 

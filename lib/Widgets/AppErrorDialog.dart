@@ -52,6 +52,16 @@ class AppErrorDialog {
       return true;
     }
 
+    // Web / Safari non-fatal browser capability rejections
+    if (message.contains('orientation.lock') ||
+        message.contains('screen.orientation') ||
+        message.contains('requestfullscreen') ||
+        message.contains('notsupportederror') ||
+        message.contains('wakelock')) {
+      debugPrint('ℹ️ Suppressed web browser hardware/capability error: $error');
+      return true;
+    }
+
     final until = _suppressTransientUntil;
     if (until == null || DateTime.now().isAfter(until)) return false;
 
@@ -316,6 +326,26 @@ class AppErrorDialog {
     if (normalized.contains('not scheduled to work today')) {
       return 'This staff member is not scheduled today. Enable Allow Unscheduled Clock-Ins in Attendance Settings, or assign a shift first.';
     }
+    if (normalized.contains('cannot unlock a payroll run with recorded disbursements') ||
+        normalized.contains('recorded disbursements')) {
+      return 'Cannot unlock this payroll run because payments have already been disbursed. To maintain accounting reconciliation, process an adjustment via Payroll Corrections or void recorded payments first.';
+    }
+    if (normalized.contains('already unlocked') ||
+        normalized.contains('already reopened')) {
+      return 'This payroll run is already unlocked and open for adjustments.';
+    }
+    if (normalized.contains('cannot unlock a cancelled') ||
+        normalized.contains('cannot unlock a voided')) {
+      return 'Cancelled or voided payroll runs cannot be unlocked.';
+    }
+    if (normalized.contains('payroll run') && normalized.contains('not exist')) {
+      return 'This payroll run record was not found. Please refresh the history tab.';
+    }
+    if (normalized.contains('dart exception') ||
+        normalized.contains('dart error') ||
+        normalized.contains('javascript error')) {
+      return 'The operation encountered a connection or runtime issue. Please refresh the dashboard and try again.';
+    }
     if (message.isEmpty) return 'Something went wrong. Please try again.';
     return message;
   }
@@ -333,6 +363,10 @@ class AppErrorDialog {
     if (normalized.contains('pricing discrepancy') ||
         normalized.contains('pricing integrity')) {
       return 'Pricing Review Required';
+    }
+    if (normalized.contains('disbursement') ||
+        (normalized.contains('payroll') && normalized.contains('unlock'))) {
+      return 'Payroll Locked';
     }
     if (normalized.contains('permission')) return 'Permission Needed';
     if (normalized.contains('index') || normalized.contains('setup')) {

@@ -85,7 +85,7 @@ class PayrollConfigData {
     this.housingAllowance = 0.0,
     this.transportAllowance = 0.0,
     this.currency = 'QAR',
-    this.minimumWageFloor = 0.0,
+    this.minimumWageFloor = 1000.0,
     this.enableMinimumWage = false,
     this.payrollGracePeriodMinutes = 0,
     this.payrollApprovalMode = 'auto',

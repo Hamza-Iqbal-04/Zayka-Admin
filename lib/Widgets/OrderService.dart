@@ -14,6 +14,9 @@ import '../services/pos/pos_models.dart';
 import '../services/pos/payment_service.dart';
 import '../services/pos/pos_service.dart';
 import '../Screens/core/ConnectionUtils.dart';
+import '../services/settings/rider_assignment_config_service.dart';
+import '../services/orders/live_order_safety.dart';
+import '../services/wallet/wallet_pos_payment_settlement.dart';
 
 class OrderService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
@@ -169,7 +172,10 @@ class OrderService {
           filtered = filtered.where((doc) {
             final docData = doc.data();
             final docStatus = AppConstants.normalizeStatus(
-              (docData['status'] ?? '').toString(),
+              LiveOrderReadModel.normalizeStatusPair(
+                docData['status'],
+                docData['orderStatus'],
+              ),
             );
             return docStatus == normalizedStatus;
           }).toList();
@@ -486,6 +492,8 @@ class OrderService {
       transaction.update(orderRef, {
         'status': AppConstants.statusPreparing,
         'isExchange': true,
+        // ✅ FIX: Clear cloud-function guard so auto-assignment trigger fires.
+        '_cloudFunctionUpdate': FieldValue.delete(),
         'exchangeDetails': {
           'reason': reason,
           'timestamp': FieldValue.serverTimestamp(),
@@ -567,6 +575,9 @@ class OrderService {
               'orderStatus': AppConstants.statusCancelled,
               'timestamps.cancelled': FieldValue.serverTimestamp(),
               'riderId': FieldValue.delete(),
+              // ✅ FIX: Clear cloud-function self-write guard so subsequent
+              // Firestore triggers are not silently blocked by Guard 4.
+              '_cloudFunctionUpdate': FieldValue.delete(),
               // Always append to statusHistory for audit
               'statusHistory': FieldValue.arrayUnion([
                 {
@@ -717,11 +728,27 @@ class OrderService {
               );
             }
 
+            final String orderTypeForDual = (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '').toString();
+            final String existingRiderIdForDual = (data['riderId'] ?? '').toString();
+            final isOwnRiderDelivery = AppConstants.isDeliveryOrder(orderTypeForDual) &&
+                aggregatorCharge.requiresOwnRider;
+
             final Map<String, dynamic> updateData = {
-              'status': newStatus,
               'orderStatus': newStatus,
+              'status': newStatus,
               'lastUpdated': FieldValue.serverTimestamp(),
+              // ✅ FIX: Clear cloud-function self-write guard so Guard 4 in
+              // startAssignmentWorkflowV2 does not block a legitimate
+              // auto-assignment trigger caused by this admin status change.
+              '_cloudFunctionUpdate': FieldValue.delete(),
             };
+
+            if (normalizedNewStatus == AppConstants.statusPrepared &&
+                isOwnRiderDelivery &&
+                existingRiderIdForDual.isEmpty) {
+              updateData['kitchenReady'] = true;
+              updateData['preparedAt'] = FieldValue.serverTimestamp();
+            }
 
             if (isThirdPartyRiderOrder) {
               const internalRiderStatuses = {
@@ -831,6 +858,34 @@ class OrderService {
             } else if (newStatus == AppConstants.statusPaid) {
               updateData['timestamps.paid'] = FieldValue.serverTimestamp();
               updateData['paidAt'] = FieldValue.serverTimestamp();
+              updateData['isPaid'] = true;
+              updateData['paymentStatus'] = 'paid';
+
+              if (AppConstants.isDeliveryOrder(orderTypeForDual)) {
+                // For delivery orders, 'paid' is a FINANCIAL event, NOT a logistical
+                // stage transition. We must never overwrite status/orderStatus — remove
+                // them from the update entirely so Firestore leaves the active logistical
+                // state (rider_assigned, pickedUp, etc.) completely untouched.
+                // This prevents mid-flight payment from prematurely closing the order
+                // and blocking the rider app from progressing to 'delivered'.
+                updateData.remove('status');
+                updateData.remove('orderStatus');
+              } else {
+                // For non-delivery orders, validate the current stage is appropriate
+                // before accepting the paid transition. This prevents 'paid' from being
+                // applied at the wrong stage (e.g. still 'preparing').
+                final isDineIn = AppConstants.isDineInOrder(orderTypeForDual);
+                final expectedPriorStatus = isDineIn
+                    ? AppConstants.statusServed
+                    : AppConstants.statusPrepared;
+                if (currentStatus != expectedPriorStatus &&
+                    currentStatus != AppConstants.statusPaid) {
+                  throw Exception(
+                    'Cannot mark order as paid — expected status '
+                    '"$expectedPriorStatus" but current status is "$currentStatus".',
+                  );
+                }
+              }
             } else if (newStatus == AppConstants.statusRefunded) {
               updateData['timestamps.refunded'] = FieldValue.serverTimestamp();
               if (sanitizedReason != null) {
@@ -846,6 +901,7 @@ class OrderService {
                 transaction.update(driverRef, {
                   'assignedOrderId': '',
                   'isAvailable': true,
+                  'status': 'online',
                 });
               } else if (AppConstants.statusEquals(
                 newStatus,
@@ -856,7 +912,8 @@ class OrderService {
                   'isAvailable': false,
                   'status': 'on_delivery',
                 });
-              } else if (newStatus == AppConstants.statusDelivered) {
+              } else if (newStatus == AppConstants.statusDelivered ||
+                  newStatus == AppConstants.statusCancelled) {
                 final String orderType =
                     (data['Order_type'] ?? data['orderType'] ?? data['type'] ?? '')
                         .toString()
@@ -885,8 +942,19 @@ class OrderService {
             }
           }).timeout(AppConstants.firestoreWriteTimeout);
 
-          if (newStatus == AppConstants.statusDelivered) {
+          if (newStatus == AppConstants.statusDelivered ||
+              newStatus == AppConstants.statusCancelled) {
             unawaited(RiderAssignmentService.cancelAutoAssignment(sanitizedOrderId).catchError((_) {}));
+          }
+
+          if (newStatus == AppConstants.statusCancelled) {
+            unawaited(WalletPosPaymentSettlement().refundOrReleaseForOrder(
+              orderId: sanitizedOrderId,
+              reason: sanitizedReason ?? 'Order cancelled from dashboard',
+              source: 'order_service_cancellation',
+            ).catchError((e) {
+              AppLogger.error('⛔ OrderService: Failed to revert wallet points on order cancellation', error: e);
+            }));
           }
 
           if (needsInventoryDeduction) {
@@ -955,8 +1023,11 @@ class OrderService {
             );
           }
 
-          // Trigger auto-assignment for delivery orders entering preparing status
-          if (newStatus == AppConstants.statusPreparing) {
+          // Trigger auto-assignment for delivery orders entering preparing or prepared status
+          final isPreparing = newStatus == AppConstants.statusPreparing;
+          final isPrepared = newStatus == AppConstants.statusPrepared;
+
+          if (isPreparing || isPrepared) {
             try {
               final snap = await orderRef.get();
               if (snap.exists) {
@@ -967,16 +1038,41 @@ class OrderService {
                         '')
                     .toString();
                 final riderId = (orderData['riderId'] ?? '').toString();
+                final bool hasAutoAssignStarted = orderData['autoAssignStarted'] != null;
                 final aggregatorCharge = AggregatorService.calculateOrderCharge(
                   orderData,
                   configs: aggregatorConfigs,
                 );
+
                 if (AppConstants.isDeliveryOrder(orderType) &&
                     aggregatorCharge.requiresOwnRider &&
                     riderId.isEmpty) {
-                  // Fix: DO NOT call autoAssignRider here.
-                  // The Cloud Function startAssignmentWorkflowV2 handles assignment
-                  // automatically upon status changes. Client-side triggers cause races.
+                  final branchId = (orderData['branchIds'] is List && (orderData['branchIds'] as List).isNotEmpty)
+                      ? (orderData['branchIds'] as List).first.toString()
+                      : (orderData['branchId']?.toString() ?? '');
+                  final config = await RiderAssignmentConfigService().getConfig(
+                    branchId: branchId.isNotEmpty ? branchId : null,
+                  );
+
+                  final shouldTriggerOnAccept = isPreparing && config.triggerPoint == 'on_accept';
+                  final shouldTriggerOnPrepared = isPrepared && config.triggerPoint == 'on_prepared';
+
+                  if (config.autoAssignEnabled) {
+                    if ((shouldTriggerOnAccept || shouldTriggerOnPrepared) && !hasAutoAssignStarted) {
+                      unawaited(RiderAssignmentService.autoAssignRider(
+                        orderId: sanitizedOrderId,
+                        branchId: branchId.isNotEmpty ? branchId : null,
+                        config: config,
+                      ));
+                    }
+                  } else {
+                    // Auto-assignment disabled: mark order as needing manual assignment
+                    // without overwriting the kitchen's operational status (preparing/prepared)
+                    await orderRef.update({
+                      'assignmentStatus': 'needs_assignment',
+                      'lastAssignmentUpdate': FieldValue.serverTimestamp(),
+                    });
+                  }
                 }
               }
             } catch (e) {

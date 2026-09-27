@@ -267,6 +267,38 @@ class WorkingHoursUtils {
     );
   }
 
+  static Map<String, dynamic> normalizeSlot(
+    Map<String, dynamic> rawSlot, {
+    bool includeStaffingDefaults = false,
+  }) {
+    final rawOpen = rawSlot['open'] ?? rawSlot['startTime'];
+    final rawClose = rawSlot['close'] ?? rawSlot['endTime'];
+
+    final normalizedSlot = <String, dynamic>{
+      'open': normalizeTimeString(rawOpen) ?? defaultOpenTime,
+      'close': normalizeTimeString(rawClose) ?? defaultCloseTime,
+    };
+
+    final includesStaffing = includeStaffingDefaults ||
+        rawSlot.containsKey('staffCount') ||
+        rawSlot.containsKey('requiredStaff');
+
+    if (includesStaffing) {
+      final fallbackStaff = _normalizeInt(
+          rawSlot['requiredStaff'] ?? rawSlot['staffCount'],
+          fallback: 4,
+          min: 1);
+      final staffCount = _normalizeInt(rawSlot['staffCount'],
+          fallback: fallbackStaff, min: 0);
+      final requiredStaff = _normalizeInt(rawSlot['requiredStaff'],
+          fallback: fallbackStaff, min: 1);
+      normalizedSlot['staffCount'] = staffCount;
+      normalizedSlot['requiredStaff'] = requiredStaff;
+    }
+
+    return normalizedSlot;
+  }
+
   static List<Map<String, dynamic>> normalizeSlots(
     Object? rawSlots, {
     bool includeStaffingDefaults = false,
@@ -282,24 +314,10 @@ class WorkingHoursUtils {
         continue;
       }
 
-      final slot = Map<String, dynamic>.from(rawSlot);
-      final normalizedSlot = <String, dynamic>{
-        'open': normalizeTimeString(slot['open']) ?? defaultOpenTime,
-        'close': normalizeTimeString(slot['close']) ?? defaultCloseTime,
-      };
-
-      final includesStaffing = includeStaffingDefaults ||
-          slot.containsKey('staffCount') ||
-          slot.containsKey('requiredStaff');
-
-      if (includesStaffing) {
-        normalizedSlot['staffCount'] =
-            _normalizeInt(slot['staffCount'], fallback: 4, min: 0);
-        normalizedSlot['requiredStaff'] =
-            _normalizeInt(slot['requiredStaff'], fallback: 4, min: 1);
-      }
-
-      normalized.add(normalizedSlot);
+      normalized.add(normalizeSlot(
+        Map<String, dynamic>.from(rawSlot),
+        includeStaffingDefaults: includeStaffingDefaults,
+      ));
     }
 
     normalized.sort(_compareSlots);

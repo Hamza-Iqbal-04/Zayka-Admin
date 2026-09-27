@@ -1303,6 +1303,34 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
   bool _isDispatchingSendit = false;
   String? _assigningRiderId;
 
+  /// Set to true after the user taps "Stop Assignment" or "Stop & Assign Manually"
+  /// so the subsequent [_handleAssign] call uses forceAssign=true, bypassing
+  /// any Cloud Function guard that checks for an in-flight auto-assignment.
+  bool _autoAssignWasCancelled = false;
+
+  /// Used to scroll to the rider-selection panel when the user taps
+  /// "Stop Assignment" (already on the manual-assign screen).
+  final GlobalKey _riderPanelKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToRiderPanel() {
+    final ctx = _riderPanelKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 400),
+        curve: Curves.easeInOut,
+        alignment: 0.1,
+      );
+    }
+  }
+
   Future<void> _handleSenditDispatch() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1575,12 +1603,18 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                               padding: const EdgeInsets.all(16),
                               child: Column(
                                 children: [
-                                  if (data['autoAssignFailed'] == true ||
+                                if (data['autoAssignFailed'] == true ||
                                       data['autoAssignStarted'] == true) ...[
                                     AutoAssignmentTracker(
                                       orderId: widget.orderId,
                                       compact: false,
-                                      onManualAssign: () {},
+                                      // "Stop & Assign Manually" is hidden because
+                                      // the rider panel is already on this screen.
+                                      onManualAssign: null,
+                                      onStopOnly: () {
+                                        setState(() => _autoAssignWasCancelled = true);
+                                        _scrollToRiderPanel();
+                                      },
                                     ),
                                     const SizedBox(height: 16),
                                   ],
@@ -1600,6 +1634,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                             child: Padding(
                               padding: const EdgeInsets.all(16),
                               child: _RiderSelectionPanel(
+                                key: _riderPanelKey,
                                 branchId: targetBranchId,
                                 branchLabel: branchLabel,
                                 assigningRiderId: _assigningRiderId,
@@ -1624,7 +1659,13 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                                   AutoAssignmentTracker(
                                     orderId: widget.orderId,
                                     compact: false,
-                                    onManualAssign: () {},
+                                    // "Stop & Assign Manually" is hidden because
+                                    // the rider panel is already on this screen.
+                                    onManualAssign: null,
+                                    onStopOnly: () {
+                                      setState(() => _autoAssignWasCancelled = true);
+                                      _scrollToRiderPanel();
+                                    },
                                   ),
                                   const SizedBox(height: 16),
                                 ],
@@ -1644,6 +1685,7 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
                           child: Padding(
                             padding: const EdgeInsets.all(16),
                             child: _RiderSelectionPanel(
+                              key: _riderPanelKey,
                               branchId: targetBranchId,
                               branchLabel: branchLabel,
                               assigningRiderId: _assigningRiderId,
@@ -1737,9 +1779,29 @@ class _AssignmentDetailPaneState extends State<_AssignmentDetailPane> {
   Future<void> _handleAssign(String riderId) async {
     setState(() => _assigningRiderId = riderId);
 
+    // Resolve the branch that owns this order so the Cloud Function
+    // can apply branch-specific config and validate correctly.
+    final snap = await FirebaseFirestore.instance
+        .collection('Orders')
+        .doc(widget.orderId)
+        .get();
+    final orderData = snap.data() ?? {};
+    final branchIds = (orderData['branchIds'] as List?)
+            ?.map((e) => e.toString().trim())
+            .where((id) => id.isNotEmpty)
+            .toList() ??
+        [];
+    final resolvedBranchId = branchIds.isNotEmpty
+        ? branchIds.first
+        : (orderData['branchId']?.toString().trim() ?? '');
+
     final result = await RiderAssignmentService.manualAssignRider(
       orderId: widget.orderId,
       riderId: riderId,
+      // forceAssign=true when the admin explicitly stopped auto-assignment
+      // first — this lets the Cloud Function bypass its in-flight guard.
+      forceAssign: _autoAssignWasCancelled,
+      branchId: resolvedBranchId.isNotEmpty ? resolvedBranchId : null,
       assignedBy: widget.userScope.staffDocumentId.isNotEmpty
           ? widget.userScope.staffDocumentId
           : widget.userScope.userIdentifier,
@@ -2078,6 +2140,7 @@ class _RiderSelectionPanel extends StatefulWidget {
   final ValueChanged<String> onAssign;
 
   const _RiderSelectionPanel({
+    super.key,
     required this.branchId,
     required this.branchLabel,
     required this.assigningRiderId,

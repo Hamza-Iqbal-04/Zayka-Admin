@@ -29,10 +29,14 @@ class LeaveTab extends StatefulWidget {
   State<LeaveTab> createState() => _LeaveTabState();
 }
 
-class _LeaveTabState extends State<LeaveTab> {
+class _LeaveTabState extends State<LeaveTab>
+    with AutomaticKeepAliveClientMixin {
   late final LeaveManagementService _leaveService;
   // 0=Pending, 1=All Requests, 2=Submit
   int _subTab = 0;
+
+  @override
+  bool get wantKeepAlive => true;
 
   final _pendingLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
   final _allLeavesCtrl = StreamController<List<LeaveRequest>>.broadcast();
@@ -97,6 +101,7 @@ class _LeaveTabState extends State<LeaveTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final primary = widget.primaryColor;
     final pad = widget.horizontalPadding;
     _ensureLeaveStreams();

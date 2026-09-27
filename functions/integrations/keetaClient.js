@@ -403,6 +403,8 @@ function mapKeetaOrder(rawOrder, branchStoreIds = {}) {
         deliveryLatitude: rawOrder.deliveryInfo?.latitude ? Number(rawOrder.deliveryInfo.latitude) : null,
         deliveryLongitude: rawOrder.deliveryInfo?.longitude ? Number(rawOrder.deliveryInfo.longitude) : null,
         totalAmount,
+        discountAmount: toPositiveNumber(rawOrder.paymentDetails?.discountAmount || rawOrder.paymentDetails?.couponAmount),
+        discountFundedBy: toStr(rawOrder.paymentDetails?.discountFundedBy || "aggregator"),
         currency,
         paymentMethod,
         orderType: "delivery",

@@ -197,6 +197,7 @@ class _RegularizeDialogState extends State<RegularizeDialog> {
         newNote: _noteController.text.trim().isNotEmpty
             ? _noteController.text.trim()
             : null,
+        clockOutNextDay: _clockOutNextDay,
       );
       if (mounted) {
         Navigator.pop(context);

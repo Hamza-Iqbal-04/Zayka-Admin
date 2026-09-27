@@ -54,23 +54,117 @@ class AttendanceActions {
       final scheduledEnd = record['scheduledEnd'] as String?;
       final shiftId = record['shiftId'] as String?;
       final staffName = record['staffName'] as String? ?? 'Staff';
+      final hasCompletedShift =
+          record['clockIn'] != null && record['clockOut'] != null;
 
       await staffService.clockIn(
         staffId: staffId,
         staffEmail: rawStaffEmail,
         staffName: staffName,
         branchIds: List<String>.from(record['branchIds'] as List? ?? []),
-        scheduledStart:
-            (scheduledStart != null && scheduledStart.isNotEmpty) ? scheduledStart : null,
-        scheduledEnd:
-            (scheduledEnd != null && scheduledEnd.isNotEmpty) ? scheduledEnd : null,
+        scheduledStart: (scheduledStart != null && scheduledStart.isNotEmpty)
+            ? scheduledStart
+            : null,
+        scheduledEnd: (scheduledEnd != null && scheduledEnd.isNotEmpty)
+            ? scheduledEnd
+            : null,
         shiftId: (shiftId != null && shiftId.isNotEmpty) ? shiftId : null,
       );
 
       if (context.mounted) {
+        final msg = hasCompletedShift
+            ? '✅ $staffName clocked in for next shift (split shift)'
+            : '✅ $staffName clocked in';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('✅ $staffName clocked in'),
+            content: Text(msg),
+            backgroundColor: const Color(0xFF22C55E),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+      return false;
+    }
+  }
+
+  /// Starts an active break (meal, rest, prayer) for a staff member.
+  static Future<bool> startBreak({
+    required BuildContext context,
+    required StaffService staffService,
+    required String docId,
+    required String staffName,
+    required List<String> allowedBranchIds,
+    String breakType = 'meal',
+    String? note,
+    FirebaseFirestore? firestore,
+  }) async {
+    final db = firestore ?? FirebaseFirestore.instance;
+
+    try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: db,
+        docId: docId,
+        actionLabel: 'start break',
+        branchIds: allowedBranchIds,
+        requireOpenSession: true,
+      );
+      guard.throwIfBlocked();
+
+      await staffService.startBreak(docId, breakType: breakType, note: note);
+
+      if (context.mounted) {
+        final label = breakType == 'meal'
+            ? 'Meal Break'
+            : breakType == 'prayer'
+                ? 'Prayer Break'
+                : 'Rest Break';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('☕ $staffName started $label'),
+            backgroundColor: const Color(0xFFF59E0B),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+      return false;
+    }
+  }
+
+  /// Ends an active break for a staff member.
+  static Future<bool> endBreak({
+    required BuildContext context,
+    required StaffService staffService,
+    required String docId,
+    required String staffName,
+    required List<String> allowedBranchIds,
+    FirebaseFirestore? firestore,
+  }) async {
+    final db = firestore ?? FirebaseFirestore.instance;
+
+    try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: db,
+        docId: docId,
+        actionLabel: 'end break',
+        branchIds: allowedBranchIds,
+        requireOpenSession: true,
+      );
+      guard.throwIfBlocked();
+
+      await staffService.endBreak(docId);
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('✅ $staffName ended break'),
             backgroundColor: const Color(0xFF22C55E),
           ),
         );
@@ -167,4 +261,94 @@ class AttendanceActions {
       return false;
     }
   }
+
+  /// Approves an unscheduled clock-in record.
+  static Future<bool> approveUnscheduled({
+    required BuildContext context,
+    required StaffService staffService,
+    required String docId,
+    required String managerEmail,
+    required List<String> allowedBranchIds,
+    String? note,
+    FirebaseFirestore? firestore,
+  }) async {
+    final db = firestore ?? FirebaseFirestore.instance;
+
+    try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: db,
+        docId: docId,
+        actionLabel: 'approve unscheduled attendance',
+        branchIds: allowedBranchIds,
+        allowedStatuses: const {'unscheduled_present'},
+      );
+      guard.throwIfBlocked();
+
+      await staffService.approveUnscheduledArrival(
+        docId,
+        managerEmail,
+        note: note,
+      );
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('✅ Clock-in approved'),
+            backgroundColor: Color(0xFF22C55E),
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+      return false;
+    }
+  }
+
+  /// Rejects an unscheduled clock-in record.
+  static Future<bool> rejectUnscheduled({
+    required BuildContext context,
+    required StaffService staffService,
+    required String docId,
+    required String managerEmail,
+    required List<String> allowedBranchIds,
+    String? note,
+    FirebaseFirestore? firestore,
+  }) async {
+    final db = firestore ?? FirebaseFirestore.instance;
+
+    try {
+      final guard = await AttendanceActionGuard.validateLatestRecord(
+        db: db,
+        docId: docId,
+        actionLabel: 'reject unscheduled attendance',
+        branchIds: allowedBranchIds,
+        allowedStatuses: const {'unscheduled_present'},
+      );
+      guard.throwIfBlocked();
+
+      await staffService.rejectUnscheduledArrival(
+        docId,
+        managerEmail,
+      );
+
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Clock-in rejected'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      if (context.mounted) {
+        await showAttendanceErrorDialog(context, e);
+      }
+      return false;
+    }
+  }
 }
+

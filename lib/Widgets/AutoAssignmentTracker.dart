@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'AppErrorDialog.dart';
 import 'RiderAssignment.dart';
 import '../constants.dart';
+import '../services/settings/rider_assignment_config_service.dart';
 
 /// ═══════════════════════════════════════════════════════════════════════════
 /// INDUSTRY-GRADE AUTO-ASSIGNMENT TRACKER
@@ -17,17 +18,26 @@ import '../constants.dart';
 ///   • Current rider info (name, phone, vehicle) when offer is active
 ///   • Progress stepper showing attempt X of 5
 ///   • Events timeline from rider_assignments/{orderId}/events
-///   • "Stop & Assign Manually" and "Restart" actions
+///   • "Stop Assignment" and "Stop & Assign Manually" actions
 /// ═══════════════════════════════════════════════════════════════════════════
 class AutoAssignmentTracker extends StatelessWidget {
   final String orderId;
-  final VoidCallback onManualAssign;
+
+  /// Called when user presses "Stop & Assign Manually".
+  /// If null, that button is hidden (useful when already on the assign screen).
+  final VoidCallback? onManualAssign;
+
+  /// Called when user presses "Stop Assignment" (stop only, no navigation).
+  /// If null the button still appears but with default behaviour (stop only).
+  final VoidCallback? onStopOnly;
+
   final bool compact;
 
   const AutoAssignmentTracker({
     super.key,
     required this.orderId,
-    required this.onManualAssign,
+    this.onManualAssign,
+    this.onStopOnly,
     this.compact = false,
   });
 
@@ -60,6 +70,12 @@ class AutoAssignmentTracker extends StatelessWidget {
         final triedRiders = List<String>.from(data['triedRiders'] ?? []);
         final attemptCount = triedRiders.length;
 
+        // Extract branchId from branchIds (array) or branchId field
+        final rawBranchIds = data['branchIds'];
+        final String? effectiveBranchId = (rawBranchIds is List && rawBranchIds.isNotEmpty)
+            ? rawBranchIds.first.toString()
+            : data['branchId']?.toString();
+
         DateTime? expiresAt;
         if (data['expiresAt'] != null) {
           expiresAt = (data['expiresAt'] as Timestamp).toDate();
@@ -68,15 +84,24 @@ class AutoAssignmentTracker extends StatelessWidget {
         final isSearching = status == 'searching' || riderId == 'RETRY_SEARCH';
         final isPending = status == 'pending' && riderId.isNotEmpty;
 
-        return _TrackerBody(
-          orderId: orderId,
-          riderId: isSearching ? null : riderId,
-          isSearching: isSearching,
-          isPending: isPending,
-          attemptCount: attemptCount,
-          expiresAt: expiresAt,
-          compact: compact,
-          onManualAssign: onManualAssign,
+        return StreamBuilder<RiderAssignmentConfig>(
+          stream: RiderAssignmentConfigService().streamConfig(branchId: effectiveBranchId),
+          builder: (context, configSnap) {
+            final config = configSnap.data ?? RiderAssignmentConfig.defaultConfig();
+            return _TrackerBody(
+              orderId: orderId,
+              branchId: effectiveBranchId,
+              riderId: isSearching ? null : riderId,
+              isSearching: isSearching,
+              isPending: isPending,
+              attemptCount: attemptCount,
+              expiresAt: expiresAt,
+              config: config,
+              compact: compact,
+              onManualAssign: onManualAssign,
+              onStopOnly: onStopOnly,
+            );
+          },
         );
       },
     );
@@ -88,23 +113,29 @@ class AutoAssignmentTracker extends StatelessWidget {
 // ═══════════════════════════════════════════════════════════════════════════
 class _TrackerBody extends StatelessWidget {
   final String orderId;
+  final String? branchId;
   final String? riderId;
   final bool isSearching;
   final bool isPending;
   final int attemptCount;
   final DateTime? expiresAt;
+  final RiderAssignmentConfig config;
   final bool compact;
-  final VoidCallback onManualAssign;
+  final VoidCallback? onManualAssign;
+  final VoidCallback? onStopOnly;
 
   const _TrackerBody({
     required this.orderId,
+    this.branchId,
     required this.riderId,
     required this.isSearching,
     required this.isPending,
     required this.attemptCount,
     required this.expiresAt,
+    required this.config,
     required this.compact,
-    required this.onManualAssign,
+    this.onManualAssign,
+    this.onStopOnly,
   });
 
   @override
@@ -138,6 +169,7 @@ class _TrackerBody extends StatelessWidget {
             isPending: isPending,
             attemptCount: attemptCount,
             expiresAt: expiresAt,
+            config: config,
           ),
 
           // ── Rider Info Card (when offer is active) ──
@@ -149,6 +181,7 @@ class _TrackerBody extends StatelessWidget {
             _ProgressStepper(
               orderId: orderId,
               attemptCount: attemptCount,
+              maxAttempts: config.maxTriedRiders,
             ),
 
           // ── Events Timeline (non-compact only) ──
@@ -157,8 +190,10 @@ class _TrackerBody extends StatelessWidget {
           // ── Action Buttons ──
           _ActionBar(
             orderId: orderId,
+            branchId: branchId,
             compact: compact,
             onManualAssign: onManualAssign,
+            onStopOnly: onStopOnly,
           ),
         ],
       ),
@@ -174,12 +209,14 @@ class _TrackerHeader extends StatelessWidget {
   final bool isPending;
   final int attemptCount;
   final DateTime? expiresAt;
+  final RiderAssignmentConfig config;
 
   const _TrackerHeader({
     required this.isSearching,
     required this.isPending,
     required this.attemptCount,
     required this.expiresAt,
+    required this.config,
   });
 
   @override
@@ -221,7 +258,7 @@ class _TrackerHeader extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
-                        'Attempt ${attemptCount > 0 ? attemptCount : 1} of ${AppConstants.maxTriedRiders}',
+                        'Attempt ${attemptCount > 0 ? attemptCount : 1} of ${config.maxTriedRiders}',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
@@ -258,7 +295,11 @@ class _TrackerHeader extends StatelessWidget {
           ),
 
           // Countdown timer
-          if (expiresAt != null) _CountdownTimer(expiresAt: expiresAt!),
+          if (expiresAt != null)
+            _CountdownTimer(
+              expiresAt: expiresAt!,
+              maxSeconds: config.assignmentTimeoutSeconds.toDouble(),
+            ),
         ],
       ),
     );
@@ -370,7 +411,8 @@ class _RadarPainter extends CustomPainter {
 // ═══════════════════════════════════════════════════════════════════════════
 class _CountdownTimer extends StatefulWidget {
   final DateTime expiresAt;
-  const _CountdownTimer({required this.expiresAt});
+  final double maxSeconds;
+  const _CountdownTimer({required this.expiresAt, this.maxSeconds = 30.0});
 
   @override
   State<_CountdownTimer> createState() => _CountdownTimerState();
@@ -435,8 +477,9 @@ class _CountdownTimerState extends State<_CountdownTimer> {
       bgColor = Colors.blue.withValues(alpha: 0.08);
     }
 
-    // Progress (120 total)
-    final progress = (totalSeconds / 120.0).clamp(0.0, 1.0);
+    // Progress calculation
+    final totalDuration = widget.maxSeconds > 0 ? widget.maxSeconds : 30.0;
+    final progress = (totalSeconds / totalDuration).clamp(0.0, 1.0);
 
     return Column(
       children: [
@@ -644,12 +687,16 @@ class _InfoChip extends StatelessWidget {
 class _ProgressStepper extends StatelessWidget {
   final String orderId;
   final int attemptCount;
-  const _ProgressStepper({required this.orderId, required this.attemptCount});
+  final int maxAttempts;
+  const _ProgressStepper({
+    required this.orderId,
+    required this.attemptCount,
+    this.maxAttempts = 5,
+  });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    const maxAttempts = 5; // AppConstants.maxTriedRiders
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -845,7 +892,8 @@ class _EventRow extends StatelessWidget {
         break;
       case 'rider_timeout':
         final riderName = event['riderName'] ?? event['riderId'] ?? 'Rider';
-        text = '$riderName timed out (120s)';
+        final timeoutSecs = event['timeoutSeconds'] ?? 30;
+        text = '$riderName timed out (${timeoutSecs}s)';
         icon = Icons.timer_off_rounded;
         color = Colors.red;
         break;
@@ -926,17 +974,25 @@ class _EventRow extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  ACTION BAR: Stop + Manual Assign + Restart
+//  ACTION BAR: Stop only  |  Stop + Assign Manually
 // ═══════════════════════════════════════════════════════════════════════════
 class _ActionBar extends StatefulWidget {
   final String orderId;
+  final String? branchId;
   final bool compact;
-  final VoidCallback onManualAssign;
+
+  /// Navigate to manual assignment UI after stopping. Null → hide that button.
+  final VoidCallback? onManualAssign;
+
+  /// Extra callback fired after a stop-only action completes (optional).
+  final VoidCallback? onStopOnly;
 
   const _ActionBar({
     required this.orderId,
+    this.branchId,
     required this.compact,
-    required this.onManualAssign,
+    this.onManualAssign,
+    this.onStopOnly,
   });
 
   @override
@@ -944,39 +1000,97 @@ class _ActionBar extends StatefulWidget {
 }
 
 class _ActionBarState extends State<_ActionBar> {
-  bool _isCancelling = false;
+  // Separate loading states for the two buttons
+  bool _isStoppingOnly = false;
+  bool _isStoppingAndAssigning = false;
 
-  Future<void> _stopAndAssignManually() async {
-    setState(() => _isCancelling = true);
+  bool get _anyLoading => _isStoppingOnly || _isStoppingAndAssigning;
+
+  /// Cancel the auto-assignment workflow and wait for the order to transition
+  /// to `needs_rider_assignment` (or time-out after 8 s) so that subsequent
+  /// manual assignment calls don't race against an in-flight Cloud Function.
+  Future<bool> _cancelAndWait() async {
+    await RiderAssignmentService.cancelAutoAssignment(widget.orderId);
+
+    // Poll for up to 8 s until the order is no longer in auto-assign state
     try {
-      await RiderAssignmentService.cancelAutoAssignment(widget.orderId);
+      final orderRef = FirebaseFirestore.instance
+          .collection(AppConstants.collectionOrders)
+          .doc(widget.orderId);
+
+      final deadline = DateTime.now().add(const Duration(seconds: 8));
+      while (DateTime.now().isBefore(deadline)) {
+        final snap = await orderRef
+            .get()
+            .timeout(const Duration(seconds: 4));
+        final d = snap.data() ?? {};
+        // Cloud Function has cleaned up when autoAssignStarted is cleared
+        // or the order status is no longer the auto-assign sentinel.
+        final bool autoAssignCleared =
+            d['autoAssignStarted'] == null || d['autoAssignCancelledAt'] != null;
+        if (autoAssignCleared) break;
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      }
+    } catch (_) {
+      // Ignore polling errors — proceed to manual assignment anyway
+    }
+    return true;
+  }
+
+  /// Stop auto-assignment only — no navigation.
+  Future<void> _stopOnly() async {
+    setState(() => _isStoppingOnly = true);
+    try {
+      await _cancelAndWait();
       if (mounted) {
-        widget.onManualAssign();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Auto-assignment stopped. You can now assign a rider manually.'),
+            duration: Duration(seconds: 3),
+          ),
+        );
+        widget.onStopOnly?.call();
       }
     } catch (e) {
       if (mounted) {
-        showAppErrorDialog(
-          context,
-          Exception('Failed to stop: $e'),
-        );
+        showAppErrorDialog(context, Exception('Failed to stop auto-assignment: $e'));
       }
     } finally {
-      if (mounted) setState(() => _isCancelling = false);
+      if (mounted) setState(() => _isStoppingOnly = false);
+    }
+  }
+
+  /// Stop auto-assignment then open the manual-assignment UI.
+  Future<void> _stopAndAssignManually() async {
+    setState(() => _isStoppingAndAssigning = true);
+    try {
+      await _cancelAndWait();
+      if (mounted) {
+        widget.onManualAssign?.call();
+      }
+    } catch (e) {
+      if (mounted) {
+        showAppErrorDialog(context, Exception('Failed to stop: $e'));
+      }
+    } finally {
+      if (mounted) setState(() => _isStoppingAndAssigning = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final showManualBtn = widget.onManualAssign != null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       child: Row(
         children: [
+          // ── Button 1: Stop Assignment ─────────────────────────────────────
           Expanded(
             child: OutlinedButton.icon(
-              onPressed: _isCancelling ? null : _stopAndAssignManually,
-              icon: _isCancelling
+              onPressed: _anyLoading ? null : _stopOnly,
+              icon: _isStoppingOnly
                   ? SizedBox(
                       width: 16,
                       height: 16,
@@ -987,25 +1101,58 @@ class _ActionBarState extends State<_ActionBar> {
                     )
                   : Icon(Icons.stop_circle_outlined, size: 18, color: cs.error),
               label: Text(
-                _isCancelling ? 'Stopping…' : 'Stop & Assign Manually',
+                _isStoppingOnly ? 'Stopping…' : 'Stop Assignment',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: _isCancelling ? cs.onSurfaceVariant : cs.error,
+                  color: _isStoppingOnly ? cs.onSurfaceVariant : cs.error,
                 ),
               ),
               style: OutlinedButton.styleFrom(
-                side: BorderSide(
-                  color: cs.error.withValues(alpha: 0.3),
-                ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                side: BorderSide(color: cs.error.withValues(alpha: 0.35)),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
             ),
           ),
+
+          // ── Button 2: Stop & Assign Manually (only when callback provided) ─
+          if (showManualBtn) ...[
+            const SizedBox(width: 10),
+            Expanded(
+              child: ElevatedButton.icon(
+                onPressed: _anyLoading ? null : _stopAndAssignManually,
+                icon: _isStoppingAndAssigning
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.person_add_rounded, size: 18),
+                label: Text(
+                  _isStoppingAndAssigning ? 'Stopping…' : 'Stop & Assign Manually',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: cs.primary,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  elevation: 0,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1017,11 +1164,11 @@ class _ActionBarState extends State<_ActionBar> {
 // ═══════════════════════════════════════════════════════════════════════════
 class _SearchingState extends StatelessWidget {
   final String orderId;
-  final VoidCallback onManualAssign;
+  final VoidCallback? onManualAssign;
 
   const _SearchingState({
     required this.orderId,
-    required this.onManualAssign,
+    this.onManualAssign,
   });
 
   @override
@@ -1077,30 +1224,31 @@ class _SearchingState extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: onManualAssign,
-              icon: Icon(Icons.person_add_rounded, size: 18, color: cs.primary),
-              label: Text(
-                'Assign Manually Instead',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: cs.primary,
+          if (onManualAssign != null)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: onManualAssign,
+                icon: Icon(Icons.person_add_rounded, size: 18, color: cs.primary),
+                label: Text(
+                  'Assign Manually Instead',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: cs.primary,
+                  ),
                 ),
-              ),
-              style: OutlinedButton.styleFrom(
-                side: BorderSide(
-                  color: cs.primary.withValues(alpha: 0.3),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(
+                    color: cs.primary.withValues(alpha: 0.3),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );

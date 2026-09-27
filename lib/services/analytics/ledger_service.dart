@@ -9,7 +9,6 @@
 // 6. Stock Transfers (Inter-branch movements)
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
@@ -164,7 +163,10 @@ class LedgerSummary {
 }
 
 class LedgerService {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore _db;
+
+  LedgerService({FirebaseFirestore? firestore})
+      : _db = firestore ?? FirebaseFirestore.instance;
 
   /// Fetches an aggregated, chronological business activity ledger
   /// combining Sales, Waste, Expenses, Purchases, Payroll, and Transfers.
@@ -478,35 +480,55 @@ class LedgerService {
     DateTime end,
   ) async {
     try {
-      final snap = await _db.collection('payroll_runs').limit(200).get();
+      final snap = await _db.collection('payroll_runs').get();
       final entries = <LedgerEntry>[];
 
       for (final doc in snap.docs) {
         final data = doc.data();
-        final periodStart = _timestampToDate(data['periodStart']);
-        if (periodStart == null) continue;
 
-        if (periodStart.isBefore(start) || periodStart.isAfter(end)) continue;
+        // Status filter: Only approved or paid payroll runs belong on the activity ledger
+        final status = (data['status'] ?? '').toString().toLowerCase().trim();
+        if (status == 'cancelled' || status == 'draft') {
+          continue;
+        }
+
+        // Branch scope filter
+        final docBranches = ExpenseService.normalizeBranchIds(
+            (data['branchIds'] as List? ?? []).map((e) => e.toString()));
+        if (data['branchId'] != null) {
+          docBranches.add(data['branchId'].toString());
+        }
+
+        if (branchIds.isNotEmpty &&
+            !docBranches.any((b) => branchIds.contains(b))) {
+          continue;
+        }
+
+        final runDate = _timestampToDate(
+          data['runAt'] ?? data['startDate'] ?? data['periodStart'] ?? data['createdAt'],
+        );
+        if (runDate == null) continue;
+        if (runDate.isBefore(start) || runDate.isAfter(end)) continue;
 
         final amount = _doubleFromValue(data['totalNetPay'] ?? data['totalCost']);
         if (amount <= 0) continue;
 
         final title = data['title'] ?? 'Monthly Staff Payroll';
-        final staffCount = data['staffCount'] ?? 0;
-        final monthName = data['monthName'] ?? '${periodStart.month}/${periodStart.year}';
+        final staffCount = (data['summaries'] as List?)?.length ?? data['staffCount'] ?? 0;
+        final monthName = data['monthName'] ?? '${runDate.month}/${runDate.year}';
 
         entries.add(LedgerEntry(
           id: 'payroll_${doc.id}',
-          timestamp: periodStart,
+          timestamp: runDate,
           type: LedgerEntryType.payroll,
           title: '$title ($monthName)',
           description: 'Disbursed labour payout for $staffCount staff members',
           amount: amount,
           isDebit: true, // Debit / Labour Cost
-          branchId: branchIds.isNotEmpty ? branchIds.first : null,
+          branchId: docBranches.isNotEmpty ? docBranches.first : (branchIds.isNotEmpty ? branchIds.first : null),
           sourceCollection: 'payroll_runs',
           sourceDocId: doc.id,
-          status: data['status']?.toString() ?? 'completed',
+          status: status.isNotEmpty ? status : 'approved',
           category: 'Labour',
           rawDetails: data,
         ));

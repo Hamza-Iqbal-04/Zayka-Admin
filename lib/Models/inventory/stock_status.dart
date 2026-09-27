@@ -39,11 +39,12 @@ class StockBreakdown {
     required this.status,
   }) : usable = usable ?? available;
 
-  /// Compute the reorder quantity needed to reach PAR level.
-  /// Returns 0 if stock is already at or above PAR.
+  /// Compute the reorder quantity needed to reach PAR level (or reorder point if PAR is not set).
+  /// Returns 0 if stock is already at or above target level.
   double get reorderSuggestion {
-    if (parLevel <= 0) return 0;
-    final deficit = parLevel - (available + inTransit);
+    final target = parLevel > 0 ? parLevel : reorderPoint;
+    if (target <= 0) return 0;
+    final deficit = target - (available + inTransit);
     return deficit > 0 ? deficit : 0;
   }
 
@@ -286,6 +287,7 @@ class StockVariance {
   final double actualClosing;
   final double variance; // actual - theoretical
   final double variancePercent;
+  final bool isClosingEstimated;
 
   const StockVariance({
     required this.ingredientId,
@@ -303,6 +305,7 @@ class StockVariance {
     required this.actualClosing,
     required this.variance,
     required this.variancePercent,
+    this.isClosingEstimated = false,
   });
 
   bool get hasSignificantVariance => variancePercent.abs() > 5.0;

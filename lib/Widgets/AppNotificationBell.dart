@@ -298,24 +298,11 @@ class _NotificationCenterDialogState extends State<_NotificationCenterDialog> {
                       padding: const EdgeInsets.all(14),
                       itemBuilder: (context, index) {
                         final item = visible[index];
-                        final requirement =
-                            FeatureAccessMatrix.requirementForRouteKey(
-                          item.routeKey,
-                        );
-                        final canOpen = item.routeKey.isNotEmpty &&
-                            requirement.allowsOperational(featureService);
                         final isUnread = !item.isReadBy(service.currentUserKey);
                         return _NotificationTile(
                           item: item,
                           isBusy: _busyIds.contains(item.id),
-                          canOpen: canOpen,
-                          disabledOpenLabel:
-                              '${requirement.label} is disabled for this tier',
                           isUnread: isUnread,
-                          onOpen: () => _runItemAction(item.id, () async {
-                            await service.markRead(item.id);
-                            widget.onNavigate(item.routeKey, item.entityId);
-                          }),
                           onRead: () => _runItemAction(
                             item.id,
                             () => service.markRead(item.id),
@@ -417,20 +404,14 @@ class _FilterChip extends StatelessWidget {
 class _NotificationTile extends StatefulWidget {
   final AppNotificationItem item;
   final bool isBusy;
-  final bool canOpen;
-  final String disabledOpenLabel;
   final bool isUnread;
-  final Future<void> Function() onOpen;
   final Future<void> Function() onRead;
   final Future<void> Function() onDismiss;
 
   const _NotificationTile({
     required this.item,
     required this.isBusy,
-    required this.canOpen,
-    required this.disabledOpenLabel,
     required this.isUnread,
-    required this.onOpen,
     required this.onRead,
     required this.onDismiss,
   });
@@ -460,7 +441,6 @@ class _NotificationTileState extends State<_NotificationTile> {
   Widget _buildTile(BuildContext context) {
     final item = widget.item;
     final isBusy = widget.isBusy;
-    final canOpen = widget.canOpen;
     final isUnread = widget.isUnread;
     final colors = context.appColors;
     final severityColor = _severityColor(item.severity);
@@ -646,23 +626,7 @@ class _NotificationTileState extends State<_NotificationTile> {
                                   ? 'Handled by ${item.handledByName.trim()}'
                                   : 'Handled',
                             ),
-                          if (item.routeKey.isNotEmpty)
-                            TextButton.icon(
-                              onPressed: isBusy || !canOpen ? null : widget.onOpen,
-                              icon: Icon(
-                                canOpen
-                                    ? Icons.open_in_new_rounded
-                                    : Icons.block_rounded,
-                                size: 15,
-                              ),
-                              label: Text(canOpen ? 'Open' : 'Disabled'),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                              ),
-                            ),
-                          if (item.routeKey.isNotEmpty && !canOpen)
-                            _MetaPill(label: widget.disabledOpenLabel),
+
                           // isUnread is passed from the parent list, which already
                           // reads it from the watched AppNotificationService —
                           // no in-build context.read needed here.

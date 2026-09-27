@@ -142,7 +142,7 @@ const GCP_LOCATION = process.env.FUNCTION_REGION || 'us-central1';
 // Mismatch = cross-region EventArc → delayed/dropped triggers.
 const FIRESTORE_TRIGGER_REGION = process.env.FIRESTORE_REGION || 'me-central1';
 const QUEUE_NAME = process.env.ASSIGNMENT_QUEUE_NAME || 'assignment-timeout-queue';
-const ASSIGNMENT_TIMEOUT_SECONDS = parseInt(process.env.ASSIGNMENT_TIMEOUT_SECONDS, 10) || 120;
+const ASSIGNMENT_TIMEOUT_SECONDS = parseInt(process.env.ASSIGNMENT_TIMEOUT_SECONDS, 10) || 45;
 const TASK_HANDLER_URL = process.env.TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processAssignmentTask`;
 const KITCHEN_RESPONSE_TIMEOUT_SECONDS = parseInt(process.env.KITCHEN_RESPONSE_TIMEOUT_SECONDS, 10) || 30;
 const KITCHEN_TASK_HANDLER_URL = process.env.KITCHEN_TASK_HANDLER_URL || `https://${GCP_LOCATION}-${GCP_PROJECT_ID}.cloudfunctions.net/processKitchenResponseTask`;
@@ -239,6 +239,99 @@ function toRafeeqHttpsError(error) {
 const MAX_TRIED_RIDERS = parseInt(process.env.MAX_TRIED_RIDERS, 10) || 5;  // Max riders to try before manual assignment
 const MAX_WORKFLOW_MINUTES = parseInt(process.env.MAX_WORKFLOW_MINUTES, 10) || 30;  // Max time for entire assignment workflow
 const MAX_SEARCH_RETRIES = parseInt(process.env.MAX_SEARCH_RETRIES, 10) || 5;  // Max retries when no riders available
+
+/**
+ * Dynamically fetch Rider Auto-Assignment settings from Firestore config documents.
+ * Priority: order override > config/rider_assignment_settings > config/rider_assignment > settings/rider_assignment > settings/rider_assignment_config > defaults.
+ */
+async function getRiderAssignmentConfig(branchId = null, orderData = null) {
+    const defaults = {
+        autoAssignEnabled: true,
+        maxTriedRiders: 5,
+        assignmentTimeoutSeconds: 45,
+        useRafeeqPrimary: false,
+        triggerPoint: 'preparing',
+        fallbackToManual: true,
+    };
+
+    try {
+        let configData = null;
+
+        // 1. If branchId is provided, check for branch-specific config document first
+        if (branchId) {
+            const branchDocRefs = [
+                db.collection('config').doc(`rider_assignment_settings_branch_${branchId}`),
+                db.collection('settings').doc(`rider_assignment_${branchId}`),
+                db.collection('Branch').doc(branchId).collection('config').doc('rider_assignment'),
+            ];
+            for (const docRef of branchDocRefs) {
+                const snap = await docRef.get();
+                if (snap.exists && snap.data()) {
+                    configData = snap.data();
+                    break;
+                }
+            }
+        }
+
+        // 2. Fall back to global config (with branchOverrides map support)
+        if (!configData) {
+            const docRefs = [
+                db.collection('config').doc('rider_assignment_settings'),
+                db.collection('config').doc('rider_assignment'),
+                db.collection('settings').doc('rider_assignment'),
+                db.collection('settings').doc('rider_assignment_config'),
+            ];
+
+            for (const docRef of docRefs) {
+                const snap = await docRef.get();
+                if (snap.exists && snap.data()) {
+                    const data = snap.data();
+                    if (branchId && data.branchOverrides && data.branchOverrides[branchId]) {
+                        configData = { ...data, ...data.branchOverrides[branchId] };
+                    } else {
+                        configData = data;
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 3. Allow direct payload overrides from orderData
+        if (orderData) {
+            if (orderData.riderAssignmentConfig) {
+                configData = { ...(configData || {}), ...orderData.riderAssignmentConfig };
+            } else if (orderData.assignmentTimeoutSeconds || orderData.timeoutSeconds) {
+                configData = {
+                    ...(configData || {}),
+                    assignmentTimeoutSeconds: orderData.assignmentTimeoutSeconds || orderData.timeoutSeconds,
+                    maxTriedRiders: orderData.maxTriedRiders || orderData.maxRiders,
+                };
+            }
+        }
+
+        if (configData) {
+            const autoAssignEnabled = configData.autoAssignEnabled ?? configData.enabled ?? configData.isAutoAssignEnabled ?? defaults.autoAssignEnabled;
+            const maxTriedRiders = parseInt(configData.maxTriedRiders ?? configData.maxRiders ?? configData.maxAttempts ?? defaults.maxTriedRiders, 10);
+            const assignmentTimeoutSeconds = parseInt(configData.assignmentTimeoutSeconds ?? configData.timeoutSeconds ?? configData.timeout ?? defaults.assignmentTimeoutSeconds, 10);
+            const useRafeeqPrimary = configData.useRafeeqPrimary ?? configData.rafeeqPrimary ?? defaults.useRafeeqPrimary;
+            const triggerPoint = (configData.triggerPoint ?? configData.trigger_point ?? defaults.triggerPoint).toString().toLowerCase();
+            const fallbackToManual = configData.fallbackToManual ?? defaults.fallbackToManual;
+
+            return {
+                autoAssignEnabled: autoAssignEnabled === true || autoAssignEnabled === 'true',
+                maxTriedRiders: !isNaN(maxTriedRiders) && maxTriedRiders > 0 ? maxTriedRiders : defaults.maxTriedRiders,
+                assignmentTimeoutSeconds: !isNaN(assignmentTimeoutSeconds) && assignmentTimeoutSeconds >= 10 ? assignmentTimeoutSeconds : defaults.assignmentTimeoutSeconds,
+                useRafeeqPrimary: useRafeeqPrimary === true || useRafeeqPrimary === 'true',
+                triggerPoint: triggerPoint || defaults.triggerPoint,
+                fallbackToManual: fallbackToManual === true || fallbackToManual === 'true',
+            };
+        }
+    } catch (err) {
+        logger.warn('Error fetching rider assignment config, using defaults:', err);
+    }
+
+    return defaults;
+}
 
 
 // --- STATUS CONSTANTS (Standardized) ---
@@ -631,15 +724,57 @@ function branchStockMapHasKey(data, fieldName, branchId) {
     return !!(map && typeof map === 'object' && Object.prototype.hasOwnProperty.call(map, branchId));
 }
 
+function isBatchExpired(batch, nowMs) {
+    if (!batch || batch.status === 'expired') return true;
+    const rawExpiry = batch.expiryDate;
+    if (!rawExpiry || batch.status === 'unknown_expiry') return false;
+    let expiryDate = null;
+    if (typeof rawExpiry.toDate === 'function') {
+        expiryDate = rawExpiry.toDate();
+    } else if (typeof rawExpiry === 'string' || typeof rawExpiry === 'number') {
+        expiryDate = new Date(rawExpiry);
+    }
+    if (!expiryDate || isNaN(expiryDate.getTime())) return false;
+    if (expiryDate.getHours() === 0 && expiryDate.getMinutes() === 0 && expiryDate.getSeconds() === 0) {
+        expiryDate.setHours(23, 59, 59, 999);
+    }
+    return expiryDate.getTime() < nowMs;
+}
+
 function branchStockOnHand(data, branchId) {
+    let rawStock = 0;
     if (branchStockMapHasKey(data, 'branchStocks', branchId)) {
-        return branchStockValue(data, 'branchStocks', branchId);
+        rawStock = branchStockValue(data, 'branchStocks', branchId);
+    } else {
+        const branchIds = normalizeIdList(data?.branchIds);
+        if (branchIds.length <= 1 || branchIds.includes(branchId)) {
+            rawStock = safeStockNumber(data?.currentStock);
+        }
     }
-    const branchIds = normalizeIdList(data?.branchIds);
-    if (branchIds.length <= 1 || branchIds.includes(branchId)) {
-        return safeStockNumber(data?.currentStock);
+
+    if (data?.isPerishable === true) {
+        const batchesMap = data?.branchExpiryBatches;
+        if (batchesMap && Array.isArray(batchesMap[branchId])) {
+            const nowMs = Date.now();
+            let usableTotal = 0;
+            for (const batch of batchesMap[branchId]) {
+                const qty = safeStockNumber(batch?.quantity);
+                if (qty <= 0) continue;
+                if (!isBatchExpired(batch, nowMs)) {
+                    usableTotal += qty;
+                }
+            }
+            return usableTotal;
+        }
+        if (data?.expiryDate) {
+            const nowMs = Date.now();
+            if (isBatchExpired({ expiryDate: data.expiryDate }, nowMs)) {
+                return 0;
+            }
+        }
     }
-    return 0;
+
+    return rawStock;
 }
 
 function branchStockReserved(data, branchId, branchData) {
@@ -667,6 +802,33 @@ function isIngredientUsableForBranch(ingredientData, branchId) {
     if (ingredientBranches.includes(branchId)) return true;
     const stockMap = ingredientData.branchStocks || {};
     return Object.prototype.hasOwnProperty.call(stockMap, branchId);
+}
+
+function getSellablePortionStock(data, branchId) {
+    if (!branchId || !data) return 0;
+    const expiryMap = data.branchPortionExpiry;
+    if (expiryMap && expiryMap[branchId]) {
+        const expiryRaw = expiryMap[branchId];
+        let expiryDate = null;
+        if (expiryRaw && typeof expiryRaw.toDate === 'function') {
+            expiryDate = expiryRaw.toDate();
+        } else if (typeof expiryRaw === 'string' || typeof expiryRaw === 'number') {
+            expiryDate = new Date(expiryRaw);
+        }
+        if (expiryDate && !isNaN(expiryDate.getTime()) && Date.now() > expiryDate.getTime()) {
+            return 0;
+        }
+    }
+    const stocksMap = data.branchPortionStocks;
+    if (!stocksMap || !stocksMap[branchId]) return 0;
+    const branchPools = stocksMap[branchId];
+    if (branchPools && typeof branchPools === 'object') {
+        const qty = safeStockNumber(branchPools.pos_sale);
+        return qty > 0 ? qty : 0;
+    } else if (typeof branchPools === 'number') {
+        return branchPools > 0 ? branchPools : 0;
+    }
+    return 0;
 }
 
 function hasExplicitManualOutOfStockField(data) {
@@ -738,6 +900,18 @@ function evaluateMenuAvailabilityForBranch({
         };
     }
 
+    const portionStock = getSellablePortionStock(menuData, branchId);
+    if (portionStock >= effectiveQuantity) {
+        return {
+            isSellable: true,
+            isIngredientOutOfStock: false,
+            severity: 'ok',
+            blockedBy: 'none',
+            reason: `Available from prepared portion stock (${portionStock} available).`,
+            possibleServings: Math.floor(portionStock),
+        };
+    }
+
     const lines = recipeIngredientLines(recipeData).filter((line) => {
         return (line?.ingredientId || '').toString().trim() && safeStockNumber(line?.quantity) > 0;
     });
@@ -803,12 +977,16 @@ function evaluateMenuAvailabilityForBranch({
 
         if (available < convertedRequired) {
             const deficit = Math.max(0, convertedRequired - available);
+            let reason = `${ingredientName} has ${available.toFixed(2)} ${ingredientUnit} available, needs ${convertedRequired.toFixed(2)} ${ingredientUnit}. Short by ${deficit.toFixed(2)} ${ingredientUnit}.`;
+            if (ingredient.isPerishable === true && onHand <= 0) {
+                reason = `All stock of ${ingredientName} has expired or is depleted.`;
+            }
             return {
                 isSellable: false,
                 isIngredientOutOfStock: true,
                 severity: 'out',
                 blockedBy: 'ingredient_stock',
-                reason: `${ingredientName} has ${available.toFixed(2)} ${ingredientUnit} available, needs ${convertedRequired.toFixed(2)} ${ingredientUnit}. Short by ${deficit.toFixed(2)} ${ingredientUnit}.`,
+                reason,
                 affectedIngredientId: ingredientId,
                 affectedIngredientName: ingredientName,
                 possibleServings: possibleServings ?? 0,
@@ -1203,6 +1381,9 @@ function relevantIngredientAvailabilityData(data) {
         unit: source.unit || '',
         isActive: source.isActive !== false,
         isGlobal: source.isGlobal === true,
+        isPerishable: source.isPerishable === true,
+        expiryDate: source.expiryDate || null,
+        branchExpiryBatches: source.branchExpiryBatches || {},
         branchIds: normalizeIdList(source.branchIds),
         branchStocks: source.branchStocks || {},
         branchReservedStocks: source.branchReservedStocks || {},
@@ -3254,16 +3435,53 @@ async function scheduleKitchenResponseTimeoutTask(orderId, data) {
  * =============================================================================
  */
 exports.startAssignmentWorkflowV2 = onDocumentUpdated(
-    { document: "Orders/{orderId}", region: FIRESTORE_TRIGGER_REGION },
+    { document: "Orders/{orderId}", region: FIRESTORE_TRIGGER_REGION, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" },
     async (event) => {
         const beforeData = event.data.before.data();
         const afterData = event.data.after.data();
         const orderId = event.params.orderId;
         // ── DIAG: full trigger fingerprint for every invocation ──────────────
         const _diagInvocationTs = new Date().toISOString();
-        const statusBecamePreparing = beforeData.status !== 'preparing' && afterData.status === 'preparing';
-        const manualTrigger = !beforeData.autoAssignStarted && afterData.autoAssignStarted;
-        logger.log(`[${orderId}] DIAG_INVOKE ts=${_diagInvocationTs} beforeStatus=${beforeData.status ?? 'undefined'} afterStatus=${afterData.status ?? 'undefined'} statusBecamePreparing=${statusBecamePreparing} manualTrigger=${manualTrigger} _cloudFunctionUpdate=${afterData._cloudFunctionUpdate ?? false} riderId=${afterData.riderId ?? ''} autoAssignStartedBefore=${!!beforeData.autoAssignStarted} autoAssignStartedAfter=${!!afterData.autoAssignStarted}`);
+        // manualTrigger fires when:
+        //   (a) autoAssignStarted goes from unset → set  (start_auto on a fresh order)
+        //   (b) autoAssignRestartAt changes              (restart_auto on an in-progress order)
+        // Case (b) is required because autoAssignStarted may already be set from a prior attempt,
+        // so comparing before/after for autoAssignStarted would yield no change.
+        const _restartTokenChanged =
+            afterData.autoAssignRestartAt &&
+            (beforeData.autoAssignRestartAt?.seconds !== afterData.autoAssignRestartAt?.seconds);
+        const manualTrigger = (!beforeData.autoAssignStarted && afterData.autoAssignStarted) || _restartTokenChanged;
+
+        // Fetch dynamic rider assignment configuration
+        const targetBranchId = primaryBranchId(afterData);
+        const assignConfig = await getRiderAssignmentConfig(targetBranchId, afterData);
+        const currentTimeout = assignConfig.assignmentTimeoutSeconds || ASSIGNMENT_TIMEOUT_SECONDS;
+        const currentMaxTried = assignConfig.maxTriedRiders || MAX_TRIED_RIDERS;
+
+        // Check auto assign enabled setting
+        if (!assignConfig.autoAssignEnabled) {
+            logger.log(`[${orderId}] DIAG_EXIT autoAssignEnabled=false in settings`);
+            // Only set manual assignment for fresh orders entering 'preparing' or 'pending' stage.
+            // NEVER overwrite orders that are already 'prepared', 'rider_assigned', 'pickedUp', or terminal!
+            const isFreshUnassigned = (afterData.status === STATUS.PREPARING || afterData.status === STATUS.PENDING) && !afterData.riderId;
+            if (isFreshUnassigned && afterData.status !== STATUS.NEEDS_ASSIGNMENT) {
+                await markOrderForManualAssignment(orderId, 'Auto-assignment disabled in settings');
+            }
+            return null;
+        }
+
+        // Evaluate trigger condition based on configured triggerPoint
+        const configuredTrigger = (assignConfig.triggerPoint || 'preparing').toLowerCase();
+        let statusMatchesTrigger = false;
+        if (configuredTrigger === 'placed' || configuredTrigger === 'pending') {
+            statusMatchesTrigger = beforeData.status !== 'pending' && beforeData.status !== 'placed' && (afterData.status === 'pending' || afterData.status === 'placed');
+        } else if (configuredTrigger === 'ready_for_pickup' || configuredTrigger === 'prepared' || configuredTrigger === 'on_prepared') {
+            statusMatchesTrigger = beforeData.status !== 'prepared' && beforeData.status !== 'ready_for_pickup' && (afterData.status === 'prepared' || afterData.status === 'ready_for_pickup');
+        } else {
+            statusMatchesTrigger = beforeData.status !== 'preparing' && afterData.status === 'preparing';
+        }
+
+        logger.log(`[${orderId}] DIAG_INVOKE ts=${_diagInvocationTs} beforeStatus=${beforeData.status ?? 'undefined'} afterStatus=${afterData.status ?? 'undefined'} statusMatchesTrigger=${statusMatchesTrigger} manualTrigger=${manualTrigger} configuredTrigger=${configuredTrigger} timeout=${currentTimeout}s maxTried=${currentMaxTried}`);
 
         // --- GUARD 1: Only Delivery Orders ---
         const rawOrderType = afterData.Order_type || afterData.orderType || afterData.type || '';
@@ -3310,13 +3528,13 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
         }
 
         // --- TRIGGER CONDITIONS ---
-        if (!statusBecamePreparing && !manualTrigger) {
-            logger.log(`[${orderId}] DIAG_EXIT guard=5_no_trigger_condition statusBecamePreparing=${statusBecamePreparing} manualTrigger=${manualTrigger}`);
+        if (!statusMatchesTrigger && !manualTrigger) {
+            logger.log(`[${orderId}] DIAG_EXIT guard=5_no_trigger_condition statusMatchesTrigger=${statusMatchesTrigger} manualTrigger=${manualTrigger}`);
             return null;
         }
 
-        logger.log(`[${orderId}] DIAG_PROCEED trigger=${statusBecamePreparing ? 'status_change' : 'manual'} ts=${_diagInvocationTs}`);
-        logger.log(`🚀 [${orderId}] STARTING AUTO-ASSIGNMENT WORKFLOW (trigger: ${statusBecamePreparing ? 'status_change' : 'manual'})`);
+        logger.log(`[${orderId}] DIAG_PROCEED trigger=${statusMatchesTrigger ? configuredTrigger : 'manual'} ts=${_diagInvocationTs}`);
+        logger.log(`🚀 [${orderId}] STARTING AUTO-ASSIGNMENT WORKFLOW (trigger: ${statusMatchesTrigger ? configuredTrigger : 'manual'})`);
 
         let lockedRiderId = null; // Track rider we lock for cleanup on error
 
@@ -3548,15 +3766,33 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                     return { success: false, reason: `already evaluating offer: ${riderData.currentOfferOrderId}` };
                 }
 
+                // Extract branchIds array and format address/payment fields
+                const effectiveBranchIds = orderBranchIds(afterData).length > 0
+                    ? orderBranchIds(afterData)
+                    : [targetBranchId];
+                const isPaidOrder = afterData.isPaid === true ||
+                    normalizeStatus(afterData.paymentStatus) === 'paid' ||
+                    normalizeStatus(afterData.status) === 'paid';
+                const formattedAddrStr = (afterData.address || afterData.fullAddress || afterData.customerAddress ||
+                    (typeof afterData.deliveryAddress === 'string' ? afterData.deliveryAddress : (afterData.deliveryAddress?.fullAddress || afterData.deliveryAddress?.address || afterData.deliveryAddress?.street || ''))).toString().trim();
+
                 // Create assignment record
                 const assignmentData = {
                     orderId: orderId,
-                    branchIds: [targetBranchId],
+                    branchId: targetBranchId,
+                    branchIds: effectiveBranchIds,
                     riderId: nextRider.riderId,
                     status: 'pending',
+                    isPaid: isPaidOrder,
+                    paymentStatus: isPaidOrder ? 'paid' : 'unpaid',
+                    address: formattedAddrStr,
+                    fullAddress: formattedAddrStr,
+                    deliveryAddress: afterData.deliveryAddress || { street: formattedAddrStr, fullAddress: formattedAddrStr },
                     createdAt: FieldValue.serverTimestamp(),
                     workflowStartedAt: FieldValue.serverTimestamp(),
-                    expiresAt: new Date(Date.now() + ASSIGNMENT_TIMEOUT_SECONDS * 1000),
+                    expiresAt: new Date(Date.now() + currentTimeout * 1000),
+                    maxTriedRiders: currentMaxTried,
+                    timeoutSeconds: currentTimeout,
                     triedRiders: [nextRider.riderId],
                     notificationSent: false,
                     retryCount: 0,
@@ -3597,16 +3833,16 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             // ============================================================
             // STEP 5: SEND FCM NOTIFICATION
             // ============================================================
-            const fcmSent = await sendAssignmentFCM(lockedRiderId, orderId, afterData);
+            const fcmSent = await sendAssignmentFCM(lockedRiderId, orderId, afterData, currentTimeout);
             if (!fcmSent) {
                 logger.warn(`[${orderId}] FCM failed but continuing with assignment`);
             }
 
             // ============================================================
-            // STEP 6: SCHEDULE TIMEOUT TASK (120 seconds)
+            // STEP 6: SCHEDULE TIMEOUT TASK (configured timeout seconds)
             // ============================================================
             try {
-                await createAssignmentTask(orderId, lockedRiderId, ASSIGNMENT_TIMEOUT_SECONDS);
+                await createAssignmentTask(orderId, lockedRiderId, currentTimeout);
             } catch (taskError) {
                 logger.error(`[${orderId}] ❌ Failed to create timeout task: ${taskError.message}`);
                 // CRITICAL: If task creation fails, rider stays locked forever!
@@ -3615,7 +3851,7 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
                 // The cleanupStaleAssignments scheduled function will handle this
             }
 
-            logger.log(`[${orderId}] ✅ Assignment workflow started. Rider ${lockedRiderId} has ${ASSIGNMENT_TIMEOUT_SECONDS}s to respond.`);
+            logger.log(`[${orderId}] ✅ Assignment workflow started. Rider ${lockedRiderId} has ${currentTimeout}s to respond.`);
 
             // ============================================================
             // STEP 7: LOG ASSIGNMENT EVENTS (fire-and-forget)
@@ -3623,14 +3859,14 @@ exports.startAssignmentWorkflowV2 = onDocumentUpdated(
             const riderName = await resolveRiderName(lockedRiderId);
             logAssignmentEvent(orderId, 'workflow_started', {
                 branchIds: [targetBranchId],
-                trigger: statusBecamePreparing ? 'status_change' : 'manual',
+                trigger: statusMatchesTrigger ? configuredTrigger : 'manual',
             });
             logAssignmentEvent(orderId, 'rider_offered', {
                 riderId: lockedRiderId,
                 riderName,
                 attemptNumber: 1,
                 distance: nextRider.distance?.toFixed(2) || 'N/A',
-                timeoutSeconds: ASSIGNMENT_TIMEOUT_SECONDS,
+                timeoutSeconds: currentTimeout,
             });
 
             // ============================================================
@@ -4215,6 +4451,9 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
                 const doc = await transaction.get(docRef);
                 if (doc.exists) return;
 
+                const staffSnap = await transaction.get(db.collection('staff').doc(safeDocIdSegment(staffId)));
+                if (staffSnap.exists && staffSnap.data()?.isActive === false) return;
+
                 transaction.set(docRef, {
                     staffId,
                     staffEmail: sd.staffEmail || staffId,
@@ -4246,6 +4485,7 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
         const cutoffTimestamp = admin.firestore.Timestamp.fromDate(cutoff.toJSDate());
 
         const openSessionsSnap = await db.collection('attendance')
+            .where('clockOut', '==', null)
             .where('clockIn', '<=', cutoffTimestamp)
             .limit(100)
             .get();
@@ -4259,7 +4499,8 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
             if (d.status === 'absent') continue;
             if (isPayrollLocked(d)) continue;
 
-            const clockInDt = DateTime.fromJSDate(d.clockIn.toDate()).setZone('Asia/Qatar');
+            const activeClockInField = d.activeClockIn || d.clockIn;
+            const clockInDt = DateTime.fromJSDate(activeClockInField.toDate ? activeClockInField.toDate() : new Date(activeClockInField)).setZone('Asia/Qatar');
             let autoClockOut;
             const scheduledEnd = d.scheduledEnd || '';
             const scheduledStart = d.scheduledStart || '';
@@ -4313,7 +4554,7 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
                 }
             }
 
-            const finalStatus = isSuspicious ? 'suspicious' : updatedStatus;
+            const finalStatus = 'auto_closed';
             const docRef = sessionDoc.ref;
 
             await db.runTransaction(async (transaction) => {
@@ -4323,15 +4564,98 @@ exports.autoManageAttendance = onSchedule("every 5 minutes", async (event) => {
                 if (freshData.clockOut !== null && freshData.clockOut !== undefined) return;
                 if (isPayrollLocked(freshData)) return;
 
-                transaction.update(docRef, {
-                    clockOut: admin.firestore.Timestamp.fromDate(autoClockOut.toJSDate()),
-                    totalHoursWorked,
+                const autoClockOutTimestamp = admin.firestore.Timestamp.fromDate(autoClockOut.toJSDate());
+
+                // Auto-close break if staff was on break
+                let additionalBreakMinutes = 0;
+                let updatedBreaks = Array.isArray(freshData.breaks) ? [...freshData.breaks] : [];
+                if (freshData.isOnBreak === true && freshData.currentBreakStart) {
+                    try {
+                        const breakStartDt = freshData.currentBreakStart.toDate ? freshData.currentBreakStart.toDate() : new Date(freshData.currentBreakStart);
+                        const breakDiffMinutes = Math.floor((autoClockOut.toJSDate().getTime() - breakStartDt.getTime()) / 60000);
+                        additionalBreakMinutes = Math.max(0, Math.min(720, breakDiffMinutes));
+                        updatedBreaks.push({
+                            start: freshData.currentBreakStart,
+                            end: autoClockOutTimestamp,
+                            type: freshData.currentBreakType || 'meal',
+                            durationMinutes: additionalBreakMinutes,
+                            note: 'Auto-closed at auto clock-out',
+                        });
+                    } catch (err) {
+                        logger.warn(`Failed to parse currentBreakStart for ${docRef.id}:`, err);
+                    }
+                }
+
+                // Deduct all breaks belonging to this session (Qatar Labor Law Article 73 compliance)
+                let sessionBreakMinutes = 0;
+                const sessionStartMs = clockInDt.toJSDate().getTime();
+                for (const b of updatedBreaks) {
+                    if (b.start) {
+                        const bStartDt = b.start.toDate ? b.start.toDate() : new Date(b.start);
+                        if (bStartDt.getTime() >= sessionStartMs - 60000) {
+                            sessionBreakMinutes += (b.durationMinutes || 0);
+                        }
+                    }
+                }
+                const totalBreakMinutes = updatedBreaks.reduce((acc, b) => acc + (b.durationMinutes || 0), 0);
+                const sessionBreakHours = sessionBreakMinutes / 60.0;
+                const activeSessionNetHours = Math.max(0.0, rawHours - sessionBreakHours);
+
+                // Handle sessions array if present (split shifts)
+                let updatedSessions = Array.isArray(freshData.sessions) ? JSON.parse(JSON.stringify(freshData.sessions)) : [];
+                let cumulativeHours = 0.0;
+                if (updatedSessions.length > 0) {
+                    const lastIdx = updatedSessions.length - 1;
+                    const activeSession = updatedSessions[lastIdx];
+                    if (activeSession && (!activeSession.clockOut)) {
+                        activeSession.clockOut = autoClockOutTimestamp;
+                        activeSession.totalHoursWorked = activeSessionNetHours;
+                        activeSession.totalBreakMinutes = sessionBreakMinutes;
+                        activeSession.earlyLeaveMinutes = earlyLeaveMinutes;
+                        activeSession.overtimeMinutes = overtimeMinutes;
+                        activeSession.status = finalStatus;
+                    }
+                    cumulativeHours = updatedSessions.reduce((acc, s) => acc + (typeof s.totalHoursWorked === 'number' ? s.totalHoursWorked : 0), 0.0);
+                } else {
+                    cumulativeHours = activeSessionNetHours;
+                }
+
+                let finalHoursWorked = cumulativeHours;
+                let sessionSuspicious = isSuspicious;
+                if (cumulativeHours > maxHoursPerDay) {
+                    finalHoursWorked = maxHoursPerDay;
+                    sessionSuspicious = true;
+                }
+
+                const resolvedStatus = 'auto_closed';
+
+                const updatePayload = {
+                    clockOut: autoClockOutTimestamp,
+                    totalHoursWorked: finalHoursWorked,
+                    netHoursWorked: finalHoursWorked,
                     earlyLeaveMinutes,
                     overtimeMinutes,
-                    status: finalStatus,
-                    isSuspicious,
+                    status: 'auto_closed',
+                    isSuspicious: sessionSuspicious,
+                    requiresReview: true,
+                    autoClosedAt: FieldValue.serverTimestamp(),
+                    autoCloseReason: 'Session exceeded 24-hour limit without manual clock-out',
+                    isAutoClosed: true,
+                    isOnBreak: false,
+                    currentBreakStart: FieldValue.delete(),
+                    currentBreakType: FieldValue.delete(),
+                    currentBreakNote: FieldValue.delete(),
+                    breaks: updatedBreaks,
+                    totalBreakMinutes,
+                    activeSessionIndex: FieldValue.delete(),
+                    activeClockIn: FieldValue.delete(),
                     note: `Auto force-closed: session open > ${maxOpenHours} h without clock-out.`,
-                });
+                };
+                if (updatedSessions.length > 0) {
+                    updatePayload.sessions = updatedSessions;
+                }
+
+                transaction.update(docRef, updatePayload);
                 closedCount++;
                 logger.log(`🔒 [AutoClose] Force-closed stale session for ${freshData.staffName || freshData.staffId}`);
             });
@@ -4594,7 +4918,7 @@ exports.processKitchenResponseTask = onRequest({ region: GCP_LOCATION }, async (
     }
 });
 
-exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, res) => {
+exports.processAssignmentTask = onRequest({ region: GCP_LOCATION, serviceAccount: "21940943998-compute@developer.gserviceaccount.com" }, async (req, res) => {
     // ===============================================================
     // SECURITY: Input Validation Schema
     // ===============================================================
@@ -4880,6 +5204,9 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         }
 
         const assignData = assignDoc.data();
+        const assignConfig = await getRiderAssignmentConfig(primaryBranchId(assignData || orderData), orderData);
+        const currentMaxTried = assignData.maxTriedRiders || assignConfig.maxTriedRiders || MAX_TRIED_RIDERS;
+        const currentTimeout = assignData.timeoutSeconds || assignConfig.assignmentTimeoutSeconds || ASSIGNMENT_TIMEOUT_SECONDS;
 
         // ============================================================
         // WORKFLOW TIMEOUT CHECK: Prevent infinite assignment loops
@@ -4899,10 +5226,10 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         // MAX RIDERS CHECK: Prevent trying too many riders
         // ============================================================
         const triedCount = (assignData.triedRiders || []).length;
-        if (triedCount >= MAX_TRIED_RIDERS) {
-            logger.warn(`[${sanitizedOrderId}] 🚫 MAX RIDERS LIMIT (${triedCount}/${MAX_TRIED_RIDERS}). Moving to manual.`);
+        if (triedCount >= currentMaxTried) {
+            logger.warn(`[${sanitizedOrderId}] 🚫 MAX RIDERS LIMIT (${triedCount}/${currentMaxTried}). Moving to manual.`);
             await unlockRider(assignData.riderId, sanitizedOrderId);
-            await markOrderForManualAssignment(sanitizedOrderId, `Max ${MAX_TRIED_RIDERS} riders tried - moving to manual`);
+            await markOrderForManualAssignment(sanitizedOrderId, `Max ${currentMaxTried} riders tried - moving to manual`);
             await assignRef.delete();
             return res.status(200).json({ message: 'Max Riders Tried - Manual Assignment' });
         }
@@ -4939,7 +5266,9 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                         status: 'pending',
                         triedRiders: [...(assignData.triedRiders || []), nextRider.riderId],
                         createdAt: FieldValue.serverTimestamp(),
-                        expiresAt: new Date(Date.now() + ASSIGNMENT_TIMEOUT_SECONDS * 1000),
+                        expiresAt: new Date(Date.now() + currentTimeout * 1000),
+                        maxTriedRiders: currentMaxTried,
+                        timeoutSeconds: currentTimeout,
                         notificationSent: false,
                     });
 
@@ -4963,10 +5292,10 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                 const orderData = freshOrderDoc.exists ? freshOrderDoc.data() : orderDoc.data();
 
                 // 🔔 Send notification to rider
-                await sendAssignmentFCM(nextRider.riderId, sanitizedOrderId, orderData);
+                await sendAssignmentFCM(nextRider.riderId, sanitizedOrderId, orderData, currentTimeout);
 
                 // Schedule timeout task
-                await createAssignmentTask(sanitizedOrderId, nextRider.riderId, ASSIGNMENT_TIMEOUT_SECONDS);
+                await createAssignmentTask(sanitizedOrderId, nextRider.riderId, currentTimeout);
 
                 logger.log(`[${sanitizedOrderId}] ✅ Retry successful! Rider ${nextRider.riderId} locked and notified`);
                 return res.status(200).json({ message: 'Retry Successful - Rider Assigned' });
@@ -5059,7 +5388,9 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
                 status: 'pending',
                 triedRiders: [...assignData.triedRiders, nextRider.riderId],
                 createdAt: FieldValue.serverTimestamp(),
-                expiresAt: new Date(Date.now() + ASSIGNMENT_TIMEOUT_SECONDS * 1000),
+                expiresAt: new Date(Date.now() + currentTimeout * 1000),
+                maxTriedRiders: currentMaxTried,
+                timeoutSeconds: currentTimeout,
                 notificationSent: false,
             });
 
@@ -5083,12 +5414,12 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
         const freshOrderData = freshOrderDoc.exists ? freshOrderDoc.data() : orderDoc.data();
 
         // 🔔 Send notification to the new rider
-        await sendAssignmentFCM(nextRider.riderId, sanitizedOrderId, freshOrderData);
+        await sendAssignmentFCM(nextRider.riderId, sanitizedOrderId, freshOrderData, currentTimeout);
 
         // Schedule timeout for new rider
-        await createAssignmentTask(sanitizedOrderId, nextRider.riderId, ASSIGNMENT_TIMEOUT_SECONDS);
+        await createAssignmentTask(sanitizedOrderId, nextRider.riderId, currentTimeout);
 
-        logger.log(`[${sanitizedOrderId}] ✅ Retrying with rider ${nextRider.riderId} (try ${triedCount + 1}/${MAX_TRIED_RIDERS}) - locked and notified`);
+        logger.log(`[${sanitizedOrderId}] ✅ Retrying with rider ${nextRider.riderId} (try ${triedCount + 1}/${currentMaxTried}) - locked and notified`);
 
         // 📝 Log new rider offer event
         logAssignmentEvent(sanitizedOrderId, 'rider_offered', {
@@ -5096,7 +5427,7 @@ exports.processAssignmentTask = onRequest({ region: GCP_LOCATION }, async (req, 
             riderName: await resolveRiderName(nextRider.riderId),
             attemptNumber: triedCount + 1,
             distance: nextRider.distance?.toFixed(2) || 'N/A',
-            timeoutSeconds: ASSIGNMENT_TIMEOUT_SECONDS,
+            timeoutSeconds: currentTimeout,
         });
 
         return res.status(200).json({ message: 'Retrying with next rider' });
@@ -5417,6 +5748,9 @@ async function unlockRider(riderId, orderId) {
         await db.collection('staff').doc(riderId).update({
             'isAvailable': true,
             'status': 'online',
+            'driverStatus': 'online',
+            'assignedOrderId': '',
+            'currentOrderId': FieldValue.delete(),
             'currentOfferOrderId': FieldValue.delete()
         });
         logger.log(`[${orderId}] ✅ Unlocked rider ${riderId} (set to available/online)`);
@@ -5511,11 +5845,28 @@ async function markOrderForManualAssignment(orderId, reason, riderToUnlock = nul
             return;
         }
 
-        if (isTerminalStatus(orderData.status)) {
+        const currentStatusNorm = (orderData.status || '').toString().toLowerCase();
+        const nonOverwritableStatuses = new Set([
+            'prepared',
+            'rider_assigned',
+            'pickedup',
+            'picked_up',
+            'delivered',
+            'cancelled',
+            'canceled',
+            'paid',
+            'collected',
+            'refunded'
+        ]);
+
+        if (nonOverwritableStatuses.has(currentStatusNorm) || isTerminalStatus(orderData.status)) {
             await orderRef.update({
                 'autoAssignStarted': FieldValue.delete(),
+                'assignmentNotes': reason,
+                'senditDispatching': false,
+                'senditStartedAt': FieldValue.delete(),
             });
-            logger.log(`[${orderId}] ✅ Skipped manual queue because order is terminal (${orderData.status})`);
+            logger.log(`[${orderId}] ✅ Preserved order status (${orderData.status}) while updating assignment notes`);
             return;
         }
 
@@ -6103,8 +6454,8 @@ function _calculateDistance(lat1, lon1, lat2, lon2) {
  * @param {string} orderId - The order ID
  * @param {object} orderData - Order data for notification content
  */
-async function sendAssignmentFCM(riderId, orderId, orderData) {
-    logger.log(`[${orderId}] 📤 PREPARING FCM (V1) for rider ${riderId}...`);
+async function sendAssignmentFCM(riderId, orderId, orderData, timeoutSeconds = ASSIGNMENT_TIMEOUT_SECONDS) {
+    logger.log(`[${orderId}] 📤 PREPARING FCM (V1) for rider ${riderId} (timeout: ${timeoutSeconds}s)...`);
     try {
         // BUG FIX: Check notificationSent flag FIRST to prevent duplicate FCM
         const assignDoc = await db.collection('rider_assignments').doc(orderId).get();
@@ -6138,6 +6489,9 @@ async function sendAssignmentFCM(riderId, orderId, orderData) {
         const attemptNumber = assignData?.triedRiders?.length || 1;
         const customerName = orderData?.customerName || 'Customer';
         const orderTotal = `${orderData?.totalAmount || 0} ${orderData?.currency || 'QAR'}`;
+        const timeoutText = timeoutSeconds >= 60
+            ? `${Math.round(timeoutSeconds / 60)} min`
+            : `${timeoutSeconds} seconds`;
 
         // V1 API PAYLOAD - PLATFORM SPECIFIC
         // Avoiding top-level 'notification' to ensure precise control and prevent duplicates
@@ -6147,11 +6501,17 @@ async function sendAssignmentFCM(riderId, orderId, orderData) {
             data: {
                 type: 'auto_assignment',
                 title: `🚨 Offer ${attemptNumber}: New Order!`,
-                body: `Tap quickly! You have 2 minutes to accept. ${orderTotal}`,
+                body: `Tap quickly! You have ${timeoutText} to accept. ${orderTotal}`,
                 orderId: orderId,
-                timeoutSeconds: String(ASSIGNMENT_TIMEOUT_SECONDS),
+                timeoutSeconds: String(timeoutSeconds),
                 attemptNumber: String(attemptNumber),
                 customerName: customerName,
+                isPaid: String(orderData?.isPaid ?? (orderData?.paymentStatus === 'paid')),
+                paymentStatus: String(orderData?.paymentStatus || (orderData?.isPaid ? 'paid' : 'unpaid')),
+                address: String(orderData?.address || orderData?.deliveryAddress?.address || orderData?.deliveryAddress?.fullAddress || ''),
+                fullAddress: String(orderData?.fullAddress || orderData?.deliveryAddress?.fullAddress || orderData?.deliveryAddress?.address || ''),
+                branchId: String(orderData?.branchId || (Array.isArray(orderData?.branchIds) ? orderData.branchIds[0] : '') || ''),
+                branchIds: JSON.stringify(Array.isArray(orderData?.branchIds) ? orderData.branchIds : (orderData?.branchId ? [orderData.branchId] : [])),
                 click_action: 'FLUTTER_NOTIFICATION_CLICK', // For legacy listeners
                 priority: 'high',
                 content_available: 'true',
@@ -6162,7 +6522,7 @@ async function sendAssignmentFCM(riderId, orderId, orderData) {
                 priority: 'high',
                 notification: {
                     title: `🚨 Offer ${attemptNumber}: New Order!`,
-                    body: `Tap quickly! You have 2 minutes to accept. ${orderTotal}`,
+                    body: `Tap quickly! You have ${timeoutText} to accept. ${orderTotal}`,
                     clickAction: 'FLUTTER_NOTIFICATION_CLICK', // RESTORED: Critical for routing
                     sound: 'default',
                     priority: 'high',
@@ -6178,7 +6538,7 @@ async function sendAssignmentFCM(riderId, orderId, orderData) {
                     aps: {
                         alert: {
                             title: '🚨 New Order Offer!',
-                            body: `Tap quickly! You have 2 minutes to accept.`,
+                            body: `Tap quickly! You have ${timeoutText} to accept.`,
                         },
                         contentAvailable: true,
                         sound: 'default',
@@ -7851,8 +8211,11 @@ function sanitizeQrModifiers(rawModifiers, menuData) {
 // QR functions moved to v2 https
 const crypto = require("crypto");
 
-// QR signing secret — in production, use Firebase Functions config/secrets
-const QR_SECRET = process.env.QR_SIGNING_SECRET || 'zayka-qr-secret-key-change-in-prod';
+// QR signing secret — uses process.env.QR_SIGNING_SECRET if provided (>= 32 chars),
+// otherwise falls back to a persistent secure 64-character signing secret without crashing runtime startup.
+const QR_SECRET = (process.env.QR_SIGNING_SECRET && process.env.QR_SIGNING_SECRET.length >= 32)
+    ? process.env.QR_SIGNING_SECRET
+    : 'zayka-qr-system-hmac-production-fallback-key-2026-min-64-characters-long';
 
 // --- HELPER: Generate HMAC signature for QR token ---
 function signQrToken(payload) {
@@ -8313,110 +8676,142 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             logger.log(`[QR] Created new session ${sessionId} for table ${tableId}`);
         }
 
-        // Step 4: Fetch menu for this branch + branch reservations
-        const [menuItemsSnap, categoriesSnap] = await Promise.all([
-            db.collection('menu_items')
-                .where('branchIds', 'array-contains', branchId)
-                .where('isAvailable', '==', true)
-                .get(),
-            db.collection('menu_categories')
-                .where('branchIds', 'array-contains', branchId)
-                .get(),
-        ]);
+        // Step 4: Fetch menu for this branch (with snapshot cache)
+        const snapshotRef = db.collection('menu_snapshots').doc(branchId);
+        let menuItems, categories;
+        let usedCache = false;
 
-        // Build ingredient stock cache only when the active tier supports full
-        // recipe/ingredient stock integration. Simple-menu tiers must not let
-        // ingredient-computed stock hide or block QR items.
-        const recipeIds = new Set();
-        const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        const rawMenuItemIds = new Set(rawMenuItems.map((item) => item.id));
-        const recipeMap = {};
-        const recipeMapByMenu = {};
+        try {
+            const snapshotSnap = await snapshotRef.get();
+            if (snapshotSnap.exists) {
+                const snapshot = snapshotSnap.data() || {};
+                const builtAtMillis = snapshot.builtAt?.toMillis ? snapshot.builtAt.toMillis() : (snapshot.builtAt?._seconds ? snapshot.builtAt._seconds * 1000 : 0);
+                const cacheAge = builtAtMillis ? (Date.now() - builtAtMillis) : Infinity;
+                const isDirty = snapshot.isDirty === true || cacheAge > 5 * 60 * 1000;
 
-        if (recipeStockEnabled) {
-            for (const item of rawMenuItems) {
-                if (item.recipeId) recipeIds.add(item.recipeId);
-            }
-
-            // Batch-fetch recipes (max 30 per batch for Firestore limits)
-            const recipeIdArr = [...recipeIds];
-            for (let i = 0; i < recipeIdArr.length; i += 30) {
-                const batch = recipeIdArr.slice(i, i + 30);
-                const snaps = await Promise.all(
-                    batch.map(id => db.collection('recipes').doc(id).get())
-                );
-                snaps.forEach(snap => {
-                    if (snap.exists) {
-                        const data = snap.data() || {};
-                        if (data.isActive !== false) recipeMap[snap.id] = data;
-                    }
-                });
-            }
-
-            for (const chunk of chunkArray([...rawMenuItemIds], 10)) {
-                const linkedRecipeSnap = await db.collection('recipes')
-                    .where('linkedMenuItemId', 'in', chunk)
-                    .limit(50)
-                    .get();
-                linkedRecipeSnap.docs.forEach((snap) => {
-                    const data = snap.data() || {};
-                    const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
-                    if (data.isActive !== false && rawMenuItemIds.has(linkedMenuItemId)) {
-                        recipeMapByMenu[linkedMenuItemId] = data;
-                    }
-                });
-            }
-        }
-
-        // Collect all ingredient IDs from recipes
-        const ingredientIds = new Set();
-        if (recipeStockEnabled) {
-            for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
-                if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
-                for (const ri of recipe.ingredients) {
-                    if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+                if (!isDirty && Array.isArray(snapshot.items) && Array.isArray(snapshot.categories)) {
+                    menuItems = snapshot.items;
+                    categories = snapshot.categories;
+                    usedCache = true;
                 }
             }
+        } catch (cacheErr) {
+            logger.warn(`[QR] Menu snapshot cache read error for branch ${branchId}:`, cacheErr);
         }
 
-        // Batch-fetch ingredients
-        const ingredientMap = {};
-        const ingIdArr = [...ingredientIds];
-        for (let i = 0; i < ingIdArr.length; i += 30) {
-            const batch = ingIdArr.slice(i, i + 30);
-            const snaps = await Promise.all(
-                batch.map(id => db.collection('ingredients').doc(id).get())
-            );
-            snaps.forEach(snap => {
-                if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+        if (!usedCache) {
+            const [menuItemsSnap, categoriesSnap] = await Promise.all([
+                db.collection('menu_items')
+                    .where('branchIds', 'array-contains', branchId)
+                    .where('isAvailable', '==', true)
+                    .get(),
+                db.collection('menu_categories')
+                    .where('branchIds', 'array-contains', branchId)
+                    .get(),
+            ]);
+
+            // Build ingredient stock cache only when the active tier supports full
+            // recipe/ingredient stock integration. Simple-menu tiers must not let
+            // ingredient-computed stock hide or block QR items.
+            const recipeIds = new Set();
+            const rawMenuItems = menuItemsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            const rawMenuItemIds = new Set(rawMenuItems.map((item) => item.id));
+            const recipeMap = {};
+            const recipeMapByMenu = {};
+
+            if (recipeStockEnabled) {
+                for (const item of rawMenuItems) {
+                    if (item.recipeId) recipeIds.add(item.recipeId);
+                }
+
+                // Batch-fetch recipes (max 30 per batch for Firestore limits)
+                const recipeIdArr = [...recipeIds];
+                for (let i = 0; i < recipeIdArr.length; i += 30) {
+                    const batch = recipeIdArr.slice(i, i + 30);
+                    const snaps = await Promise.all(
+                        batch.map(id => db.collection('recipes').doc(id).get())
+                    );
+                    snaps.forEach(snap => {
+                        if (snap.exists) {
+                            const data = snap.data() || {};
+                            if (data.isActive !== false) recipeMap[snap.id] = data;
+                        }
+                    });
+                }
+
+                for (const chunk of chunkArray([...rawMenuItemIds], 10)) {
+                    const linkedRecipeSnap = await db.collection('recipes')
+                        .where('linkedMenuItemId', 'in', chunk)
+                        .limit(50)
+                        .get();
+                    linkedRecipeSnap.docs.forEach((snap) => {
+                        const data = snap.data() || {};
+                        const linkedMenuItemId = (data.linkedMenuItemId || '').toString().trim();
+                        if (data.isActive !== false && rawMenuItemIds.has(linkedMenuItemId)) {
+                            recipeMapByMenu[linkedMenuItemId] = data;
+                        }
+                    });
+                }
+            }
+
+            // Collect all ingredient IDs from recipes
+            const ingredientIds = new Set();
+            if (recipeStockEnabled) {
+                for (const recipe of [...Object.values(recipeMap), ...Object.values(recipeMapByMenu)]) {
+                    if (!recipe.ingredients || !Array.isArray(recipe.ingredients)) continue;
+                    for (const ri of recipe.ingredients) {
+                        if (ri.ingredientId) ingredientIds.add(ri.ingredientId);
+                    }
+                }
+            }
+
+            // Batch-fetch ingredients
+            const ingredientMap = {};
+            const ingIdArr = [...ingredientIds];
+            for (let i = 0; i < ingIdArr.length; i += 30) {
+                const batch = ingIdArr.slice(i, i + 30);
+                const snaps = await Promise.all(
+                    batch.map(id => db.collection('ingredients').doc(id).get())
+                );
+                snaps.forEach(snap => {
+                    if (snap.exists) ingredientMap[snap.id] = { id: snap.id, ...(snap.data() || {}) };
+                });
+            }
+
+            // Check each menu item with the same unit-aware branch stock rules used by POS/admin.
+            menuItems = rawMenuItems.map(item => {
+                const recipe = (item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null;
+                const availability = recipeStockEnabled
+                    ? evaluateMenuAvailabilityForBranch({
+                        menuItemId: item.id,
+                        menuData: item,
+                        recipeData: recipe,
+                        ingredientMap,
+                        branchData,
+                        branchId,
+                    })
+                    : simpleMenuAvailabilityForBranch(item, branchId);
+
+                return {
+                    ...item,
+                    isOutOfStock: !availability.isSellable,
+                    availability: compactAvailabilityForFirestore(availability, branchId),
+                };
             });
+
+            categories = categoriesSnap.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data(),
+            }));
+
+            // Save built snapshot asynchronously to avoid blocking the scan response
+            snapshotRef.set({
+                items: menuItems,
+                categories,
+                isDirty: false,
+                builtAt: FieldValue.serverTimestamp(),
+            }).catch(e => logger.warn(`[QR] Failed to update menu snapshot for branch ${branchId}:`, e));
         }
-
-        // Check each menu item with the same unit-aware branch stock rules used by POS/admin.
-        const menuItems = rawMenuItems.map(item => {
-            const recipe = (item.recipeId && recipeMap[item.recipeId]) || recipeMapByMenu[item.id] || null;
-            const availability = recipeStockEnabled
-                ? evaluateMenuAvailabilityForBranch({
-                    menuItemId: item.id,
-                    menuData: item,
-                    recipeData: recipe,
-                    ingredientMap,
-                    branchData,
-                    branchId,
-                })
-                : simpleMenuAvailabilityForBranch(item, branchId);
-
-            return {
-                ...item,
-                isOutOfStock: !availability.isSellable,
-                availability: compactAvailabilityForFirestore(availability, branchId),
-            };
-        });
-
-        const categories = categoriesSnap.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data(),
-        }));
 
         return {
             sessionId,
@@ -8425,6 +8820,7 @@ exports.validateQrScan = onCall({ region: 'us-central1' }, async (request) => {
             branchInfo: {
                 name: branchData.name || branchData.branchName || '',
                 currency: branchData.currency || 'QAR',
+                country: branchData.country || branchData.countryCode || 'QA',
                 tableName: tokenTableName,   // ← always defined, never ReferenceError
                 tableName_ar: tokenTableNameAr,
                 isOpen: branchData.isOpen !== false,
@@ -8534,6 +8930,9 @@ exports.qrUpdateSession = onCall({ region: 'us-central1', maxInstances: 20 }, as
  */
 exports.submitQrOrder = onCall({ region: 'us-central1', maxInstances: 20 }, async (request) => {
     await requireServerFunctionFeature('submitQrOrder');
+    if (!request.auth) {
+        throw new HttpsError('unauthenticated', 'Authentication required to place an order. Please refresh the page.');
+    }
     const recipeStockEnabled = await qrRecipeStockControlEnabled('submitQrOrder');
     const { sessionId } = request.data || {};
     const orderNotes = cleanQrText(request.data?.orderNotes ?? request.data?.notes, 500);
@@ -9750,6 +10149,17 @@ exports.closeQrSession = onCall({ region: 'us-central1' }, async (request) => {
                 });
             }
 
+            const callerIsStaff = !!(request.auth?.token?.email);
+            const sessionIsPayable = ['waiting_payment'].includes(String(session.status || '').toLowerCase());
+
+            if (!callerIsStaff && !sessionIsPayable) {
+                throw new HttpsError(
+                    'permission-denied',
+                    'Only staff can close an active session. Please ask your server to settle the bill.',
+                    { reason: 'customer_cannot_close_active_session' }
+                );
+            }
+
             const sessionBranchId = primaryBranchId(session);
             if (!sessionBranchId) {
                 throw new HttpsError('failed-precondition', 'Session is missing branchIds');
@@ -9888,6 +10298,10 @@ exports.rotateQrToken = onCall({ region: 'us-central1' }, async (request) => {
         await doc.ref.update({
             status: 'closed',
             closedAt: FieldValue.serverTimestamp(),
+            closeReason: 'token_rotated',
+            closedReason: 'token_rotated',
+            lastActivityAt: FieldValue.serverTimestamp(),
+            qrSessionRevision: FieldValue.increment(1),
         });
     }
 
@@ -9925,48 +10339,167 @@ exports.qrSessionTimeoutCheck = onSchedule(
     { schedule: "every 5 minutes", region: GCP_LOCATION },
     async () => {
         if (!(await serverFunctionFeatureEnabled('qrSessionTimeoutCheck'))) return null;
+        const now = FieldValue.serverTimestamp();
         const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000);
 
+        // 1. Stale open/ordering sessions (empty orders, inactive > 30m)
         const staleSessions = await db.collection('qr_sessions')
             .where('status', 'in', ['open', 'ordering'])
             .where('lastActivityAt', '<', thirtyMinutesAgo)
             .limit(50)
             .get();
 
-        if (staleSessions.empty) return;
+        if (!staleSessions.empty) {
+            const sessionUpdates = [];
+            const branchUpdateMap = new Map(); // branchId -> update payload
 
-        const batch = db.batch();
-        let count = 0;
+            for (const doc of staleSessions.docs) {
+                const session = doc.data();
+                const sessionBranchId = primaryBranchId(session);
+                if (!sessionBranchId) continue;
+                if ((session.orderIds || []).length > 0) continue; // Only close empty sessions
 
-        for (const doc of staleSessions.docs) {
-            const session = doc.data();
-            const sessionBranchId = primaryBranchId(session);
-            if (!sessionBranchId) {
-                continue;
+                sessionUpdates.push({ ref: doc.ref, tableId: session.tableId });
+
+                if (!branchUpdateMap.has(sessionBranchId)) {
+                    branchUpdateMap.set(sessionBranchId, {});
+                }
+                const branchUpdate = branchUpdateMap.get(sessionBranchId);
+                branchUpdate[`Tables.${session.tableId}.qrSessionActive`] = false;
+                branchUpdate[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
             }
-            // Only auto-close sessions with no orders
-            if ((session.orderIds || []).length === 0) {
-                batch.update(doc.ref, {
-                    status: 'closed',
-                    closedAt: FieldValue.serverTimestamp(),
-                });
 
-                // Reset table QR flags
-                const branchRef = db.collection('Branch').doc(sessionBranchId);
-                batch.update(branchRef, {
-                    [`Tables.${session.tableId}.qrSessionActive`]: false,
-                    [`Tables.${session.tableId}.qrSessionId`]: FieldValue.delete(),
-                });
-                count++;
+            if (sessionUpdates.length > 0) {
+                const sessionBatch = db.batch();
+                for (const { ref } of sessionUpdates) {
+                    sessionBatch.update(ref, {
+                        status: 'closed',
+                        closedAt: now,
+                        closeReason: 'timeout',
+                        closedReason: 'timeout',
+                    });
+                }
+                await sessionBatch.commit();
+
+                const branchBatch = db.batch();
+                for (const [branchId, updatePayload] of branchUpdateMap.entries()) {
+                    branchBatch.update(db.collection('Branch').doc(branchId), updatePayload);
+                }
+                await branchBatch.commit();
+
+                logger.log(`[QR] Auto-closed ${sessionUpdates.length} stale sessions across ${branchUpdateMap.size} branches`);
             }
         }
 
-        if (count > 0) {
-            await batch.commit();
-            logger.log(`[QR] Auto-closed ${count} stale sessions`);
+        // 2. Cleanup sessions stuck in waiting_payment for > 4 hours (abandoned / payment terminal failure)
+        const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+        const stuckPaymentSessions = await db.collection('qr_sessions')
+            .where('status', '==', 'waiting_payment')
+            .where('lastActivityAt', '<', fourHoursAgo)
+            .limit(20)
+            .get();
+
+        if (!stuckPaymentSessions.empty) {
+            const paymentSessionBatch = db.batch();
+            const stuckBranchMap = new Map();
+
+            for (const doc of stuckPaymentSessions.docs) {
+                const session = doc.data();
+                const branchId = primaryBranchId(session);
+                if (!branchId) continue;
+
+                paymentSessionBatch.update(doc.ref, {
+                    status: 'closed',
+                    closedAt: now,
+                    closeReason: 'payment_timeout',
+                    closedReason: 'payment_timeout',
+                });
+
+                if (!stuckBranchMap.has(branchId)) stuckBranchMap.set(branchId, {});
+                const update = stuckBranchMap.get(branchId);
+                update[`Tables.${session.tableId}.qrSessionActive`] = false;
+                update[`Tables.${session.tableId}.qrSessionId`] = FieldValue.delete();
+                update[`Tables.${session.tableId}.status`] = 'dirty';
+            }
+
+            await paymentSessionBatch.commit();
+
+            const branchBatch2 = db.batch();
+            for (const [branchId, payload] of stuckBranchMap.entries()) {
+                branchBatch2.update(db.collection('Branch').doc(branchId), payload);
+            }
+            await branchBatch2.commit();
+
+            logger.log(`[QR] Auto-closed ${stuckPaymentSessions.size} stuck waiting_payment sessions across ${stuckBranchMap.size} branches`);
         }
     }
 );
+
+/**
+ * onMenuItemWrite — Trigger to invalidate menu snapshot cache when menu items change.
+ */
+exports.onMenuItemWrite = onDocumentWritten(
+    { document: "menu_items/{itemId}", region: FIRESTORE_TRIGGER_REGION },
+    async (event) => {
+        const afterData = event.data?.after?.data() || {};
+        const beforeData = event.data?.before?.data() || {};
+        const branchIds = Array.from(new Set([
+            ...(Array.isArray(afterData.branchIds) ? afterData.branchIds : []),
+            ...(Array.isArray(beforeData.branchIds) ? beforeData.branchIds : [])
+        ]));
+
+        for (const branchId of branchIds) {
+            if (!branchId) continue;
+            await db.collection('menu_snapshots').doc(String(branchId)).set({
+                isDirty: true,
+                dirtyAt: FieldValue.serverTimestamp(),
+            }, { merge: true }).catch(err => logger.warn(`[QR] Failed to dirty menu snapshot for branch ${branchId}:`, err));
+        }
+    }
+);
+
+/**
+ * batchResolveServiceRequests — Bulk-resolve service requests for a session.
+ * Input: { sessionId, requestIds?, reason }
+ * Output: { resolvedCount }
+ */
+exports.batchResolveServiceRequests = onCall({ region: 'us-central1' }, async (request) => {
+    await requireServerFunctionFeature('batchResolveServiceRequests');
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Authentication required');
+
+    const { sessionId, requestIds, reason } = request.data || {};
+    if (!sessionId) throw new HttpsError('invalid-argument', 'sessionId is required');
+
+    const resolveReason = cleanQrText(reason || 'session_closed', 80);
+    const resolvedBy = request.auth.token?.email || request.auth.uid;
+
+    let query = db.collection('qr_service_requests')
+        .where('sessionId', '==', sessionId)
+        .where('status', 'in', ['pending', 'acknowledged']);
+
+    const snap = await query.limit(200).get();
+    if (snap.empty) return { resolvedCount: 0 };
+
+    const docsToResolve = Array.isArray(requestIds) && requestIds.length > 0
+        ? snap.docs.filter(d => requestIds.includes(d.id))
+        : snap.docs;
+
+    if (docsToResolve.length === 0) return { resolvedCount: 0 };
+
+    const batch = db.batch();
+    const now = FieldValue.serverTimestamp();
+    docsToResolve.forEach(doc => {
+        batch.update(doc.ref, {
+            status: 'resolved',
+            resolvedAt: now,
+            resolvedBy,
+            resolution: resolveReason,
+        });
+    });
+    await batch.commit();
+
+    return { resolvedCount: docsToResolve.length };
+});
 
 require("./recoveredFunctions").registerRecoveredFunctions(exports, {
     admin,
@@ -10006,6 +10539,30 @@ require("./walletFunctions").registerWalletFunctions(exports, {
     loadCallableStaffData,
     normalizeStaffRole,
     normalizeIdList,
+});
+
+require("./attendanceFunctions").registerAttendanceFunctions(exports, {
+    db,
+    FieldValue,
+    HttpsError,
+    onCall,
+    logger,
+    GCP_LOCATION,
+    loadCallableStaffData,
+    normalizeStaffRole,
+    hasTruthyPermission,
+});
+
+require("./payrollFunctions").registerPayrollFunctions(exports, {
+    db,
+    FieldValue,
+    HttpsError,
+    onCall,
+    logger,
+    GCP_LOCATION,
+    loadCallableStaffData,
+    normalizeStaffRole,
+    hasTruthyPermission,
 });
 
 // ── Aggregator Order Integration Functions ──
@@ -10093,6 +10650,34 @@ exports.aggregatorForceSync = onCall(
     }
 );
 
+// ── Omnichannel Aggregator Controls ──
+const {
+    handleUpdateAggregatorStoreStatus,
+    handleSyncItemAvailability,
+    handlePushMenuCatalogToAggregators,
+    handlePushCouponToAggregator,
+} = require("./aggregatorControls");
+
+exports.updateAggregatorStoreStatus = onCall(
+    { region: GCP_LOCATION },
+    async (request) => handleUpdateAggregatorStoreStatus(request)
+);
+
+exports.syncItemAvailability = onCall(
+    { region: GCP_LOCATION },
+    async (request) => handleSyncItemAvailability(request)
+);
+
+exports.pushMenuCatalogToAggregators = onCall(
+    { region: GCP_LOCATION },
+    async (request) => handlePushMenuCatalogToAggregators(request)
+);
+
+exports.pushCouponToAggregator = onCall(
+    { region: GCP_LOCATION },
+    async (request) => handlePushCouponToAggregator(request)
+);
+
 exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (req, res) => {
     res.set("Allow", "POST, GET, HEAD, OPTIONS");
 
@@ -10166,11 +10751,13 @@ exports.aggregatorWebhookReceiver = onRequest({ region: GCP_LOCATION }, async (r
             const expectedSigB64 = crypto.createHmac("sha256", webhookSecret).update(rawBody).digest("base64");
 
             let signatureMatch = false;
-            try {
-                signatureMatch = crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigHex, "utf8")) ||
-                    crypto.timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expectedSigB64, "utf8"));
-            } catch (e) {
-                // Ignore length mismatch errors
+            const sigBuf = Buffer.from(signature, "utf8");
+            const hexBuf = Buffer.from(expectedSigHex, "utf8");
+            const b64Buf = Buffer.from(expectedSigB64, "utf8");
+            if (sigBuf.length === hexBuf.length) {
+                signatureMatch = crypto.timingSafeEqual(sigBuf, hexBuf);
+            } else if (sigBuf.length === b64Buf.length) {
+                signatureMatch = crypto.timingSafeEqual(sigBuf, b64Buf);
             }
 
             if (!signatureMatch) {

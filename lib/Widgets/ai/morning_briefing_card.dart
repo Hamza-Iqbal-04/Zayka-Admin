@@ -33,8 +33,10 @@ class _MorningBriefingCardState extends State<MorningBriefingCard> {
   @override
   void didUpdateWidget(covariant MorningBriefingCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final newKey = (widget.branchIds.toSet().toList()..sort()).join(',');
+    final oldKey = (oldWidget.branchIds.toSet().toList()..sort()).join(',');
     // Re-fetch if branch filter changed
-    if (widget.branchIds.join(',') != oldWidget.branchIds.join(',')) {
+    if (newKey != oldKey) {
       if (widget.branchIds.isNotEmpty) {
         Provider.of<AIInsightsService>(context, listen: false)
             .fetchUnifiedDailyInsights(widget.branchIds);

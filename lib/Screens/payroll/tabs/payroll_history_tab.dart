@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:provider/provider.dart';
@@ -11,6 +12,7 @@ import '../../../services/staff/payroll_service.dart';
 import '../../../services/staff/payroll_action_guard.dart';
 import '../../../services/staff/payroll_config_service.dart';
 import '../../../services/staff/payroll_pdf_service.dart';
+import '../../../services/staff/payroll_wps_service.dart';
 import '../../../theme/app_theme_tokens.dart';
 import '../widgets/payroll_chips.dart';
 
@@ -27,18 +29,14 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
   // EC-15: cache stream to avoid creating a new Firestore listener on every build
   PayrollService? _payrollService;
   Stream<QuerySnapshot>? _runsStream;
+  StreamSubscription<QuerySnapshot>? _runsSub;
+  QuerySnapshot? _lastRunsSnapshot;
   List<String>? _lastBranchIds;
   final Map<String, bool> _isDeletingAdj = {};
   String _searchQuery = '';
   String? _selectedRunId;
 
-  String _initials(String name) {
-    final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    final meaningful = parts.where((p) => !RegExp(r'^(dr|mr|ms|mrs|engr|prof)\.?$', caseSensitive: false).hasMatch(p)).toList();
-    final source = meaningful.isNotEmpty ? meaningful : parts;
-    final inits = source.take(2).map((p) => p[0].toUpperCase()).join();
-    return inits.isEmpty ? '?' : inits;
-  }
+
 
   @override
   bool get wantKeepAlive => true;
@@ -49,11 +47,35 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     _payrollService = PayrollService();
   }
 
+  bool _disposed = false;
+  bool _isActionProcessing = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _runsSub?.cancel();
+    super.dispose();
+  }
+
   void _updateStreamIfNeeded(List<String> branchIds) {
     if (_lastBranchIds == null ||
         _lastBranchIds!.length != branchIds.length ||
         !_lastBranchIds!.every(branchIds.contains)) {
+      _runsSub?.cancel();
+      // HIGH-6: Reset selected run and search query on branch scope change
+      _selectedRunId = null;
+      _searchQuery = '';
       _runsStream = _payrollService!.getPayrollRunsStream(branchIds: branchIds);
+      _runsSub = _runsStream!.listen((snap) {
+        // HIGH-3: Guard against setState after dispose
+        if (mounted && !_disposed) {
+          setState(() {
+            _lastRunsSnapshot = snap;
+          });
+        }
+      }, onError: (e) {
+        debugPrint('⚠️ [PayrollHistoryTab] stream error: $e');
+      });
       _lastBranchIds = List.from(branchIds);
     }
   }
@@ -108,7 +130,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
       ),
       child: Center(
         child: Text(
-          _initials(staff.staffName),
+          payrollInitials(staff.staffName),
           style: TextStyle(
             color: colors.primary,
             fontWeight: FontWeight.w900,
@@ -150,6 +172,56 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
             if (staff.totalDeductions > 0)
               PayrollInfoChip('Deds', -staff.totalDeductions, staff.currency,
                   isNegative: true),
+            if (staff.hasDeductionWarning)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.warning.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                      color: colors.warning.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.warning_amber_rounded,
+                        size: 12, color: colors.warning),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Deductions > 50% (Law Art. 70)',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: colors.warning),
+                    ),
+                  ],
+                ),
+              ),
+            if (staff.hasMinWageWarning)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.danger.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                      color: colors.danger.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.gavel_rounded,
+                        size: 12, color: colors.danger),
+                    const SizedBox(width: 4),
+                    Text(
+                      'Below QAR 1,000 Min Wage',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: colors.danger),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
         if (adjustments.isNotEmpty)
@@ -406,9 +478,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
     return StreamBuilder<QuerySnapshot>(
       stream: _runsStream,
+      initialData: _lastRunsSnapshot,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
+            !snapshot.hasData &&
+            _lastRunsSnapshot == null) {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.hasError) {
@@ -680,17 +754,22 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
     final normStatus = run.status.toLowerCase().trim();
     final isCancelled = normStatus == 'cancelled' || normStatus == 'voided';
+    final isReopened = normStatus == 'reopened' || normStatus == 'unlocked';
     final isReview = normStatus == 'manager_review_required';
     final statusLabel = isCancelled
         ? (normStatus == 'voided' ? 'Voided' : 'Cancelled')
-        : isReview
-            ? 'Manager Review'
-            : 'Approved';
+        : isReopened
+            ? 'Reopened'
+            : isReview
+                ? 'Manager Review'
+                : 'Approved';
     final statusColor = isCancelled
         ? colors.danger
-        : isReview
+        : isReopened
             ? colors.warning
-            : colors.success;
+            : isReview
+                ? colors.warning
+                : colors.success;
 
     return Material(
       color: Colors.transparent,
@@ -802,6 +881,477 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
     );
   }
 
+  Future<void> _showCancelRunDialog(PayrollRun run) async {
+    if (_isActionProcessing) return;
+    final reasonController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final colors = context.appColors;
+    final currentUser = context.read<UserScopeService>().userEmail;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: colors.danger),
+            const SizedBox(width: 10),
+            const Text('Cancel Payroll Run',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Are you sure you want to cancel this payroll run? This will:\n'
+                '• Void the linked expense in Finance\n'
+                '• Unlock all attendance records locked by this run\n'
+                '• Allow you to re-run payroll for this period',
+                style: TextStyle(
+                    fontSize: 13, height: 1.4, color: colors.textPrimary),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: reasonController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Cancellation Reason *',
+                  hintText: 'e.g. Date range adjustment, mistaken entry',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (val) => (val == null || val.trim().isEmpty)
+                    ? 'Please provide a cancellation reason'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep Run'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: colors.danger),
+            onPressed: () {
+              if (formKey.currentState?.validate() == true) {
+                Navigator.pop(ctx, true);
+              }
+            },
+            child: const Text('Confirm Cancellation'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final reason = reasonController.text.trim();
+      setState(() => _isActionProcessing = true);
+      try {
+        await (_payrollService ?? PayrollService()).cancelPayrollRun(
+          runId: run.id,
+          cancelledBy: currentUser.isNotEmpty ? currentUser : 'admin',
+          reason: reason,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                  'Payroll run cancelled. Attendance records unlocked.'),
+              backgroundColor: colors.success,
+            ),
+          );
+          setState(() {
+            _selectedRunId = null;
+          });
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(context, e);
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _isActionProcessing = false);
+        }
+      }
+    }
+  }
+
+  Future<void> _showUnlockRunDialog(PayrollRun run) async {
+    if (_isActionProcessing) return;
+    final reasonController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final colors = context.appColors;
+    final currentUser = context.read<UserScopeService>().userEmail;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            Icon(Icons.lock_open_rounded, color: colors.warning),
+            const SizedBox(width: 10),
+            const Text('Unlock & Reopen Payroll',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Reopening this payroll run will:\n'
+                '• Release all attendance locks for this period\n'
+                '• Mark the linked finance expense as reopened\n'
+                '• Allow time cards and leave records to be adjusted\n'
+                '• Enable re-calculating and re-locking in the Run Payroll tab',
+                style: TextStyle(
+                    fontSize: 13, height: 1.4, color: colors.textPrimary),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: reasonController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Unlock Justification *',
+                  hintText:
+                      'e.g. Regularize missed clock-outs, recalculate with updated leaves',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (val) => (val == null || val.trim().isEmpty)
+                    ? 'Please provide an unlock reason'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: colors.warning),
+            onPressed: () {
+              if (formKey.currentState?.validate() == true) {
+                Navigator.pop(ctx, true);
+              }
+            },
+            child: const Text('Unlock Run'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      final reason = reasonController.text.trim();
+      setState(() => _isActionProcessing = true);
+      try {
+        await (_payrollService ?? PayrollService()).unlockPayrollRun(
+          runId: run.id,
+          unlockedBy: currentUser.isNotEmpty ? currentUser : 'admin',
+          reason: reason,
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text(
+                  'Payroll run unlocked. Attendance records released for editing.'),
+              backgroundColor: colors.success,
+            ),
+          );
+          setState(() {});
+        }
+      } catch (e) {
+        if (mounted) {
+          showAppErrorDialog(context, e);
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _isActionProcessing = false);
+        }
+      }
+    }
+  }
+
+  Future<void> _showWpsExportDialog(PayrollRun run) async {
+    String savedEstId = '';
+    String savedBic = 'QNBAQAQA';
+    String savedIban = '';
+    try {
+      final configDoc = await FirebaseFirestore.instance
+          .collection('payroll_config')
+          .doc('default')
+          .get();
+      if (configDoc.exists) {
+        final wps = configDoc.data()?['wpsCredentials'] as Map<String, dynamic>?;
+        if (wps != null) {
+          savedEstId = wps['employerEstId']?.toString() ?? '';
+          final b = wps['payerBankBic']?.toString();
+          if (b != null && PayrollWpsService.qatarBanks.containsValue(b)) {
+            savedBic = b;
+          }
+          savedIban = wps['payerIban']?.toString() ?? '';
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    final estIdController = TextEditingController(text: savedEstId);
+    final ibanController = TextEditingController(text: savedIban);
+    String selectedBic = savedBic;
+    bool exportAsSif = true;
+    final formKey = GlobalKey<FormState>();
+    final colors = context.appColors;
+    final validation = PayrollWpsService.validateWpsReadiness(run);
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              Icon(Icons.account_balance_rounded, color: colors.primary),
+              const SizedBox(width: 10),
+              const Text('Qatar WPS (SIF) Export',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (!validation.isValid)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.danger.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colors.danger.withValues(alpha: 0.3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.block_rounded, color: colors.danger, size: 18),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Export Blocked (${validation.errors.length} QID / IBAN Issue(s))',
+                                  style: TextStyle(
+                                    color: colors.danger,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Qatar Labor Law Article 66 and Central Bank WPS rules strictly prohibit files with placeholder or invalid staff IDs. Please correct these staff records before exporting:',
+                            style: TextStyle(color: colors.textMuted, fontSize: 11, height: 1.3),
+                          ),
+                          const SizedBox(height: 8),
+                          ...validation.errors.take(4).map(
+                                (err) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 3),
+                                  child: Text('• $err', style: TextStyle(color: colors.danger, fontSize: 11)),
+                                ),
+                              ),
+                          if (validation.errors.length > 4)
+                            Text(
+                              '+ ${validation.errors.length - 4} more issue(s)...',
+                              style: TextStyle(color: colors.danger, fontSize: 11, fontStyle: FontStyle.italic),
+                            ),
+                        ],
+                      ),
+                    )
+                  else if (validation.warnings.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: colors.warning.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colors.warning.withValues(alpha: 0.3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.warning_amber_rounded, color: colors.warning, size: 16),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${validation.warnings.length} WPS Warning(s)',
+                                style: TextStyle(
+                                  color: colors.warning,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            validation.warnings.take(2).join('\n'),
+                            style: TextStyle(
+                              color: colors.warning,
+                              fontSize: 11,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Text(
+                    'Export electronic Salary Information File (SIF) compliant with Qatar Labor Law Article 66 and Qatar Central Bank WPS requirements.',
+                    style: TextStyle(
+                        fontSize: 12, color: colors.textMuted, height: 1.3),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: estIdController,
+                    decoration: const InputDecoration(
+                      labelText: 'Employer Establishment ID / MOL ID *',
+                      border: OutlineInputBorder(),
+                      helperText:
+                          'e.g. 7-15 digit commercial establishment ID',
+                    ),
+                    validator: (val) {
+                      if (val == null || val.trim().isEmpty) return 'Required';
+                      if (!RegExp(r'^\d{7,15}$').hasMatch(val.trim())) {
+                        return 'Must be 7-15 numeric digits';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedBic,
+                    decoration: const InputDecoration(
+                      labelText: 'Payer Bank (BIC) *',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: PayrollWpsService.qatarBanks.entries
+                        .map((e) => DropdownMenuItem(
+                            value: e.value,
+                            child: Text(e.key,
+                                style: const TextStyle(fontSize: 13))))
+                        .toList(),
+                    onChanged: (v) =>
+                        setDialogState(() => selectedBic = v ?? 'QNBAQAQA'),
+                  ),
+                  const SizedBox(height: 14),
+                  TextFormField(
+                    controller: ibanController,
+                    decoration: const InputDecoration(
+                      labelText: 'Payer Account IBAN *',
+                      border: OutlineInputBorder(),
+                      helperText: 'e.g. QA29QNBA000000001234567890123 (29 characters)',
+                    ),
+                    validator: (val) {
+                      if (val == null || val.trim().isEmpty) return 'Required';
+                      final clean = val.replaceAll(' ', '').toUpperCase();
+                      if (!clean.startsWith('QA') || clean.length != 29) {
+                        return 'Must be 29 characters starting with QA';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      const Text('Format: ',
+                          style: TextStyle(fontWeight: FontWeight.w600)),
+                      ChoiceChip(
+                        label: const Text('Bank SIF (.sif)'),
+                        selected: exportAsSif,
+                        onSelected: (v) =>
+                            setDialogState(() => exportAsSif = true),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        label: const Text('WPS CSV (.csv)'),
+                        selected: !exportAsSif,
+                        onSelected: (v) =>
+                            setDialogState(() => exportAsSif = false),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: const Text('Download File'),
+              onPressed: !validation.isValid
+                  ? null
+                  : () async {
+                      if (formKey.currentState?.validate() == true) {
+                        final estId = estIdController.text.trim();
+                        final bic = selectedBic;
+                        final iban = ibanController.text
+                            .trim()
+                            .replaceAll(' ', '')
+                            .toUpperCase();
+
+                        Navigator.pop(ctx);
+
+                        // Asynchronously persist entered employer credentials
+                        unawaited(
+                          FirebaseFirestore.instance
+                              .collection('payroll_config')
+                              .doc('default')
+                              .set({
+                            'wpsCredentials': {
+                              'employerEstId': estId,
+                              'payerBankBic': bic,
+                              'payerIban': iban,
+                              'updatedAt': FieldValue.serverTimestamp(),
+                            },
+                          }, SetOptions(merge: true)),
+                        );
+
+                        await PayrollWpsService.exportWpsFile(
+                          context: context,
+                          run: run,
+                          employerEstId: estId,
+                          payerBankBic: bic,
+                          payerIban: iban,
+                          asSif: exportAsSif,
+                        );
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildDetailPanel({
     required PayrollRun run,
     required String? branchId,
@@ -841,17 +1391,22 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
 
     final normStatus = run.status.toLowerCase().trim();
     final isCancelled = normStatus == 'cancelled' || normStatus == 'voided';
+    final isReopened = normStatus == 'reopened' || normStatus == 'unlocked';
     final isReview = normStatus == 'manager_review_required';
     final statusLabel = isCancelled
         ? (normStatus == 'voided' ? 'Voided' : 'Cancelled')
-        : isReview
-            ? 'Manager Review'
-            : 'Approved';
+        : isReopened
+            ? 'Reopened'
+            : isReview
+                ? 'Manager Review'
+                : 'Approved';
     final statusColor = isCancelled
         ? colors.danger
-        : isReview
+        : isReopened
             ? colors.warning
-            : colors.success;
+            : isReview
+                ? colors.warning
+                : colors.success;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 18, 24, 32),
@@ -872,17 +1427,6 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 50,
-                      height: 50,
-                      decoration: BoxDecoration(
-                        color: colors.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Icon(Icons.receipt_long_rounded,
-                          color: colors.primary, size: 28),
-                    ),
-                    const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,25 +1450,81 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                         ],
                       ),
                     ),
-                    if (run.summaries.isNotEmpty)
-                      FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: colors.primary,
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 16, vertical: 12),
-                        ),
-                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                        label: const Text('Export PDF',
-                            style: TextStyle(fontWeight: FontWeight.bold)),
-                        onPressed: () => PayrollPdfService.printPayrollRun(
-                          run: run,
-                          config: config,
-                          branchLabel: branchLabel,
-                          branchId: branchId,
-                        ),
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (run.summaries.isNotEmpty)
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: colors.primary,
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 12),
+                            ),
+                            icon: const Icon(Icons.picture_as_pdf_rounded,
+                                size: 16),
+                            label: const Text('Export PDF',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: () => PayrollPdfService.printPayrollRun(
+                              run: run,
+                              config: config,
+                              branchLabel: branchLabel,
+                              branchId: branchId,
+                            ),
+                          ),
+                        if (run.summaries.isNotEmpty)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.primary,
+                              side: BorderSide(
+                                  color: colors.primary.withValues(alpha: 0.5)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                            ),
+                            icon: const Icon(Icons.account_balance_rounded,
+                                size: 16),
+                            label: const Text('Export WPS (SIF)',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: () => _showWpsExportDialog(run),
+                          ),
+                        if (!isCancelled && !isReopened)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.warning,
+                              side: BorderSide(
+                                  color: colors.warning.withValues(alpha: 0.7)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                            ),
+                            icon: const Icon(Icons.lock_open_rounded, size: 16),
+                            label: const Text('Unlock / Reopen',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: () => _showUnlockRunDialog(run),
+                          ),
+                        if (!isCancelled)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: colors.danger,
+                              side: BorderSide(
+                                  color: colors.danger.withValues(alpha: 0.5)),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 12),
+                            ),
+                            icon: const Icon(Icons.cancel_outlined, size: 16),
+                            label: const Text('Cancel Run',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: () => _showCancelRunDialog(run),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -935,9 +1535,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                     PayrollHistoryPill(
                       icon: isCancelled
                           ? Icons.cancel_outlined
-                          : isReview
-                              ? Icons.manage_search_rounded
-                              : Icons.lock_rounded,
+                          : isReopened
+                              ? Icons.lock_open_rounded
+                              : isReview
+                                  ? Icons.manage_search_rounded
+                                  : Icons.lock_rounded,
                       label: statusLabel,
                       color: statusColor,
                     ),
@@ -1108,6 +1710,33 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
         }
         final isCompact = MediaQuery.sizeOf(context).width < 760;
         final netLabel = branchId == null ? 'Total Net' : 'Branch Net';
+        final normStatus = run.status.toLowerCase().trim();
+        final isCancelled =
+            normStatus == 'cancelled' || normStatus == 'voided';
+        final isReopened =
+            normStatus == 'reopened' || normStatus == 'unlocked';
+        final isReview = normStatus == 'manager_review_required';
+        final statusLabel = isCancelled
+            ? (normStatus == 'voided' ? 'Voided' : 'Cancelled')
+            : isReopened
+                ? 'Reopened'
+                : isReview
+                    ? 'Manager Review'
+                    : 'Approved';
+        final statusColor = isCancelled
+            ? colors.danger
+            : isReopened
+                ? colors.warning
+                : isReview
+                    ? colors.warning
+                    : colors.success;
+        final statusIcon = isCancelled
+            ? Icons.cancel_outlined
+            : isReopened
+                ? Icons.lock_open_rounded
+                : isReview
+                    ? Icons.manage_search_rounded
+                    : Icons.lock_rounded;
 
         return Container(
           margin: const EdgeInsets.only(bottom: 16),
@@ -1128,15 +1757,6 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
               tilePadding:
                   const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
               childrenPadding: EdgeInsets.zero,
-              leading: Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: Icon(Icons.receipt_long_rounded, color: colors.primary),
-              ),
               title: Text(
                 periodStr,
                 style: TextStyle(
@@ -1153,32 +1773,11 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    () {
-                      final normStatus = run.status.toLowerCase().trim();
-                      final isCancelled =
-                          normStatus == 'cancelled' || normStatus == 'voided';
-                      final isReview = normStatus == 'manager_review_required';
-                      final statusLabel = isCancelled
-                          ? (normStatus == 'voided' ? 'Voided' : 'Cancelled')
-                          : isReview
-                              ? 'Manager Review'
-                              : 'Approved';
-                      final statusColor = isCancelled
-                          ? colors.danger
-                          : isReview
-                              ? colors.warning
-                              : colors.success;
-                      final statusIcon = isCancelled
-                          ? Icons.cancel_outlined
-                          : isReview
-                              ? Icons.manage_search_rounded
-                              : Icons.lock_rounded;
-                      return PayrollHistoryPill(
-                        icon: statusIcon,
-                        label: statusLabel,
-                        color: statusColor,
-                      );
-                    }(),
+                    PayrollHistoryPill(
+                      icon: statusIcon,
+                      label: statusLabel,
+                      color: statusColor,
+                    ),
                     PayrollHistoryPill(
                       icon: Icons.groups_rounded,
                       label: '${visibleStaff.length} staff',
@@ -1219,7 +1818,7 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                 ),
               ),
               trailing: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 220),
+                constraints: const BoxConstraints(maxWidth: 300),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1260,10 +1859,10 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                           ),
                         ),
                       ),
-                    if (!isCompact) const SizedBox(width: 10),
-                    if (run.summaries.isNotEmpty)
+                    if (!isCompact) const SizedBox(width: 8),
+                    if (run.summaries.isNotEmpty) ...[
                       IconButton.filledTonal(
-                        icon: const Icon(Icons.picture_as_pdf_rounded),
+                        icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
                         tooltip: 'Download Run Report',
                         onPressed: () => PayrollPdfService.printPayrollRun(
                           run: run,
@@ -1272,6 +1871,31 @@ class _PayrollHistoryTabState extends State<PayrollHistoryTab>
                           branchId: branchId,
                         ),
                       ),
+                      const SizedBox(width: 4),
+                      IconButton.filledTonal(
+                        icon: const Icon(Icons.account_balance_rounded, size: 18),
+                        tooltip: 'Export Qatar WPS (SIF)',
+                        onPressed: () => _showWpsExportDialog(run),
+                      ),
+                    ],
+                    if (!isCancelled && !isReopened) ...[
+                      const SizedBox(width: 4),
+                      IconButton.outlined(
+                        icon: Icon(Icons.lock_open_rounded,
+                            color: colors.warning, size: 18),
+                        tooltip: 'Unlock / Reopen Run',
+                        onPressed: () => _showUnlockRunDialog(run),
+                      ),
+                    ],
+                    if (!isCancelled) ...[
+                      const SizedBox(width: 4),
+                      IconButton.outlined(
+                        icon: Icon(Icons.cancel_outlined,
+                            color: colors.danger, size: 18),
+                        tooltip: 'Cancel Payroll Run',
+                        onPressed: () => _showCancelRunDialog(run),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1460,16 +2084,6 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
       actionsPadding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
       title: Row(
         children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              color: colors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(Icons.tune_rounded, color: colors.primary),
-          ),
-          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1615,7 +2229,7 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
-                      value: _type,
+                      initialValue: _type,
                       decoration: const InputDecoration(
                         labelText: 'Adjustment type',
                         border: OutlineInputBorder(),
@@ -1726,9 +2340,9 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
           builder: (context, snapshot) {
             final policy = snapshot.data;
             final enabled = policy?.isAllowed == true && !_isSaving;
-            return ElevatedButton.icon(
+            return ElevatedButton(
               onPressed: enabled ? () => _save(policy!) : null,
-              icon: _isSaving
+              child: _isSaving
                   ? const SizedBox(
                       width: 16,
                       height: 16,
@@ -1737,8 +2351,7 @@ class _PayrollAdjustmentDialogState extends State<_PayrollAdjustmentDialog> {
                         color: Colors.white,
                       ),
                     )
-                  : const Icon(Icons.check_rounded),
-              label: Text(_isSaving ? 'Saving...' : 'Save'),
+                  : const Text('Save Adjustment'),
             );
           },
         ),

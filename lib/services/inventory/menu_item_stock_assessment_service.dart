@@ -107,7 +107,9 @@ class RecipeMapResult {
 }
 
 class MenuItemStockAssessmentService {
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  final FirebaseFirestore? _customDb;
+  MenuItemStockAssessmentService({FirebaseFirestore? db}) : _customDb = db;
+  FirebaseFirestore get _db => _customDb ?? FirebaseFirestore.instance;
 
   static List<String> normalizeBranchList(dynamic value) {
     if (value is Iterable) {
@@ -438,15 +440,35 @@ class MenuItemStockAssessmentService {
         : 'This dish';
     var resolvedRecipeId = explicitRecipeId?.trim() ?? '';
 
-    if (resolvedRecipeId.isEmpty) {
+    Map<String, dynamic>? menuData;
+    if (resolvedRecipeId.isEmpty || branchId != null) {
       final menuSnap = await _db
           .collection(AppConstants.collectionMenuItems)
           .doc(menuItemId)
           .get();
-      final menuData = menuSnap.data();
+      menuData = menuSnap.data();
       if (menuData != null) {
         resolvedName = (menuData['name'] ?? resolvedName).toString();
-        resolvedRecipeId = (menuData['recipeId'] ?? '').toString().trim();
+        if (resolvedRecipeId.isEmpty) {
+          resolvedRecipeId = (menuData['recipeId'] ?? '').toString().trim();
+        }
+      }
+    }
+
+    // Ready-to-serve Central Kitchen pre-portioned stock check:
+    if (branchId != null && menuData != null) {
+      final sellablePortions =
+          DishStockService.getSellableStockFromData(menuData, branchId);
+      if (sellablePortions >= quantity) {
+        return MenuItemStockAssessment(
+          menuItemId: menuItemId,
+          menuItemName: resolvedName,
+          recipeId: resolvedRecipeId.isEmpty ? null : resolvedRecipeId,
+          recipeName: null,
+          hasRecipeLink: true,
+          warnings: const [],
+          ingredientIssues: const [],
+        );
       }
     }
 
@@ -508,10 +530,11 @@ class MenuItemStockAssessmentService {
           updatedIngredients = ingredients.map((ing) {
             final res = resMap[ing.id];
             if (res == null || res == 0) return ing;
+            final currentRes = ing.branchReservedStocks[branchId] ?? 0.0;
             return ing.copyWith(
               branchReservedStocks: {
                 ...ing.branchReservedStocks,
-                branchId: res,
+                branchId: currentRes + res,
               },
             );
           }).toList();
@@ -760,6 +783,12 @@ class MenuItemStockAssessmentService {
     for (final doc in menuSnap.docs) {
       final data = doc.data();
       final menuItemId = doc.id;
+
+      // Ready-to-serve portion stock overrides raw ingredient depletion:
+      if (DishStockService.getSellableStockFromData(data, branchId) > 0) {
+        continue;
+      }
+
       final recipeId = data['recipeId']?.toString() ?? '';
 
       final recipe = recipeMaps.byId[recipeId] ?? recipeMaps.byMenu[menuItemId];
@@ -769,10 +798,11 @@ class MenuItemStockAssessmentService {
         if (line.ingredientId.isEmpty || line.quantity <= 0) continue;
 
         final ing = ingredientMap[line.ingredientId];
-        if (ing == null) {
-          // Ingredient not assigned to this branch: skip but don't flood the
-          // browser console on every live stock tick.
-          continue;
+        if (ing == null ||
+            (ing.branchIds.isNotEmpty && !ing.branchIds.contains(branchId))) {
+          // Ingredient missing, inactive, or not assigned to this branch
+          outOfStockIds.add(menuItemId);
+          break;
         }
 
         final lineUnit =
@@ -780,14 +810,9 @@ class MenuItemStockAssessmentService {
         final converted =
             IngredientService.convertUnit(line.quantity, lineUnit, ing.unit);
         if (converted == null) {
-          // Unit conversion impossible — treat as OOS only if conversion is required
-          if (lineUnit.isNotEmpty &&
-              ing.unit.isNotEmpty &&
-              lineUnit != ing.unit) {
-            outOfStockIds.add(menuItemId);
-            break;
-          }
-          continue;
+          // Unit conversion impossible — dish cannot be prepared
+          outOfStockIds.add(menuItemId);
+          break;
         }
 
         final available = ing.getAvailable(branchId);
@@ -929,9 +954,19 @@ class MenuItemStockAssessmentService {
         final reserved = hasSpecificBranches
             ? ingredient.getReservedForBranches(branchIds)
             : ingredient.getReserved(_fallbackBranchId(ingredient));
-        note = reserved > 0
-            ? 'Insufficient available stock ($availableStock ${ingredient.unit} remaining after bulk order reservations).'
-            : 'Required stock is not available.';
+        final expiredStock = hasSpecificBranches
+            ? ingredient.getExpiredStockForBranches(branchIds)
+            : ingredient.getExpiredStock(_fallbackBranchId(ingredient));
+
+        if (expiredStock > 0 && availableStock < requiredStock) {
+          note =
+              'All or part of remaining stock ($expiredStock ${ingredient.unit}) has expired and cannot be served.';
+        } else if (reserved > 0) {
+          note =
+              'Insufficient available stock ($availableStock ${ingredient.unit} remaining after bulk order reservations).';
+        } else {
+          note = 'Required stock is not available.';
+        }
       } else if (isLow || possibleServings <= 5) {
         severity = MenuItemStockSeverity.low;
         note = isLow

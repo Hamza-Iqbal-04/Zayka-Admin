@@ -11,6 +11,7 @@ import '../../constants.dart';
 import '../../main.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/BranchFilterService.dart';
+import '../../Widgets/Permissions.dart';
 import '../../Widgets/SafeDropdown.dart';
 import '../../Widgets/TimeUtils.dart';
 import '../../Models/IngredientModel.dart';
@@ -54,6 +55,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   Map<String, dynamic> _availableTables = {};
   bool _isLoadingTables = true;
   bool _isSubmitting = false;
+  String? _draftOrderId;
 
   BulkOrder? _editingOrder;
 
@@ -62,6 +64,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   List<BulkIngredientReservation> _previewReservations = [];
   Map<String, IngredientModel> _previewIngredientModels = {};
   bool _isLoadingPreview = false;
+  int _previewGeneration = 0;
 
   // Menu item search
   final _menuSearchCtrl = TextEditingController();
@@ -77,6 +80,13 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     _tabController.addListener(() {
+      if (_isSubmitting) {
+        // Prevent tab navigation away while submission is running
+        if (_tabController.index != 2) {
+          _tabController.index = 2;
+        }
+        return;
+      }
       if (!_tabController.indexIsChanging) {
         // Only update if index changed to avoid loop
         if (mounted) setState(() => _updateStream());
@@ -109,6 +119,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _updateStream();
       _loadTables(branchId);
       _refreshMenuStream(branchId);
+      _service.autoSanitizeBranchReservations(branchId);
     }
   }
 
@@ -167,18 +178,25 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   // ── Ingredient Preview ────────────────────────────────────────────────────
 
   Future<void> _refreshIngredientPreview() async {
+    if (_isSubmitting) return;
+    final int gen = ++_previewGeneration;
+
     if (_lineItems.isEmpty || _activeBranchId == null) {
-      setState(() {
-        _previewReservations = [];
-        _previewIngredientModels = {};
-      });
+      if (mounted && gen == _previewGeneration && !_isSubmitting) {
+        setState(() {
+          _previewReservations = [];
+          _previewIngredientModels = {};
+          _isLoadingPreview = false;
+        });
+      }
       return;
     }
     setState(() => _isLoadingPreview = true);
     try {
+      final itemsSnapshot = List<BulkOrderLineItem>.from(_lineItems);
       final res = await _service.previewIngredientReservations(
         branchId: _activeBranchId!,
-        lineItems: List.from(_lineItems),
+        lineItems: itemsSnapshot,
         eventDate: TimeUtils.restaurantDateTime(
           _eventDate.year,
           _eventDate.month,
@@ -187,6 +205,8 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           _eventTime.minute,
         ),
       );
+
+      if (!mounted || gen != _previewGeneration || _isSubmitting) return;
 
       final models = <String, IngredientModel>{};
       final ingredientIds = res.map((r) => r.ingredientId).toSet().toList();
@@ -203,7 +223,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
         }
       }
 
-      if (mounted) {
+      if (mounted && gen == _previewGeneration && !_isSubmitting) {
         setState(() {
           _previewReservations = res;
           _previewIngredientModels = models;
@@ -212,13 +232,16 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
     } catch (e) {
       debugPrint('BulkOrderPanel: preview error: $e');
     } finally {
-      if (mounted) setState(() => _isLoadingPreview = false);
+      if (mounted && gen == _previewGeneration && !_isSubmitting) {
+        setState(() => _isLoadingPreview = false);
+      }
     }
   }
 
   // ── Create Draft + Confirm ────────────────────────────────────────────────
 
   Future<void> _submitOrder() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
     if (_lineItems.isEmpty) {
       _showSnack('Add at least one menu item.', isError: true);
@@ -235,6 +258,18 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       return;
     }
 
+    // Freeze snapshot of line items so any concurrent UI changes cannot corrupt the payload
+    final snapshotLineItems = List<BulkOrderLineItem>.unmodifiable(
+      _lineItems.map((item) => BulkOrderLineItem(
+            menuItemId: item.menuItemId,
+            menuItemName: item.menuItemName,
+            categoryName: item.categoryName,
+            recipeId: item.recipeId,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+          )),
+    );
+
     final userScope = context.read<UserScopeService>();
     final eventDateTime = TimeUtils.restaurantDateTime(
       _eventDate.year,
@@ -244,7 +279,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _eventTime.minute,
     );
     final deposit = double.tryParse(_depositCtrl.text.trim()) ?? 0.0;
-    final totalAmount = _lineItems.fold<double>(
+    final totalAmount = snapshotLineItems.fold<double>(
         0.0, (runningTotal, item) => runningTotal + item.subtotal);
     if (deposit < 0) {
       _showSnack('Advance deposit cannot be negative.', isError: true);
@@ -259,45 +294,115 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
     setState(() => _isSubmitting = true);
     try {
       if (_editingOrder != null) {
-        final newReservations = await _service.updateBulkOrder(
-          branchId: _activeBranchId!,
-          orderId: _editingOrder!.id,
-          eventName: _eventNameCtrl.text.trim(),
-          customerName: _customerCtrl.text.trim(),
-          customerPhone: _phoneCtrl.text.trim(),
-          partySize: _partySize,
-          eventDate: eventDateTime,
-          tableId: _selectedTableId,
-          tableName: _selectedTableName,
-          notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-          lineItems: List.from(_lineItems),
-          advanceDeposit: deposit,
-          oldReservations: _editingOrder!.ingredientReservations,
-          isConfirmed: _editingOrder!.status == BulkOrderStatus.confirmed,
-        );
+        final orderId = _editingOrder!.id;
+        final wasConfirmed = _editingOrder!.status == BulkOrderStatus.confirmed;
 
-        if (!mounted) return;
-        _showSnack(
-          'Bulk order updated! ${newReservations.length} ingredient${newReservations.length == 1 ? '' : 's'} reserved.',
-        );
+        if (wasConfirmed) {
+          final newReservations = await _service.updateBulkOrder(
+            branchId: _activeBranchId!,
+            orderId: orderId,
+            eventName: _eventNameCtrl.text.trim(),
+            customerName: _customerCtrl.text.trim(),
+            customerPhone: _phoneCtrl.text.trim(),
+            partySize: _partySize,
+            eventDate: eventDateTime,
+            tableId: _selectedTableId,
+            tableName: _selectedTableName,
+            notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+            lineItems: snapshotLineItems,
+            advanceDeposit: deposit,
+            oldReservations: _editingOrder!.ingredientReservations,
+            isConfirmed: true,
+          );
+
+          if (!mounted) return;
+          _showSnack(
+            'Bulk order updated! ${newReservations.length} ingredient${newReservations.length == 1 ? '' : 's'} reserved.',
+          );
+        } else {
+          // Editing an unconfirmed draft or previously failed confirmation order
+          await _service.updateBulkOrder(
+            branchId: _activeBranchId!,
+            orderId: orderId,
+            eventName: _eventNameCtrl.text.trim(),
+            customerName: _customerCtrl.text.trim(),
+            customerPhone: _phoneCtrl.text.trim(),
+            partySize: _partySize,
+            eventDate: eventDateTime,
+            tableId: _selectedTableId,
+            tableName: _selectedTableName,
+            notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+            lineItems: snapshotLineItems,
+            advanceDeposit: deposit,
+            oldReservations: const [],
+            isConfirmed: false,
+          );
+
+          late final List<BulkIngredientReservation> reservations;
+          try {
+            reservations = await _service.confirmBulkOrder(
+              branchId: _activeBranchId!,
+              orderId: orderId,
+              lineItems: snapshotLineItems,
+              eventDate: eventDateTime,
+            );
+          } catch (e) {
+            await _service.markConfirmationFailed(
+              branchId: _activeBranchId!,
+              orderId: orderId,
+              error: e,
+            );
+            rethrow;
+          }
+
+          final immediate = reservations.where((r) => !r.isDeferred).length;
+          final deferred = reservations.where((r) => r.isDeferred).length;
+          if (!mounted) return;
+          _showSnack(
+            'Bulk order confirmed! $immediate ingredient${immediate == 1 ? '' : 's'} reserved'
+            '${deferred > 0 ? ', $deferred perishable deferred to procurement' : ''}.',
+          );
+        }
       } else {
-        // 1. Create draft
-        final orderId = await _service.createBulkOrder(
-          branchId: _activeBranchId!,
-          eventName: _eventNameCtrl.text.trim(),
-          customerName: _customerCtrl.text.trim(),
-          customerPhone: _phoneCtrl.text.trim(),
-          partySize: _partySize,
-          eventDate: eventDateTime,
-          tableId: _selectedTableId,
-          tableName: _selectedTableName,
-          notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-          lineItems: List.from(_lineItems),
-          advanceDeposit: deposit,
-          createdBy: userScope.userIdentifier.isNotEmpty
-              ? userScope.userIdentifier
-              : userScope.userEmail,
-        );
+        // Create new or re-use existing draft from a previously failed confirmation attempt
+        String orderId;
+        if (_draftOrderId != null) {
+          orderId = _draftOrderId!;
+          await _service.updateBulkOrder(
+            branchId: _activeBranchId!,
+            orderId: orderId,
+            eventName: _eventNameCtrl.text.trim(),
+            customerName: _customerCtrl.text.trim(),
+            customerPhone: _phoneCtrl.text.trim(),
+            partySize: _partySize,
+            eventDate: eventDateTime,
+            tableId: _selectedTableId,
+            tableName: _selectedTableName,
+            notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+            lineItems: snapshotLineItems,
+            advanceDeposit: deposit,
+            oldReservations: const [],
+            isConfirmed: false,
+          );
+        } else {
+          orderId = await _service.createBulkOrder(
+            branchId: _activeBranchId!,
+            eventName: _eventNameCtrl.text.trim(),
+            customerName: _customerCtrl.text.trim(),
+            customerPhone: _phoneCtrl.text.trim(),
+            partySize: _partySize,
+            eventDate: eventDateTime,
+            tableId: _selectedTableId,
+            tableName: _selectedTableName,
+            notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+            lineItems: snapshotLineItems,
+            advanceDeposit: deposit,
+            createdBy: userScope.userIdentifier.isNotEmpty
+                ? userScope.userIdentifier
+                : userScope.userEmail,
+          );
+          _draftOrderId = orderId;
+        }
 
         // 2. Confirm (locks non-perishable ingredients, defers perishable)
         late final List<BulkIngredientReservation> reservations;
@@ -305,7 +410,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           reservations = await _service.confirmBulkOrder(
             branchId: _activeBranchId!,
             orderId: orderId,
-            lineItems: List.from(_lineItems),
+            lineItems: snapshotLineItems,
             eventDate: eventDateTime,
           );
         } catch (e) {
@@ -337,6 +442,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   }
 
   void _resetForm() {
+    _previewGeneration++;
     _eventNameCtrl.clear();
     _customerCtrl.clear();
     _phoneCtrl.clear();
@@ -352,14 +458,17 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       _lineItems.clear();
       _previewReservations = [];
       _previewIngredientModels = {};
+      _isLoadingPreview = false;
       _menuSearchQuery = '';
       _editingOrder = null;
+      _draftOrderId = null;
     });
   }
 
   void _editOrder(BulkOrder order) {
     setState(() {
       _editingOrder = order;
+      _draftOrderId = null;
       _eventNameCtrl.text = order.eventName;
       _customerCtrl.text = order.customerName;
       _phoneCtrl.text = order.customerPhone ?? '';
@@ -423,34 +532,67 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
   // _buildHeader removed
 
+  void _showReservationAuditDialog() {
+    if (_activeBranchId == null) return;
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => _ReservationAuditModal(
+        branchId: _activeBranchId!,
+        service: _service,
+        onSnack: _showSnack,
+      ),
+    );
+  }
+
   Widget _buildReservationSummaryBadge() {
     return StreamBuilder<Map<String, double>>(
       stream: _service.streamIngredientReservationMap(_activeBranchId!),
       builder: (context, snap) {
         final map = snap.data ?? {};
-        final count = map.values.where((v) => v > 0).length;
-        if (count == 0) return const SizedBox.shrink();
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: Colors.orange.withValues(alpha: 0.2),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.lock_clock_rounded,
-                  color: Colors.orange, size: 16),
-              const SizedBox(width: 6),
-              Text(
-                '$count ingredient${count == 1 ? '' : 's'} reserved',
-                style: GoogleFonts.outfit(
-                  color: Colors.orange,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
-                ),
+        final count = map.values.where((v) => v > 0.0001).length;
+        return InkWell(
+          onTap: _showReservationAuditDialog,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: count > 0
+                  ? Colors.orange.withValues(alpha: 0.2)
+                  : Colors.blue.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: count > 0
+                    ? Colors.orange.withValues(alpha: 0.4)
+                    : Colors.blue.withValues(alpha: 0.3),
               ),
-            ],
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  count > 0 ? Icons.lock_clock_rounded : Icons.sync_rounded,
+                  color: count > 0 ? Colors.orange : const Color(0xFF8AB4F8),
+                  size: 16,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  count > 0
+                      ? '$count ingredient${count == 1 ? '' : 's'} reserved'
+                      : 'Audit / Sync Stock Locks',
+                  style: GoogleFonts.outfit(
+                    color: count > 0 ? Colors.orange : const Color(0xFF8AB4F8),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.build_circle_outlined,
+                  color: count > 0 ? Colors.orange : const Color(0xFF8AB4F8),
+                  size: 14,
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -475,32 +617,35 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           )
         ],
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: TabBar(
-              controller: _tabController,
-              indicatorWeight: 3,
-              unselectedLabelColor: Colors.grey[500],
-              labelStyle:
-                  GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
-              unselectedLabelStyle:
-                  GoogleFonts.outfit(fontWeight: FontWeight.w500, fontSize: 13),
-              tabs: const [
-                Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
-                Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
-                Tab(
-                    icon: Icon(Icons.add_circle_outline_rounded, size: 18),
-                    text: 'New Booking'),
-              ],
+      child: AbsorbPointer(
+        absorbing: _isSubmitting,
+        child: Row(
+          children: [
+            Expanded(
+              child: TabBar(
+                controller: _tabController,
+                indicatorWeight: 3,
+                unselectedLabelColor: Colors.grey[500],
+                labelStyle:
+                    GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 13),
+                unselectedLabelStyle:
+                    GoogleFonts.outfit(fontWeight: FontWeight.w500, fontSize: 13),
+                tabs: const [
+                  Tab(icon: Icon(Icons.upcoming_rounded, size: 18), text: 'Upcoming'),
+                  Tab(icon: Icon(Icons.history_rounded, size: 18), text: 'All Orders'),
+                  Tab(
+                      icon: Icon(Icons.add_circle_outline_rounded, size: 18),
+                      text: 'New Booking'),
+                ],
+              ),
             ),
-          ),
-          if (_activeBranchId != null)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: _buildReservationSummaryBadge(),
-            ),
-        ],
+            if (_activeBranchId != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: _buildReservationSummaryBadge(),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -632,20 +777,90 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   // ── New Order Form ─────────────────────────────────────────────────────────
 
   Widget _buildNewOrderForm(bool isDark) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Stack(
       children: [
-        // Left: Event details + line items
-        Expanded(
-          flex: 55,
-          child: _buildLeftColumn(isDark),
+        AbsorbPointer(
+          absorbing: _isSubmitting,
+          child: Opacity(
+            opacity: _isSubmitting ? 0.55 : 1.0,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Left: Event details + line items
+                Expanded(
+                  flex: 55,
+                  child: _buildLeftColumn(isDark),
+                ),
+                const VerticalDivider(width: 1),
+                // Right: Menu item picker
+                Expanded(
+                  flex: 45,
+                  child: _buildMenuPicker(isDark),
+                ),
+              ],
+            ),
+          ),
         ),
-        const VerticalDivider(width: 1),
-        // Right: Menu item picker
-        Expanded(
-          flex: 45,
-          child: _buildMenuPicker(isDark),
-        ),
+        if (_isSubmitting)
+          Positioned.fill(
+            child: Container(
+              color: (isDark ? Colors.black : Colors.white).withValues(alpha: 0.45),
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 26),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF2B2C30) : Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.25),
+                        blurRadius: 24,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                    border: Border.all(
+                      color: const Color(0xFF8AB4F8).withValues(alpha: 0.4),
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3.5,
+                          color: Color(0xFF8AB4F8),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        _editingOrder != null
+                            ? (_editingOrder!.isConfirmed
+                                ? 'Updating Event Booking...'
+                                : 'Confirming Event & Reserving Stock...')
+                            : 'Confirming Event Booking...',
+                        style: GoogleFonts.outfit(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Checking BOM recipes & locking ingredient stock',
+                        style: GoogleFonts.inter(
+                          fontSize: 13,
+                          color: Colors.grey[500],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -662,6 +877,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             const SizedBox(height: 6),
             TextFormField(
               controller: _eventNameCtrl,
+              enabled: !_isSubmitting,
               decoration: _inputDeco(
                   hint: 'e.g. Birthday Party - Ahmed',
                   icon: Icons.celebration_rounded),
@@ -680,6 +896,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       const SizedBox(height: 6),
                       TextFormField(
                         controller: _customerCtrl,
+                        enabled: !_isSubmitting,
                         decoration: _inputDeco(
                             hint: 'Full name',
                             icon: Icons.person_outline_rounded),
@@ -699,6 +916,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       const SizedBox(height: 6),
                       TextFormField(
                         controller: _phoneCtrl,
+                        enabled: !_isSubmitting,
                         decoration: _inputDeco(
                             hint: 'Required', icon: Icons.phone_outlined),
                         keyboardType: TextInputType.phone,
@@ -721,7 +939,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       _fieldLabel('EVENT DATE *'),
                       const SizedBox(height: 6),
                       InkWell(
-                        onTap: _pickDate,
+                        onTap: _isSubmitting ? null : _pickDate,
                         borderRadius: BorderRadius.circular(12),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -757,7 +975,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       _fieldLabel('EVENT TIME *'),
                       const SizedBox(height: 6),
                       InkWell(
-                        onTap: _pickTime,
+                        onTap: _isSubmitting ? null : _pickTime,
                         borderRadius: BorderRadius.circular(12),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -810,6 +1028,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       const SizedBox(height: 6),
                       TextFormField(
                         controller: _depositCtrl,
+                        enabled: !_isSubmitting,
                         decoration: _inputDeco(
                             hint: '0.00', icon: Icons.payments_outlined),
                         keyboardType: const TextInputType.numberWithOptions(
@@ -835,6 +1054,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
             const SizedBox(height: 6),
             TextFormField(
               controller: _notesCtrl,
+              enabled: !_isSubmitting,
               decoration: _inputDeco(
                   hint: 'Special requests, dietary needs, setup notes...',
                   icon: Icons.notes_rounded),
@@ -857,6 +1077,24 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
 
             const SizedBox(height: 20),
 
+            if (_editingOrder != null) ...[
+              OutlinedButton.icon(
+                onPressed: _isSubmitting ? null : _resetForm,
+                icon: const Icon(Icons.close_rounded, size: 18),
+                label: Text(
+                  'Cancel Edit',
+                  style: GoogleFonts.outfit(
+                      fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(44),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+
             SizedBox(
               width: double.infinity,
               height: 52,
@@ -871,7 +1109,17 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       )
                     : const Icon(Icons.check_circle_rounded, size: 20),
                 label: Text(
-                  _isSubmitting ? 'Creating...' : 'Confirm Event Booking',
+                  _isSubmitting
+                      ? (_editingOrder != null
+                          ? (_editingOrder!.isConfirmed
+                              ? 'Updating...'
+                              : 'Confirming...')
+                          : 'Creating...')
+                      : (_editingOrder != null
+                          ? (_editingOrder!.isConfirmed
+                              ? 'Update Event Booking'
+                              : 'Confirm Event Booking')
+                          : 'Confirm Event Booking'),
                   style: GoogleFonts.outfit(
                       fontSize: 15, fontWeight: FontWeight.bold),
                 ),
@@ -975,10 +1223,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                           color: Colors.red, size: 18),
                       padding: EdgeInsets.zero,
                       constraints: const BoxConstraints(),
-                      onPressed: () {
-                        setState(() => _lineItems.removeAt(i));
-                        _refreshIngredientPreview();
-                      },
+                      onPressed: _isSubmitting
+                          ? null
+                          : () {
+                              setState(() => _lineItems.removeAt(i));
+                              _refreshIngredientPreview();
+                            },
                     ),
                   ],
                 ),
@@ -1191,6 +1441,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           padding: const EdgeInsets.all(16),
           child: TextField(
             controller: _menuSearchCtrl,
+            enabled: !_isSubmitting,
             onChanged: (v) =>
                 setState(() => _menuSearchQuery = v.toLowerCase()),
             decoration: InputDecoration(
@@ -1201,10 +1452,12 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                   ? IconButton(
                       icon:
                           Icon(Icons.close, color: Colors.grey[400], size: 16),
-                      onPressed: () {
-                        _menuSearchCtrl.clear();
-                        setState(() => _menuSearchQuery = '');
-                      },
+                      onPressed: _isSubmitting
+                          ? null
+                          : () {
+                              _menuSearchCtrl.clear();
+                              setState(() => _menuSearchQuery = '');
+                            },
                     )
                   : null,
               filled: true,
@@ -1340,7 +1593,9 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                     recipeId: recipeId,
                     existingQty: existing?.quantity ?? 0,
                     isDark: isDark,
+                    enabled: !_isSubmitting,
                     onAdd: (qty) {
+                      if (_isSubmitting) return;
                       setState(() {
                         if (existingIdx >= 0) {
                           _lineItems[existingIdx] = BulkOrderLineItem(
@@ -1365,6 +1620,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
                       _refreshIngredientPreview();
                     },
                     onRemove: () {
+                      if (_isSubmitting) return;
                       setState(() => _lineItems
                           .removeWhere((li) => li.menuItemId == d.id));
                       _refreshIngredientPreview();
@@ -1401,13 +1657,13 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
           const Spacer(),
           _SmallBtn(
             icon: Icons.remove_rounded,
-            onTap: _partySize > 1 ? () => setState(() => _partySize--) : null,
+            onTap: (!_isSubmitting && _partySize > 1) ? () => setState(() => _partySize--) : null,
             color: Colors.red,
           ),
           const SizedBox(width: 6),
           _SmallBtn(
             icon: Icons.add_rounded,
-            onTap: _partySize < 500 ? () => setState(() => _partySize++) : null,
+            onTap: (!_isSubmitting && _partySize < 500) ? () => setState(() => _partySize++) : null,
             color: Colors.green,
           ),
         ],
@@ -1453,18 +1709,21 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
     );
 
     return DropdownButtonFormField<String>(
+      // ignore: deprecated_member_use
       value: SafeDropdown.value(_selectedTableId, tableItems),
       decoration: _inputDeco(
           hint: 'Select a table (optional)', icon: Icons.table_bar_rounded),
       items: tableItems,
-      onChanged: (id) {
-        setState(() {
-          _selectedTableId = id;
-          _selectedTableName = id != null
-              ? (_availableTables[id]?['name']?.toString() ?? 'Table $id')
-              : null;
-        });
-      },
+      onChanged: _isSubmitting
+          ? null
+          : (id) {
+              setState(() {
+                _selectedTableId = id;
+                _selectedTableName = id != null
+                    ? (_availableTables[id]?['name']?.toString() ?? 'Table $id')
+                    : null;
+              });
+            },
       isExpanded: true,
       borderRadius: BorderRadius.circular(12),
       dropdownColor: isDark
@@ -1509,6 +1768,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
       );
 
   Future<void> _pickDate() async {
+    if (_isSubmitting) return;
     final picked = await showDatePicker(
       context: context,
       initialDate: _eventDate,
@@ -1527,6 +1787,7 @@ class _BulkOrderPanelState extends State<BulkOrderPanel>
   }
 
   Future<void> _pickTime() async {
+    if (_isSubmitting) return;
     final picked = await showTimePicker(
       context: context,
       initialTime: _eventTime,
@@ -2234,6 +2495,7 @@ class _MenuPickerTile extends StatefulWidget {
   final String recipeId;
   final int existingQty;
   final bool isDark;
+  final bool enabled;
   final void Function(int qty) onAdd;
   final VoidCallback onRemove;
 
@@ -2245,6 +2507,7 @@ class _MenuPickerTile extends StatefulWidget {
     required this.recipeId,
     required this.existingQty,
     required this.isDark,
+    this.enabled = true,
     required this.onAdd,
     required this.onRemove,
   });
@@ -2265,9 +2528,16 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
   @override
   void didUpdateWidget(_MenuPickerTile old) {
     super.didUpdateWidget(old);
-    if (old.existingQty != widget.existingQty && widget.existingQty > 0) {
+    if (widget.existingQty > 0) {
+      if (old.existingQty != widget.existingQty) {
+        setState(() {
+          _qty = widget.existingQty;
+        });
+      }
+    } else if (old.existingQty > 0 && widget.existingQty == 0) {
+      // Item was removed or form was reset: reset counter to 1
       setState(() {
-        _qty = widget.existingQty;
+        _qty = 1;
       });
     }
   }
@@ -2329,7 +2599,9 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
             if (_isAdded) ...[
               _SmallBtn(
                 icon: Icons.remove_rounded,
-                onTap: _qty > 1 ? () => setState(() => _qty--) : null,
+                onTap: (widget.enabled && _qty > 1)
+                    ? () => setState(() => _qty--)
+                    : null,
                 color: Colors.red,
                 size: 32,
               ),
@@ -2346,26 +2618,38 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
               const SizedBox(width: 6),
               _SmallBtn(
                 icon: Icons.add_rounded,
-                onTap: _qty < 999 ? () => setState(() => _qty++) : null,
+                onTap: (widget.enabled && _qty < 999)
+                    ? () => setState(() => _qty++)
+                    : null,
                 color: Colors.green,
                 size: 32,
               ),
               const SizedBox(width: 8),
               IconButton(
-                onPressed: () {
-                  widget.onAdd(_qty);
-                },
-                icon: const Icon(Icons.check_circle_rounded,
-                    color: Color(0xFF8AB4F8), size: 22),
+                onPressed: widget.enabled
+                    ? () {
+                        widget.onAdd(_qty);
+                      }
+                    : null,
+                icon: Icon(
+                  Icons.check_circle_rounded,
+                  color: widget.enabled
+                      ? const Color(0xFF8AB4F8)
+                      : Colors.grey[400],
+                  size: 22,
+                ),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 tooltip: 'Update quantity',
               ),
               const SizedBox(width: 4),
               IconButton(
-                onPressed: widget.onRemove,
-                icon: const Icon(Icons.delete_outline_rounded,
-                    color: Colors.red, size: 20),
+                onPressed: widget.enabled ? widget.onRemove : null,
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  color: widget.enabled ? Colors.red : Colors.grey[400],
+                  size: 20,
+                ),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 tooltip: 'Remove',
@@ -2373,7 +2657,7 @@ class _MenuPickerTileState extends State<_MenuPickerTile> {
             ] else ...[
               _SmallBtn(
                 icon: Icons.add_rounded,
-                onTap: () => widget.onAdd(_qty),
+                onTap: widget.enabled ? () => widget.onAdd(_qty) : null,
                 color: const Color(0xFF8AB4F8),
                 size: 36,
               ),
@@ -2461,6 +2745,915 @@ class _SmallBtn extends StatelessWidget {
             border: Border.all(color: color.withValues(alpha: 0.3)),
           ),
           child: Icon(icon, color: color, size: size * 0.55),
+        ),
+      ),
+    );
+  }
+}
+
+// ── Reservation Audit & Stock Lock Recovery Modal ──────────────────────────────
+
+class _ReservationAuditModal extends StatefulWidget {
+  final String branchId;
+  final BulkOrderService service;
+  final void Function(String, {bool isError}) onSnack;
+
+  const _ReservationAuditModal({
+    required this.branchId,
+    required this.service,
+    required this.onSnack,
+  });
+
+  @override
+  State<_ReservationAuditModal> createState() => _ReservationAuditModalState();
+}
+
+class _ReservationAuditModalState extends State<_ReservationAuditModal> {
+  bool _isLoading = true;
+  bool _isActionBusy = false;
+  Map<String, dynamic>? _auditData;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _runAudit();
+  }
+
+  Future<void> _runAudit() async {
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.service.auditBranchReservations(widget.branchId);
+      if (mounted) {
+        setState(() {
+          _auditData = res;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _recalculateAndSync() async {
+    setState(() => _isActionBusy = true);
+    try {
+      final res =
+          await widget.service.recalculateBranchReservations(widget.branchId);
+      final scanned = res['scannedOrders'];
+      final ingCount = res['reservedIngredientsCount'];
+      widget.onSnack(
+        'Stock locks recalculated! Scanned $scanned confirmed order(s), updated $ingCount reserved ingredient lock(s).',
+      );
+      await _runAudit();
+    } catch (e) {
+      widget.onSnack('Failed to sync stock locks: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isActionBusy = false);
+    }
+  }
+
+  Future<void> _forceUnlockOrder(
+    String orderId,
+    String eventName, {
+    double advanceDeposit = 0.0,
+  }) async {
+    final hasDeposit = advanceDeposit > 0.0001;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.lock_open_rounded, color: Colors.red),
+            const SizedBox(width: 8),
+            Text('Force Unlock Order?',
+                style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Force unlock bulk order "$eventName"?\n\n'
+              'This will cancel the order, permanently release all ingredient stock reserved by it, and return any pre-made dish portions back to active POS sales.',
+              style: GoogleFonts.inter(fontSize: 13, height: 1.4),
+            ),
+            if (hasDeposit) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        color: Colors.red, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'CUSTOMER ADVANCE PAID: QAR ${advanceDeposit.toStringAsFixed(2)}\n'
+                        'Cancelling this order will require customer refund or accounting settlement!',
+                        style: GoogleFonts.inter(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.red[900],
+                          height: 1.3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Force Unlock & Release'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    final userScope = context.read<UserScopeService>();
+    final actor = userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : userScope.userEmail;
+
+    setState(() => _isActionBusy = true);
+    try {
+      await widget.service.forceUnlockBulkOrder(
+        branchId: widget.branchId,
+        bulkOrderId: orderId,
+        unlockedBy: actor,
+        reason: 'Admin force unlocked from Stock Lock Audit panel',
+      );
+      widget.onSnack('Bulk order "$eventName" force unlocked and stock released.');
+      await _runAudit();
+    } catch (e) {
+      widget.onSnack('Failed to force unlock order: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isActionBusy = false);
+    }
+  }
+
+  Future<void> _releasePastDue() async {
+    final userScope = context.read<UserScopeService>();
+    final actor = userScope.userIdentifier.isNotEmpty
+        ? userScope.userIdentifier
+        : userScope.userEmail;
+
+    setState(() => _isActionBusy = true);
+    try {
+      final count = await widget.service.releaseAllStalePastDueReservations(
+        branchId: widget.branchId,
+        actor: actor,
+      );
+      if (count > 0) {
+        widget.onSnack('Released stock locks for $count past-due bulk order(s).');
+      } else {
+        widget.onSnack('No past-due bulk order locks found to release.');
+      }
+      await _runAudit();
+    } catch (e) {
+      widget.onSnack('Failed to release past-due locks: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isActionBusy = false);
+    }
+  }
+
+  Future<void> _forceResetAllToZero() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(Icons.cleaning_services_rounded, color: Colors.red),
+            const SizedBox(width: 8),
+            Text('Force Reset ALL Locks to 0?',
+                style: GoogleFonts.outfit(fontWeight: FontWeight.bold)),
+          ],
+        ),
+        content: Text(
+          'This will force reset ALL ingredient document reserved stocks AND branch bulk order locks for this branch to 0.0.\n\n'
+          '⚠️ Active confirmed bulk orders will be marked as cancelled to prevent phantom re-locking, and any pre-made dish portions will be restored to POS sales stock.\n\n'
+          'Pending Central Kitchen stock transfers will be safely preserved.\n\n'
+          'Use this if ingredients remain locked due to legacy corrupted data.',
+          style: GoogleFonts.inter(fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Force Reset to 0'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+
+    setState(() => _isActionBusy = true);
+    try {
+      final count =
+          await widget.service.forceClearAllSystemReservations(widget.branchId);
+      widget.onSnack(
+        'Force reset complete! Cleared reserved stock numbers on $count ingredient document(s).',
+      );
+      await _runAudit();
+    } catch (e) {
+      widget.onSnack('Failed to force reset locks: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _isActionBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final userScope = context.read<UserScopeService>();
+    final bool canManageLocks = userScope.isSuperAdmin ||
+        userScope.isDevAdmin ||
+        userScope.role == 'branch_admin' ||
+        userScope.can(Permissions.canManageInventory);
+
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      backgroundColor: isDark ? const Color(0xFF242526) : Colors.white,
+      child: Container(
+        width: 680,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.85,
+        ),
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Header
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.build_circle_rounded,
+                      color: Colors.orange, size: 24),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Ingredient Lock Audit & Recovery',
+                        style: GoogleFonts.outfit(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        'Inspect, recalculate, and release locked bulk order stock.',
+                        style: GoogleFonts.inter(
+                            fontSize: 12, color: Colors.grey[500]),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: _isActionBusy ? null : _runAudit,
+                  icon: const Icon(Icons.refresh_rounded),
+                  tooltip: 'Refresh Audit',
+                ),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 16),
+
+            // Content
+            Expanded(
+              child: _isLoading
+                  ? const Center(
+                      child: CircularProgressIndicator(color: Color(0xFF8AB4F8)))
+                  : _error != null
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.error_outline_rounded,
+                                  color: Colors.red, size: 48),
+                              const SizedBox(height: 12),
+                              Text('Audit Failed: $_error',
+                                  style: GoogleFonts.inter(
+                                      color: Colors.red, fontSize: 13)),
+                              const SizedBox(height: 16),
+                              ElevatedButton(
+                                onPressed: _runAudit,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : _buildAuditContent(isDark, canManageLocks),
+            ),
+
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 16),
+
+            if (!canManageLocks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.lock_rounded, size: 14, color: Colors.grey[500]),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Read-only mode. Inventory Manager or Branch Admin permission required to modify locks.',
+                      style: GoogleFonts.inter(
+                        fontSize: 11,
+                        color: Colors.grey[500],
+                        fontStyle: FontStyle.italic,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Actions Footer
+            Row(
+              children: [
+                OutlinedButton.icon(
+                  onPressed:
+                      (_isActionBusy || !canManageLocks) ? null : _releasePastDue,
+                  icon: const Icon(Icons.auto_delete_outlined, size: 16),
+                  label: Text('Release Past-Due Locks',
+                      style: GoogleFonts.outfit(
+                          fontSize: 13, fontWeight: FontWeight.w600)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.orange[800],
+                    side: BorderSide(color: Colors.orange.withValues(alpha: 0.5)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: (_isActionBusy || !canManageLocks)
+                      ? null
+                      : _forceResetAllToZero,
+                  icon: const Icon(Icons.cleaning_services_rounded, size: 16),
+                  label: Text('Force Reset All to 0',
+                      style: GoogleFonts.outfit(
+                          fontSize: 13, fontWeight: FontWeight.w600)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.red[700],
+                    side: BorderSide(color: Colors.red.withValues(alpha: 0.5)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 12),
+                  ),
+                ),
+                const Spacer(),
+                ElevatedButton.icon(
+                  onPressed: (_isActionBusy || !canManageLocks)
+                      ? null
+                      : _recalculateAndSync,
+                  icon: const Icon(Icons.published_with_changes_rounded,
+                      size: 16),
+                  label: Text('Recalculate & Sync Locks',
+                      style: GoogleFonts.outfit(
+                          fontSize: 13, fontWeight: FontWeight.bold)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF8AB4F8),
+                    foregroundColor: Colors.black,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAuditContent(bool isDark, bool canManageLocks) {
+    final audit = _auditData ?? {};
+    final bool hasDiscrepancy = audit['hasDiscrepancy'] == true;
+    final Map mismatches = (audit['mismatches'] as Map?) ?? {};
+    final List orders = (audit['confirmedOrders'] as List?) ?? [];
+    final Map stored = (audit['storedInBranch'] as Map?) ?? {};
+    final Map calculated = (audit['calculatedGroundTruth'] as Map?) ?? {};
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Discrepancy Banner
+          if (hasDiscrepancy)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.red.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      color: Colors.red, size: 24),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Phantom Stock Locks / Discrepancies Detected!',
+                          style: GoogleFonts.outfit(
+                            color: Colors.red,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${mismatches.length} ingredient lock(s) do not match active confirmed orders. Click "Recalculate & Sync Locks" below to clean up.',
+                          style: GoogleFonts.inter(
+                              fontSize: 12, color: Colors.red[900]),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Overview metrics
+          Row(
+            children: [
+              _MetricCard(
+                label: 'Active Confirmed Orders',
+                value: '${orders.length}',
+                icon: Icons.confirmation_number_rounded,
+                color: Colors.green,
+              ),
+              const SizedBox(width: 12),
+              _MetricCard(
+                label: 'Locked Ingredients',
+                value: '${stored.length}',
+                icon: Icons.inventory_2_rounded,
+                color: Colors.orange,
+              ),
+              const SizedBox(width: 12),
+              _MetricCard(
+                label: 'Discrepancies',
+                value: '${mismatches.length}',
+                icon: Icons.difference_rounded,
+                color: mismatches.isEmpty ? Colors.grey : Colors.red,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // Active Confirmed Orders section
+          Text('CONFIRMED BULK ORDERS HOLDING RESERVATIONS',
+              style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[500],
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 10),
+
+          if (orders.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.grey.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.info_outline_rounded,
+                      color: Colors.grey[500], size: 18),
+                  const SizedBox(width: 10),
+                  Text('No active confirmed bulk orders for this branch.',
+                      style: GoogleFonts.inter(
+                          fontSize: 13, color: Colors.grey[600])),
+                ],
+              ),
+            )
+          else
+            ...orders.map((o) {
+              final id = o['id']?.toString() ?? '';
+              final name = o['eventName']?.toString() ?? 'Event';
+              final customer = o['customerName']?.toString() ?? '';
+              final dateDisplay = o['eventDateDisplay']?.toString() ?? '';
+              final List reservations = (o['reservations'] as List?) ?? [];
+              final bool needsReview = o['needsManagerReview'] == true;
+              final double advanceDeposit =
+                  (o['advanceDeposit'] as num?)?.toDouble() ?? 0.0;
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.04)
+                      : Colors.grey.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: needsReview
+                        ? Colors.orange.withValues(alpha: 0.4)
+                        : Colors.grey.withValues(alpha: 0.2),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(name,
+                                  style: GoogleFonts.outfit(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14)),
+                              const SizedBox(width: 8),
+                              Text('• $customer',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12, color: Colors.grey[500])),
+                              if (needsReview) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.orange.withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text('PAST DUE',
+                                      style: GoogleFonts.inter(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.orange[800])),
+                                ),
+                              ],
+                              if (advanceDeposit > 0.0001) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.blue.withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                      'ADVANCE: QAR ${advanceDeposit.toStringAsFixed(2)}',
+                                      style: GoogleFonts.inter(
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.blue[800])),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(dateDisplay,
+                              style: GoogleFonts.inter(
+                                  fontSize: 11, color: Colors.grey[500])),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: reservations
+                                .map((r) => Chip(
+                                      label: Text(
+                                        '${r['ingredientName']} ${r['qty']} ${r['unit']}',
+                                        style: GoogleFonts.inter(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.orange[900]),
+                                      ),
+                                      backgroundColor:
+                                          Colors.orange.withValues(alpha: 0.1),
+                                      side: BorderSide(
+                                          color: Colors.orange
+                                              .withValues(alpha: 0.3)),
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                    ))
+                                .toList(),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton.icon(
+                      onPressed: (_isActionBusy || !canManageLocks)
+                          ? null
+                          : () => _forceUnlockOrder(id, name,
+                              advanceDeposit: advanceDeposit),
+                      icon: const Icon(Icons.lock_open_rounded, size: 14),
+                      label: Text('Force Unlock',
+                          style: GoogleFonts.outfit(
+                              fontSize: 12, fontWeight: FontWeight.bold)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                        side: const BorderSide(color: Colors.red),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+
+          const SizedBox(height: 20),
+
+          // Locked Stock Comparison section
+          Text('STORED BRANCH LOCKS VS GROUND TRUTH',
+              style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[500],
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 10),
+
+          if (stored.isEmpty && calculated.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.grey.withValues(alpha: 0.05),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text('No ingredient stock is currently locked.',
+                  style: GoogleFonts.inter(
+                      fontSize: 13, color: Colors.grey[600])),
+            )
+          else
+            ...{...stored.keys, ...calculated.keys}.map((ingId) {
+              final sVal = (stored[ingId] as double?) ?? 0.0;
+              final cVal = (calculated[ingId] as double?) ?? 0.0;
+              final isMatch = (sVal - cVal).abs() <= 0.0001;
+
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: isMatch
+                      ? (isDark
+                          ? Colors.white.withValues(alpha: 0.02)
+                          : Colors.grey.withValues(alpha: 0.03))
+                      : Colors.red.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isMatch
+                        ? Colors.grey.withValues(alpha: 0.15)
+                        : Colors.red.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isMatch
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.error_outline_rounded,
+                      size: 16,
+                      color: isMatch ? Colors.green : Colors.red,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(ingId,
+                          style: GoogleFonts.inter(
+                              fontSize: 12, fontWeight: FontWeight.w600)),
+                    ),
+                    Text('Stored: ${sVal.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                            fontSize: 12,
+                            color: isMatch ? Colors.grey[600] : Colors.red)),
+                    const SizedBox(width: 14),
+                    Text('Ground Truth: ${cVal.toStringAsFixed(2)}',
+                        style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.green[700])),
+                  ],
+                ),
+              );
+            }),
+
+          // Ingredient Document Level Reserved Stocks section
+          if ((audit['ingDocReservations'] as Map?)?.isNotEmpty == true) ...[
+            const SizedBox(height: 20),
+            Text('INGREDIENT DOCUMENT LEVEL RESERVED STOCKS (TRANSFERS / HOLDS)',
+                style: GoogleFonts.inter(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.orange[800],
+                    letterSpacing: 0.5)),
+            const SizedBox(height: 10),
+            ...((audit['ingDocReservations'] as Map).values).map((item) {
+              final name = item['name']?.toString() ?? '';
+              final val = (item['reservedStock'] as double?) ?? 0.0;
+              final unit = item['unit']?.toString() ?? '';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.orange.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.orange.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.inventory_2_outlined,
+                        size: 16, color: Colors.orange),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(name,
+                          style: GoogleFonts.inter(
+                              fontSize: 12, fontWeight: FontWeight.w600)),
+                    ),
+                    Text('Doc Reserved: ${val.toStringAsFixed(2)} $unit',
+                        style: GoogleFonts.inter(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.orange[900])),
+                  ],
+                ),
+              );
+            }),
+          ],
+          // Recent Audit History Logs
+          const SizedBox(height: 20),
+          Text('RECENT RECOVERY & RECONCILIATION LOGS',
+              style: GoogleFonts.inter(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.grey[500],
+                  letterSpacing: 0.5)),
+          const SizedBox(height: 10),
+          StreamBuilder<List<Map<String, dynamic>>>(
+            stream: widget.service.streamReservationAuditLogs(widget.branchId),
+            builder: (context, snap) {
+              final logs = snap.data ?? [];
+              if (logs.isEmpty) {
+                return Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.withValues(alpha: 0.04),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text('No recent recovery audit logs.',
+                      style: GoogleFonts.inter(
+                          fontSize: 12, color: Colors.grey[500])),
+                );
+              }
+              return Column(
+                children: logs.take(5).map((log) {
+                  final action = (log['action'] ?? '').toString();
+                  final actor = (log['actor'] ?? 'System').toString();
+                  final details = (log['details'] as Map?) ?? {};
+                  final ts = (log['timestamp'] as Timestamp?)?.toDate();
+                  final dateStr = ts != null
+                      ? '${ts.hour}:${ts.minute.toString().padLeft(2, '0')} · ${ts.day}/${ts.month}/${ts.year}'
+                      : 'Just now';
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.02)
+                          : Colors.grey.withValues(alpha: 0.04),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.history_toggle_off_rounded,
+                            size: 14, color: Colors.blue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '$action by $actor ${details.isNotEmpty ? "($details)" : ""}',
+                            style: GoogleFonts.inter(fontSize: 11),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        Text(dateStr,
+                            style: GoogleFonts.inter(
+                                fontSize: 10, color: Colors.grey[500])),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricCard extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color color;
+
+  const _MetricCard({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(value,
+                    style: GoogleFonts.outfit(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: color)),
+                Text(label,
+                    style: GoogleFonts.inter(
+                        fontSize: 11, color: Colors.grey[600])),
+              ],
+            ),
+          ],
         ),
       ),
     );

@@ -34,6 +34,8 @@ class KDSGridTile extends StatelessWidget {
         ? AppConstants.statusPending
         : normalizedStatus;
     final items = KdsData.mapList(data['items'] ?? data['orderItems']);
+    final activeItemsCount =
+        items.where((it) => !KdsData.isItemCancelled(it)).length;
     final elapsed = KdsData.elapsedMinutes(data['timestamp']);
 
     final orderNum = OrderNumberHelper.getDisplayNumber(
@@ -252,7 +254,7 @@ class KDSGridTile extends StatelessWidget {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          '${items.length} items',
+                          '$activeItemsCount items',
                           style: TextStyle(
                             fontSize: 12,
                             color:

@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../main.dart';
@@ -76,6 +77,7 @@ class _PosScreenState extends State<PosScreen> {
   final FocusNode _searchFocus = FocusNode();
   final ScrollController _categoryScrollController = ScrollController();
   final ScrollController _productScrollController = ScrollController();
+  final ScrollController _posHeaderScrollController = ScrollController();
   bool _isSubmittingOrder = false;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
       _kitchenCancellationSubscription;
@@ -84,6 +86,11 @@ class _PosScreenState extends State<PosScreen> {
   final Set<String> _shownKitchenCancellationAlertIds = <String>{};
   final Set<String> _acknowledgedKitchenCancellationOrderIds = <String>{};
   String? _kitchenCancellationBranchId;
+
+  // ── Live Ingredient Stock Availability Stream ──
+  StreamSubscription<Set<String>>? _liveOutOfStockSubscription;
+  String? _stockWatcherBranchId;
+  Set<String> _liveOutOfStockItemIds = <String>{};
 
   bool _isKitchenCancellationDialogOpen = false;
   bool _isProductTapping =
@@ -127,6 +134,7 @@ class _PosScreenState extends State<PosScreen> {
 
   @override
   void dispose() {
+    _liveOutOfStockSubscription?.cancel();
     _registerSubscription?.cancel();
     _kitchenCancellationSubscription?.cancel();
     _searchDebounce?.cancel();
@@ -135,6 +143,7 @@ class _PosScreenState extends State<PosScreen> {
     _searchFocus.dispose();
     _categoryScrollController.dispose();
     _productScrollController.dispose();
+    _posHeaderScrollController.dispose();
     super.dispose();
   }
 
@@ -334,6 +343,7 @@ class _PosScreenState extends State<PosScreen> {
         ? selectedBranchId
         : null;
     _scheduleKitchenCancellationWatcher(watcherBranchId);
+    _scheduleStockStatusWatcher(watcherBranchId);
 
     return Scaffold(
       backgroundColor: colors.pageBackground,
@@ -376,6 +386,42 @@ class _PosScreenState extends State<PosScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  void _scheduleStockStatusWatcher(String? activeBranchId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _configureStockStatusWatcher(activeBranchId);
+    });
+  }
+
+  void _configureStockStatusWatcher(String? activeBranchId) {
+    final alreadyConfigured = _stockWatcherBranchId == activeBranchId &&
+        (activeBranchId == null || _liveOutOfStockSubscription != null);
+    if (alreadyConfigured) return;
+
+    _liveOutOfStockSubscription?.cancel();
+    _liveOutOfStockSubscription = null;
+    _stockWatcherBranchId = activeBranchId;
+    _liveOutOfStockItemIds = <String>{};
+
+    if (activeBranchId == null || activeBranchId.isEmpty) {
+      return;
+    }
+
+    _liveOutOfStockSubscription = _stockAssessmentService
+        .streamMenuItemStockStatuses(branchId: activeBranchId)
+        .listen(
+      (outOfStockIds) {
+        if (!mounted) return;
+        setState(() {
+          _liveOutOfStockItemIds = outOfStockIds;
+        });
+      },
+      onError: (error) {
+        debugPrint('⚠️ POS: Live stock status watcher failed: $error');
+      },
     );
   }
 
@@ -1195,22 +1241,139 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
+  double _getPosHeaderMinWidth({
+    required bool isPhone,
+    required bool compactLarge,
+    required bool isSpecificBranchSelected,
+    required bool showDelivery,
+    required bool showFloor,
+    required bool showReservations,
+    required bool showBulkOrders,
+    required bool hasSelectedTable,
+    required bool hasMultipleBranches,
+    required KioskModeProvider kioskMode,
+  }) {
+    double width = 0.0;
+    // View Toggle button widths
+    width += 90.0; // POS
+    if (showDelivery) width += 105.0; // Orders
+    if (showFloor) width += 95.0; // Floor
+    if (showReservations) width += 145.0; // Reservations
+    if (showBulkOrders) width += 155.0; // Events & Bulk
+    width += 12.0; // gap
+
+    // Search bar (only visible in POS view mode)
+    if (_viewMode == PosViewMode.pos) {
+      width += (isPhone ? 220.0 : (compactLarge ? 280.0 : 340.0)) + 12.0;
+    }
+
+    // Phone branch selector
+    if (hasMultipleBranches) {
+      width += 172.0;
+    }
+
+    // Selected table indicator
+    if (hasSelectedTable) {
+      width += 180.0;
+    }
+
+    // Kiosk action buttons
+    if (kioskMode.isKioskModeActive) {
+      if (!kioskMode.isKioskUser) width += 108.0;
+      width += 112.0;
+    }
+
+    // Table Reservations button in Dine In mode
+    if (_viewMode == PosViewMode.dineIn &&
+        isSpecificBranchSelected &&
+        showReservations) {
+      width += 204.0;
+    }
+
+    // Cash Register button in POS mode
+    if (_viewMode == PosViewMode.pos &&
+        isSpecificBranchSelected &&
+        _isPosSubFeatureEnabled('cash_register')) {
+      width += 172.0;
+    }
+
+    // Printer settings button + trailing cushion
+    width += 60.0;
+
+    return width;
+  }
+
   // ── POS Header Bar with Toggle ─────────────────────────────────
   Widget _buildPosHeader(BuildContext context) {
     final branchFilter = context.watch<BranchFilterService>();
     final userScope = context.watch<UserScopeService>();
     final colors = context.appColors;
     final kioskMode = context.watch<KioskModeProvider>();
+    final posService = context.watch<PosService>();
     final filterBranchIds =
         branchFilter.getFilterBranchIds(userScope.branchIds);
     final isSpecificBranchSelected = filterBranchIds.length == 1;
     final isPhone = ResponsiveHelper.isMobile(context);
     final compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
+    final showDelivery = _isPosSubFeatureEnabled('delivery_orders');
+    final showFloor = _isPosSubFeatureEnabled('floor_management');
+    final showReservations =
+        showFloor && _isPosSubFeatureEnabled('table_reservations');
+    final showBulkOrders = _isPosSubFeatureEnabled('bulk_orders');
+    final hasSelectedTable =
+        _viewMode == PosViewMode.pos && posService.selectedTableId != null;
+    final hasMultipleBranches = isPhone && userScope.branchIds.length > 1;
 
-    final headerChildren = <Widget>[
+    final leftChildren = <Widget>[
       _buildViewToggle(),
       const SizedBox(width: 12),
-      if (kioskMode.isKioskModeActive && _viewMode != PosViewMode.pos) ...[
+      if (_viewMode == PosViewMode.pos) ...[
+        SizedBox(
+          width: isPhone ? 220 : (compactLarge ? 280 : 340),
+          child: _buildProductSearchBar(compact: true),
+        ),
+        const SizedBox(width: 12),
+      ],
+      if (hasMultipleBranches)
+        const QoreMobileBranchSelector(
+          allowAllBranches: false,
+          margin: EdgeInsets.only(right: 12),
+        ),
+      if (hasSelectedTable)
+        Container(
+          margin: const EdgeInsets.only(right: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: colors.primary.withValues(alpha: 0.18)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.table_bar, size: 16, color: colors.primary),
+              const SizedBox(width: 8),
+              Text(
+                posService.selectedTableName ?? 'Table',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                  color: colors.primary,
+                ),
+              ),
+              if (posService.tableOccupiedAt != null)
+                _OccupancyDurationWidget(
+                  occupiedAt: posService.tableOccupiedAt!,
+                  color: Colors.red[700],
+                  fontSize: 13,
+                ),
+            ],
+          ),
+        ),
+    ];
+
+    final rightChildren = <Widget>[
+      if (kioskMode.isKioskModeActive) ...[
         if (!kioskMode.isKioskUser) ...[
           _buildPosKioskExitButton(colors, kioskMode),
           const SizedBox(width: 8),
@@ -1218,69 +1381,9 @@ class _PosScreenState extends State<PosScreen> {
         _buildPosKioskLogoutButton(colors),
         const SizedBox(width: 12),
       ],
-      if (_viewMode == PosViewMode.pos) ...[
-        SizedBox(
-          width: isPhone ? 220 : (compactLarge ? 280 : 340),
-          child: _buildProductSearchBar(compact: true),
-        ),
-        const SizedBox(width: 12),
-        if (kioskMode.isKioskModeActive) ...[
-          if (!kioskMode.isKioskUser) ...[
-            _buildPosKioskExitButton(colors, kioskMode),
-            const SizedBox(width: 8),
-          ],
-          _buildPosKioskLogoutButton(colors),
-          const SizedBox(width: 12),
-        ],
-      ],
-      if (isPhone && userScope.branchIds.length > 1)
-        const QoreMobileBranchSelector(
-          allowAllBranches: false,
-          margin: EdgeInsets.only(right: 12),
-        ),
-      if (_viewMode == PosViewMode.pos)
-        Consumer<PosService>(
-          builder: (context, pos, child) {
-            if (pos.selectedTableId != null) {
-              return Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: colors.primary.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(8),
-                  border:
-                      Border.all(color: colors.primary.withValues(alpha: 0.18)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.table_bar, size: 16, color: colors.primary),
-                    const SizedBox(width: 8),
-                    Text(
-                      pos.selectedTableName ?? 'Table',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: colors.primary,
-                      ),
-                    ),
-                    if (pos.tableOccupiedAt != null)
-                      _OccupancyDurationWidget(
-                        occupiedAt: pos.tableOccupiedAt!,
-                        color: Colors.red[700],
-                        fontSize: 13,
-                      ),
-                  ],
-                ),
-              );
-            }
-            return const SizedBox.shrink();
-          },
-        ),
-      const SizedBox(width: 12),
       if (_viewMode == PosViewMode.dineIn &&
           isSpecificBranchSelected &&
-          _isPosSubFeatureEnabled('table_reservations'))
+          showReservations) ...[
         ElevatedButton.icon(
           onPressed: () {
             final branchFilter = context.read<BranchFilterService>();
@@ -1321,10 +1424,14 @@ class _PosScreenState extends State<PosScreen> {
             elevation: 0,
           ),
         ),
+        const SizedBox(width: 12),
+      ],
       if (_viewMode == PosViewMode.pos &&
           isSpecificBranchSelected &&
-          _isPosSubFeatureEnabled('cash_register'))
+          _isPosSubFeatureEnabled('cash_register')) ...[
         _buildRegisterButton(context),
+        const SizedBox(width: 12),
+      ],
       Tooltip(
         message: 'Printer Settings',
         child: InkWell(
@@ -1350,25 +1457,53 @@ class _PosScreenState extends State<PosScreen> {
         border: Border(bottom: BorderSide(color: colors.border)),
         boxShadow: colors.panelShadow(blur: 8, y: 2),
       ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 720) {
-            return SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: headerChildren,
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final minContentWidth = _getPosHeaderMinWidth(
+              isPhone: isPhone,
+              compactLarge: compactLarge,
+              isSpecificBranchSelected: isSpecificBranchSelected,
+              showDelivery: showDelivery,
+              showFloor: showFloor,
+              showReservations: showReservations,
+              showBulkOrders: showBulkOrders,
+              hasSelectedTable: hasSelectedTable,
+              hasMultipleBranches: hasMultipleBranches,
+              kioskMode: kioskMode,
+            );
+            final extraSpace = constraints.maxWidth - minContentWidth;
+            final middleSpacing = extraSpace > 0 ? (extraSpace + 16.0) : 16.0;
+
+            return ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                dragDevices: {
+                  PointerDeviceKind.touch,
+                  PointerDeviceKind.mouse,
+                  PointerDeviceKind.trackpad,
+                  PointerDeviceKind.stylus,
+                },
+              ),
+              child: SingleChildScrollView(
+                controller: _posHeaderScrollController,
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    ...leftChildren,
+                    SizedBox(width: middleSpacing),
+                    ...rightChildren,
+                    const SizedBox(width: 8),
+                  ],
+                ),
               ),
             );
-          }
-          return Row(
-            children: [
-              ...headerChildren.take(4),
-              const Spacer(),
-              ...headerChildren.skip(4),
-            ],
-          );
-        },
+          },
+        ),
       ),
     );
   }
@@ -2337,6 +2472,7 @@ class _PosScreenState extends State<PosScreen> {
                 final imageUrl = data['imageUrl']?.toString();
                 final sortOrder = _menuSortOrder(data);
                 final availability = _effectivePosItemAvailability(
+                  menuItemId: doc.id,
                   data: data,
                   activeBranchId: activeBranchId,
                   itemName: name,
@@ -2444,16 +2580,22 @@ class _PosScreenState extends State<PosScreen> {
                           ),
                         );
                         if (proceed != true || !mounted) return;
-                      } else if (menuInventoryIntegrationEnabled &&
-                          availability.hasLowStockWarning) {
-                        // ── Only run the heavier Firestore assessment when
-                        // live stock data shows a warning that needs cashier
-                        // confirmation. Normal item taps stay instant.
+                      }
+
+                      final pos = this.context.read<PosService>();
+                      final currentCartQty = pos.cartItems
+                          .where((item) => item.productId == doc.id)
+                          .fold<int>(0, (totalQty, item) => totalQty + item.quantity);
+
+                      if (menuInventoryIntegrationEnabled &&
+                          (availability.hasLowStockWarning || currentCartQty > 0)) {
+                        // ── Assess stock with current cart quantity considered
                         final assessment =
                             await _stockAssessmentService.assessMenuItem(
                           menuItemId: doc.id,
                           menuItemName: name,
                           explicitRecipeId: recipeId,
+                          quantity: currentCartQty + 1,
                           branchId: activeBranchId,
                         );
                         if (!mounted) return;
@@ -2466,7 +2608,6 @@ class _PosScreenState extends State<PosScreen> {
                         if (!canProceed || !mounted) return;
                       }
 
-                      final pos = this.context.read<PosService>();
                       final rawVariants = data['variants'];
                       final variants = rawVariants is Map
                           ? Map<String, dynamic>.from(rawVariants)
@@ -2510,6 +2651,7 @@ class _PosScreenState extends State<PosScreen> {
   }
 
   _PosItemAvailability _effectivePosItemAvailability({
+    required String menuItemId,
     required Map<String, dynamic> data,
     required String activeBranchId,
     required String itemName,
@@ -2519,6 +2661,8 @@ class _PosScreenState extends State<PosScreen> {
     final isManualOut =
         MenuItemStockAssessmentService.isManuallyOutOfStockForBranch(
             data, activeBranchId);
+    final isLiveOutOfStock = menuInventoryIntegrationEnabled &&
+        _liveOutOfStockItemIds.contains(menuItemId);
     final isPersistedIngredientOut = menuInventoryIntegrationEnabled &&
         MenuItemStockAssessmentService.isComputedUnavailableForBranch(
             data, activeBranchId);
@@ -2531,7 +2675,7 @@ class _PosScreenState extends State<PosScreen> {
             ?.trim();
     final stockReason = persistedReason != null && persistedReason.isNotEmpty
         ? persistedReason
-        : 'Required ingredients are out of stock for this branch.';
+        : 'Required ingredients are out of stock or expired for this branch.';
 
     if (!menuEnabled) {
       return _PosItemAvailability(
@@ -2559,7 +2703,7 @@ class _PosScreenState extends State<PosScreen> {
       );
     }
 
-    if (isPersistedIngredientOut) {
+    if (isLiveOutOfStock || isPersistedIngredientOut) {
       return _PosItemAvailability(
         canSell: false,
         hasLowStockWarning: hasLowStockWarning,
@@ -2879,9 +3023,14 @@ class _PosScreenState extends State<PosScreen> {
         initialStatus: AppConstants.statusPending,
       );
 
+      final addOnRound = pos.lastSubmittedAddOnRound ?? 1;
+
       if (mounted) {
         _searchFocus.unfocus();
-        _showPosMessage('Order sent to kitchen!', isError: false);
+        final successMsg = addOnRound > 1
+            ? 'Round $addOnRound sent to kitchen!'
+            : 'Order sent to kitchen!';
+        _showPosMessage(successMsg, isError: false);
         if (wasOffline) {
           ScaffoldMessenger.of(this.context).showSnackBar(
             SnackBar(
@@ -2893,7 +3042,7 @@ class _PosScreenState extends State<PosScreen> {
         }
 
         if (printerConfig.autoPrintKotOnPosSubmit && orderId.isNotEmpty) {
-          unawaited(_printKotForOrder(orderId));
+          unawaited(_printKotForOrder(orderId, expectedRound: addOnRound));
         }
       }
     } catch (e) {
@@ -3011,24 +3160,27 @@ class _PosScreenState extends State<PosScreen> {
             ),
           ),
         );
-
-        final orderId = completedOrderId;
-        if (orderId == null || !mounted) return;
-
-        // Keep category/search context after payment so returning from the
-        // payment route does not collapse the product workspace.
-        _searchFocus.unfocus();
-
-        await _showPaymentSuccessPrompt(orderId);
       } catch (e) {
         debugPrint('⚠️ POS payment flow closed with an error: $e');
       } finally {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           criticalLease.release();
         });
+        if (mounted) {
+          setState(() => _isPaymentDialogOpen = false);
+        }
       }
+
+      final orderId = completedOrderId;
+      if (orderId == null || !mounted) return;
+
+      // Keep category/search context after payment so returning from the
+      // payment route does not collapse the product workspace.
+      _searchFocus.unfocus();
+
+      await _showPaymentSuccessPrompt(orderId);
     } finally {
-      if (mounted) {
+      if (mounted && _isPaymentDialogOpen) {
         setState(() => _isPaymentDialogOpen = false);
       }
     }
@@ -3042,8 +3194,10 @@ class _PosScreenState extends State<PosScreen> {
           (config.isSilentEnabled(PrinterSlot.receipt) &&
               config.isConfigured(PrinterSlot.receipt));
 
-      // If auto-print on payment is enabled and silent printing is active, print customer receipt directly without modal dialog
-      if (config.autoPrintReceiptOnPayment && isSilentReceipt) {
+      // If auto-print on payment is enabled or silent printing is active, print customer receipt directly without modal dialog
+      if (config.autoPrintReceiptOnPayment ||
+          config.silentPrintReceipt ||
+          isSilentReceipt) {
         unawaited(_printReceipt(orderId));
         return;
       }
@@ -3095,24 +3249,29 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
-  Future<void> _printKotForOrder(String orderId) async {
+  Future<void> _printKotForOrder(String orderId, {int? expectedRound}) async {
     try {
       DocumentSnapshot? orderDoc;
-      for (int i = 0; i < 15; i++) {
+      final targetRound = expectedRound ?? 1;
+      for (int i = 0; i < 20; i++) {
         final doc = await FirebaseFirestore.instance
             .collection(AppConstants.collectionOrders)
             .doc(orderId)
-            .get();
+            .get(const GetOptions(source: Source.serverAndCache));
         if (doc.exists) {
           orderDoc = doc;
-          break;
+          final data = doc.data();
+          final currentRound = (data?['addOnRound'] as num?)?.toInt() ?? 1;
+          if (targetRound <= 1 || currentRound >= targetRound) {
+            break;
+          }
         }
-        await Future.delayed(const Duration(milliseconds: 200));
+        await Future.delayed(const Duration(milliseconds: 250));
       }
 
       if (orderDoc != null && orderDoc.exists && mounted) {
-        debugPrint('🖨️ [PosScreen] Auto-printing KOT for order $orderId');
-        await PrintingService.printKOT(context, orderDoc);
+        debugPrint('🖨️ [PosScreen] Auto-printing KOT for order $orderId (Round $targetRound)');
+        await PrintingService.printKOT(context, orderDoc, targetRound: targetRound);
       }
     } catch (e) {
       debugPrint('⚠️ Error auto-printing KOT on POS submit: $e');

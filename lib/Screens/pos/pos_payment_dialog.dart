@@ -595,10 +595,24 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   String _formatWalletPhoneInput(String value) {
-    final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.isEmpty) return '+';
-    final cappedDigits = digits.length > 15 ? digits.substring(0, 15) : digits;
-    return '+$cappedDigits';
+    final digits = value.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (digits.isEmpty) return '';
+    return digits.length > 16 ? digits.substring(0, 16) : digits;
+  }
+
+  String get _normalizedWalletPhone {
+    final raw = _walletPhoneController.text.trim();
+    final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length == 8) {
+      return '+974$digits';
+    } else if (digits.length == 11 && digits.startsWith('974')) {
+      return '+$digits';
+    } else if (raw.startsWith('+')) {
+      return raw;
+    } else if (digits.isNotEmpty) {
+      return '+$digits';
+    }
+    return '';
   }
 
   String _sanitizeMoneyInput(String value, {required double maxValue}) {
@@ -1388,6 +1402,37 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
       return;
     }
 
+    // Calculate effective discount and subtotal for existing table orders
+    double effectiveDiscount = pos.discountAmount;
+    double effectiveSubtotal = _calculatedSubtotal;
+
+    if (effectiveDiscount <= 0.001 && widget.existingOrders.isNotEmpty) {
+      double orderDiscounts = 0.0;
+      double orderSubtotal = 0.0;
+      for (final doc in widget.existingOrders) {
+        final rawData = doc.data();
+        if (rawData == null || rawData is! Map) continue;
+        final data = Map<String, dynamic>.from(rawData);
+        final isPaid =
+            data['isPaid'] == true || data['paymentStatus'] == 'paid';
+        if (isPaid) continue;
+        orderDiscounts += (data['discount'] as num?)?.toDouble() ??
+            (data['discountAmount'] as num?)?.toDouble() ??
+            0.0;
+        orderSubtotal += (data['subtotal'] as num?)?.toDouble() ??
+            (data['totalAmount'] as num?)?.toDouble() ??
+            0.0;
+      }
+      if (orderDiscounts > 0.001) {
+        effectiveDiscount = orderDiscounts;
+        effectiveSubtotal = pos.subtotal + orderSubtotal;
+      }
+    }
+
+    if (effectiveSubtotal < _grandTotal + effectiveDiscount) {
+      effectiveSubtotal = _grandTotal + effectiveDiscount;
+    }
+
     // Close current dialog and open itemized split
     final result = await showDialog<PosPayment>(
       context: context,
@@ -1400,8 +1445,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
         child: ItemizedSplitBillDialog(
           orderItems: allItems,
           totalAmount: _grandTotal,
-          subtotal: _calculatedSubtotal,
-          discountAmount: pos.discountAmount,
+          subtotal: effectiveSubtotal,
+          discountAmount: effectiveDiscount,
           branchIds: widget.branchIds,
           existingOrders: widget.existingOrders,
           returnPaymentOnly: true, // Always return to show animation in parent
@@ -1969,7 +2014,13 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
                   ],
                   decoration: InputDecoration(
                     labelText: 'Phone',
-                    hintText: '+',
+                    hintText: '55123456',
+                    suffixText: '+974',
+                    suffixStyle: TextStyle(
+                      color: _textSecondary,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
                     isDense: true,
                     filled: true,
                     fillColor: _surface,
@@ -3000,8 +3051,8 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   }
 
   Future<void> _loadWalletBalance({bool automatic = false}) async {
-    final phone = _walletPhoneController.text.trim();
-    if (phone.length < 7) {
+    final phone = _normalizedWalletPhone;
+    if (phone.length < 8) {
       if (!automatic) {
         setState(() => _walletError = 'Enter a valid customer phone number.');
       }
@@ -3063,7 +3114,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
 
       if (mounted) {
         setState(() => _isSuccess = true);
-        await Future.delayed(const Duration(milliseconds: 1500));
+        await Future.delayed(const Duration(milliseconds: 150));
         if (mounted) {
           widget.onPaymentComplete(orderId);
           _closeDialog<PosPayment>(payment);
@@ -3233,7 +3284,9 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     return _walletService.createRedemptionHold(
       operationId:
           'wallet_hold_${DateTime.now().microsecondsSinceEpoch}_${balance.walletId}',
-      phone: _walletPhoneController.text.trim(),
+      phone: _normalizedWalletPhone.isNotEmpty
+          ? _normalizedWalletPhone
+          : _walletPhoneController.text.trim(),
       name: _walletNameController.text.trim().isEmpty
           ? balance.displayName
           : _walletNameController.text.trim(),

@@ -225,15 +225,23 @@ class QrTokenService {
   }) async {
     final cleanSessionId = sessionId.trim();
     if (cleanSessionId.isEmpty) return;
-    final snap = await _firestore
-        .collection('qr_service_requests')
-        .where('sessionId', isEqualTo: cleanSessionId)
-        .where('status', whereIn: ['pending', 'acknowledged']).get();
-    await _resolveRequestDocs(
-      snap.docs,
-      staffEmail: staffEmail,
-      resolution: resolution,
-    );
+    try {
+      await _functions.httpsCallable('batchResolveServiceRequests').call({
+        'sessionId': cleanSessionId,
+        'reason': resolution,
+      });
+    } catch (e) {
+      debugPrint('⚠️ QrTokenService.batchResolveServiceRequests failed ($e), falling back to document iteration');
+      final snap = await _firestore
+          .collection('qr_service_requests')
+          .where('sessionId', isEqualTo: cleanSessionId)
+          .where('status', whereIn: ['pending', 'acknowledged']).get();
+      await _resolveRequestDocs(
+        snap.docs,
+        staffEmail: staffEmail,
+        resolution: resolution,
+      );
+    }
   }
 
   /// Resolve all non-terminal requests for a table in one branch.

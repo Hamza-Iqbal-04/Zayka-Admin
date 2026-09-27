@@ -8,6 +8,7 @@ import '../../services/ingredients/ingredient_service.dart';
 import '../../services/inventory/inventory_branch_query_helper.dart';
 import '../../Widgets/BarcodeScannerListener.dart';
 import '../../Widgets/inventory_barcode_scanner.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class WasteLoggingScannerScreen extends StatefulWidget {
   const WasteLoggingScannerScreen({super.key});
@@ -215,6 +216,9 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
     final branchFilter = context.watch<BranchFilterService>();
     final branchIds = branchFilter.getFilterBranchIds(userScope.branchIds);
     final bool singleBranchSelected = branchIds.length == 1;
+    final colors = context.appColors;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     return BarcodeScannerListener(
       onBarcodeScanned: _handleBarcodeScanned,
@@ -252,10 +256,11 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
           }
         },
         child: Scaffold(
-          backgroundColor: Colors.grey[100],
+          backgroundColor: colors.pageBackground,
           appBar: AppBar(
-            title: const Text('Scan Waste'),
-            backgroundColor: Colors.white,
+            title: Text('Scan Waste', style: TextStyle(color: colors.textPrimary, fontWeight: FontWeight.bold)),
+            backgroundColor: colors.surface,
+            foregroundColor: colors.textPrimary,
             elevation: 1,
             centerTitle: true,
             actions: [
@@ -264,7 +269,7 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                     ? 'Scan with camera'
                     : 'Select one branch before scanning',
                 onPressed: singleBranchSelected ? _openCameraScanner : null,
-                icon: const Icon(Icons.qr_code_scanner_rounded),
+                icon: Icon(Icons.qr_code_scanner_rounded, color: colors.primary),
               ),
             ],
           ),
@@ -272,15 +277,16 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
               ? _buildSelectBranchPrompt(context, branchIds)
               : Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 650),
+                    constraints: const BoxConstraints(maxWidth: 860),
                     child: Container(
                       margin: const EdgeInsets.symmetric(vertical: 24),
                       decoration: BoxDecoration(
-                        color: Colors.white,
+                        color: colors.surface,
                         borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: colors.border),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.05),
+                            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.05),
                             blurRadius: 24,
                             offset: const Offset(0, 8),
                           )
@@ -291,7 +297,7 @@ class _WasteLoggingScannerScreenState extends State<WasteLoggingScannerScreen> {
                         children: [
                           Container(
                             padding: const EdgeInsets.all(16),
-                            color: Colors.red.shade50,
+                            color: isDark ? Colors.red.withOpacity(0.12) : Colors.red.shade50,
                             width: double.infinity,
                             child: Column(
                               children: [

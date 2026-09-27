@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:csv/csv.dart';
+import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 
+import '../../../Widgets/TimeUtils.dart';
 import '../../../services/staff/hr_safety.dart';
 import '../../../services/staff/staff_service.dart';
 import '../helpers/attendance_actions.dart';
@@ -8,8 +13,8 @@ import 'attendance_mobile_card.dart';
 import 'regularize_dialog.dart';
 
 /// Responsive desktop table view for attendance records.
-/// Below 720px, it dynamically delegates to [AttendanceMobileCard].
-class AttendanceTable extends StatelessWidget {
+/// Supports multi-selection, bulk approval/export action bar, and dynamic mobile fallback (<720px).
+class AttendanceTable extends StatefulWidget {
   final List<Map<String, dynamic>> records;
   final Color primaryColor;
   final StaffService staffService;
@@ -28,74 +33,370 @@ class AttendanceTable extends StatelessWidget {
   });
 
   @override
+  State<AttendanceTable> createState() => _AttendanceTableState();
+}
+
+class _AttendanceTableState extends State<AttendanceTable> {
+  final Set<String> _selectedDocIds = {};
+  bool _bulkProcessing = false;
+
+  void _toggleSelectAll(bool? selected) {
+    setState(() {
+      if (selected == true) {
+        for (final r in widget.records) {
+          final id = r['_docId']?.toString() ?? '';
+          if (id.isNotEmpty) _selectedDocIds.add(id);
+        }
+      } else {
+        _selectedDocIds.clear();
+      }
+    });
+  }
+
+  void _toggleSelectRow(String docId) {
+    setState(() {
+      if (_selectedDocIds.contains(docId)) {
+        _selectedDocIds.remove(docId);
+      } else {
+        _selectedDocIds.add(docId);
+      }
+    });
+  }
+
+  Future<void> _exportSelectedCsv() async {
+    if (_selectedDocIds.isEmpty) return;
+    final selectedRecords = widget.records.where((r) {
+      final id = r['_docId']?.toString() ?? '';
+      return _selectedDocIds.contains(id);
+    }).toList();
+
+    if (selectedRecords.isEmpty) return;
+
+    final rows = <List<dynamic>>[
+      [
+        'Staff Name',
+        'Email',
+        'Date',
+        'Scheduled Start',
+        'Scheduled End',
+        'Clock In',
+        'Clock Out',
+        'Status',
+        'Total Hours',
+        'Break Minutes',
+        'Late Minutes',
+        'Overtime Minutes'
+      ],
+    ];
+
+    for (final r in selectedRecords) {
+      final ci = HrSafety.date(r['clockIn']);
+      final co = HrSafety.date(r['clockOut']);
+      final rawStatus = HrSafety.text(r['status']);
+      final statusLabel = attendanceStatusLabel[rawStatus] ?? rawStatus.toUpperCase();
+
+      double calcHours = 0.0;
+      if (ci != null && co != null) {
+        calcHours = co.difference(ci).inSeconds / 3600.0;
+        if (calcHours < 0) calcHours = 0.0;
+      }
+      final double totalH = (r['totalHoursWorked'] as num?)?.toDouble() ?? calcHours;
+      final int breakMin = extractAttendanceBreakMinutes(r);
+
+      rows.add([
+        HrSafety.text(r['staffName']),
+        HrSafety.text(r['staffEmail']),
+        HrSafety.text(r['date']),
+        HrSafety.text(r['scheduledStart']),
+        HrSafety.text(r['scheduledEnd']),
+        ci != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(ci)) : '',
+        co != null ? fmtAttendanceTime(TimeUtils.getRestaurantTime(co)) : '',
+        statusLabel,
+        totalH > 0 ? totalH.toStringAsFixed(2) : '0.00',
+        HrSafety.integer(breakMin),
+        HrSafety.integer(r['lateMinutes']),
+        HrSafety.integer(r['overtimeMinutes']),
+      ]);
+    }
+
+    final csvData = const ListToCsvConverter().convert(rows);
+    final bytes = Uint8List.fromList(utf8.encode(csvData));
+    final fileName = 'selected_attendance_${DateTime.now().millisecondsSinceEpoch}.csv';
+
+    await FileSaver.instance.saveFile(
+      name: fileName,
+      bytes: bytes,
+      mimeType: MimeType.csv,
+    );
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Exported ${_selectedDocIds.length} selected record(s) ($fileName).'),
+          backgroundColor: const Color(0xFF22C55E),
+        ),
+      );
+    }
+  }
+
+  Future<void> _bulkApproveSelected() async {
+    if (_selectedDocIds.isEmpty || _bulkProcessing) return;
+    if (widget.allowedBranchIds.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select a specific branch from the header to perform bulk actions.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+    setState(() => _bulkProcessing = true);
+    int approvedCount = 0;
+    try {
+      final toApprove = widget.records.where((r) {
+        final id = r['_docId']?.toString() ?? '';
+        final status = r['status']?.toString() ?? '';
+        if (!_selectedDocIds.contains(id)) return false;
+        if (status != 'unscheduled_present' &&
+            status != 'suspicious' &&
+            status != 'auto_closed') {
+          return false;
+        }
+        if (widget.allowedBranchIds.isNotEmpty) {
+          final rBranches = (r['branchIds'] as List? ?? []).map((b) => b.toString()).toSet();
+          if (r['branchId'] != null) rBranches.add(r['branchId'].toString());
+          if (rBranches.isNotEmpty && !rBranches.any((b) => widget.allowedBranchIds.contains(b))) {
+            return false;
+          }
+        }
+        return true;
+      }).toList();
+
+      if (toApprove.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No pending or suspicious records found in current selection.'),
+            ),
+          );
+        }
+        return;
+      }
+
+      for (final r in toApprove) {
+        final id = r['_docId']?.toString() ?? '';
+        final status = r['status']?.toString() ?? '';
+        if (id.isEmpty) continue;
+        if (status == 'unscheduled_present') {
+          await widget.staffService.approveUnscheduledArrival(id, widget.managerEmail);
+          approvedCount++;
+        } else if (status == 'suspicious' || status == 'auto_closed') {
+          await widget.staffService.approveAttendanceRecord(id, approvedBy: widget.managerEmail);
+          approvedCount++;
+        }
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Approved $approvedCount attendance record(s).'),
+            backgroundColor: const Color(0xFF22C55E),
+          ),
+        );
+        setState(() => _selectedDocIds.clear());
+      }
+    } catch (e) {
+      debugPrint('Bulk approval error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Bulk approval issue: $e'),
+            backgroundColor: const Color(0xFFEF4444),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _bulkProcessing = false);
+    }
+  }
+
+  Widget _buildBulkActionBar(BuildContext context) {
+    if (_selectedDocIds.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: widget.primaryColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: widget.primaryColor.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: widget.primaryColor,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '${_selectedDocIds.length} Selected',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w900,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          const Spacer(),
+          if (_bulkProcessing)
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else ...[
+            Tooltip(
+              message: widget.allowedBranchIds.isEmpty
+                  ? 'Select a specific branch from the header to perform bulk actions'
+                  : 'Approve selected records',
+              child: TextButton.icon(
+                onPressed: widget.allowedBranchIds.isEmpty
+                    ? null
+                    : _bulkApproveSelected,
+                icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
+                label: const Text('Approve Selected'),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF22C55E),
+                  disabledForegroundColor: Colors.grey.withValues(alpha: 0.5),
+                  textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: _exportSelectedCsv,
+              icon: const Icon(Icons.download_rounded, size: 16),
+              label: const Text('Export Selected CSV'),
+              style: TextButton.styleFrom(
+                foregroundColor: widget.primaryColor,
+                textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: 'Clear Selection',
+              icon: const Icon(Icons.close_rounded, size: 18),
+              onPressed: () => setState(() => _selectedDocIds.clear()),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    if (records.isEmpty) {
+    if (widget.records.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(48),
-          child: Text(
-            'No attendance records found.',
-            style: TextStyle(color: theme.hintColor, fontSize: 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.event_busy_rounded, size: 54, color: theme.hintColor.withValues(alpha: 0.4)),
+              const SizedBox(height: 12),
+              Text(
+                'No attendance records found.',
+                style: TextStyle(color: theme.hintColor, fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+            ],
           ),
         ),
       );
     }
 
+    final validDocIds = widget.records
+        .map((r) => r['_docId']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final allSelected = validDocIds.isNotEmpty && validDocIds.every(_selectedDocIds.contains);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 720) {
           return Column(
-            children: records
+            children: widget.records
                 .map(
                   (r) => AttendanceMobileCard(
                     record: r,
-                    primaryColor: primaryColor,
-                    staffService: staffService,
-                    managerEmail: managerEmail,
-                    allowedBranchIds: allowedBranchIds,
-                    showDate: showDate,
+                    primaryColor: widget.primaryColor,
+                    staffService: widget.staffService,
+                    managerEmail: widget.managerEmail,
+                    allowedBranchIds: widget.allowedBranchIds,
+                    showDate: widget.showDate,
                   ),
                 )
                 .toList(),
           );
         }
 
-        final minTableWidth = showDate ? 1040.0 : 920.0;
+        final minTableWidth = widget.showDate ? 1140.0 : 1020.0;
         final tableWidth = constraints.maxWidth < minTableWidth
             ? minTableWidth
             : constraints.maxWidth;
 
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SizedBox(
-            width: tableWidth,
-            child: Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).brightness == Brightness.dark
-                    ? const Color(0xFF303134)
-                    : Colors.white,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: theme.dividerColor),
-              ),
-              child: Column(
-                children: [
-                  TableHeader(showDate: showDate),
-                  const Divider(height: 1),
-                  ...records.map(
-                    (r) => AttendanceRow(
-                      record: r,
-                      primaryColor: primaryColor,
-                      staffService: staffService,
-                      managerEmail: managerEmail,
-                      allowedBranchIds: allowedBranchIds,
-                      showDate: showDate,
-                    ),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildBulkActionBar(context),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SizedBox(
+                width: tableWidth,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? const Color(0xFF303134)
+                        : Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: theme.dividerColor),
                   ),
-                ],
+                  child: Column(
+                    children: [
+                      TableHeader(
+                        showDate: widget.showDate,
+                        allSelected: allSelected,
+                        onSelectAll: _toggleSelectAll,
+                        primaryColor: widget.primaryColor,
+                      ),
+                      const Divider(height: 1),
+                      ...widget.records.map((r) {
+                        final docId = r['_docId']?.toString() ?? '';
+                        final isSelected = _selectedDocIds.contains(docId);
+                        return AttendanceRow(
+                          record: r,
+                          primaryColor: widget.primaryColor,
+                          staffService: widget.staffService,
+                          managerEmail: widget.managerEmail,
+                          allowedBranchIds: widget.allowedBranchIds,
+                          showDate: widget.showDate,
+                          isSelected: isSelected,
+                          onSelect: (val) {
+                            if (docId.isNotEmpty) _toggleSelectRow(docId);
+                          },
+                        );
+                      }),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -104,22 +405,50 @@ class AttendanceTable extends StatelessWidget {
 
 class TableHeader extends StatelessWidget {
   final bool showDate;
-  const TableHeader({super.key, this.showDate = false});
+  final bool allSelected;
+  final ValueChanged<bool?>? onSelectAll;
+  final Color primaryColor;
+
+  const TableHeader({
+    super.key,
+    this.showDate = false,
+    this.allSelected = false,
+    this.onSelectAll,
+    required this.primaryColor,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final hintColor = theme.hintColor.withValues(alpha: 0.6);
+    final headerBg = isDark
+        ? const Color(0xFF262729)
+        : const Color(0xFFF8FAFC);
     const style = TextStyle(
       fontSize: 10,
       fontWeight: FontWeight.w900,
       letterSpacing: 1,
     );
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+    return Container(
+      decoration: BoxDecoration(
+        color: headerBg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
         children: [
+          SizedBox(
+            width: 36,
+            child: Checkbox(
+              value: allSelected,
+              onChanged: onSelectAll,
+              activeColor: primaryColor,
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+          const SizedBox(width: 8),
           Expanded(
             flex: 3,
             child: Text('EMPLOYEE', style: style.copyWith(color: hintColor)),
@@ -149,7 +478,7 @@ class TableHeader extends StatelessWidget {
             flex: 2,
             child: Text('STATUS', style: style.copyWith(color: hintColor)),
           ),
-          const SizedBox(width: 80),
+          const SizedBox(width: 108),
         ],
       ),
     );
@@ -163,6 +492,8 @@ class AttendanceRow extends StatefulWidget {
   final String managerEmail;
   final List<String> allowedBranchIds;
   final bool showDate;
+  final bool isSelected;
+  final ValueChanged<bool?>? onSelect;
 
   const AttendanceRow({
     super.key,
@@ -172,6 +503,8 @@ class AttendanceRow extends StatefulWidget {
     required this.managerEmail,
     required this.allowedBranchIds,
     this.showDate = false,
+    this.isSelected = false,
+    this.onSelect,
   });
 
   @override
@@ -221,6 +554,7 @@ class _AttendanceRowState extends State<AttendanceRow> {
     final lateMin = (widget.record['lateMinutes'] as num?)?.toInt() ?? 0;
     final earlyMin = (widget.record['earlyLeaveMinutes'] as num?)?.toInt() ?? 0;
     final overtimeMin = (widget.record['overtimeMinutes'] as num?)?.toInt() ?? 0;
+    final breakMin = extractAttendanceBreakMinutes(widget.record);
     final docId = widget.record['_docId'] as String? ?? '';
 
     final color = attendanceStatusColor[status] ?? Colors.grey;
@@ -244,14 +578,28 @@ class _AttendanceRowState extends State<AttendanceRow> {
     return Semantics(
       label: 'Attendance row for $name, Status: $label, Hours: $totalStr',
       container: true,
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
         decoration: BoxDecoration(
+          color: widget.isSelected
+              ? widget.primaryColor.withValues(alpha: isDark ? 0.16 : 0.08)
+              : null,
           border: Border(bottom: BorderSide(color: theme.dividerColor)),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
+              SizedBox(
+                width: 36,
+                child: Checkbox(
+                  value: widget.isSelected,
+                  onChanged: widget.onSelect,
+                  activeColor: widget.primaryColor,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+              const SizedBox(width: 8),
               // Employee
               Expanded(
                 flex: 3,
@@ -417,48 +765,103 @@ class _AttendanceRowState extends State<AttendanceRow> {
               // Hours
               Expanded(
                 flex: 2,
-                child: Text(
-                  totalStr,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: theme.textTheme.bodyLarge?.color,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      totalStr,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: theme.textTheme.bodyLarge?.color,
+                      ),
+                    ),
+                    if (breakMin > 0)
+                      Text(
+                        '${breakMin}m break',
+                        style: const TextStyle(
+                          fontSize: 9,
+                          color: Color(0xFFF59E0B),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
                 ),
               ),
               // Status badge
+              // Status badge
               Expanded(
                 flex: 2,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: color.withValues(alpha: 0.3)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 11, color: color),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                            color: color,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: widget.record['isOnBreak'] == true
+                            ? Colors.amber.withValues(alpha: 0.15)
+                            : color.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: widget.record['isOnBreak'] == true
+                              ? Colors.amber.withValues(alpha: 0.5)
+                              : color.withValues(alpha: 0.3),
                         ),
                       ),
-                    ],
-                  ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            widget.record['isOnBreak'] == true
+                                ? Icons.coffee
+                                : icon,
+                            size: 11,
+                            color: widget.record['isOnBreak'] == true
+                                ? Colors.amber[800]
+                                : color,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              widget.record['isOnBreak'] == true
+                                  ? 'ON BREAK'
+                                  : label,
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                                color: widget.record['isOnBreak'] == true
+                                    ? Colors.amber[800]
+                                    : color,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (widget.record['isSplitShift'] == true ||
+                        (widget.record['sessions'] is List &&
+                            (widget.record['sessions'] as List).length > 1))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3, left: 2),
+                        child: Text(
+                          '${(widget.record['sessions'] as List).length} shifts',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            color: theme.hintColor,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
               // Actions
-              ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 80),
+              SizedBox(
+                width: 130,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -472,7 +875,41 @@ class _AttendanceRowState extends State<AttendanceRow> {
                     else if (docId.isNotEmpty) ...[
                       if (widget.record['clockIn'] != null &&
                           widget.record['clockOut'] == null &&
-                          status != 'absent')
+                          status != 'absent') ...[
+                        if (widget.record['isOnBreak'] == true)
+                          _actionBtn(
+                            Icons.play_arrow_rounded,
+                            const Color(0xFFF59E0B),
+                            'End Break',
+                            () async {
+                              setState(() => _busy = true);
+                              await AttendanceActions.endBreak(
+                                context: context,
+                                staffService: widget.staffService,
+                                docId: docId,
+                                staffName: name,
+                                allowedBranchIds: widget.allowedBranchIds,
+                              );
+                              if (mounted) setState(() => _busy = false);
+                            },
+                          )
+                        else
+                          _actionBtn(
+                            Icons.coffee,
+                            const Color(0xFFF59E0B),
+                            'Take Break',
+                            () async {
+                              setState(() => _busy = true);
+                              await AttendanceActions.startBreak(
+                                context: context,
+                                staffService: widget.staffService,
+                                docId: docId,
+                                staffName: name,
+                                allowedBranchIds: widget.allowedBranchIds,
+                              );
+                              if (mounted) setState(() => _busy = false);
+                            },
+                          ),
                         _actionBtn(
                           Icons.logout_rounded,
                           Colors.red,
@@ -489,11 +926,19 @@ class _AttendanceRowState extends State<AttendanceRow> {
                             if (mounted) setState(() => _busy = false);
                           },
                         ),
-                      if (widget.record['clockIn'] == null)
+                      ],
+                      if (widget.record['clockIn'] == null ||
+                          (widget.record['clockIn'] != null &&
+                              widget.record['clockOut'] != null &&
+                              status != 'rejected' &&
+                              status != 'approved_leave' &&
+                              status != 'unpaid_leave'))
                         _actionBtn(
                           Icons.login_rounded,
                           const Color(0xFF22C55E),
-                          'Clock In',
+                          widget.record['clockIn'] == null
+                              ? 'Clock In'
+                              : 'Next Shift',
                           () async {
                             setState(() => _busy = true);
                             await AttendanceActions.manualClockIn(
@@ -538,6 +983,40 @@ class _AttendanceRowState extends State<AttendanceRow> {
                             if (mounted) setState(() => _busy = false);
                           },
                         ),
+                      if (status == 'unscheduled_present') ...[
+                        _actionBtn(
+                          Icons.check_circle_rounded,
+                          const Color(0xFF22C55E),
+                          'Approve Unscheduled Arrival',
+                          () async {
+                            setState(() => _busy = true);
+                            await AttendanceActions.approveUnscheduled(
+                              context: context,
+                              staffService: widget.staffService,
+                              docId: docId,
+                              managerEmail: widget.managerEmail,
+                              allowedBranchIds: widget.allowedBranchIds,
+                            );
+                            if (mounted) setState(() => _busy = false);
+                          },
+                        ),
+                        _actionBtn(
+                          Icons.cancel_rounded,
+                          Colors.red,
+                          'Reject Unscheduled Arrival',
+                          () async {
+                            setState(() => _busy = true);
+                            await AttendanceActions.rejectUnscheduled(
+                              context: context,
+                              staffService: widget.staffService,
+                              docId: docId,
+                              managerEmail: widget.managerEmail,
+                              allowedBranchIds: widget.allowedBranchIds,
+                            );
+                            if (mounted) setState(() => _busy = false);
+                          },
+                        ),
+                      ],
                     ],
                   ],
                 ),

@@ -1,10 +1,11 @@
 // lib/Screens/kiosk/customer_kiosk_screen.dart
-// Root fullscreen wrapper for the customer self-service kiosk.
-// Pushed as Navigator.push — completely separate from the admin UI.
-// Back button is blocked. System UI hidden. Screen kept awake.
+// Root fullscreen orchestrator for the McDonald's Customer Self-Service Kiosk.
+// Complete page transitions: Attract -> Dining Option -> Menu -> Cart -> Confirmation.
+// Inactivity countdown warning ("Are you still there?"), Out-of-Service overlay, and wakelock.
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -15,8 +16,10 @@ import '../../services/kiosk/customer_kiosk_service.dart';
 import 'kiosk_attract_screen.dart';
 import 'kiosk_cart_screen.dart';
 import 'kiosk_confirmation_screen.dart';
-import 'kiosk_manager_exit_dialog.dart';
+import 'kiosk_dining_option_screen.dart';
+import 'kiosk_manager_panel_dialog.dart';
 import 'kiosk_menu_screen.dart';
+import 'kiosk_out_of_service_screen.dart';
 
 class CustomerKioskScreen extends StatefulWidget {
   const CustomerKioskScreen({super.key});
@@ -28,6 +31,9 @@ class CustomerKioskScreen extends StatefulWidget {
 class _CustomerKioskScreenState extends State<CustomerKioskScreen>
     with WidgetsBindingObserver {
   Timer? _inactivityTimer;
+  Timer? _warningCountdownTimer;
+  int _warningSecondsRemaining = 15;
+
   KioskSettings _settings = const KioskSettings();
   bool _settingsLoaded = false;
 
@@ -43,7 +49,9 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   @override
   void dispose() {
     _inactivityTimer?.cancel();
+    _warningCountdownTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    CustomerKioskService.instance.stopTelemetryHeartbeat();
     _exitImmersiveMode();
     _disableWakelock();
     super.dispose();
@@ -52,36 +60,50 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   // ── System UI ──────────────────────────────────────────────────────────────
 
   void _enterImmersiveMode() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-      DeviceOrientation.portraitUp,
-    ]);
+    if (kIsWeb) return;
+    try {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
+          .catchError((_) {});
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]).catchError((_) {});
+    } catch (_) {}
   }
 
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
-    // Re-enforce immersive mode when keyboard is dismissed (bottom inset returns to 0)
-    final bottomInset = WidgetsBinding.instance.window.viewInsets.bottom;
-    if (bottomInset == 0) {
-      _enterImmersiveMode();
+    if (kIsWeb) return;
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      final bottomInset = views.first.viewInsets.bottom;
+      if (bottomInset == 0) {
+        _enterImmersiveMode();
+      }
     }
   }
 
   void _exitImmersiveMode() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    if (kIsWeb) return;
+    try {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)
+          .catchError((_) {});
+      SystemChrome.setPreferredOrientations(DeviceOrientation.values)
+          .catchError((_) {});
+    } catch (_) {}
   }
 
   void _enableWakelock() async {
+    if (kIsWeb) return;
     try {
       await WakelockPlus.enable();
     } catch (_) {}
   }
 
   void _disableWakelock() async {
+    if (kIsWeb) return;
     try {
       await WakelockPlus.disable();
     } catch (_) {}
@@ -97,36 +119,99 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
         _settingsLoaded = true;
       });
       _resetInactivityTimer();
+      final branchId = context.read<CustomerKioskProvider>().activeBranchId;
+      CustomerKioskService.instance.startTelemetryHeartbeat(
+        branchId: branchId,
+        settings: settings,
+      );
     }
   }
 
-  // ── Inactivity timer ───────────────────────────────────────────────────────
+  // ── Inactivity Timer with Grace Countdown ─────────────────────────────────
 
   void _resetInactivityTimer() {
     _inactivityTimer?.cancel();
-    final timeout = _settingsLoaded
+    _warningCountdownTimer?.cancel();
+
+    final kiosk = context.read<CustomerKioskProvider>();
+    if (kiosk.inactivityWarningVisible) {
+      kiosk.hideInactivityWarning();
+    }
+
+    if (kiosk.currentPage == KioskPage.attract || kiosk.isPaymentInProgress) {
+      return; // Do not time out on attract screen or while payment authorization is underway
+    }
+
+    final totalTimeout = _settingsLoaded
         ? _settings.inactivityTimeoutSeconds
         : 60;
-    _inactivityTimer = Timer(Duration(seconds: timeout), _handleInactivity);
+    final warningDuration = _settingsLoaded
+        ? _settings.inactivityWarningSeconds
+        : 15;
+
+    final primaryWait = (totalTimeout - warningDuration).clamp(10, 300);
+
+    _inactivityTimer = Timer(Duration(seconds: primaryWait), _triggerInactivityWarning);
   }
 
-  void _handleInactivity() {
+  void _triggerInactivityWarning() {
     if (!mounted) return;
-    Navigator.of(context).popUntil((route) => route.isFirst); // Dismiss open modals
-    final kioskProvider = context.read<CustomerKioskProvider>();
-    kioskProvider.clearCart();
-    kioskProvider.goToPage(KioskPage.attract);
+    final kiosk = context.read<CustomerKioskProvider>();
+    if (kiosk.currentPage == KioskPage.attract ||
+        kiosk.currentPage == KioskPage.confirmation ||
+        kiosk.isPaymentInProgress) {
+      return;
+    }
+
+    final warningDuration = _settingsLoaded
+        ? _settings.inactivityWarningSeconds
+        : 15;
+
+    setState(() {
+      _warningSecondsRemaining = warningDuration;
+    });
+    kiosk.showInactivityWarning(warningDuration);
+
+    _warningCountdownTimer?.cancel();
+    _warningCountdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+
+      final currentKiosk = context.read<CustomerKioskProvider>();
+      if (currentKiosk.isPaymentInProgress) {
+        timer.cancel();
+        currentKiosk.hideInactivityWarning();
+        return;
+      }
+
+      setState(() {
+        _warningSecondsRemaining--;
+      });
+      currentKiosk.updateInactivityCountdown(_warningSecondsRemaining);
+
+      if (_warningSecondsRemaining <= 0) {
+        timer.cancel();
+        _handleCompleteSessionExpiry();
+      }
+    });
   }
 
-  // ── Exit dialog ────────────────────────────────────────────────────────────
+  void _handleCompleteSessionExpiry() {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst); // Dismiss open bottom sheets or dialogs
+    final kiosk = context.read<CustomerKioskProvider>();
+    kiosk.hideInactivityWarning();
+    kiosk.clearCart();
+    kiosk.goToPage(KioskPage.attract);
+  }
 
-  void _showExitDialog() {
-    showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const KioskManagerExitDialog(),
-    ).then((confirmed) {
-      if (confirmed == true && mounted) {
+  // ── Manager Control Panel ──────────────────────────────────────────────────
+
+  void _showManagerPanel() {
+    KioskManagerPanelDialog.show(context).then((confirmedExit) {
+      if (confirmedExit == true && mounted) {
         context.read<CustomerKioskProvider>().deactivate();
         Navigator.of(context).pop();
       }
@@ -138,51 +223,46 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: false, // Block all back-button navigation
+      canPop: false, // Disallow system back gestures
       child: Scaffold(
         backgroundColor: Colors.white,
         body: Listener(
-          // Reset inactivity timer on any touch
+          // Reset timer on any screen interaction
           onPointerDown: (_) => _resetInactivityTimer(),
-          child: Stack(
-            children: [
-              // ── Main content ──
-              Consumer<CustomerKioskProvider>(
-                builder: (context, kiosk, _) {
-                  return Stack(
-                    children: [
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
-                        switchInCurve: Curves.easeInOut,
-                        switchOutCurve: Curves.easeInOut,
-                        child: _buildPage(kiosk.currentPage, kiosk),
-                      ),
-                      if (!kiosk.isBranchOpen)
-                        Container(
-                          color: Colors.white.withValues(alpha: 0.95),
-                          child: Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.storefront_rounded, size: 80, color: Color(0xFF6B7280)),
-                                const SizedBox(height: 24),
-                                Text(
-                                  kiosk.isArabic ? 'المطعم مغلق حالياً' : 'Sorry, we are currently closed',
-                                  style: const TextStyle(
-                                    fontSize: 32,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFF111827),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ],
+          child: Consumer<CustomerKioskProvider>(
+            builder: (context, kiosk, _) {
+              final isClosed = !kiosk.isBranchOpen || kiosk.isOutOfService;
+
+              return Stack(
+                children: [
+                  // Main Page Switcher
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    switchInCurve: Curves.easeInOut,
+                    switchOutCurve: Curves.easeInOut,
+                    child: _buildPage(kiosk.currentPage, kiosk),
+                  ),
+
+                  // Out of Service / Maintenance Overlay
+                  if (isClosed)
+                    KioskOutOfServiceScreen(
+                      settings: _settings,
+                      onExitConfirmed: () {
+                        kiosk.deactivate();
+                        Navigator.of(context).pop();
+                      },
+                    ),
+
+                  // Inactivity Grace Countdown Overlay ("Are you still there?")
+                  if (kiosk.inactivityWarningVisible && !isClosed)
+                    _InactivityWarningOverlay(
+                      secondsRemaining: _warningSecondsRemaining,
+                      isAr: kiosk.isArabic,
+                      onStillHere: _resetInactivityTimer,
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -195,27 +275,161 @@ class _CustomerKioskScreenState extends State<CustomerKioskScreen>
         return KioskAttractScreen(
           key: const ValueKey('attract'),
           settings: _settings,
-          onTap: () => kiosk.goToPage(KioskPage.menu),
-          onManagerLongPress: _showExitDialog,
+          branchIds: kiosk.activeBranchIds,
+          onTap: () => kiosk.goToPage(KioskPage.diningOption),
+          onSelectOrderType: (type) {
+            kiosk.setOrderType(type);
+            kiosk.goToPage(KioskPage.menu);
+          },
+          onManagerLongPress: _showManagerPanel,
         );
+
+      case KioskPage.diningOption:
+        return KioskDiningOptionScreen(
+          key: const ValueKey('dining_option'),
+          settings: _settings,
+        );
+
       case KioskPage.menu:
         return KioskMenuScreen(
           key: const ValueKey('menu'),
           settings: _settings,
         );
+
       case KioskPage.cart:
         return KioskCartScreen(
           key: const ValueKey('cart'),
           settings: _settings,
         );
+
       case KioskPage.confirmation:
         return KioskConfirmationScreen(
           key: const ValueKey('confirm'),
           settings: _settings,
-          onDone: () {
-            kiosk.resetAfterConfirmation();
-          },
+          onDone: () => kiosk.resetAfterConfirmation(),
         );
     }
+  }
+}
+
+// ── McDonald's Style Inactivity Warning Overlay ───────────────────────────────
+
+class _InactivityWarningOverlay extends StatelessWidget {
+  final int secondsRemaining;
+  final bool isAr;
+  final VoidCallback onStillHere;
+
+  const _InactivityWarningOverlay({
+    required this.secondsRemaining,
+    required this.isAr,
+    required this.onStillHere,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Colors.black.withValues(alpha: 0.75),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: Container(
+            margin: const EdgeInsets.all(32),
+            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 36),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(32),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black45,
+                  blurRadius: 40,
+                  offset: Offset(0, 16),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Animated timer circle
+                Container(
+                  width: 90,
+                  height: 90,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: const Color(0xFFFFBC0D),
+                      width: 4,
+                    ),
+                  ),
+                  child: Center(
+                    child: Text(
+                      '$secondsRemaining',
+                      style: const TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFFB45309),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+
+                Text(
+                  isAr ? 'هل ما زلت تطلب؟' : 'Are You Still There?',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF111827),
+                  ),
+                ),
+
+                const SizedBox(height: 10),
+
+                Text(
+                  isAr
+                      ? 'ستنتهي جلستك ويتم مسح السلة لحماية خصوصيتك خلال $secondsRemaining ثانية.'
+                      : 'Your session will expire in $secondsRemaining seconds to protect your privacy.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    color: Color(0xFF6B7280),
+                    height: 1.3,
+                  ),
+                ),
+
+                const SizedBox(height: 32),
+
+                // "I'M STILL HERE!" McDonald's Yellow Button
+                SizedBox(
+                  width: double.infinity,
+                  height: 60,
+                  child: ElevatedButton(
+                    onPressed: onStillHere,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFFFBC0D),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: Text(
+                      isAr ? 'نعم، ما زلت هنا!' : "I'M STILL HERE!",
+                      style: const TextStyle(
+                        color: Color(0xFF121212),
+                        fontSize: 17,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import '../../Widgets/TimeUtils.dart';
 
 class AnalyticsCacheService extends ChangeNotifier {
   List<QueryDocumentSnapshot<Map<String, dynamic>>>? cachedOrders;
@@ -12,6 +11,8 @@ class AnalyticsCacheService extends ChangeNotifier {
   
   bool isLoading = false;
   String? error;
+
+  static const Duration cacheTtl = Duration(minutes: 5);
 
   Future<void> fetchOrders({
     required DateTimeRange dateRange,
@@ -25,10 +26,14 @@ class AnalyticsCacheService extends ChangeNotifier {
                     cachedDateRange!.end.isAtSameMomentAs(dateRange.end);
     }
 
-    // Check if cache is perfectly valid
+    final isNotExpired = lastFetchedAt != null &&
+        DateTime.now().difference(lastFetchedAt!) < cacheTtl;
+
+    // Check if cache is perfectly valid and within TTL (5 minutes)
     if (!forceRefresh &&
         cachedOrders != null &&
         dateMatches &&
+        isNotExpired &&
         isSuperAdminCached == isSuperAdmin &&
         listEquals(cachedBranchIds, branchIds)) {
       debugPrint('✅ [AnalyticsCacheService] Cache HIT! Returning instantly.');

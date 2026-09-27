@@ -223,12 +223,20 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
           final ingredient = item['ingredient'] as IngredientModel;
           final qty = item['scannedQty'] as double;
           try {
+            final effectiveExpiry = ingredient.isPerishable
+                ? (PerishableBatchUtils.expiryFromShelfLife(
+                      receivedAt: TimeUtils.nowQatar(),
+                      shelfLifeDays: ingredient.shelfLifeDays ?? 0,
+                    ) ??
+                    ingredient.expiryDate)
+                : null;
             await ingService.adjustStock(
               ingredientId: ingredient.id,
               branchIds: [targetBranch],
               delta: qty,
               movementType: 'manual_adjustment',
               reason: 'Quick Stock-In',
+              expiryDate: effectiveExpiry,
               recordedBy: recordedBy,
               recordedByName: recordedByName,
               recordedByEmail: userScope.userEmail,
@@ -352,15 +360,13 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
             ? _buildSelectBranchPrompt(context, branchIds)
             : Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 650),
+                  constraints: const BoxConstraints(maxWidth: 860),
                   child: Container(
                     margin: const EdgeInsets.symmetric(vertical: 24),
                     decoration: BoxDecoration(
                       color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.white.withValues(alpha: 0.02)
-                          : Theme.of(context).brightness == Brightness.dark
-                              ? const Color(0xFF303134)
-                              : Colors.white,
+                          ? const Color(0xFF303134)
+                          : Colors.white,
                       borderRadius: BorderRadius.circular(16),
                       boxShadow: [
                         BoxShadow(
@@ -448,12 +454,15 @@ class _QuickStockInScreenState extends State<QuickStockInScreen> {
                                     final scannedQty =
                                         item['scannedQty'] as double;
                                     final expiryDate = ingredient.isPerishable
-                                        ? PerishableBatchUtils
-                                            .expiryFromShelfLife(
-                                            receivedAt: TimeUtils.nowQatar(),
-                                            shelfLifeDays:
-                                                ingredient.shelfLifeDays ?? 0,
-                                          )
+                                        ? (PerishableBatchUtils
+                                                .expiryFromShelfLife(
+                                                receivedAt:
+                                                    TimeUtils.nowQatar(),
+                                                shelfLifeDays: ingredient
+                                                        .shelfLifeDays ??
+                                                    0,
+                                              ) ??
+                                            ingredient.expiryDate)
                                         : null;
 
                                     return Card(

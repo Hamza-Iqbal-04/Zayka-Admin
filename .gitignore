@@ -75,3 +75,13 @@ upload-keystore.jks
 # Node modules
 node_modules/
 **/node_modules/
+
+# macOS AppleDouble files
+._*
+**/._*
+
+# Personal documents and resumes
+*Resume*
+*Interview*
+scorq_resume.pdf
+*Questions_List.md

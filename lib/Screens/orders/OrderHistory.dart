@@ -64,7 +64,6 @@ class OrderHistoryScreenState extends State<OrderHistoryScreen> {
   String _searchQuery = '';
   String _globalSearchQuery = '';
   String _orderTypeFilter = 'All'; // New filter
-  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
@@ -143,8 +142,8 @@ class OrderHistoryScreenState extends State<OrderHistoryScreen> {
 
       if (mounted) {
         setState(() {
-          if (newOrders.isNotEmpty) {
-            _lastDocument = newOrders.last;
+          if (docs.isNotEmpty) {
+            _lastDocument = docs.last;
           }
           _orders.addAll(newOrders);
           // If the raw fetch reached the limit, there might be more.
@@ -1428,9 +1427,22 @@ class _OrderHistoryItem extends StatelessWidget {
     final orderNumber =
         OrderNumberHelper.getDisplayNumber(data, orderId: orderDoc.id);
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
-    final totalAmount = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
-    final customerName = data['customerName']?.toString() ?? 'Guest';
     final orderType = data['Order_type']?.toString() ?? 'Delivery';
+    final customerName = data['customerName']?.toString() ?? 'Guest';
+    final double subtotal = (data['subtotal'] as num?)?.toDouble() ?? 0.0;
+    final double discount = (data['discount'] as num? ?? data['discountAmount'] as num?)?.toDouble() ?? 0.0;
+    final double deliveryFee = (data['deliveryFee'] as num? ??
+                data['deliveryCharge'] as num? ??
+                data['riderPaymentAmount'] as num?)
+            ?.toDouble() ??
+        0.0;
+    final double storedTotal = (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+    final bool isDeliveryOrder = AppConstants.isDeliveryOrder(orderType);
+    final double totalAmount = (isDeliveryOrder &&
+            deliveryFee > 0 &&
+            (storedTotal - (subtotal - discount)).abs() < 0.01)
+        ? subtotal - discount + deliveryFee
+        : (storedTotal > 0 ? storedTotal : subtotal - discount + (isDeliveryOrder ? deliveryFee : 0.0));
 
     final Color glassBorder =
         isDark ? const Color(0xFF303134) : Colors.black.withValues(alpha: 0.06);
@@ -1628,12 +1640,21 @@ class OrderDetailsDialog extends StatelessWidget {
         OrderNumberHelper.getDisplayNumber(orderData, orderId: id);
     final items = _safeOrderHistoryItems(orderData['items']);
     final double subtotal = (orderData['subtotal'] as num?)?.toDouble() ?? 0.0;
-    final double deliveryFee = (orderData['riderPaymentAmount'] as num? ??
-                orderData['deliveryFee'] as num?)
+    final double deliveryFee = (orderData['deliveryFee'] as num? ??
+                orderData['deliveryCharge'] as num? ??
+                orderData['riderPaymentAmount'] as num?)
             ?.toDouble() ??
         0.0;
-    final double totalAmount =
+    final double storedTotal =
         (orderData['totalAmount'] as num?)?.toDouble() ?? 0.0;
+    final double discount = (orderData['discount'] as num? ?? orderData['discountAmount'] as num?)?.toDouble() ?? 0.0;
+    final String orderTypeStr = orderData['Order_type']?.toString() ?? orderData['orderType']?.toString() ?? 'Delivery';
+    final bool isDeliveryOrder = AppConstants.isDeliveryOrder(orderTypeStr);
+    final double totalAmount = (isDeliveryOrder &&
+            deliveryFee > 0 &&
+            (storedTotal - (subtotal - discount)).abs() < 0.01)
+        ? subtotal - discount + deliveryFee
+        : (storedTotal > 0 ? storedTotal : subtotal - discount + (isDeliveryOrder ? deliveryFee : 0.0));
 
     // Cancellation Details
     final String? cancellationReason = orderData['cancellationReason'];

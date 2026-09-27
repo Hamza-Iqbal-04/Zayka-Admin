@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -26,7 +27,8 @@ class ConfigTab extends StatefulWidget {
   State<ConfigTab> createState() => _ConfigTabState();
 }
 
-class _ConfigTabState extends State<ConfigTab> {
+class _ConfigTabState extends State<ConfigTab>
+    with AutomaticKeepAliveClientMixin {
   int _grace = 10;
   int _earlyArrival = 15;
   int _overtimeTrigger = 10;
@@ -37,6 +39,9 @@ class _ConfigTabState extends State<ConfigTab> {
   bool _saving = false;
 
   late AttendanceConfigService _configService;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -69,7 +74,7 @@ class _ConfigTabState extends State<ConfigTab> {
       _grace = c.gracePeriodMinutes;
       _earlyArrival = c.earlyArrivalMinutes;
       _overtimeTrigger = c.overtimeTriggerMinutes;
-      _autoAbsent = c.autoAbsentAfterMinutes;
+      _autoAbsent = c.autoAbsentAfterMinutes <= 0 ? 30 : c.autoAbsentAfterMinutes;
       _veryLate = c.veryLateThresholdMinutes;
       _allowUnscheduled = c.allowUnscheduled;
       _loading = false;
@@ -124,6 +129,7 @@ class _ConfigTabState extends State<ConfigTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final theme = Theme.of(context);
     final primaryColor = widget.primaryColor;
 
@@ -157,7 +163,7 @@ class _ConfigTabState extends State<ConfigTab> {
                 label: 'Grace Period',
                 value: _grace,
                 min: 0,
-                max: 30,
+                max: 60,
                 unit: 'min',
                 icon: Icons.timer,
                 color: const Color(0xFF22C55E),
@@ -169,7 +175,7 @@ class _ConfigTabState extends State<ConfigTab> {
               SliderRow(
                 label: 'Early Arrival Window',
                 value: _earlyArrival,
-                min: 5,
+                min: 0,
                 max: 60,
                 unit: 'min',
                 icon: Icons.access_time,
@@ -182,8 +188,8 @@ class _ConfigTabState extends State<ConfigTab> {
               SliderRow(
                 label: 'Very Late Threshold',
                 value: _veryLate,
-                min: 30,
-                max: 180,
+                min: 15,
+                max: 240,
                 unit: 'min',
                 icon: Icons.warning_rounded,
                 color: const Color(0xFFEF4444),
@@ -326,8 +332,8 @@ class _ConfigTabState extends State<ConfigTab> {
               SliderRow(
                 label: 'Auto-Absent After',
                 value: _autoAbsent,
-                min: 15,
-                max: 120,
+                min: 5,
+                max: 240,
                 unit: 'min',
                 icon: Icons.person_off_rounded,
                 color: const Color(0xFFEF4444),
@@ -335,6 +341,34 @@ class _ConfigTabState extends State<ConfigTab> {
                     'If no clock-in after this many minutes past shift start, employee is auto-marked ABSENT.',
                 onChanged: (v) => setState(() => _autoAbsent = v),
               ),
+              if (_grace >= _autoAbsent) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEF4444).withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
+                  ),
+                  child: const Row(children: [
+                    Icon(Icons.warning_rounded,
+                        color: Color(0xFFEF4444), size: 16),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Conflict: Grace Period is ≥ Auto-Absent Window. '
+                        'Employees would be marked absent before grace ends. '
+                        'Increase auto-absent or reduce grace.',
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFFDC2626),
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ]),
+                ),
+              ],
               const SizedBox(height: 20),
               Row(
                 children: [
@@ -366,7 +400,7 @@ class _ConfigTabState extends State<ConfigTab> {
                   Switch(
                     value: _allowUnscheduled,
                     onChanged: (v) => setState(() => _allowUnscheduled = v),
-                    activeColor: primaryColor,
+                    activeThumbColor: primaryColor,
                   ),
                 ],
               ),
@@ -650,6 +684,12 @@ class SliderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final effectiveMin = math.min(min, value);
+    final effectiveMax = math.max(max, math.max(effectiveMin + 1, value));
+    final clampedValue = value.clamp(effectiveMin, effectiveMax).toDouble();
+    final divisions =
+        effectiveMax > effectiveMin ? (effectiveMax - effectiveMin) : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -677,10 +717,10 @@ class SliderRow extends StatelessWidget {
           ],
         ),
         Slider(
-          value: value.toDouble(),
-          min: min.toDouble(),
-          max: max.toDouble(),
-          divisions: max - min,
+          value: clampedValue,
+          min: effectiveMin.toDouble(),
+          max: effectiveMax.toDouble(),
+          divisions: divisions,
           activeColor: color,
           inactiveColor: color.withValues(alpha: 0.15),
           onChanged: (v) => onChanged(v.round()),

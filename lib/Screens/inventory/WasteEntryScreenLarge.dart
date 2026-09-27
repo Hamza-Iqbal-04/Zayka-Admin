@@ -113,6 +113,7 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
     required List<String> branchIds,
     required String recordedBy,
   }) async {
+    if (_isLoading) return;
     late final List<String> scopedBranchIds;
     try {
       final branchId = InventoryBranchQueryHelper.requireSingleBranchId(
@@ -251,63 +252,128 @@ class _WasteEntryScreenLargeState extends State<WasteEntryScreenLarge> {
         ? userScope.userIdentifier
         : (userScope.userEmail.isNotEmpty ? userScope.userEmail : 'system');
 
+    final colors = context.appColors;
+
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Column(
+      body: Stack(
         children: [
-          // ── Header bar ──────────────────────────────────────
-          _buildHeader(branchIds, recorderId),
-          // ── Body ────────────────────────────────────────────
-          Expanded(
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _itemType == 'ingredient'
-                  ? _service.streamIngredients(branchIds)
-                  : _service.streamMenuItems(branchIds),
-              builder: (context, snapshot) {
-                final items = snapshot.data ?? [];
+          Column(
+            children: [
+              // ── Header bar ──────────────────────────────────────
+              _buildHeader(branchIds, recorderId),
+              // ── Body ────────────────────────────────────────────
+              Expanded(
+                child: StreamBuilder<List<Map<String, dynamic>>>(
+                  stream: _itemType == 'ingredient'
+                      ? _service.streamIngredients(branchIds)
+                      : _service.streamMenuItems(branchIds),
+                  builder: (context, snapshot) {
+                    final items = snapshot.data ?? [];
 
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Form(
-                    key: _formKey,
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1200),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // LEFT COLUMN (2/3)
-                            Expanded(
-                              flex: 2,
-                              child: Column(
-                                children: [
-                                  _buildItemDetailsCard(items),
-                                  const SizedBox(height: 20),
-                                  _buildWasteReasonCard(),
-                                ],
-                              ),
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Form(
+                        key: _formKey,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 1200),
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                final isStacked = constraints.maxWidth < 950;
+                                final leftCol = Column(
+                                  children: [
+                                    _buildItemDetailsCard(items),
+                                    const SizedBox(height: 20),
+                                    _buildWasteReasonCard(),
+                                  ],
+                                );
+                                final rightCol = Column(
+                                  children: [
+                                    _buildValueAndContextCard(),
+                                    const SizedBox(height: 20),
+                                    _buildPhotoProofCard(),
+                                  ],
+                                );
+
+                                if (isStacked) {
+                                  return Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: [
+                                      leftCol,
+                                      const SizedBox(height: 20),
+                                      rightCol,
+                                    ],
+                                  );
+                                }
+
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(flex: 2, child: leftCol),
+                                    const SizedBox(width: 24),
+                                    Expanded(flex: 1, child: rightCol),
+                                  ],
+                                );
+                              },
                             ),
-                            const SizedBox(width: 24),
-                            // RIGHT COLUMN (1/3)
-                            Expanded(
-                              flex: 1,
-                              child: Column(
-                                children: [
-                                  _buildValueAndContextCard(),
-                                  const SizedBox(height: 20),
-                                  _buildPhotoProofCard(),
-                                ],
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          if (_isLoading)
+            Positioned.fill(
+              child: Container(
+                color: colors.surface.withValues(alpha: 0.85),
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 32, vertical: 24),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: colors.border),
+                      boxShadow: colors.panelShadow(blur: 24, y: 8),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: colors.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Saving waste entry & updating stock balance...',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: colors.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Please wait a moment while the entry is being recorded.',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colors.textMuted,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                );
-              },
+                ),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1220,13 +1286,16 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
           idText.contains(_search.toLowerCase());
     }).toList();
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.7,
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Container(
+          height: MediaQuery.of(context).size.height * 0.7,
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: Column(
         children: [
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
@@ -1297,6 +1366,8 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
           ),
         ],
       ),
-    );
+    ),
+  ),
+);
   }
 }

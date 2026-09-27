@@ -20,7 +20,7 @@ import '../../services/templates/timing_template_service.dart';
 import '../operations/TimingTemplatesManagement.dart';
 import '../../constants.dart';
 import '../../Widgets/SafeDropdown.dart';
-import '../../Widgets/BranchFilterSelector.dart';
+import '../../Widgets/timings/TimingLogsCard.dart';
 
 class RestaurantTimingScreenLarge extends StatefulWidget {
   final String branchId;
@@ -50,7 +50,6 @@ class _RestaurantTimingScreenLargeState
 
   // Constants for calculations
   static const double _avgHourlyRate = 25.0; // QAR
-  static const double _avgDailyRevenue = 5000.0; // QAR
 
   @override
   void initState() {
@@ -72,13 +71,33 @@ class _RestaurantTimingScreenLargeState
   @override
   void didUpdateWidget(RestaurantTimingScreenLarge oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.branchId != oldWidget.branchId) {
+    if (widget.branchId != oldWidget.branchId && widget.branchId.isNotEmpty) {
       setState(() {
         _currentBranchId = widget.branchId;
         _isLoading = true;
+        _branchData = {};
       });
       _startSubscription();
     }
+  }
+
+  void _switchBranch(String newBranchId) {
+    if (newBranchId.isEmpty || newBranchId == _currentBranchId) return;
+    setState(() {
+      _currentBranchId = newBranchId;
+      _isLoading = true;
+      _branchData = {};
+    });
+    try {
+      final branchFilter = context.read<BranchFilterService>();
+      branchFilter.selectBranch(newBranchId);
+      final statusService = context.read<RestaurantStatusService>();
+      statusService.initialize(
+        newBranchId,
+        restaurantName: branchFilter.getBranchName(newBranchId),
+      );
+    } catch (_) {}
+    _startSubscription();
   }
 
   @override
@@ -122,10 +141,21 @@ class _RestaurantTimingScreenLargeState
 
   Future<void> _updateFirestore(
       Map<String, dynamic> data, String description) async {
+    String? actorName;
+    try {
+      final userScope = context.read<UserScopeService>();
+      actorName = userScope.displayName.trim().isNotEmpty
+          ? userScope.displayName.trim()
+          : (userScope.userEmail.trim().isNotEmpty
+              ? userScope.userEmail.trim()
+              : null);
+    } catch (_) {}
+
     await RestaurantStatusService.updateTimingConfig(
       branchId: _currentBranchId,
       updates: data,
       description: description,
+      actorName: actorName,
     );
   }
 
@@ -173,34 +203,142 @@ class _RestaurantTimingScreenLargeState
 
   // --- Calculations ---
 
-  double _calculateLaborCost() {
+  String _getDayName(int weekday) {
+    const days = {
+      1: 'monday',
+      2: 'tuesday',
+      3: 'wednesday',
+      4: 'thursday',
+      5: 'friday',
+      6: 'saturday',
+      7: 'sunday'
+    };
+    return days[weekday] ?? 'monday';
+  }
+
+  Map<String, dynamic> _calculateLaborMetrics() {
     final workingHoursMap = _getWorkingHours();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
       workingHoursMap,
       includeStaffingDefaults: true,
     );
-    double totalCost = 0;
+
+    final double hourlyRate =
+        (_branchData['avgHourlyRate'] as num?)?.toDouble() ??
+        (_branchData['hourlyRate'] as num?)?.toDouble() ??
+        _avgHourlyRate;
+
+    final todayKey = _getDayName(DateTime.now().weekday);
+    final todayData = workingHours[todayKey] as Map? ?? {};
+    final bool isTodayOpen = todayData['isOpen'] == true;
+
+    double todayCost = 0.0;
+    if (isTodayOpen) {
+      final slots = (todayData['slots'] as List?) ?? [];
+      for (var slot in slots) {
+        if (slot is! Map) continue;
+        final durationHours = WorkingHoursUtils.calculateSlotDurationMinutes(
+              Map<String, dynamic>.from(slot),
+            ) /
+            60.0;
+        final staffCount = (slot['staffCount'] as int?) ?? 4;
+        todayCost += durationHours * staffCount * hourlyRate;
+      }
+    }
+
+    double totalWeekCost = 0.0;
+    int openDaysCount = 0;
+    workingHours.forEach((day, data) {
+      if (data['isOpen'] != true) return;
+      openDaysCount++;
+      final slots = (data['slots'] as List?) ?? [];
+      for (var slot in slots) {
+        if (slot is! Map) continue;
+        final durationHours = WorkingHoursUtils.calculateSlotDurationMinutes(
+              Map<String, dynamic>.from(slot),
+            ) /
+            60.0;
+        final staffCount = (slot['staffCount'] as int?) ?? 4;
+        totalWeekCost += durationHours * staffCount * hourlyRate;
+      }
+    });
+
+    final currency = _branchData['currency']?.toString() ?? 'QAR';
+    final formattedWeekly = totalWeekCost.toStringAsFixed(0);
+    final todayName = todayKey[0].toUpperCase() + todayKey.substring(1);
+
+    final double costToShow;
+    final String subtitle;
+    if (isTodayOpen) {
+      costToShow = todayCost;
+      subtitle = 'Today ($todayName) · $currency $formattedWeekly/wk';
+    } else {
+      costToShow = 0.0;
+      subtitle = 'Closed today · $currency $formattedWeekly/wk total';
+    }
+
+    return {
+      'cost': costToShow,
+      'subtitle': subtitle,
+      'isTodayOpen': isTodayOpen,
+      'totalWeekCost': totalWeekCost,
+      'openDaysCount': openDaysCount,
+    };
+  }
+
+  Map<String, dynamic> _calculateStaffingFulfillment() {
+    final workingHoursMap = _getWorkingHours();
+    final workingHours = WorkingHoursUtils.cloneWorkingHours(
+      workingHoursMap,
+      includeStaffingDefaults: true,
+    );
+
+    double totalScheduledStaffHours = 0.0;
+    double totalRequiredStaffHours = 0.0;
+
     workingHours.forEach((day, data) {
       if (data['isOpen'] != true) return;
       final slots = (data['slots'] as List?) ?? [];
       for (var slot in slots) {
         if (slot is! Map) continue;
-        final duration = WorkingHoursUtils.calculateSlotDurationMinutes(
+        final durationHours = WorkingHoursUtils.calculateSlotDurationMinutes(
               Map<String, dynamic>.from(slot),
             ) /
-            60;
+            60.0;
         final staffCount = (slot['staffCount'] as int?) ?? 4;
-        totalCost += duration * staffCount * _avgHourlyRate;
+        final requiredStaff = (slot['requiredStaff'] as int?) ?? staffCount;
+
+        totalScheduledStaffHours += durationHours * staffCount;
+        totalRequiredStaffHours += durationHours * requiredStaff;
       }
     });
-    return totalCost / 7; // Average daily cost
-  }
 
-  double _calculateEfficiency() {
-    final laborCost = _calculateLaborCost();
-    if (laborCost == 0) return 100.0;
-    final ratio = (_avgDailyRevenue / laborCost) * 20;
-    return ratio.clamp(10.0, 100.0);
+    if (totalRequiredStaffHours == 0) {
+      return {'percentage': 100, 'subtitle': 'No active shifts'};
+    }
+
+    final fulfillmentPercent =
+        ((totalScheduledStaffHours / totalRequiredStaffHours) * 100).round();
+
+    final String subtitle;
+    if (totalScheduledStaffHours >= totalRequiredStaffHours) {
+      if (totalScheduledStaffHours > totalRequiredStaffHours * 1.05) {
+        final diff = (totalScheduledStaffHours - totalRequiredStaffHours).toStringAsFixed(0);
+        subtitle = 'Overstaffed (+${diff}h/wk)';
+      } else {
+        subtitle = 'Optimal staffing coverage';
+      }
+    } else {
+      final deficit = (totalRequiredStaffHours - totalScheduledStaffHours).toStringAsFixed(0);
+      subtitle = 'Understaffed (-${deficit}h/wk)';
+    }
+
+    return {
+      'percentage': fulfillmentPercent.clamp(0, 200),
+      'subtitle': subtitle,
+      'scheduledHours': totalScheduledStaffHours,
+      'requiredHours': totalRequiredStaffHours,
+    };
   }
 
   Future<void> _applyTemplate(TimingTemplate template) async {
@@ -321,16 +459,29 @@ class _RestaurantTimingScreenLargeState
     int? index,
     Map<String, dynamic>? initialData,
   }) async {
-    var draft = Map<String, dynamic>.from(
-      initialData ??
-          WorkingHoursUtils.createDefaultSlot(includeStaffingDefaults: true),
-    );
+    final defaultSlot =
+        WorkingHoursUtils.createDefaultSlot(includeStaffingDefaults: true);
+    final raw = initialData ?? defaultSlot;
+    final draft = <String, dynamic>{
+      'open': raw['open'] ?? raw['startTime'] ?? '09:00',
+      'close': raw['close'] ?? raw['endTime'] ?? '22:00',
+      'startTime': raw['startTime'] ?? raw['open'] ?? '09:00',
+      'endTime': raw['endTime'] ?? raw['close'] ?? '22:00',
+      'staffCount': raw['staffCount'] ?? 4,
+      'requiredStaff': raw['requiredStaff'] ?? 4,
+    };
 
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (context) => ShiftEditDialog(
         initialData: draft,
         onValidate: (candidateDraft) async {
+          final normalizedCandidate = <String, dynamic>{
+            'open': candidateDraft['open'] ?? candidateDraft['startTime'] ?? '09:00',
+            'close': candidateDraft['close'] ?? candidateDraft['endTime'] ?? '22:00',
+            'staffCount': candidateDraft['staffCount'] ?? 4,
+            'requiredStaff': candidateDraft['requiredStaff'] ?? 4,
+          };
           final dayKey = day.toLowerCase();
           final workingHours = WorkingHoursUtils.cloneWorkingHours(
             _getWorkingHours(),
@@ -346,9 +497,9 @@ class _RestaurantTimingScreenLargeState
           final slots = _safeSlotsList(dayData['slots']);
 
           if (index != null && index >= 0 && index < slots.length) {
-            slots[index] = candidateDraft;
+            slots[index] = normalizedCandidate;
           } else {
-            slots.add(candidateDraft);
+            slots.add(normalizedCandidate);
           }
 
           dayData['isOpen'] = true;
@@ -373,6 +524,13 @@ class _RestaurantTimingScreenLargeState
       return;
     }
 
+    final normalizedResult = <String, dynamic>{
+      'open': result['open'] ?? result['startTime'] ?? '09:00',
+      'close': result['close'] ?? result['endTime'] ?? '22:00',
+      'staffCount': result['staffCount'] ?? 4,
+      'requiredStaff': result['requiredStaff'] ?? 4,
+    };
+
     final dayKey = day.toLowerCase();
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
       _getWorkingHours(),
@@ -388,9 +546,9 @@ class _RestaurantTimingScreenLargeState
     final slots = _safeSlotsList(dayData['slots']);
 
     if (index != null && index >= 0 && index < slots.length) {
-      slots[index] = result;
+      slots[index] = normalizedResult;
     } else {
-      slots.add(result);
+      slots.add(normalizedResult);
     }
 
     dayData['isOpen'] = true;
@@ -536,24 +694,36 @@ class _RestaurantTimingScreenLargeState
         .length;
   }
 
-  int _calculateCoverage() {
+  Map<String, dynamic> _calculateCoverageMetrics() {
     final workingHours = WorkingHoursUtils.cloneWorkingHours(
       _getWorkingHours(),
       includeStaffingDefaults: true,
     );
     int totalMinutes = 0;
+    int openDaysCount = 0;
+
     workingHours.forEach((day, data) {
+      if (data['isOpen'] != true) return;
+      openDaysCount++;
       final slots = (data['slots'] as List?) ?? [];
       for (var slot in slots) {
+        if (slot is! Map) continue;
         totalMinutes += WorkingHoursUtils.calculateSlotDurationMinutes(
           Map<String, dynamic>.from(slot),
         );
       }
     });
 
-    // Average daily coverage against a 15-hour operating target.
-    final avgDailyMins = totalMinutes / 7;
-    return ((avgDailyMins / 900) * 100).clamp(0, 100).toInt();
+    final coveragePercent = ((openDaysCount / 7.0) * 100).round();
+    final weeklyHours = (totalMinutes / 60.0).toStringAsFixed(1);
+    final subtitle = '$openDaysCount/7 days open · ${weeklyHours}h/wk';
+
+    return {
+      'percentage': coveragePercent,
+      'subtitle': subtitle,
+      'weeklyHours': weeklyHours,
+      'openDays': openDaysCount,
+    };
   }
 
   // --- Actions ---
@@ -767,9 +937,37 @@ class _RestaurantTimingScreenLargeState
     final theme = Theme.of(context);
     final primary = theme.colorScheme.primary;
 
+    final availableBranchIds = (userScope.isSuperAdmin && branchFilter.branchNames.isNotEmpty
+            ? branchFilter.branchNames.keys.toList()
+            : userScope.branchIds)
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+
+    // Reactively update branch if changed in top appbar
+    final externalSelectedBranch =
+        branchFilter.effectiveSelectedBranchId(availableBranchIds);
+    if (externalSelectedBranch != null &&
+        externalSelectedBranch.isNotEmpty &&
+        externalSelectedBranch != _currentBranchId &&
+        availableBranchIds.contains(externalSelectedBranch)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || externalSelectedBranch == _currentBranchId) return;
+        _switchBranch(externalSelectedBranch);
+      });
+    }
+
     if (_isLoading) {
       return Center(child: CircularProgressIndicator(color: primary));
     }
+
+    final isDark = theme.brightness == Brightness.dark;
+    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
+    final Color innerBoxBg =
+        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
+    final Color glassBorder =
+        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
 
     if (_branchData.isEmpty) {
       return Center(
@@ -784,10 +982,14 @@ class _RestaurantTimingScreenLargeState
             ),
             const SizedBox(height: 8),
             Text(
-              'Please select a branch from the dropdown above to manage timings.',
+              'Please select an operating branch to view and manage its timings.',
               style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
               textAlign: TextAlign.center,
             ),
+            if (availableBranchIds.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _buildBranchSelector(userScope, branchFilter, availableBranchIds, innerBoxBg, glassBorder, isDark, primary),
+            ],
           ],
         ),
       );
@@ -796,13 +998,7 @@ class _RestaurantTimingScreenLargeState
     final prepTime = _getPrepTime();
 
     // ✅ Premium Layout Box Config (Google Palette Support)
-    final isDark = theme.brightness == Brightness.dark;
     final Color scaffoldBg = Colors.transparent; // Let parent handle background
-    final Color cardBg = isDark ? const Color(0xFF303134) : Colors.white;
-    final Color innerBoxBg =
-        isDark ? const Color(0xFF202124) : const Color(0xFFF9FAFB);
-    final Color glassBorder =
-        isDark ? const Color(0xFF303134) : Colors.black.withOpacity(0.06);
     final List<BoxShadow> premiumShadow = [
       BoxShadow(
         color: isDark
@@ -824,16 +1020,37 @@ class _RestaurantTimingScreenLargeState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _buildMasterHeaderCard(context, userScope, branchFilter, isDark,
+            _buildMasterHeaderCard(context, userScope, branchFilter, availableBranchIds, isDark,
                 cardBg, innerBoxBg, glassBorder, premiumShadow),
             SizedBox(height: sectionGap),
 
             // KPI Row
-            TimingKpiRow(
-              projectedLaborCost: _calculateLaborCost().toStringAsFixed(0),
-              laborEfficiency: _calculateEfficiency().toStringAsFixed(0),
-              shiftConflicts: _calculateConflicts(),
-              scheduleCoverage: _calculateCoverage(),
+            Builder(
+              builder: (context) {
+                final laborMetrics = _calculateLaborMetrics();
+                final fulfillmentMetrics = _calculateStaffingFulfillment();
+                final coverageMetrics = _calculateCoverageMetrics();
+                final conflictsCount = _calculateConflicts();
+                final branchCurrency =
+                    _branchData['currency']?.toString() ?? 'QAR';
+
+                return TimingKpiRow(
+                  projectedLaborCost:
+                      (laborMetrics['cost'] as double).toStringAsFixed(0),
+                  laborCostSubtitle: laborMetrics['subtitle'] as String?,
+                  laborEfficiency:
+                      (fulfillmentMetrics['percentage'] as int).toString(),
+                  efficiencySubtitle:
+                      fulfillmentMetrics['subtitle'] as String?,
+                  shiftConflicts: conflictsCount,
+                  conflictsSubtitle: conflictsCount > 0
+                      ? '$conflictsCount overlap(s) detected'
+                      : 'All shifts conflict-free',
+                  scheduleCoverage: coverageMetrics['percentage'] as int,
+                  coverageSubtitle: coverageMetrics['subtitle'] as String?,
+                  currency: branchCurrency,
+                );
+              },
             ),
             SizedBox(height: sectionGap),
 
@@ -859,7 +1076,7 @@ class _RestaurantTimingScreenLargeState
                   ),
                 ),
                 SizedBox(width: sectionGap),
-                // Right Column (Kitchen Load & Holidays)
+                // Right Column (Kitchen Load, Holidays, & Recent Logs)
                 Expanded(
                   flex: 2,
                   child: Column(
@@ -883,6 +1100,17 @@ class _RestaurantTimingScreenLargeState
                         onAddHoliday: _addHoliday,
                         onDeleteHoliday: (i) => _deleteHoliday(i),
                         onEditHoliday: (i) => _editHoliday(i),
+                      ),
+                      SizedBox(height: sectionGap),
+                      TimingLogsCard(
+                        branchId: _currentBranchId,
+                        onViewAll: () {
+                          showDialog(
+                            context: context,
+                            builder: (_) =>
+                                ChangeLogDialog(branchId: _currentBranchId),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -915,6 +1143,7 @@ class _RestaurantTimingScreenLargeState
       BuildContext context,
       UserScopeService userScope,
       BranchFilterService branchFilter,
+      List<String> availableBranchIds,
       bool isDark,
       Color cardBg,
       Color innerBoxBg,
@@ -1059,11 +1288,6 @@ class _RestaurantTimingScreenLargeState
                   );
                 },
               ),
-              if (widget.onChangeBranch != null) ...[
-                SizedBox(width: compactLarge ? 8 : 12),
-                const BranchFilterSelector(),
-              ],
-              SizedBox(width: compactLarge ? 8 : 12),
               IconButton(
                 constraints: BoxConstraints.tightFor(
                   width: compactLarge ? 36 : 42,
@@ -1091,9 +1315,9 @@ class _RestaurantTimingScreenLargeState
               SizedBox(width: compactLarge ? 8 : 12),
               _buildTimezoneSelector(innerBoxBg, glassBorder, isDark, primary),
               SizedBox(width: compactLarge ? 8 : 12),
-              if (userScope.isSuperAdmin) ...[
-                _buildBranchSelector(userScope, branchFilter, innerBoxBg,
-                    glassBorder, isDark, primary),
+              if (availableBranchIds.length > 1) ...[
+                _buildBranchSelector(userScope, branchFilter, availableBranchIds,
+                    innerBoxBg, glassBorder, isDark, primary),
                 SizedBox(width: compactLarge ? 8 : 12),
               ],
               OutlinedButton.icon(
@@ -1436,15 +1660,11 @@ class _RestaurantTimingScreenLargeState
   Widget _buildBranchSelector(
       UserScopeService userScope,
       BranchFilterService branchFilter,
+      List<String> branchIds,
       Color innerBoxBg,
       Color glassBorder,
       bool isDark,
       Color primary) {
-    final branchIds = userScope.branchIds
-        .map((id) => id.trim())
-        .where((id) => id.isNotEmpty)
-        .toSet()
-        .toList();
     final safeCurrentBranchId = branchIds.contains(_currentBranchId)
         ? _currentBranchId
         : (branchIds.isNotEmpty ? branchIds.first : null);
@@ -1452,46 +1672,59 @@ class _RestaurantTimingScreenLargeState
         safeCurrentBranchId != _currentBranchId) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || safeCurrentBranchId == _currentBranchId) return;
-        setState(() {
-          _currentBranchId = safeCurrentBranchId;
-          _isLoading = true;
-        });
-        _startSubscription();
+        _switchBranch(safeCurrentBranchId);
       });
     }
 
+    final isBranchOpen = _branchData['isOpen'] == true;
+
     return Container(
       height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: innerBoxBg,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: glassBorder),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<String>(
           value: safeCurrentBranchId,
-          icon: Icon(Icons.keyboard_arrow_down, color: primary),
+          icon: Icon(Icons.keyboard_arrow_down, color: primary, size: 18),
           style: TextStyle(
               color: primary, fontWeight: FontWeight.bold, fontSize: 13),
           onChanged: (String? newValue) {
             if (newValue != null && newValue != _currentBranchId) {
-              setState(() {
-                _currentBranchId = newValue;
-                _isLoading = true;
-              });
-              _startSubscription();
+              _switchBranch(newValue);
             }
           },
           items: branchIds.map<DropdownMenuItem<String>>((String id) {
+            final isSelected = id == _currentBranchId;
             return DropdownMenuItem<String>(
               value: id,
-              child: Text(
-                branchFilter.getBranchName(id),
-                style: TextStyle(
-                  color: Theme.of(context).textTheme.bodyLarge?.color,
-                  fontSize: 13,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    margin: const EdgeInsets.only(right: 8),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isSelected
+                          ? (isBranchOpen ? Colors.green : Colors.red)
+                          : Colors.grey.shade400,
+                    ),
+                  ),
+                  Text(
+                    branchFilter.getBranchName(id),
+                    style: TextStyle(
+                      color: Theme.of(context).textTheme.bodyLarge?.color,
+                      fontSize: 13,
+                      fontWeight:
+                          isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                ],
               ),
             );
           }).toList(),
@@ -1998,6 +2231,10 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
   @override
   void initState() {
     super.initState();
+    _initStream();
+  }
+
+  void _initStream() {
     _logStream = FirebaseFirestore.instance
         .collection(AppConstants.collectionBranch)
         .doc(widget.branchId)
@@ -2005,6 +2242,16 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
         .orderBy('timestamp', descending: true)
         .limit(50)
         .snapshots();
+  }
+
+  @override
+  void didUpdateWidget(ChangeLogDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.branchId != widget.branchId) {
+      setState(() {
+        _initStream();
+      });
+    }
   }
 
   @override
@@ -2044,18 +2291,20 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
               child: StreamBuilder<QuerySnapshot>(
                 stream: _logStream,
                 builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting)
+                  if (snapshot.connectionState == ConnectionState.waiting) {
                     return Center(
                         child: CircularProgressIndicator(color: primary));
+                  }
                   if (snapshot.hasError) {
                     return Center(
                         child: Text('Change logs could not be loaded.',
                             style: TextStyle(color: theme.hintColor)));
                   }
-                  if (!snapshot.hasData || snapshot.data!.docs.isEmpty)
+                  if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
                     return Center(
                         child: Text('No change logs found.',
                             style: TextStyle(color: theme.hintColor)));
+                  }
                   return ListView.separated(
                     itemCount: snapshot.data!.docs.length,
                     separatorBuilder: (_, __) =>
@@ -2072,6 +2321,34 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
                       final dateStr = ts != null
                           ? DateFormat('MMM dd, yyyy HH:mm').format(ts.toDate())
                           : 'Unknown Date';
+                      final isOpenVal = data['isOpen'];
+                      Widget? trailingBadge;
+                      if (isOpenVal is bool) {
+                        trailingBadge = Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: isOpenVal
+                                ? Colors.green.withOpacity(0.12)
+                                : Colors.red.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isOpenVal
+                                  ? Colors.green.withOpacity(0.4)
+                                  : Colors.red.withOpacity(0.4),
+                              width: 1,
+                            ),
+                          ),
+                          child: Text(
+                            isOpenVal ? 'OPEN' : 'CLOSED',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: isOpenVal ? Colors.green : Colors.red,
+                            ),
+                          ),
+                        );
+                      }
                       return ListTile(
                         leading: CircleAvatar(
                             backgroundColor: primary.withOpacity(0.1),
@@ -2085,6 +2362,7 @@ class _ChangeLogDialogState extends State<ChangeLogDialog> {
                         subtitle: Text('By $user on $dateStr',
                             style: TextStyle(
                                 fontSize: 12, color: theme.hintColor)),
+                        trailing: trailingBadge,
                       );
                     },
                   );

@@ -395,7 +395,9 @@ class BulkOrder {
           final id = m['branchId'].toString().trim();
           if (id.isNotEmpty) return id;
         }
-        throw FormatException('Bulk order ${doc.id} missing valid branchId');
+        final parentBranchId = doc.reference.parent.parent?.id.trim() ?? '';
+        if (parentBranchId.isNotEmpty) return parentBranchId;
+        return '';
       })(),
       eventName: m['eventName']?.toString() ?? 'Event',
       customerName: m['customerName']?.toString() ?? 'Guest',

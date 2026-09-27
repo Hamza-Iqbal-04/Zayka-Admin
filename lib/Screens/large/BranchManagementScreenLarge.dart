@@ -1819,7 +1819,7 @@ class _BranchManagementScreenLargeState
     // Check for active in-flight orders
     final activeOrdersCount = await FirebaseFirestore.instance
         .collection(AppConstants.collectionOrders)
-        .where('branchId', isEqualTo: id)
+        .where('branchIds', arrayContains: id)
         .where('status', whereIn: [
           'pending',
           'confirmed',

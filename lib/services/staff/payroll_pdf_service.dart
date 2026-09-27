@@ -35,9 +35,14 @@ class PayrollPdfService {
     final transportAllow = summary.transportAllowance;
     final pdf = pw.Document();
     pw.Font? regular, bold;
+    final fontFallback = <pw.Font>[];
     try {
       regular = await PdfGoogleFonts.robotoRegular();
       bold = await PdfGoogleFonts.robotoBold();
+      try {
+        final cairo = await PdfGoogleFonts.cairoRegular();
+        fontFallback.add(cairo);
+      } catch (_) {}
     } catch (_) {
       regular = pw.Font.helvetica();
       bold = pw.Font.helveticaBold();
@@ -48,7 +53,11 @@ class PayrollPdfService {
     Uint8List? logoBytes = branchIdentity.logoBytes;
     logoBytes ??= await _loadFallbackLogo();
 
-    final theme = pw.ThemeData.withFont(base: regular, bold: bold);
+    final theme = pw.ThemeData.withFont(
+      base: regular,
+      bold: bold,
+      fontFallback: fontFallback,
+    );
     final String period;
     if (summary.startDate != null && summary.endDate != null) {
       period = '${DateFormat('dd MMM yyyy').format(summary.startDate!)} - ${DateFormat('dd MMM yyyy').format(summary.endDate!)}';
@@ -394,9 +403,14 @@ class PayrollPdfService {
     onProgress?.call(0.1, 'Loading fonts and branch identity...');
     final pdf = pw.Document();
     pw.Font? regular, bold;
+    final fontFallback = <pw.Font>[];
     try {
       regular = await PdfGoogleFonts.robotoRegular();
       bold = await PdfGoogleFonts.robotoBold();
+      try {
+        final cairo = await PdfGoogleFonts.cairoRegular();
+        fontFallback.add(cairo);
+      } catch (_) {}
     } catch (_) {
       regular = pw.Font.helvetica();
       bold = pw.Font.helveticaBold();
@@ -407,7 +421,11 @@ class PayrollPdfService {
     Uint8List? logoBytes = branchIdentity.logoBytes;
     logoBytes ??= await _loadFallbackLogo();
 
-    final theme = pw.ThemeData.withFont(base: regular, bold: bold);
+    final theme = pw.ThemeData.withFont(
+      base: regular,
+      bold: bold,
+      fontFallback: fontFallback,
+    );
     final String period;
     if (run.startDate != null && run.endDate != null) {
       period = '${DateFormat('dd MMM yyyy').format(run.startDate!)} - ${DateFormat('dd MMM yyyy').format(run.endDate!)}';

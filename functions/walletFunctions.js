@@ -953,7 +953,7 @@ function registerWalletFunctions(exports, deps) {
             const orderId = event.params.orderId;
             const data = after.data() || {};
             if (!walletHoldIdsFromOrder(data).length) return null;
-            if (cleanText(data.walletCaptureStatus, 40) === "captured" && !isRefundedOrder(data)) return null;
+            if (cleanText(data.walletCaptureStatus, 40) === "captured" && !isRefundedOrder(data) && !isCancelledOrder(data)) return null;
             return settleWalletOrder(after.ref, orderId, data, "order_trigger");
         }
     );
@@ -1067,8 +1067,10 @@ function registerWalletFunctions(exports, deps) {
 
         const branchId = cleanText(order.branchId || firstFrom(order.branchIds), 120);
         const actor = systemActor();
-        if (isRefundedOrder(order)) {
+        if (isRefundedOrder(order) || isCancelledOrder(order)) {
             const results = [];
+            const isCancelled = isCancelledOrder(order);
+            const defaultReason = isCancelled ? "order_cancelled" : "order_refunded";
             for (const holdId of holdIds) {
                 try {
                     const holdSnap = await holdRef(holdId).get();
@@ -1080,7 +1082,7 @@ function registerWalletFunctions(exports, deps) {
                             branchId,
                             orderId,
                             orderIds: [orderId],
-                            reason: "order_refunded",
+                            reason: defaultReason,
                         }, actor);
                         results.push({ holdId, status: "refunded" });
                     } else if (hold.status === "active") {
@@ -1088,7 +1090,7 @@ function registerWalletFunctions(exports, deps) {
                             holdId,
                             operationId: `wallet_release_refund_${orderId}_${holdId}`,
                             branchId,
-                            reason: "order_refunded_before_capture",
+                            reason: isCancelled ? "order_cancelled_before_capture" : "order_refunded_before_capture",
                         }, actor, "released");
                         results.push({ holdId, status: "released" });
                     } else {
@@ -1105,8 +1107,8 @@ function registerWalletFunctions(exports, deps) {
             }
             const failed = results.some((item) => item.status === "failed");
             await orderRef.set({
-                walletRefundStatus: failed ? "failed" : "refunded",
-                walletCaptureStatus: failed ? "failed" : "refunded",
+                walletRefundStatus: failed ? "failed" : (isCancelled ? "cancelled_refunded" : "refunded"),
+                walletCaptureStatus: failed ? "failed" : (isCancelled ? "cancelled_refunded" : "refunded"),
                 walletSettlementResults: results,
                 walletCaptureUpdatedAt: FieldValue.serverTimestamp(),
                 walletCaptureSource: source,
@@ -1117,7 +1119,7 @@ function registerWalletFunctions(exports, deps) {
             return { orderId, status: failed ? "failed" : "refunded", results };
         }
 
-        if (!isPaidOrder(order) || isCancelledOrder(order)) {
+        if (!isPaidOrder(order)) {
             const released = [];
             for (const holdId of holdIds) {
                 try {

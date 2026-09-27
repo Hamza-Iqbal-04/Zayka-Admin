@@ -22,7 +22,8 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
   int get lastSyncedCount => _lastSyncedCount;
   int get lastFailedCount => _lastFailedCount;
 
-  static const supportedOperationTypes = {
+  /// Operations that require manager authority and are strictly blocked from client replay.
+  static const privilegedOperationTypes = {
     'staff.add',
     'staff.update',
     'staff.deactivate',
@@ -30,13 +31,19 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     'shift.add',
     'shift.update',
     'shift.delete',
-    'attendance.clock_in',
-    'attendance.clock_out',
-    'attendance.mark_absent',
     'attendance.approve_unscheduled',
     'attendance.reject_unscheduled',
     'attendance.regularize',
     'attendance.approve_record',
+    'attendance.mark_absent',
+  };
+
+  /// Only authentic employee punch actions are allowed for offline queueing & replay.
+  static const supportedOperationTypes = {
+    'attendance.clock_in',
+    'attendance.clock_out',
+    'attendance.start_break',
+    'attendance.end_break',
   };
 
   static OfflineAttendanceReplayValidation validateQueuedOperationShape({
@@ -48,6 +55,12 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       return const OfflineAttendanceReplayValidation.blocked(
         'Queued attendance work is missing an operation type.',
         reason: 'payload_invalid',
+      );
+    }
+    if (privilegedOperationTypes.contains(cleanType)) {
+      return const OfflineAttendanceReplayValidation.blocked(
+        'Privileged operations cannot be replayed from the offline queue. Use online server actions.',
+        reason: 'privileged_operation_denied',
       );
     }
     if (!supportedOperationTypes.contains(cleanType)) {
@@ -71,8 +84,9 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           );
         }
         break;
+      case 'attendance.start_break':
+      case 'attendance.end_break':
       case 'attendance.clock_out':
-      case 'attendance.mark_absent':
         if (!hasAny(['attendanceDocId'])) {
           return const OfflineAttendanceReplayValidation.blocked(
             'Queued attendance work is missing the attendance record.',
@@ -80,55 +94,11 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           );
         }
         break;
-      case 'attendance.approve_unscheduled':
-      case 'attendance.reject_unscheduled':
-      case 'attendance.regularize':
-      case 'attendance.approve_record':
-        if (!hasAny(['docId'])) {
-          return const OfflineAttendanceReplayValidation.blocked(
-            'Queued attendance action is missing the attendance record.',
-            reason: 'payload_invalid',
-          );
-        }
-        break;
-      case 'shift.add':
-        if (!hasAny(['staffId', 'staffEmail']) ||
-            _stringList(payload['branchIds']).isEmpty ||
-            _str(payload['startTime']).isEmpty ||
-            _str(payload['endTime']).isEmpty) {
-          return const OfflineAttendanceReplayValidation.blocked(
-            'Queued shift is missing staff, branch, or time details.',
-            reason: 'payload_invalid',
-          );
-        }
-        break;
-      case 'shift.update':
-      case 'shift.delete':
-        if (!hasAny(['shiftId'])) {
-          return const OfflineAttendanceReplayValidation.blocked(
-            'Queued shift action is missing the shift record.',
-            reason: 'payload_invalid',
-          );
-        }
-        break;
-      case 'staff.update':
-      case 'staff.deactivate':
-      case 'staff.delete':
-        if (!hasAny(['staffId'])) {
-          return const OfflineAttendanceReplayValidation.blocked(
-            'Queued staff action is missing the staff record.',
-            reason: 'payload_invalid',
-          );
-        }
-        break;
-      case 'staff.add':
-        if (_map(payload['data']).isEmpty) {
-          return const OfflineAttendanceReplayValidation.blocked(
-            'Queued staff creation is missing staff details.',
-            reason: 'payload_invalid',
-          );
-        }
-        break;
+      default:
+        return const OfflineAttendanceReplayValidation.blocked(
+          'Queued attendance work uses an unsupported operation.',
+          reason: 'unknown_operation',
+        );
     }
 
     return const OfflineAttendanceReplayValidation.allowed();
@@ -231,9 +201,12 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
       final payload = _map(data['payload']);
       final shape = validateQueuedOperationShape(type: type, payload: payload);
       if (!shape.allowed) {
+        final skipStatus = shape.reason == 'privileged_operation_denied'
+            ? OfflineAttendanceQueue.skippedPrivilegedOperation
+            : OfflineAttendanceQueue.skippedPayloadInvalid;
         await _markSkipped(
           ref,
-          status: OfflineAttendanceQueue.skippedPayloadInvalid,
+          status: skipStatus,
           message: shape.message,
           reason: shape.reason ?? 'payload_invalid',
         );
@@ -458,75 +431,124 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
     Map<String, dynamic> payload, {
     required String operationId,
   }) async {
+    if (privilegedOperationTypes.contains(type)) {
+      throw UnsupportedError(
+        'Privileged operation "$type" is blocked from offline execution to prevent privilege escalation.',
+      );
+    }
+
     switch (type) {
-      case 'staff.add':
-        await StaffService().addStaff(
-          _map(payload['data']),
-          _str(payload['createdBy']),
-        );
-        return;
-      case 'staff.update':
-        await StaffService().updateStaff(
-          _str(payload['staffId']),
-          _map(payload['data']),
-          _str(payload['updatedBy']),
-        );
-        return;
-      case 'staff.deactivate':
-        await StaffService().deactivateStaff(
-          _str(payload['staffId']),
-          _str(payload['updatedBy']),
-        );
-        return;
-      case 'staff.delete':
-        await StaffService().deleteStaff(_str(payload['staffId']));
-        return;
-      case 'shift.add':
-        await StaffService().addShift(
-          staffId: _str(payload['staffId']),
-          staffEmail: _str(payload['staffEmail']),
-          staffName: _str(payload['staffName']),
-          branchIds: _stringList(payload['branchIds']),
-          dayOfWeek: _int(payload['dayOfWeek'], fallback: 1),
-          startTime: _str(payload['startTime']),
-          endTime: _str(payload['endTime']),
-          shiftType: _str(payload['shiftType']),
-          isOff: payload['isOff'] == true,
-          createdBy: _str(payload['createdBy']),
-        );
-        return;
-      case 'shift.update':
-        await StaffService().updateShift(
-          _str(payload['shiftId']),
-          _map(payload['data']),
-        );
-        return;
-      case 'shift.delete':
-        await StaffService().deleteShift(_str(payload['shiftId']));
-        return;
       case 'attendance.clock_in':
+        final docId = _str(payload['attendanceDocId']);
         if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['attendanceDocId']),
+          docId,
           operationId,
         )) {
           await _markAttendanceSynced(
-            _str(payload['attendanceDocId']),
+            docId,
             operationId: operationId,
           );
           return;
         }
-        await StaffService().clockIn(
-          staffId: _str(payload['staffId']),
-          staffEmail: _str(payload['staffEmail']),
-          staffName: _str(payload['staffName']),
-          branchIds: _stringList(payload['branchIds']),
-          scheduledStart: _optionalStr(payload['scheduledStart']),
-          scheduledEnd: _optionalStr(payload['scheduledEnd']),
-          shiftId: _optionalStr(payload['shiftId']),
-          overrideClockInTime: _dateTamperProof(payload['clockInAt']),
-        );
+        // Guard against approved leave overwrite
+        if (docId.isNotEmpty) {
+          final existingAtt =
+              await _db.collection('attendance').doc(docId).get();
+          if (existingAtt.exists) {
+            final st =
+                existingAtt.data()?['status']?.toString().toLowerCase() ?? '';
+            if (st == 'approved_leave' || st == 'unpaid_leave') {
+              debugPrint(
+                  '⚠️ [OfflineSync] Skipping clock_in for $docId due to existing approved leave record.');
+              await _markAttendanceSynced(
+                docId,
+                operationId: operationId,
+              );
+              return;
+            }
+          }
+        }
+        try {
+          await StaffService().clockIn(
+            staffId: _str(payload['staffId']),
+            staffEmail: _str(payload['staffEmail']),
+            staffName: _str(payload['staffName']),
+            branchIds: _stringList(payload['branchIds']),
+            scheduledStart: _optionalStr(payload['scheduledStart']),
+            scheduledEnd: _optionalStr(payload['scheduledEnd']),
+            shiftId: _optionalStr(payload['shiftId']),
+            overrideClockInTime: _dateTamperProof(payload['clockInAt']),
+            latitude: payload['latitude'] is num ? (payload['latitude'] as num).toDouble() : null,
+            longitude: payload['longitude'] is num ? (payload['longitude'] as num).toDouble() : null,
+            accuracy: payload['accuracy'] is num ? (payload['accuracy'] as num).toDouble() : null,
+          );
+        } catch (e) {
+          if (e.toString().contains('already clocked in')) {
+            debugPrint('ℹ️ [OfflineSync] Staff $docId was already clocked in, treating as synced.');
+          } else {
+            rethrow;
+          }
+        }
         await _markAttendanceSynced(
-          _str(payload['attendanceDocId']),
+          docId,
+          operationId: operationId,
+        );
+        return;
+      case 'attendance.start_break':
+        final startBreakDocId = _str(payload['attendanceDocId']);
+        if (await _attendanceDocAlreadyHasOperation(
+          startBreakDocId,
+          operationId,
+        )) {
+          await _markAttendanceSynced(
+            startBreakDocId,
+            operationId: operationId,
+          );
+          return;
+        }
+        try {
+          await StaffService().startBreak(
+            startBreakDocId,
+            breakType: _str(payload['breakType']).isNotEmpty
+                ? _str(payload['breakType'])
+                : 'meal',
+            note: _optionalStr(payload['note']),
+          );
+        } catch (e) {
+          if (e.toString().contains('already on a break')) {
+            debugPrint('ℹ️ [OfflineSync] Staff $startBreakDocId already on break, treating as synced.');
+          } else {
+            rethrow;
+          }
+        }
+        await _markAttendanceSynced(
+          startBreakDocId,
+          operationId: operationId,
+        );
+        return;
+      case 'attendance.end_break':
+        final endBreakDocId = _str(payload['attendanceDocId']);
+        if (await _attendanceDocAlreadyHasOperation(
+          endBreakDocId,
+          operationId,
+        )) {
+          await _markAttendanceSynced(
+            endBreakDocId,
+            operationId: operationId,
+          );
+          return;
+        }
+        try {
+          await StaffService().endBreak(endBreakDocId);
+        } catch (e) {
+          if (e.toString().contains('not currently on a break')) {
+            debugPrint('ℹ️ [OfflineSync] Break for $endBreakDocId was already ended, treating as synced.');
+          } else {
+            rethrow;
+          }
+        }
+        await _markAttendanceSynced(
+          endBreakDocId,
           operationId: operationId,
         );
         return;
@@ -551,127 +573,8 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
           operationId: operationId,
         );
         return;
-      case 'attendance.mark_absent':
-        if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['attendanceDocId']),
-          operationId,
-        )) {
-          await _markAttendanceSynced(
-            _str(payload['attendanceDocId']),
-            operationId: operationId,
-          );
-          return;
-        }
-        await StaffService().markAbsent(
-          staffId: _str(payload['staffId']),
-          staffEmail: _str(payload['staffEmail']),
-          staffName: _str(payload['staffName']),
-          branchIds: _stringList(payload['branchIds']),
-          scheduledStart: _str(payload['scheduledStart']),
-          scheduledEnd: _str(payload['scheduledEnd']),
-          shiftId: _str(payload['shiftId']),
-          autoAbsentAfterMinutes:
-              _int(payload['autoAbsentAfterMinutes'], fallback: 30),
-          attendanceDate: _dateOrNull(payload['attendanceDate']),
-        );
-        await _markAttendanceSynced(
-          _str(payload['attendanceDocId']),
-          operationId: operationId,
-        );
-        return;
-      case 'attendance.approve_unscheduled':
-        if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['docId']),
-          operationId,
-        )) {
-          await _markAttendanceSynced(
-            _str(payload['docId']),
-            operationId: operationId,
-          );
-          return;
-        }
-        await StaffService().approveUnscheduledArrival(
-          _str(payload['docId']),
-          _str(payload['approvedBy']),
-          note: _optionalStr(payload['note']),
-          retroShiftStart: _optionalStr(payload['retroShiftStart']),
-          retroShiftEnd: _optionalStr(payload['retroShiftEnd']),
-          retroShiftId: _optionalStr(payload['retroShiftId']),
-        );
-        await _markAttendanceSynced(
-          _str(payload['docId']),
-          operationId: operationId,
-        );
-        return;
-      case 'attendance.reject_unscheduled':
-        if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['docId']),
-          operationId,
-        )) {
-          await _markAttendanceSynced(
-            _str(payload['docId']),
-            operationId: operationId,
-          );
-          return;
-        }
-        await StaffService().rejectUnscheduledArrival(
-          _str(payload['docId']),
-          _str(payload['rejectedBy']),
-        );
-        await _markAttendanceSynced(
-          _str(payload['docId']),
-          operationId: operationId,
-        );
-        return;
-      case 'attendance.regularize':
-        if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['docId']),
-          operationId,
-        )) {
-          await _markAttendanceSynced(
-            _str(payload['docId']),
-            operationId: operationId,
-          );
-          return;
-        }
-        await StaffService().regularizeRecord(
-          docId: _str(payload['docId']),
-          managerId: _str(payload['managerId']),
-          reason: _str(payload['reason']),
-          newClockIn: _dateOrNull(payload['newClockIn']),
-          newClockOut: _dateOrNull(payload['newClockOut']),
-          newStatus: _optionalStr(payload['newStatus']),
-          newNote: _optionalStr(payload['newNote']),
-          newScheduledStart: _optionalStr(payload['newScheduledStart']),
-          newScheduledEnd: _optionalStr(payload['newScheduledEnd']),
-        );
-        await _markAttendanceSynced(
-          _str(payload['docId']),
-          operationId: operationId,
-        );
-        return;
-      case 'attendance.approve_record':
-        if (await _attendanceDocAlreadyHasOperation(
-          _str(payload['docId']),
-          operationId,
-        )) {
-          await _markAttendanceSynced(
-            _str(payload['docId']),
-            operationId: operationId,
-          );
-          return;
-        }
-        await StaffService().approveAttendanceRecord(
-          _str(payload['docId']),
-          approvedBy: _optionalStr(payload['approvedBy']),
-        );
-        await _markAttendanceSynced(
-          _str(payload['docId']),
-          operationId: operationId,
-        );
-        return;
       default:
-        throw Exception('Unknown offline attendance operation: $type');
+        throw UnsupportedError('Unsupported offline attendance operation: $type');
     }
   }
 
@@ -721,17 +624,24 @@ class OfflineAttendanceSyncService extends ChangeNotifier {
         error.toString().toLowerCase().contains('network');
   }
 
-  /// Extracts and validates offline device timestamps, clamping them if the clock has been tampered with to show a future time.
+  /// Extracts and validates offline device timestamps, clamping them if the clock has been tampered with to show a future time or excessive past drift.
   DateTime _dateTamperProof(dynamic value) {
     final clientTime = _date(value);
     // [FIX] Use Qatar timezone as the server reference for tamper detection —
     // prevents the +3h UTC offset from creating a false-positive tamper alarm.
     final serverTime = TimeUtils.nowQatar();
-    // Allow up to 5 minutes of client clock drift (latency/transit delay), clamp to server sync time if set in future
+    // 1. Future time drift: Allow up to 5 minutes of client clock drift, clamp to server sync time if set in future
     if (clientTime.isAfter(serverTime.add(const Duration(minutes: 5)))) {
       debugPrint(
-          '⚠️ [OfflineSync-Security] Tampered client timestamp detected: $clientTime. Clamping to server sync time: $serverTime.');
+          '⚠️ [OfflineSync-Security] Future client timestamp detected: $clientTime. Clamping to server sync time: $serverTime.');
       return serverTime;
+    }
+    // 2. Excessive past time drift: Clamp to 7 days cutoff to prevent ancient retro-active time theft,
+    // while allowing full weekend (48h-72h) offline operations to preserve their authentic calendar date.
+    if (serverTime.difference(clientTime) > const Duration(days: 7)) {
+      debugPrint(
+          '⚠️ [OfflineSync-Security] Excessive past client timestamp (>7d): $clientTime. Clamping to 7d cutoff.');
+      return serverTime.subtract(const Duration(days: 7));
     }
     return clientTime;
   }
