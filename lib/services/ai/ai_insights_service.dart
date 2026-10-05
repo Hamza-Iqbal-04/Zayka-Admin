@@ -457,18 +457,47 @@ Rules:
     return (currentStock / avgDailyRate).floor();
   }
 
-  Map<String, DateTime> _parseDateRange(String? targetDateStr) {
+  Map<String, dynamic> _parseDateRange(String? targetDateStr) {
     final now = DateTime.now();
     DateTime startDate;
     DateTime endDate;
+    String label;
 
     if (targetDateStr == 'yesterday') {
       final yesterday = now.subtract(const Duration(days: 1));
-      startDate = DateTime(yesterday.year, yesterday.month, yesterday.day);
+      startDate = DateTime(yesterday.year, yesterday.month, yesterday.day, 0, 0, 0);
       endDate = DateTime(yesterday.year, yesterday.month, yesterday.day, 23, 59, 59);
+      label = 'Yesterday (${yesterday.day} ${_monthName(yesterday.month)})';
     } else if (targetDateStr == 'today') {
-      startDate = DateTime(now.year, now.month, now.day);
+      startDate = DateTime(now.year, now.month, now.day, 0, 0, 0);
       endDate = DateTime(now.year, now.month, now.day, 23, 59, 59);
+      label = 'Today (${now.day} ${_monthName(now.month)})';
+    } else if (targetDateStr == 'this_week' || targetDateStr == 'week') {
+      final weekday = now.weekday; // 1 = Mon, 7 = Sun
+      final daysSinceSunday = weekday % 7; // GCC week starts Sunday
+      final weekStart = now.subtract(Duration(days: daysSinceSunday));
+      startDate = DateTime(weekStart.year, weekStart.month, weekStart.day, 0, 0, 0);
+      endDate = now;
+      label = 'This Week (${startDate.day} ${_monthName(startDate.month)} - Today)';
+    } else if (targetDateStr == 'last_week') {
+      final weekday = now.weekday;
+      final daysSinceSunday = weekday % 7;
+      final thisWeekStart = now.subtract(Duration(days: daysSinceSunday));
+      final lastWeekStart = thisWeekStart.subtract(const Duration(days: 7));
+      final lastWeekEnd = thisWeekStart.subtract(const Duration(seconds: 1));
+      startDate = DateTime(lastWeekStart.year, lastWeekStart.month, lastWeekStart.day, 0, 0, 0);
+      endDate = lastWeekEnd;
+      label = 'Last Week (${startDate.day} ${_monthName(startDate.month)} - ${endDate.day} ${_monthName(endDate.month)})';
+    } else if (targetDateStr == 'last_7_days' || targetDateStr == 'past_7_days') {
+      final past = now.subtract(const Duration(days: 7));
+      startDate = DateTime(past.year, past.month, past.day, 0, 0, 0);
+      endDate = now;
+      label = 'Last 7 Days';
+    } else if (targetDateStr == 'last_30_days' || targetDateStr == 'past_30_days') {
+      final past = now.subtract(const Duration(days: 30));
+      startDate = DateTime(past.year, past.month, past.day, 0, 0, 0);
+      endDate = now;
+      label = 'Last 30 Days';
     } else if (targetDateStr == 'last_month') {
       int year = now.year;
       int month = now.month - 1;
@@ -476,30 +505,42 @@ Rules:
         month = 12;
         year = year - 1;
       }
-      startDate = DateTime(year, month, 1);
-      endDate = DateTime(now.year, now.month, 0, 23, 59, 59);
-    } else if (targetDateStr != null && targetDateStr != 'null' && RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(targetDateStr)) {
+      startDate = DateTime(year, month, 1, 0, 0, 0);
+      final lastDay = DateTime(now.year, now.month, 0);
+      endDate = DateTime(lastDay.year, lastDay.month, lastDay.day, 23, 59, 59);
+      label = 'Last Month (${_monthName(month)} $year)';
+    } else if (targetDateStr == 'this_year' || targetDateStr == 'year_to_date') {
+      startDate = DateTime(now.year, 1, 1, 0, 0, 0);
+      endDate = now;
+      label = 'Year to Date (${now.year})';
+    } else if (targetDateStr != null &&
+        targetDateStr != 'null' &&
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(targetDateStr)) {
       try {
         final parsed = DateTime.parse(targetDateStr);
-        startDate = DateTime(parsed.year, parsed.month, parsed.day);
+        startDate = DateTime(parsed.year, parsed.month, parsed.day, 0, 0, 0);
         endDate = DateTime(parsed.year, parsed.month, parsed.day, 23, 59, 59);
+        label = '${parsed.day} ${_monthName(parsed.month)} ${parsed.year}';
       } catch (_) {
-        startDate = DateTime(now.year, now.month, 1);
+        startDate = DateTime(now.year, now.month, 1, 0, 0, 0);
         endDate = now;
+        label = 'This Month (${_monthName(now.month)} ${now.year})';
       }
     } else {
-      startDate = DateTime(now.year, now.month, 1);
+      // Default: This Month
+      startDate = DateTime(now.year, now.month, 1, 0, 0, 0);
       endDate = now;
+      label = 'This Month (${_monthName(now.month)} ${now.year})';
     }
 
-    return {'start': startDate, 'end': endDate};
+    return {'start': startDate, 'end': endDate, 'label': label};
   }
 
-  // FIXED: Classification method with proper prompt
+  // Classification method with complete executive intent taxonomy
   Future<Map<String, dynamic>> classifyBusinessQuestion(String question) async {
     final now = DateTime.now();
     final prompt = '''
-Classify this restaurant business question. 
+Classify this restaurant business question into the most accurate executive intent.
 Current Date: ${now.toString().split(' ')[0]}
 Today is: ${now.weekday == 7 ? 'Sunday' : now.weekday == 1 ? 'Monday' : now.weekday == 2 ? 'Tuesday' : now.weekday == 3 ? 'Wednesday' : now.weekday == 4 ? 'Thursday' : now.weekday == 5 ? 'Friday' : 'Saturday'}
 
@@ -507,72 +548,39 @@ Return ONLY valid JSON without markdown.
 
 Question: "$question"
 
-    Return exactly this format:
-    {
-      "intent": "menu_query|revenue_analysis|expiry_query|inventory_query|expense_query|waste_query|financial_report_query|unknown",
-      "search_name": null,
-      "category": "extract exact category word from question or null", 
-      "sort_by": "price|popularity|null",
-      "sort_order": "lowest|highest|null",
-      "target_date": "YYYY-MM-DD (must use this for specific days like '17th of this month') or 'yesterday' or 'today' or 'this_month' or 'last_month'"
-    }
+Return exactly this JSON format:
+{
+  "intent": "revenue_analysis|menu_query|menu_performance|channel_analysis|branch_comparison|expiry_query|inventory_query|expense_query|waste_query|financial_report_query|leakage_detective|menu_engineering|live_operations|aggregator_comparison|combo_simulator|labor_efficiency|executive_summary|unknown",
+  "search_name": null,
+  "category": "extract category or null",
+  "sort_by": "price|popularity|null",
+  "sort_order": "lowest|highest|null",
+  "target_date": "YYYY-MM-DD or 'today' or 'yesterday' or 'this_week' or 'last_week' or 'last_7_days' or 'last_30_days' or 'this_month' or 'last_month' or 'this_year'"
+}
 
-    Classification rules:
-    - search_name is ALWAYS null unless user mentions a SPECIFIC item name
-    - For category: Use the EXACT word from the question, don't standardize it
-    - "cheapest starter" → category="starter" (not "Appetizer")  
-    - "main course prices" → category="main course"
-    - "beverage options" → category="beverage"
-    - "dessert menu" → category="dessert"
-    - "cheapest item" → category=null (no specific category mentioned)
-    - "Do you have chicken burger?" → search_name="chicken burger", category=null
-    - "How did yesterday go?" → intent="revenue_analysis", target_date="yesterday"
-    - "sales on 3rd April" → intent="revenue_analysis", target_date="2026-04-03"
-    - "what was best selling items yesterday" → intent="revenue_analysis", target_date="yesterday"
-    - "which items are close to expiry" → intent="expiry_query"
-    - "do we have expired stock" → intent="expiry_query"
-    - "what is low in stock" → intent="inventory_query"
-    - "show stock levels" → intent="inventory_query"
-    - "what are our expenses this month" → intent="expense_query", target_date="this_month"
-    - "how much did we spend last month" → intent="expense_query", target_date="last_month"
-    - "how much did we waste yesterday?" → intent="waste_query", target_date="yesterday"
-    - "what was our waste loss this month?" → intent="waste_query", target_date="this_month"
-    - "waste entries last month" → intent="waste_query", target_date="last_month"
-    - "what is our net profit this month?" → intent="financial_report_query", target_date="this_month"
-    - "food cost percentage last month" → intent="financial_report_query", target_date="last_month"
-    - "show cash flow statement for yesterday" → intent="financial_report_query", target_date="yesterday"
-    - "balance sheet summary" → intent="financial_report_query"
-    - "why is food cost high" or "are we losing cheese" or "actual vs theoretical variance" or "theft" or "leakage" → intent="leakage_detective"
-    - "which menu items are dead weight" or "boston matrix" or "star items" or "dog items" or "menu profitability" → intent="menu_engineering"
-    - "what's happening on the floor" or "where is the kitchen bottleneck" or "kds delay" or "active tables" → intent="live_operations"
-    - "which branch made the most net profit" or "are talabat commissions eating my margin" or "compare west bay vs lusail" or "aggregator fees" → intent="aggregator_comparison"
-    - "suggest a profitable combo" or "combo meal using surplus stock" or "what if i raise burger price" → intent="combo_simulator"
-    - "are we overstaffed today" or "what is our labor cost percentage right now" or "who cooks fastest on kds" or "staff efficiency" → intent="labor_efficiency"
-    - If unclear → intent="unknown"
-
-    Examples:
-    - "cheapest starter" → {"intent": "menu_query", "category": "starter", "sort_by": "price", "sort_order": "lowest"}
-    - "most expensive main course" → {"intent": "menu_query", "category": "main course", "sort_by": "price", "sort_order": "highest"}
-    - "what were sales on 3rd april" → {"intent": "revenue_analysis", "target_date": "2026-04-03"}
-    - "orders on 17th of this month" → {"intent": "revenue_analysis", "target_date": "YYYY-MM-DD"} // dynamically parsed using Current Date
-    - "what was best selling items yesterday" → {"intent": "revenue_analysis", "target_date": "yesterday"}
-    - "which items are close to expiry" → {"intent": "expiry_query"}
-    - "do we have anything expired" → {"intent": "expiry_query"}
-    - "which items are running low" → {"intent": "inventory_query"}
-    - "how much did we spend on produce this month" → {"intent": "expense_query", "category": "produce", "target_date": "this_month"}
-    - "total expenses last month" → {"intent": "expense_query", "target_date": "last_month"}
-    - "how much did we waste yesterday" → {"intent": "waste_query", "target_date": "yesterday"}
-    - "what is our total waste loss this month" → {"intent": "waste_query", "target_date": "this_month"}
-    - "what is our food cost percentage this month" → {"intent": "financial_report_query", "target_date": "this_month"}
-    - "what is our gross profit last month" → {"intent": "financial_report_query", "target_date": "last_month"}
-    - "why is food cost high this week" → {"intent": "leakage_detective"}
-    - "are we losing mozzarella to portioning" → {"intent": "leakage_detective"}
-    - "which menu items are our star items and which are dogs" → {"intent": "menu_engineering"}
-    - "what is happening on the floor right now" → {"intent": "live_operations"}
-    - "are talabat commissions hurting net profit" → {"intent": "aggregator_comparison"}
-    - "suggest a weekend combo meal" → {"intent": "combo_simulator"}
-    - "are we overstaffed right now" → {"intent": "labor_efficiency"}
-    ''';
+Classification Rules & Examples:
+- "how much did we earn this month" / "revenue this month" / "how much did we make" → intent="revenue_analysis", target_date="this_month"
+- "how much did we earn this week" / "weekly sales" / "revenue this week" → intent="revenue_analysis", target_date="this_week"
+- "sales last week" / "how did we do last week" → intent="revenue_analysis", target_date="last_week"
+- "how did yesterday go" / "revenue yesterday" → intent="revenue_analysis", target_date="yesterday"
+- "sales today" / "how much did we make today" → intent="revenue_analysis", target_date="today"
+- "average order value" / "aov" / "average ticket size" → intent="revenue_analysis", target_date="this_month"
+- "what are our top selling items" / "best sellers this month" / "what dishes sell most" → intent="menu_performance", target_date="this_month"
+- "which dishes are barely selling" / "worst selling items" / "dead weight items" → intent="menu_performance", target_date="this_month"
+- "how much on talabat vs dine in" / "delivery breakdown" / "channel sales" → intent="channel_analysis", target_date="this_month"
+- "which branch is performing best" / "compare branches" / "west bay vs al sadd" → intent="branch_comparison", target_date="this_month"
+- "cheapest starter" / "most expensive dessert" / "do we have vegan options" → intent="menu_query"
+- "which items are close to expiry" / "expired stock" → intent="expiry_query"
+- "what is low in stock" / "show stock levels" → intent="inventory_query"
+- "total expenses this month" / "how much did we spend on produce" → intent="expense_query", target_date="this_month"
+- "how much did we waste this month" / "waste loss yesterday" → intent="waste_query"
+- "what is our net profit this month" / "food cost percentage" / "gross margin" / "cash flow" → intent="financial_report_query", target_date="this_month"
+- "give me a business update" / "how is the restaurant doing" / "executive briefing" → intent="executive_summary", target_date="this_month"
+- "why is food cost high" / "are we losing meat" / "theft" → intent="leakage_detective"
+- "which items are stars and dogs" / "boston matrix" → intent="menu_engineering"
+- "what is happening on the floor right now" / "kitchen delay" → intent="live_operations"
+- If totally unrecognizable → intent="unknown"
+''';
 
     final aiResponse =
         await geminiService.callGemini(prompt, priority: GeminiPriority.low);
@@ -763,79 +771,90 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
     return jsonEncode(relevantData);
   }
 
-  // FIXED: Natural and conversational answer generation
+  // =========================================================================
+  // ASK QORE — Natural Business Intelligence Chat
+  // =========================================================================
+
   Future<String> answerBusinessQuestion(
       String question, List<String> branchIds) async {
     if (branchIds.isEmpty) return "Please select a branch first.";
 
-    // Check Cache
-    final cached = await cacheService.getChatResponse(question);
-    if (cached != null) return cached;
+    // Check Cache — skip cache for time-sensitive period queries
+    final dateStr = question.toLowerCase();
+    final isTimeSensitive = dateStr.contains('today') || dateStr.contains('right now') || dateStr.contains('live');
+    if (!isTimeSensitive) {
+      final cached = await cacheService.getChatResponse(question);
+      if (cached != null) return cached;
+    }
 
     try {
-      // Step 1: Classify (Lightweight Call ~150 tokens)
+      // Step 1: Classify intent (uses gemini-2.5-flash-lite, lightweight)
       final classification = await classifyBusinessQuestion(question);
       final intent = classification['intent']?.toString() ?? 'unknown';
 
-      // Fallbacks / Validations
       if (classification['throttled'] == true) {
-        return "System is currently busy or rate-limited. Please try again in a moment.";
+        return "System is currently busy. Please try again in a moment.";
       }
       if (intent == 'unknown') {
-        return _intelligentFallback(question);
+        return await _generateExecutiveFallback(question, branchIds);
       }
 
-      // Step 2: Fetch Targeted Data (Local / Free)
+      // Step 2: Fetch targeted data from Firestore
       Map<String, dynamic> relevantData = {};
 
       if (intent == 'menu_query') {
-        if (kDebugMode) {
-          print("=== Menu Query Debug ===");
-          print("Classification filters: $classification");
-        }
-
-        relevantData =
-            await dataFetcher.fetchTargetedMenuData(classification, branchIds);
-
-        if (kDebugMode) {
-          print("Data fetcher result: $relevantData");
-          print("========================");
-        }
-
-        // Handle negative queries or missing items
+        relevantData = await dataFetcher.fetchTargetedMenuData(classification, branchIds);
         if (relevantData['error'] != null ||
             (relevantData['items'] as List?)?.isEmpty == true) {
           return "We don't currently offer that item or category on our menu. You can ask about Main Course, Appetizer, Beverage, or Dessert items.";
         }
-      } else if (intent == 'revenue_analysis') {
-        DateTime? targetDate;
-        final dateStr = classification['target_date']?.toString();
+      } else if (intent == 'revenue_analysis' ||
+                 intent == 'menu_performance' ||
+                 intent == 'channel_analysis' ||
+                 intent == 'branch_comparison') {
+        final targetDateStr = classification['target_date']?.toString();
+        final range = _parseDateRange(targetDateStr);
+        final analytics = await dataFetcher.fetchPeriodSalesAnalytics(
+          branchIds,
+          startDate: range['start'] as DateTime,
+          endDate: range['end'] as DateTime,
+        );
 
-        DateTime now = DateTime.now();
-        if (now.hour < 6) {
-          now = now.subtract(const Duration(days: 1));
-        }
-
-        if (dateStr == 'yesterday') {
-          targetDate = now.subtract(const Duration(days: 1));
-        } else if (dateStr == 'today') {
-          targetDate = now;
-        } else if (dateStr != null && dateStr != 'null') {
-          try {
-            targetDate = DateTime.parse(dateStr);
-          } catch (e) {
-            targetDate = now.subtract(const Duration(days: 1));
-          }
-        }
-
-        final stats =
-            await dataFetcher.fetchOrderSummary(branchIds, date: targetDate);
         relevantData = {
-          'revenue': stats['revenue'],
-          'orders': stats['orders'],
-          'cancelled_orders': stats['cancelledOrders'] ?? 0,
-          'top_items': stats['topItems'],
-          'date': dateStr ?? 'yesterday'
+          'period': range['label'],
+          'totalRevenue': 'QAR ${analytics['totalRevenue'] ?? '0.00'}',
+          'totalOrders': analytics['totalOrders'] ?? 0,
+          'cancelledOrders': analytics['totalCancelled'] ?? 0,
+          'averageOrderValue': 'QAR ${analytics['averageOrderValue'] ?? '0.00'}',
+          'topSellingDishes': analytics['topItems'] ?? [],
+          'slowestSellingDishes': analytics['slowestItems'] ?? [],
+          'salesByChannel': analytics['channelBreakdown'] ?? {},
+          'salesByBranch': analytics['branchBreakdown'] ?? {},
+          'bestRevenueDay': analytics['bestDay'],
+          'peakHours': analytics['peakHours'] != null
+              ? (analytics['peakHours'] as List).take(3).map((e) => "${e.key} (${e.value} orders)").toList()
+              : [],
+        };
+      } else if (intent == 'executive_summary') {
+        final range = _parseDateRange('this_month');
+        final monthAnalytics = await dataFetcher.fetchPeriodSalesAnalytics(
+          branchIds,
+          startDate: range['start'] as DateTime,
+          endDate: range['end'] as DateTime,
+        );
+        final yesterdayStats = await dataFetcher.fetchOrderSummary(branchIds);
+        final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
+
+        relevantData = {
+          'currentPeriod': range['label'],
+          'monthToDateRevenue': 'QAR ${monthAnalytics['totalRevenue'] ?? '0.00'}',
+          'monthToDateOrders': monthAnalytics['totalOrders'] ?? 0,
+          'averageTicketSize': 'QAR ${monthAnalytics['averageOrderValue'] ?? '0.00'}',
+          'yesterdayRevenue': 'QAR ${yesterdayStats['revenue'] ?? '0.00'}',
+          'yesterdayOrders': yesterdayStats['orders'] ?? 0,
+          'topSellingDishes': monthAnalytics['topItems'] ?? [],
+          'lowStockCount': lowStock.length,
+          'channels': monthAnalytics['channelBreakdown'] ?? {},
         };
       } else if (intent == 'expiry_query') {
         final expiringData = await dataFetcher.fetchExpiringIngredients(branchIds, days: 7);
@@ -935,205 +954,267 @@ Top Selling Items: ${topItems is List ? topItems.join(', ') : topItems}
       String prompt = '';
       if (intent == 'menu_query') {
         prompt = '''
-You are a helpful restaurant assistant. Answer the customer's question using ONLY the menu data provided below.
+You are a knowledgeable restaurant assistant. Answer the question using ONLY the verified menu data below.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Menu Data:
+Menu Data:
 ${_formatDataForPrompt(relevantData)}
 
 Rules:
-1. ONLY mention items from the list above.
-2. Be conversational and helpful.
-3. Always include "QAR" before prices.
-4. If asking for the cheapest/most affordable, mention the cheapest item and its price clearly.
-5. Keep response under 2 sentences.
-6. Use the exact item names and prices from the data.
+- Only reference items from the data above.
+- Always show prices with "QAR" prefix.
+- If asked for cheapest/most expensive, highlight that item and its price.
+- Keep response under 2 sentences. Be direct.
 ''';
       } else if (intent == 'revenue_analysis') {
         prompt = '''
-You are a helpful restaurant business assistant. Answer the customer's business question using ONLY the revenue and sales data provided below.
+You are a sharp, executive-level restaurant business analyst for a restaurant in Qatar. Give an insightful, professional analysis of the sales data below.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Sales Data:
+Sales & Operations Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention items and stats from the data above. Do not guess or make up other numbers.
-2. Be conversational, direct, and professional.
-3. If the user asks about best selling items, list the top selling items from the data.
-4. If there are cancelled orders, explicitly mention them so the user understands the discrepancy (e.g. "You had 7 orders, but 2 were cancelled, leaving 5 successful orders").
-5. Keep response under 3-4 sentences.
+Guidelines:
+- Lead directly with the key number the user asked for (Total Revenue, Orders, or Average Order Value with "QAR" prefix).
+- Highlight key drivers (e.g. top selling dishes, sales channel mix, or best revenue day).
+- If Average Order Value or peak hours are relevant to the question, highlight them.
+- Tone: confident, direct, data-driven executive. 3-4 sentences max.
+''';
+      } else if (intent == 'menu_performance') {
+        prompt = '''
+You are a restaurant menu strategist. Answer the user's question about item popularity, best sellers, or slowest sellers using the verified sales data below.
+
+Question: "$question"
+
+Sales & Menu Performance Data:
+${_formatDataForPrompt(relevantData)}
+
+Guidelines:
+- If asked for best sellers / top selling items, rank the top dishes with quantities sold and revenue generated.
+- If asked for slowest items / dead weight, highlight the least ordered items and suggest a course of action.
+- Mention the period covered by the data clearly.
+- Tone: decisive, commercial, executive. 3-4 sentences max.
+''';
+      } else if (intent == 'channel_analysis') {
+        prompt = '''
+You are a restaurant revenue operations specialist in Qatar. Analyze order channels (Dine-in, Takeaway, Delivery platforms like Talabat, Snoonu, etc.) using the data below.
+
+Question: "$question"
+
+Channel Breakdown Data:
+${_formatDataForPrompt(relevantData)}
+
+Guidelines:
+- Break down orders and revenue by channel clearly.
+- Mention which channel generates the highest revenue and largest order volume.
+- Offer 1 quick operational insight regarding channel balance or delivery margin protection.
+- Tone: crisp, analytical, executive. 3-4 sentences max.
+''';
+      } else if (intent == 'branch_comparison') {
+        prompt = '''
+You are a multi-unit restaurant executive director. Compare branch performance using the verified data below.
+
+Question: "$question"
+
+Branch Performance Data:
+${_formatDataForPrompt(relevantData)}
+
+Guidelines:
+- Rank and compare the branches by total revenue and order volume.
+- Point out any standout performer or branch needing operational support.
+- Tone: high-level, strategic, executive director persona. 3-4 sentences max.
+''';
+      } else if (intent == 'executive_summary') {
+        prompt = '''
+You are the General Manager / Chief Operating Officer of Zayka restaurant in Qatar. Provide a concise, high-level business briefing using the verified data below.
+
+Question: "$question"
+
+Business Overview Data:
+${_formatDataForPrompt(relevantData)}
+
+Guidelines:
+- Structure your answer in 3 crisp executive bullet points:
+  1. Financial Pace: Current period revenue, order volume, and AOV.
+  2. Operational Drivers: Top performing dishes and sales channel health.
+  3. Action Item: One immediate management recommendation (e.g. inventory restock, marketing push, or margin control).
+- Tone: authoritative, calm, executive.
 ''';
       } else if (intent == 'expiry_query') {
         prompt = '''
-You are a helpful restaurant kitchen assistant. Answer the customer's question about stock expiry using ONLY the inventory data provided below.
+You are a vigilant restaurant kitchen manager. Give a sharp, prioritized report on stock expiry.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Expiry Data:
+Expiry Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
-2. Be conversational, direct, and helpful.
-3. List the expired items first (if any), then the items expiring soon (if any) along with their remaining days or expiry dates.
-4. Keep response under 3 sentences.
-5. If no items are expired or expiring soon, state that everything is fresh and well within its shelf life.
+Guidelines:
+- List expired items first (flag them urgently), then near-expiry items with days remaining.
+- If nothing is expired or expiring, confirm confidently that stock is fresh.
+- Add one brief action if items are at risk (e.g. "Use the X kg of chicken today").
+- Only use data above. 3 sentences max.
 ''';
       } else if (intent == 'inventory_query') {
         prompt = '''
-You are a helpful restaurant inventory assistant. Answer the customer's question about stock levels using ONLY the inventory data provided below.
+You are a sharp restaurant operations manager. Give a focused, actionable stock status report.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Inventory Data:
+Inventory Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention ingredients and quantities from the data above. Do not guess or make up other ingredients.
-2. Be conversational, direct, and helpful.
-3. List the low stock items along with their current levels and threshold guidelines.
-4. Keep response under 3 sentences.
-5. If no items are low stock, state that all inventory levels are healthy.
+Guidelines:
+- Call out out-of-stock items first (most urgent), then items below minimum threshold.
+- Include current levels so the manager can act immediately.
+- If all stock is healthy, confirm it confidently.
+- Only use data above. 3 sentences max.
 ''';
       } else if (intent == 'expense_query') {
         prompt = '''
-You are a helpful restaurant financial assistant. Answer the customer's question about costs and expenses using ONLY the expense data provided below.
+You are a meticulous restaurant CFO. Give a clear, professional expense breakdown.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Expense Data:
+Expense Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention numbers, categories, and periods from the data above. Do not guess or make up other costs.
-2. Be conversational, direct, and professional.
-3. If a "Target Expense Category" is provided in the data, focus your answer specifically on that category and its corresponding amount from the breakdown. If that category is not in the breakdown or has no amount, state that no expenses were recorded under that category.
-4. Report the total expenses clearly and highlight the category breakdown if requested.
-5. Keep response under 3 sentences.
+Guidelines:
+- Lead with the total figure and period.
+- If a specific category was asked about, highlight it. If it has no entries, say so clearly.
+- Surface the largest expense category as a quick observation.
+- Only use data above. 3 sentences max.
 ''';
       } else if (intent == 'waste_query') {
         prompt = '''
-You are a helpful restaurant operations assistant. Answer the customer's question about stock write-offs and waste loss using ONLY the waste data provided below.
+You are an operations-focused restaurant manager tackling food waste. Give an insightful waste analysis.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Waste Data:
+Waste Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention items, quantities, and loss amounts from the data above. Do not guess or make up other values.
-2. Be conversational, direct, and professional.
-3. Report the total waste loss clearly and list the top wasted items if requested.
-4. Keep response under 3 sentences.
+Guidelines:
+- State the total financial loss and number of entries upfront.
+- Name the top 1-2 most costly waste items.
+- Add one brief, actionable observation (e.g. "reducing X waste by 50% would save QAR Y per month").
+- Only use data above. 3-4 sentences max.
 ''';
       } else if (intent == 'financial_report_query') {
         prompt = '''
-You are a helpful restaurant financial assistant. Answer the customer's question about financial statements, P&L, margins, cash flow, or balance sheets using ONLY the financial data provided below.
+You are an elite restaurant CFO delivering a board-level financial summary in Qatar. Be insightful, not just descriptive.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Financial Data:
+Financial Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention metrics, categories, and periods from the data above. Do not guess or make up other numbers.
-2. Be conversational, direct, and professional.
-3. Explain margins, food cost percentage, cash flows, assets, or liabilities based on the breakdown.
-4. Keep response under 4 sentences.
+Guidelines:
+- Lead with the single most relevant metric for the question (net profit, revenue, food cost %, etc.).
+- Provide context: is the margin healthy for a QSR/restaurant in Qatar? (Healthy net margin: 10-20%, healthy food cost: 25-35%).
+- If net margin or food cost is out of range, flag it and name the likely driver from the data.
+- Keep it under 4 sentences. Confident, executive tone.
 ''';
       } else if (intent == 'leakage_detective') {
         prompt = '''
-You are an executive restaurant COO & loss prevention expert. Answer the owner's question about Actual vs Theoretical (AvT) variance, food cost leakage, or theft using ONLY the diagnostic data provided below.
+You are a restaurant COO and loss-prevention specialist. Deliver a sharp AvT variance diagnostic.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Diagnostic Data:
+Diagnostic Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention items, loss quantities, and loss percentages from the data provided. Do not invent items.
-2. Be professional, analytical, and direct. Highlight the top 1-2 items with unexplained variance (where actual closing < theoretical closing).
-3. If loss exists, recommend checking portion scales or unrecorded kitchen waste.
-4. Keep response under 4 sentences.
+Guidelines:
+- Rank the top 1-3 items by unexplained loss (highest lossQty first).
+- For each, state the ingredient name, quantity lost, and loss percentage.
+- Give one concrete investigation action (e.g. check portioning, run a spot count, review waste logs).
+- Professional, COO-level tone. 4 sentences max.
 ''';
       } else if (intent == 'menu_engineering') {
         prompt = '''
-You are an expert restaurant menu engineer using the Boston Matrix. Answer the owner's question about item profitability, star items, or dogs using ONLY the engineering matrix data provided below.
+You are a strategic restaurant menu engineer. Deliver a Boston Matrix analysis that drives action.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Menu Matrix Data:
+Menu Matrix Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY mention items, categories, and volume/margin classifications (Stars, Plowhorses, Puzzles, Dogs) from the data provided.
-2. Be direct and strategic. Highlight top Stars (high profit & volume) and top Dogs (low profit & volume).
-3. Suggest practical actions (e.g. promoting Stars, repricing or replacing Dogs).
-4. Keep response under 4 sentences.
+Guidelines:
+- Name the top 2 Stars and explain why they matter (high volume + high margin = promote heavily).
+- Name the top 1-2 Dogs and suggest a concrete action (reprice, rework, or remove).
+- Identify any Puzzles worth investing in to convert to Stars.
+- Strategic, direct tone. 4 sentences max.
 ''';
       } else if (intent == 'live_operations') {
         prompt = '''
-You are a real-time restaurant COO monitoring floor and kitchen KDS operations. Answer the manager's question about current floor status, ticket times, or bottlenecks using ONLY the live operational pulse provided below.
+You are a real-time restaurant floor manager. Give a fast, situational KDS and floor status update.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Live Operational Pulse:
+Live Operational Pulse:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY use exact numbers from the data (active orders preparing, KDS avg prep time vs SLA, delayed orders).
-2. Give a fast, executive situational report. Highlight if average prep time exceeds the 15-min SLA or if orders are delayed > 18 mins.
-3. Keep response under 4 sentences.
+Guidelines:
+- State current floor status: how many orders are preparing, prepared, and waiting for rider.
+- Call out KDS avg prep time vs the 15-min SLA — is it healthy or breached?
+- List any delayed orders (>18 min) by number and type.
+- Urgent, decisive tone. Under 4 sentences.
 ''';
       } else if (intent == 'aggregator_comparison') {
         prompt = '''
-You are a restaurant CFO analyzing branch net profitability and aggregator delivery commissions (Talabat, Rafeeq, Snoonu). Answer the owner's question using ONLY the branch comparison data provided below.
+You are a restaurant CFO analyzing channel profitability and aggregator commission drag.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Branch & Aggregator Data:
+Branch & Aggregator Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY cite exact revenue, estimated commissions, and estimated net profit figures from the data.
-2. Compare branches clearly, noting when high aggregator volume erodes net margin compared to dine-in heavy branches.
-3. Keep response under 4 sentences.
+Guidelines:
+- Compare branches by estimated net profit (after COGS + commissions).
+- Flag the branch where aggregator commissions are most damaging to net margin.
+- Give one strategic recommendation (e.g. push direct orders, renegotiate commission tier).
+- Data-driven, CFO-level tone. 4 sentences max.
 ''';
       } else if (intent == 'combo_simulator') {
         prompt = '''
-You are a master restaurant menu strategist and culinary innovator. Answer the owner's question about combo creation or surplus stock utilization using ONLY the combo simulator data provided below.
+You are a creative restaurant menu strategist. Design a high-value combo that moves surplus stock.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Simulator Data:
+Simulator Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY reference the surplus ingredients and suggested pairings from the data.
-2. Present a creative, high-margin combo recommendation that moves surplus stock while maintaining strong gross margin (~80%).
-3. Keep response under 4 sentences.
+Guidelines:
+- Propose a specific combo name and what items it includes, using the surplus ingredients.
+- Estimate why it's high-margin (target ~80% gross margin for a combo).
+- Give a quick marketing pitch for the combo (1 sentence).
+- Creative but grounded in the data. 4 sentences max.
 ''';
       } else if (intent == 'labor_efficiency') {
         prompt = '''
-You are a restaurant COO analyzing real-time labor efficiency and staff KDS speed. Answer the manager's question using ONLY the labor diagnostic data provided below.
+You are a restaurant COO analyzing real-time labor cost efficiency.
 
-Customer Question: "$question"
+Question: "$question"
 
-Available Staff & Labor Data:
+Staff & Labor Data:
 ${_formatDataForPrompt(relevantData)}
 
-Rules:
-1. ONLY cite active staff count, today's revenue, real-time labor cost percentage, and chef completion notes from the data.
-2. Assess whether current labor cost percentage is healthy (target ~28-30%) based on today's revenue so far.
-3. Keep response under 4 sentences.
+Guidelines:
+- State today's revenue so far, active staff count, and real-time labor cost percentage.
+- Benchmark against the ~28% labor cost target — are we over or under?
+- If over target, suggest one action (e.g. send one person home early, stagger shifts).
+- Data-only, COO-level tone. 4 sentences max.
 ''';
       }
 
-      final aiResponse =
-          await geminiService.callGemini(prompt, priority: GeminiPriority.low);
+      // Use the full Flash model for answer generation so responses are
+      // richer, more insightful, and feel genuinely intelligent.
+      final aiResponse = await geminiService.callGemini(
+        prompt,
+        priority: GeminiPriority.high,
+      );
 
       if (kDebugMode) {
         print("=== Answer Generation Debug ===");
@@ -1147,22 +1228,31 @@ Rules:
         return "I'm taking a short break. Please try again in a moment.";
       }
 
-      if (aiResponse.isNotEmpty &&
-          !aiResponse.toLowerCase().contains('error')) {
-        // Validate response doesn't contain hallucinated items
-        final validatedResponse = _validateResponse(aiResponse, relevantData);
-        await cacheService.setChatResponse(question, validatedResponse);
+      if (aiResponse.isNotEmpty && !aiResponse.toLowerCase().startsWith('error')) {
+        // Only apply menu hallucination guard for menu queries
+        final validatedResponse = intent == 'menu_query'
+            ? _validateResponse(aiResponse, relevantData)
+            : aiResponse;
+        if (!isTimeSensitive) {
+          await cacheService.setChatResponse(question, validatedResponse);
+        }
         return validatedResponse;
       } else {
-        // Fallback to manual response if AI fails
         return _createFallbackResponse(question, relevantData, intent);
       }
     } catch (e) {
-      if (kDebugMode) {
-        print('Error in answerBusinessQuestion: $e');
-      }
+      if (kDebugMode) print('Error in answerBusinessQuestion: $e');
       return 'I encountered an error. Please try rephrasing your question.';
     }
+  }
+
+  /// Returns the full name of a month number (1-12).
+  String _monthName(int month) {
+    const names = [
+      '', 'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    return names[month.clamp(1, 12)];
   }
 
   // Fallback response creator for when AI fails
@@ -1243,6 +1333,50 @@ Rules:
     }
 
     return "I'm having trouble processing that request right now. Please try again.";
+  }
+
+  /// Intelligent dynamic fallback: synthesizes live verified business metrics
+  /// to answer unclassified or complex questions instead of canned templates.
+  Future<String> _generateExecutiveFallback(
+      String question, List<String> branchIds) async {
+    try {
+      final range = _parseDateRange('this_month');
+      final monthAnalytics = await dataFetcher.fetchPeriodSalesAnalytics(
+        branchIds,
+        startDate: range['start'] as DateTime,
+        endDate: range['end'] as DateTime,
+      );
+      final yesterdayStats = await dataFetcher.fetchOrderSummary(branchIds);
+      final lowStock = await dataFetcher.fetchLowStockIngredients(branchIds);
+
+      final prompt = '''
+You are an executive restaurant business intelligence advisor for Zayka in Qatar.
+The restaurant executive asked: "$question"
+
+Current Verified Business Snapshot:
+- Period: ${range['label']}
+- Month-to-date Revenue: QAR ${monthAnalytics['totalRevenue'] ?? '0.00'} (${monthAnalytics['totalOrders'] ?? 0} orders, Average Order Value: QAR ${monthAnalytics['averageOrderValue'] ?? '0.00'})
+- Top Sellers: ${monthAnalytics['topItems']}
+- Sales by Channel: ${monthAnalytics['channelBreakdown']}
+- Recent Sales (Yesterday): QAR ${yesterdayStats['revenue'] ?? '0.00'} (${yesterdayStats['orders'] ?? 0} orders)
+- Low Stock Items: ${lowStock.length} ingredients flagged
+
+Task:
+Answer the executive's question directly, insightfully, and authoritatively using the verified data above.
+If the exact granular detail asked isn't directly in the data, give the closest verified numbers, provide executive context, and state clearly what the metrics indicate.
+Never give a canned template or tell the user to rephrase. Act like a knowledgeable Chief Operating Officer / General Manager.
+Tone: Confident, direct, executive persona. Max 3-4 sentences.
+''';
+
+      final response =
+          await geminiService.callGemini(prompt, priority: GeminiPriority.high);
+      if (response == "THROTTLED" || response.isEmpty) {
+        return "I am currently compiling the latest data. Please ask again in a moment.";
+      }
+      return response;
+    } catch (e) {
+      return _intelligentFallback(question);
+    }
   }
 
   // Enhanced fallback with helpful suggestions
@@ -1358,12 +1492,33 @@ Rules:
     if (forceRefresh) {
       if (!bypassQuota) {
         final lastGen = await cacheService.getLastTrendingGenerationTime(cacheKey);
-        if (lastGen != null && DateTime.now().difference(lastGen) < const Duration(days: 7)) {
-          final remaining = const Duration(days: 7) - DateTime.now().difference(lastGen);
-          final days = remaining.inDays;
-          final hours = remaining.inHours % 24;
-          final timeStr = days > 0 ? '$days days and $hours hrs' : '$hours hrs';
-          trendingError = 'Weekly Limit Reached: New trends can only be generated once every 7 days (next available in $timeStr).';
+        if (lastGen != null && DateTime.now().difference(lastGen) < const Duration(hours: 6)) {
+          final remaining = const Duration(hours: 6) - DateTime.now().difference(lastGen);
+          final hours = remaining.inHours;
+          final mins = remaining.inMinutes % 60;
+          final timeStr = hours > 0 ? '$hours hrs and $mins mins' : '$mins mins';
+          trendingError = 'Refresh Cooldown: New trends can be refreshed every 6 hours (next available in $timeStr).';
+
+          // If in-memory is empty (e.g. after an app restart), try to reload from
+          // the persistent cache so the panel shows cached cards + quota banner
+          // instead of a blank error screen.
+          if (trendingSuggestions.isEmpty) {
+            final cacheEntry = await cacheService.getCacheWithExpiry(cacheKey);
+            final cachedData = cacheEntry?['data'];
+            if (cachedData is List && cachedData.isNotEmpty) {
+              try {
+                final parsed = cachedData
+                    .whereType<Map<String, dynamic>>()
+                    .map(TrendingSuggestion.fromJson)
+                    .toList();
+                if (parsed.isNotEmpty) {
+                  trendingSuggestions = parsed;
+                  trendingCacheExpiry = cacheEntry?['expiry'];
+                }
+              } catch (_) {}
+            }
+          }
+
           notifyListeners();
           return trendingSuggestions;
         }
@@ -1501,8 +1656,14 @@ Rules:
       'Trending artisanal bakery, specialty coffee shop & premium cafe bites',
       'Healthy protein bowls, vibrant salads & modern Levantine twists',
       'Creative appetizer sharing plates & late-night dining sensations',
+      'Bold Middle Eastern BBQ, grills, and mashawi platters',
+      'Indulgent comfort food with a premium restaurant twist',
     ];
-    final todayAngle = rotatingAngles[DateTime.now().microsecondsSinceEpoch % rotatingAngles.length];
+    // Use a day-of-year derived seed so the angle is STABLE for any given calendar
+    // day but rotates to a genuinely different theme each new 7-day generation cycle.
+    final now = DateTime.now();
+    final dayOfYear = now.difference(DateTime(now.year, 1, 1)).inDays;
+    final todayAngle = rotatingAngles[dayOfYear % rotatingAngles.length];
 
     return '''
 You are a Qatar culinary trend analyst for a restaurant management system.
@@ -1528,31 +1689,38 @@ Return ONLY a single JSON object with no text outside it:
 ''';
   }
 
-  // Strict programmatic anti-hallucination validation before caching
+  // Programmatic anti-hallucination validation before caching.
+  // Intentionally lenient on cosmetic issues; we only reject dishes that are
+  // genuinely placeholder/incomplete (name is '...' or ingredient list is empty).
   List<TrendingSuggestion> _validateTrendingSuggestions(
       List<TrendingSuggestion> suggestions, List<_NormalizedIngredient> inventory) {
     final valid = <TrendingSuggestion>[];
     for (final s in suggestions) {
-      if (s.name.trim().isEmpty || s.name.contains('...') || s.description.trim().isEmpty) continue;
-      if (s.recipeIngredients.length < 2 || s.recipeSteps.length < 2) continue;
+      // Hard reject: name or description is a placeholder or empty
+      if (s.name.trim().isEmpty || s.name.trim() == '...' || s.description.trim().isEmpty) continue;
+      // Hard reject: no recipe ingredients or steps at all
+      if (s.recipeIngredients.isEmpty || s.recipeSteps.isEmpty) continue;
 
-      bool hasInvalidIngredient = false;
+      bool hasPlaceholderIngredient = false;
       for (final ing in s.recipeIngredients) {
-        if (ing.name.trim().isEmpty || ing.name.contains('...') || ing.measurement.trim().isEmpty) {
-          hasInvalidIngredient = true;
+        // Only reject outright placeholders, not short ingredient names like 'egg'
+        if (ing.name.trim().isEmpty || ing.name.trim() == '...') {
+          hasPlaceholderIngredient = true;
           break;
         }
       }
-      if (hasInvalidIngredient) continue;
+      if (hasPlaceholderIngredient) continue;
 
-      bool hasInvalidStep = false;
+      bool hasPlaceholderStep = false;
       for (final step in s.recipeSteps) {
-        if (step.trim().length < 8 || step.contains('Step 1...') || step.contains('...')) {
-          hasInvalidStep = true;
+        // Only reject steps that are literal placeholders, not short but valid
+        // steps like 'Season.' or 'Rest for 5 min.'
+        if (step.trim() == '...' || step.contains('Step 1...') || step.trim().isEmpty) {
+          hasPlaceholderStep = true;
           break;
         }
       }
-      if (hasInvalidStep) continue;
+      if (hasPlaceholderStep) continue;
 
       valid.add(s);
     }

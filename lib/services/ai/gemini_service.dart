@@ -84,8 +84,10 @@ class GeminiService {
     const maxRetries = 3;
     final baseDelay = Duration(seconds: 2);
 
+    // Use gemini-3.5-flash-lite for all operations
+    const modelName = 'gemini-3.5-flash-lite';
     final model = GenerativeModel(
-      model: 'gemini-2.5-flash-lite',
+      model: modelName,
       apiKey: apiKey,
       generationConfig: temperature != null
           ? GenerationConfig(temperature: temperature)
@@ -145,17 +147,11 @@ class GeminiService {
     final estimatedTokens = (prompt.length / 4).ceil() + 400;
     _recordCall(estimatedTokens);
 
-    // Prioritized list of models for different API versions (v1, v1beta, exp)
+    // Active models supporting tool-calling, starting with gemini-3.5-flash-lite
     const modelOptions = [
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
       'gemini-2.5-flash-lite',
-      'gemini-2.0-flash-lite',
-      'gemini-2.0-flash-lite-preview-02-05',
-      'gemini-1.5-flash',
-      'gemini-1.5-flash-latest',
-      'gemini-1.5-pro',
-      'gemini-2.0-flash-exp',
-      'gemini-pro',
-      'gemini-1.0-pro'
     ];
     
     for (var modelName in modelOptions) {

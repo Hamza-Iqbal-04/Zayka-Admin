@@ -567,14 +567,17 @@ class AIDataFetcher {
         continue;
       }
       final status = (data['status'] ?? '').toString().toLowerCase();
+      final paymentStatus = (data['paymentStatus'] ?? '').toString().toLowerCase();
 
-      // Look at completed/paid/delivered OR cancelled/refunded
+      // Look at completed/paid/delivered/served OR cancelled/refunded
       final isCompleted = [
         AppConstants.statusDelivered,
         'completed',
         AppConstants.statusPaid,
-        AppConstants.statusCollected
-      ].contains(status);
+        AppConstants.statusCollected,
+        'served',
+        'closed',
+      ].contains(status) || paymentStatus == 'paid';
       final isCancelled = ['cancelled', 'refunded', 'failed'].contains(status);
 
       if (!isCompleted && !isCancelled) continue;
@@ -599,8 +602,21 @@ class AIDataFetcher {
       }
 
       if (isCompleted) {
-        dailyStats[dateStr]!['revenue'] +=
-            (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
+        double orderRevenue = 0.0;
+        if (data['totalAmount'] != null) {
+          orderRevenue = (data['totalAmount'] as num?)?.toDouble() ??
+              double.tryParse(data['totalAmount'].toString()) ?? 0.0;
+        } else if (data['grandTotal'] != null) {
+          orderRevenue = (data['grandTotal'] as num?)?.toDouble() ??
+              double.tryParse(data['grandTotal'].toString()) ?? 0.0;
+        } else if (data['amount'] != null) {
+          orderRevenue = (data['amount'] as num?)?.toDouble() ??
+              double.tryParse(data['amount'].toString()) ?? 0.0;
+        } else if (data['total'] != null) {
+          orderRevenue = (data['total'] as num?)?.toDouble() ??
+              double.tryParse(data['total'].toString()) ?? 0.0;
+        }
+        dailyStats[dateStr]!['revenue'] += orderRevenue;
         dailyStats[dateStr]!['orders'] += 1;
       } else if (isCancelled) {
         dailyStats[dateStr]!['cancelled'] += 1;
@@ -608,6 +624,197 @@ class AIDataFetcher {
     }
 
     return dailyStats;
+  }
+
+  /// Comprehensive Period Sales Analytics for Ask Qore business intelligence.
+  /// Computes revenue, orders, AOV, top items, channel breakdown, peak hours, and branch breakdown.
+  Future<Map<String, dynamic>> fetchPeriodSalesAnalytics(
+    List<String> branchIds, {
+    required DateTime startDate,
+    required DateTime endDate,
+  }) async {
+    if (branchIds.isEmpty) return {'error': 'No branches selected'};
+
+    final query = _db
+        .collection(AppConstants.collectionOrders)
+        .where('timestamp', isGreaterThanOrEqualTo: Timestamp.fromDate(startDate))
+        .where('timestamp', isLessThanOrEqualTo: Timestamp.fromDate(endDate));
+
+    final snapshot = await query.get();
+
+    final normalizedFilterIds = branchIds
+        .map((e) => e.trim().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    double totalRevenue = 0.0;
+    int totalOrders = 0;
+    int totalCancelled = 0;
+    final Map<String, int> itemCounts = {};
+    final Map<String, double> itemRevenue = {};
+    final Map<String, int> channelCounts = {};
+    final Map<String, double> channelRevenue = {};
+    final Map<String, int> hourCounts = {};
+    final Map<String, Map<String, dynamic>> branchBreakdown = {};
+    final Map<String, Map<String, dynamic>> dailyStats = {};
+
+    for (var doc in snapshot.docs) {
+      final data = doc.data();
+
+      // Branch match
+      final List<String> docBranchIds = [];
+      if (data['branchIds'] is List) {
+        docBranchIds.addAll((data['branchIds'] as List)
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty));
+      }
+      final singleBranch =
+          (data['branchId'] ?? data['assignedBranch'])?.toString().trim().toLowerCase();
+      if (singleBranch != null &&
+          singleBranch.isNotEmpty &&
+          !docBranchIds.contains(singleBranch)) {
+        docBranchIds.add(singleBranch);
+      }
+
+      if (normalizedFilterIds.isNotEmpty &&
+          !docBranchIds.any((id) => normalizedFilterIds.contains(id))) {
+        continue;
+      }
+
+      final status = (data['status'] ?? '').toString().toLowerCase();
+      final paymentStatus = (data['paymentStatus'] ?? '').toString().toLowerCase();
+
+      final isCancelled = ['cancelled', 'refunded', 'failed'].contains(status);
+      if (isCancelled) {
+        totalCancelled++;
+        continue;
+      }
+
+      final isCompleted = [
+        AppConstants.statusDelivered,
+        'completed',
+        AppConstants.statusPaid,
+        AppConstants.statusCollected,
+        'served',
+        'closed',
+      ].contains(status) || paymentStatus == 'paid';
+
+      if (!isCompleted) continue;
+
+      // Extract amount safely
+      double orderRevenue = 0.0;
+      if (data['totalAmount'] != null) {
+        orderRevenue = (data['totalAmount'] as num?)?.toDouble() ??
+            double.tryParse(data['totalAmount'].toString()) ?? 0.0;
+      } else if (data['grandTotal'] != null) {
+        orderRevenue = (data['grandTotal'] as num?)?.toDouble() ??
+            double.tryParse(data['grandTotal'].toString()) ?? 0.0;
+      } else if (data['amount'] != null) {
+        orderRevenue = (data['amount'] as num?)?.toDouble() ??
+            double.tryParse(data['amount'].toString()) ?? 0.0;
+      } else if (data['total'] != null) {
+        orderRevenue = (data['total'] as num?)?.toDouble() ??
+            double.tryParse(data['total'].toString()) ?? 0.0;
+      }
+
+      totalRevenue += orderRevenue;
+      totalOrders++;
+
+      // Date / hour parsing
+      final tsData = data['timestamp'];
+      DateTime? orderTime;
+      if (tsData is Timestamp) {
+        orderTime = tsData.toDate();
+      } else if (tsData is int) {
+        orderTime = DateTime.fromMillisecondsSinceEpoch(tsData);
+      }
+
+      if (orderTime != null) {
+        final dateStr =
+            "${orderTime.year}-${orderTime.month.toString().padLeft(2, '0')}-${orderTime.day.toString().padLeft(2, '0')}";
+        dailyStats.putIfAbsent(dateStr, () => {'revenue': 0.0, 'orders': 0});
+        dailyStats[dateStr]!['revenue'] = (dailyStats[dateStr]!['revenue'] as double) + orderRevenue;
+        dailyStats[dateStr]!['orders'] = (dailyStats[dateStr]!['orders'] as int) + 1;
+
+        final hourKey = "${orderTime.hour.toString().padLeft(2, '0')}:00";
+        hourCounts[hourKey] = (hourCounts[hourKey] ?? 0) + 1;
+      }
+
+      // Channel breakdown (Dine-in, Takeaway, Delivery, Talabat, etc.)
+      final channel = (data['Order_type'] ?? data['orderType'] ?? data['source'] ?? 'General')
+          .toString()
+          .toLowerCase();
+      channelCounts[channel] = (channelCounts[channel] ?? 0) + 1;
+      channelRevenue[channel] = (channelRevenue[channel] ?? 0.0) + orderRevenue;
+
+      // Branch breakdown
+      final branchKey = singleBranch ?? (docBranchIds.isNotEmpty ? docBranchIds.first : 'default');
+      branchBreakdown.putIfAbsent(branchKey, () => {'revenue': 0.0, 'orders': 0});
+      branchBreakdown[branchKey]!['revenue'] =
+          (branchBreakdown[branchKey]!['revenue'] as double) + orderRevenue;
+      branchBreakdown[branchKey]!['orders'] =
+          (branchBreakdown[branchKey]!['orders'] as int) + 1;
+
+      // Item breakdown
+      final items = data['items'] ?? data['cartItems'] ?? data['orderItems'] ?? [];
+      if (items is List) {
+        for (var item in items) {
+          if (item is Map) {
+            final name = (item['name'] ?? item['title'] ?? 'Unknown Item').toString();
+            final qty = (item['quantity'] as num?)?.toInt() ?? 1;
+            final price = (item['price'] as num?)?.toDouble() ?? 0.0;
+            itemCounts[name] = (itemCounts[name] ?? 0) + qty;
+            itemRevenue[name] = (itemRevenue[name] ?? 0.0) + (price * qty);
+          }
+        }
+      }
+    }
+
+    // Top selling items
+    final sortedItems = itemCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final top5 = sortedItems.take(5).map((e) => {
+      'name': e.key,
+      'quantity': e.value,
+      'revenue': (itemRevenue[e.key] ?? 0.0).toStringAsFixed(2),
+    }).toList();
+
+    // Slowest selling items
+    final slowest5 = sortedItems.reversed.take(5).map((e) => {
+      'name': e.key,
+      'quantity': e.value,
+    }).toList();
+
+    // Best revenue day
+    String? bestDayDate;
+    double bestDayRevenue = 0.0;
+    dailyStats.forEach((date, stats) {
+      final rev = stats['revenue'] as double;
+      if (rev > bestDayRevenue) {
+        bestDayRevenue = rev;
+        bestDayDate = date;
+      }
+    });
+
+    final aov = totalOrders > 0 ? (totalRevenue / totalOrders) : 0.0;
+
+    return {
+      'totalRevenue': totalRevenue.toStringAsFixed(2),
+      'totalOrders': totalOrders,
+      'totalCancelled': totalCancelled,
+      'averageOrderValue': aov.toStringAsFixed(2),
+      'topItems': top5,
+      'slowestItems': slowest5,
+      'channelBreakdown': channelCounts.map((k, v) => MapEntry(k, {
+        'orders': v,
+        'revenue': (channelRevenue[k] ?? 0.0).toStringAsFixed(2),
+      })),
+      'branchBreakdown': branchBreakdown,
+      'peakHours': hourCounts.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value)),
+      'bestDay': bestDayDate != null ? {'date': bestDayDate, 'revenue': bestDayRevenue.toStringAsFixed(2)} : null,
+      'dailyStats': dailyStats,
+    };
   }
 
   // --- OPTIMIZED MATH MIGRATION ---
