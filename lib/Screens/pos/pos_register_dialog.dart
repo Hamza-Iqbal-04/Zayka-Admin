@@ -1,11 +1,13 @@
 // lib/Screens/pos/pos_register_dialog.dart
 // Odoo-style Register Opening / Closing Dialog for POS
 
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../services/pos/pos_register_service.dart';
 import '../../services/pos/z_report_service.dart';
+import '../../services/print/printer_config_service.dart';
 import '../../Widgets/AppErrorDialog.dart';
 import '../../Widgets/app_form_components.dart';
 import '../../utils/currency_formatter.dart';
@@ -363,6 +365,22 @@ class _PosRegisterOpeningDialogState extends State<PosRegisterOpeningDialog>
         notes: _notesController.text.trim(),
       );
       if (mounted) {
+        // Kick cash drawer for opening float count
+        final config = PrinterConfigService.instance;
+        if (config.autoKickDrawerOnRegister) {
+          unawaited(config.kickCashDrawer());
+          unawaited(
+            widget.registerService.logCashDrawerEvent(
+              branchId: widget.branchId,
+              registerSessionId: session.id,
+              openedBy: widget.userEmail,
+              trigger: 'register_open',
+              amount: balance,
+              reason: 'Opening float cash count',
+            ),
+          );
+        }
+
         // Show success animation, then dismiss after a short delay
         _resultSession = session;
         setState(() => _succeeded = true);
@@ -454,6 +472,28 @@ class _PosRegisterClosingDialogState extends State<PosRegisterClosingDialog>
       vsync: this,
       duration: const Duration(milliseconds: 600),
     );
+
+    // Auto-kick drawer so cashier can physically count cash for reconciliation
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final config = PrinterConfigService.instance;
+      if (config.autoKickDrawerOnRegister) {
+        unawaited(config.kickCashDrawer());
+        final branchId = widget.session.branchIds.isNotEmpty
+            ? widget.session.branchIds.first
+            : '';
+        if (branchId.isNotEmpty) {
+          unawaited(
+            widget.registerService.logCashDrawerEvent(
+              branchId: branchId,
+              registerSessionId: widget.session.id,
+              openedBy: widget.userEmail,
+              trigger: 'register_close',
+              reason: 'Closing register cash reconciliation count',
+            ),
+          );
+        }
+      }
+    });
   }
 
   @override

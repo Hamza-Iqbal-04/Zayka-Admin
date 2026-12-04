@@ -122,12 +122,12 @@ class PrintingService {
     final config = PrinterConfigService.instance;
     final targetPrinterName = config.getPrinterName(job.slot);
 
-    // 1. QorePrint Agent: Zero-dialog silent printing across multiple printers
+    // 1. QoreHardware Agent: Zero-dialog silent printing across multiple printers
     if (config.isAgentConnected &&
         targetPrinterName != null &&
         targetPrinterName.trim().isNotEmpty) {
       debugPrint(
-          '🖨️ [PrintingService] Silent QorePrint Agent printing to $targetPrinterName (${job.slot.name})');
+          '🖨️ [PrintingService] Silent QoreHardware Agent printing to $targetPrinterName (${job.slot.name})');
       try {
         final pdfBytes = await job.onLayout(config.pdfPageFormat);
         final success = await config.printViaAgent(
@@ -137,12 +137,12 @@ class PrintingService {
         );
         if (success) {
           debugPrint(
-              '✅ [PrintingService] QorePrint success for ${job.jobName} -> $targetPrinterName');
+              '✅ [PrintingService] QoreHardware success for ${job.jobName} -> $targetPrinterName');
           return;
         }
       } catch (e) {
         debugPrint(
-            '⚠️ [PrintingService] QorePrint failed: $e. Falling back to browser dialog...');
+            '⚠️ [PrintingService] QoreHardware failed: $e. Falling back to browser dialog...');
       }
     }
 

@@ -1,1 +1,1 @@
-CreateObject("Wscript.Shell").Run """" & Replace(WScript.ScriptFullName, "run_silent.vbs", "QorePrint.exe") & """", 0, False
+CreateObject("Wscript.Shell").Run """" & Replace(WScript.ScriptFullName, "run_silent.vbs", "QoreHardware.exe") & """", 0, False

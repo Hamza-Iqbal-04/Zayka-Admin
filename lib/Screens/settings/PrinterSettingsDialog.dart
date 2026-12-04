@@ -28,6 +28,7 @@ class PrinterSettingsDialog extends StatefulWidget {
 class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   bool _testingReceipt = false;
   bool _testingKitchen = false;
+  bool _testingCashDrawer = false;
   bool _checkingAgent = false;
 
   @override
@@ -123,6 +124,11 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                         }
                       },
                     ),
+
+                    const SizedBox(height: 20),
+
+                    // Cash Drawer (Till) Section
+                    _buildCashDrawerSection(context, colors, printerService),
 
                     const SizedBox(height: 20),
 
@@ -273,7 +279,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       const Row(
                         children: [
                           Text(
-                            'QorePrint Agent Connected',
+                            'QoreHardware Agent Connected',
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.bold,
@@ -287,7 +293,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Silent thermal printing is ACTIVE on this device. KOTs and Receipts print directly with zero browser popups.',
+                        'Thermal printing and Electronic Cash Drawer are ACTIVE on this device. KOTs and Receipts print silently, and cash drawer kick is enabled.',
                         style: TextStyle(
                           fontSize: 12,
                           color: colors.textSecondary,
@@ -325,7 +331,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   ),
                   onPressed: () async {
-                    final url = Uri.parse('/downloads/QorePrint-Setup.zip');
+                    final url = Uri.parse('/downloads/QoreHardware-Setup.zip');
                     await launchUrl(url, mode: LaunchMode.platformDefault);
                   },
                 ),
@@ -395,7 +401,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
             children: [
               FilledButton.icon(
                 icon: const Icon(Icons.download_rounded, size: 16),
-                label: const Text('Download QorePrint Setup (.zip)'),
+                label: const Text('Download QoreHardware Setup (.zip)'),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFFF59E0B),
                   foregroundColor: Colors.black,
@@ -407,7 +413,7 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                       borderRadius: BorderRadius.circular(10)),
                 ),
                 onPressed: () async {
-                  final url = Uri.parse('/downloads/QorePrint-Setup.zip');
+                  final url = Uri.parse('/downloads/QoreHardware-Setup.zip');
                   await launchUrl(url, mode: LaunchMode.platformDefault);
                 },
               ),
@@ -435,9 +441,9 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                   messenger.showSnackBar(
                     SnackBar(
                       content: Text(ok
-                          ? '✅ QorePrint Agent connected!'
-                          : '⚠️ Agent not detected. Make sure QorePrint is running.'),
-                      duration: const Duration(seconds: 2),
+                          ? '✅ QoreHardware Agent connected!'
+                          : '⚠️ Agent not detected. Make sure QoreHardware is running & allow Local Network Access in Chrome Site Settings.'),
+                      duration: const Duration(seconds: 3),
                     ),
                   );
                 },
@@ -473,8 +479,8 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '1. Click "Download QorePrint Setup (.zip)" above.\n'
-                  '2. Extract the folder and double-click "Install-QorePrint.bat" once.\n'
+                  '1. Click "Download QoreHardware Setup (.zip)" above.\n'
+                  '2. Extract the folder and double-click "Install-QoreHardware.bat" once.\n'
                   '• That\'s it! Runs 100% invisibly in the background and auto-starts every morning on Windows boot.',
                   style: TextStyle(
                     fontSize: 11,
@@ -1172,6 +1178,255 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
               style: TextStyle(fontSize: 11, color: colors.textSecondary),
             ),
             onChanged: (val) => printerService.setAutoPrintReceiptOnAccept(val),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCashDrawerSection(
+    BuildContext context,
+    AppThemeColors colors,
+    PrinterConfigService printerService,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final receiptPrinter = printerService.receiptPrinterName;
+    final isReceiptConfigured =
+        receiptPrinter != null && receiptPrinter.trim().isNotEmpty;
+    final isConnected = printerService.isAgentConnected;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.03)
+            : Colors.black.withValues(alpha: 0.02),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark
+              ? Colors.white10
+              : Colors.black.withValues(alpha: 0.06),
+        ),
+      ),
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.point_of_sale_rounded,
+                    color: Colors.amber, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Cash Drawer (Physical Till)',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Connected via RJ11/RJ12 cable to Receipt Printer Drawer Kick (DK) port',
+                      style: TextStyle(
+                          fontSize: 12, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              ElevatedButton.icon(
+                icon: _testingCashDrawer
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.bolt_rounded, size: 16),
+                label: const Text('Test Drawer',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.amber[800],
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: _testingCashDrawer
+                    ? null
+                    : () async {
+                        setState(() => _testingCashDrawer = true);
+                        try {
+                          final success = await printerService.kickCashDrawer();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  success
+                                      ? '⚡ Kick pulse sent! Cash drawer should be open.'
+                                      : '⚠️ Unable to send kick pulse. Make sure Receipt Printer is selected and QoreHardware is running.',
+                                ),
+                                backgroundColor: success
+                                    ? Colors.green[700]
+                                    : Colors.red[700],
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
+                        } finally {
+                          if (mounted) {
+                            setState(() => _testingCashDrawer = false);
+                          }
+                        }
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Hardware status notice
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: isReceiptConfigured
+                  ? (isConnected
+                      ? Colors.green.withValues(alpha: 0.08)
+                      : Colors.orange.withValues(alpha: 0.08))
+                  : Colors.red.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isReceiptConfigured
+                    ? (isConnected
+                        ? Colors.green.withValues(alpha: 0.25)
+                        : Colors.orange.withValues(alpha: 0.25))
+                    : Colors.red.withValues(alpha: 0.25),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isReceiptConfigured
+                      ? Icons.check_circle_outline
+                      : Icons.error_outline,
+                  size: 16,
+                  color: isReceiptConfigured
+                      ? (isConnected ? Colors.green : Colors.orange)
+                      : Colors.red,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isReceiptConfigured
+                        ? 'Target Printer: $receiptPrinter'
+                        : 'No Receipt Printer configured. Assign a receipt printer above to trigger the cash drawer.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: colors.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // Trigger 1: Auto-kick on cash checkout
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.autoKickDrawerOnPayment,
+            activeThumbColor: colors.primary,
+            title: Text(
+              'Auto-open drawer on Cash Payment',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'Immediately pops the till open when Cash or Split-Cash payment is tendered in POS',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) =>
+                printerService.setAutoKickDrawerOnPayment(val),
+          ),
+
+          const Divider(height: 16),
+
+          // Trigger 2: Auto-kick on register open / close
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.autoKickDrawerOnRegister,
+            activeThumbColor: colors.primary,
+            title: Text(
+              'Auto-open drawer on Register Open & Close',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'Opens drawer so cashier can count opening float and end-of-shift reconciliation cash',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) =>
+                printerService.setAutoKickDrawerOnRegister(val),
+          ),
+
+          const Divider(height: 16),
+
+          // Pin configuration
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Solenoid Kick Pulse Pin',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Pin 2 is standard for 95% of Epson, Star, Rongta, and Xprinter drawers',
+                      style: TextStyle(
+                          fontSize: 11, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              DropdownButton<int>(
+                value: printerService.drawerPin,
+                dropdownColor: colors.surfaceRaised,
+                underline: const SizedBox(),
+                items: const [
+                  DropdownMenuItem(value: 0, child: Text('Pin 2 (Standard)')),
+                  DropdownMenuItem(value: 1, child: Text('Pin 5 (Secondary)')),
+                ],
+                onChanged: (val) {
+                  if (val != null) printerService.setDrawerPin(val);
+                },
+              ),
+            ],
           ),
         ],
       ),

@@ -4,13 +4,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 const int kAgentPort = 18888;
-const String kAgentVersion = '1.0.0';
-const String kServiceName = 'QorePrint';
+const String kAgentVersion = '2.0.0';
+const String kServiceName = 'QoreHardware';
 
 void _log(String line) {
   try {
     final localAppData = Platform.environment['LOCALAPPDATA'];
-    final logDir = Directory(localAppData != null ? '$localAppData\\QorePrint' : '.');
+    final logDir = Directory(localAppData != null ? '$localAppData\\QoreHardware' : '.');
     if (!logDir.existsSync()) logDir.createSync(recursive: true);
     final logFile = File('${logDir.path}\\agent.log');
     logFile.writeAsStringSync('[${DateTime.now().toIso8601String()}] $line\r\n', mode: FileMode.append);
@@ -33,7 +33,7 @@ Future<void> main(List<String> args) async {
       shared: true,
     );
 
-    _log('QorePrint Agent v$kAgentVersion is active on port $kAgentPort (0.0.0.0 & 127.0.0.1)');
+    _log('QoreHardware Agent v$kAgentVersion is active on port $kAgentPort (0.0.0.0 & 127.0.0.1)');
 
     server.listen(
       (HttpRequest request) {
@@ -61,13 +61,17 @@ Future<void> main(List<String> args) async {
 void _handleRequest(HttpRequest request) async {
   final response = request.response;
 
-  // Add CORS headers for Flutter Web
+  // Add CORS + Private Network Access (PNA) headers for HTTPS Flutter Web
   response.headers.set('Access-Control-Allow-Origin', '*');
   response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  response.headers.set('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
+  response.headers.set(
+      'Access-Control-Allow-Headers',
+      'Origin, X-Requested-With, Content-Type, Accept, Access-Control-Request-Private-Network');
+  response.headers.set('Access-Control-Allow-Private-Network', 'true');
+  response.headers.set('Access-Control-Max-Age', '86400');
 
   if (request.method == 'OPTIONS') {
-    response.statusCode = HttpStatus.ok;
+    response.statusCode = HttpStatus.noContent;
     await response.close();
     return;
   }
@@ -142,13 +146,16 @@ void _handleRequest(HttpRequest request) async {
       final body = await utf8.decodeStream(request);
       final jsonMap = jsonDecode(body) as Map<String, dynamic>;
       final printerName = (jsonMap['printer'] as String? ?? '').trim();
+      final pin = (jsonMap['pin'] as num?)?.toInt() ?? 0;
+      final pinByte = pin == 1 ? 0x01 : 0x00;
 
       if (printerName.isEmpty) {
         _sendJson(response, {'status': 'error', 'message': 'Missing printer'}, status: HttpStatus.badRequest);
         return;
       }
 
-      final success = await _sendRawBytesToPrinter(printerName, Uint8List.fromList([0x1B, 0x70, 0x00, 0x19, 0xFA]));
+      // ESC p m t1 t2: Kick drawer pin 0 (Pin 2) or pin 1 (Pin 5) with 50ms pulse
+      final success = await _sendRawBytesToPrinter(printerName, Uint8List.fromList([0x1B, 0x70, pinByte, 0x19, 0xFA]));
       _sendJson(response, {'status': success ? 'ok' : 'error'});
       return;
     }
@@ -187,7 +194,7 @@ void _ensureWindowsStartup() {
     vbsFile.writeAsStringSync(
       'Set oShell = CreateObject("WScript.Shell")\r\n'
       'oShell.CurrentDirectory = "${exeFile.parent.path}"\r\n'
-      'oShell.Run "QorePrint.exe", 0, False\r\n'
+      'oShell.Run "QoreHardware.exe", 0, False\r\n'
       'Set oShell = Nothing\r\n',
     );
 
@@ -310,7 +317,7 @@ String _ensureSpoolerScript() {
 
   // Also check AppData directory
   final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
-  final appDataDir = Directory('$appData\\QorePrint');
+  final appDataDir = Directory('$appData\\QoreHardware');
   if (!appDataDir.existsSync()) {
     appDataDir.createSync(recursive: true);
   }
@@ -396,7 +403,7 @@ try {
 }
 ''';
 
-/// Send raw bytes (ESC/POS) directly to Windows printer port/spooler
+/// Send raw bytes (ESC/POS) directly to Windows printer spooler via winspool.drv
 Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
   final tempDir = Directory.systemTemp;
   final tempFile = File('${tempDir.path}\\qore_raw_${DateTime.now().millisecondsSinceEpoch}.bin');
@@ -405,19 +412,20 @@ Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
     await tempFile.writeAsBytes(bytes, flush: true);
 
     if (Platform.isWindows) {
-      final psScript = '''
-\$printer = "$printerName"
-\$file = "${tempFile.path.replaceAll('\\', '\\\\')}"
-[System.IO.File]::Copy(\$file, "\\\\localhost\\\\\$printer", \$true)
-''';
-
+      final rawScriptPath = _ensureRawSpoolerScript();
       final result = await Process.run('powershell', [
         '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        psScript,
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        rawScriptPath,
+        '-PrinterName',
+        printerName,
+        '-FilePath',
+        tempFile.path,
       ]);
 
+      _log('Raw print result for $printerName: exitCode=${result.exitCode} | stdout=${result.stdout} | stderr=${result.stderr}');
       return result.exitCode == 0;
     }
 
@@ -433,3 +441,103 @@ Future<bool> _sendRawBytesToPrinter(String printerName, Uint8List bytes) async {
     });
   }
 }
+
+String _ensureRawSpoolerScript() {
+  final appData = Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path;
+  final appDataDir = Directory('$appData\\QoreHardware');
+  if (!appDataDir.existsSync()) {
+    appDataDir.createSync(recursive: true);
+  }
+  final scriptFile = File('${appDataDir.path}\\qore_raw_spooler.ps1');
+  if (!scriptFile.existsSync()) {
+    scriptFile.writeAsStringSync(_kRawSpoolerScriptContent);
+  }
+  return scriptFile.path;
+}
+
+const String _kRawSpoolerScriptContent = r'''param(
+    [Parameter(Mandatory=$true)][string]$PrinterName,
+    [Parameter(Mandatory=$true)][string]$FilePath
+)
+
+$rawPrinterCode = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public class RawPrinterHelper {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    public class DOCINFOA {
+        [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
+        [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
+        [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+    }
+
+    [DllImport("winspool.drv", EntryPoint = "OpenPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool OpenPrinter([MarshalAs(UnmanagedType.LPStr)] string szPrinter, out IntPtr hPrinter, IntPtr pd);
+
+    [DllImport("winspool.drv", EntryPoint = "ClosePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool ClosePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", EntryPoint = "StartDocPrinterA", SetLastError = true, CharSet = CharSet.Ansi, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+
+    [DllImport("winspool.drv", EntryPoint = "EndDocPrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool EndDocPrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", EntryPoint = "StartPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool StartPagePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", EntryPoint = "EndPagePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool EndPagePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", EntryPoint = "WritePrinter", SetLastError = true, ExactSpelling = true, CallingConvention = CallingConvention.StdCall)]
+    public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+
+    public static bool SendFile(string printerName, string filePath) {
+        if (!File.Exists(filePath)) return false;
+        byte[] bytes = File.ReadAllBytes(filePath);
+        IntPtr hPrinter = IntPtr.Zero;
+        if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) return false;
+        try {
+            DOCINFOA di = new DOCINFOA();
+            di.pDocName = "RAW_PULSE";
+            di.pDataType = "RAW";
+            if (!StartDocPrinter(hPrinter, 1, di)) return false;
+            try {
+                if (!StartPagePrinter(hPrinter)) return false;
+                try {
+                    IntPtr pUnmanagedBytes = Marshal.AllocCoTaskMem(bytes.Length);
+                    Marshal.Copy(bytes, 0, pUnmanagedBytes, bytes.Length);
+                    int dwWritten = 0;
+                    bool success = WritePrinter(hPrinter, pUnmanagedBytes, bytes.Length, out dwWritten);
+                    Marshal.FreeCoTaskMem(pUnmanagedBytes);
+                    return success;
+                } finally {
+                    EndPagePrinter(hPrinter);
+                }
+            } finally {
+                EndDocPrinter(hPrinter);
+            }
+        } finally {
+            ClosePrinter(hPrinter);
+        }
+    }
+}
+'@
+
+try {
+    Add-Type -TypeDefinition $rawPrinterCode
+} catch {
+    # Type might already be added
+}
+
+$success = [RawPrinterHelper]::SendFile($PrinterName, $FilePath)
+if ($success) {
+    Write-Output "RAW_SUCCESS"
+    exit 0
+} else {
+    Write-Error "RAW_FAILED"
+    exit 1
+}
+''';

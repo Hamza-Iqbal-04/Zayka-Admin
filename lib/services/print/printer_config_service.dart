@@ -34,6 +34,12 @@ class PrinterConfigService extends ChangeNotifier {
       'printer_config_auto_receipt_payment';
   static const String _keyAutoReceiptAccept =
       'printer_config_auto_receipt_accept';
+  static const String _keyAutoKickDrawerPayment =
+      'printer_config_auto_kick_drawer_payment';
+  static const String _keyAutoKickDrawerRegister =
+      'printer_config_auto_kick_drawer_register';
+  static const String _keyDrawerPin =
+      'printer_config_drawer_pin';
 
   SharedPreferences? _prefs;
   bool _isLoaded = false;
@@ -49,11 +55,14 @@ class PrinterConfigService extends ChangeNotifier {
   bool _autoPrintKotOnPosSubmit = true;
   bool _autoPrintReceiptOnPayment = true;
   bool _autoPrintReceiptOnAccept = false;
+  bool _autoKickDrawerOnPayment = true;
+  bool _autoKickDrawerOnRegister = true;
+  int _drawerPin = 0; // 0 = Pin 2 (Standard ESC/POS), 1 = Pin 5
 
   List<Printer> _printers = [];
   bool _isLoadingPrinters = false;
 
-  // QorePrint Agent Integration
+  // QoreHardware Agent Integration (Printers & Physical Peripherals)
   static const String kDefaultAgentUrl = 'http://127.0.0.1:18888';
   bool _isAgentConnected = false;
   List<String> _agentPrinters = [];
@@ -81,6 +90,9 @@ class PrinterConfigService extends ChangeNotifier {
   bool get autoPrintKotOnPosSubmit => _autoPrintKotOnPosSubmit;
   bool get autoPrintReceiptOnPayment => _autoPrintReceiptOnPayment;
   bool get autoPrintReceiptOnAccept => _autoPrintReceiptOnAccept;
+  bool get autoKickDrawerOnPayment => _autoKickDrawerOnPayment;
+  bool get autoKickDrawerOnRegister => _autoKickDrawerOnRegister;
+  int get drawerPin => _drawerPin;
 
   PdfPageFormat get pdfPageFormat {
     switch (_paperSize) {
@@ -178,6 +190,11 @@ class PrinterConfigService extends ChangeNotifier {
           _prefs?.getBool(_keyAutoReceiptPayment) ?? true;
       _autoPrintReceiptOnAccept =
           _prefs?.getBool(_keyAutoReceiptAccept) ?? false;
+      _autoKickDrawerOnPayment =
+          _prefs?.getBool(_keyAutoKickDrawerPayment) ?? true;
+      _autoKickDrawerOnRegister =
+          _prefs?.getBool(_keyAutoKickDrawerRegister) ?? true;
+      _drawerPin = _prefs?.getInt(_keyDrawerPin) ?? 0;
 
       _isLoaded = true;
       notifyListeners();
@@ -308,17 +325,40 @@ class PrinterConfigService extends ChangeNotifier {
     }
   }
 
-  /// Kicks open the cash drawer attached to the thermal printer
-  Future<bool> kickCashDrawer(String printerName) async {
+  /// Kicks open the cash drawer attached to the receipt thermal printer
+  Future<bool> kickCashDrawer({
+    String? printerName,
+    int? pinOverride,
+  }) async {
+    final target = printerName ?? getPrinterName(PrinterSlot.receipt);
+    if (target == null || target.trim().isEmpty) {
+      debugPrint('⚠️ [PrinterConfigService] No receipt printer configured for cash drawer kick');
+      return false;
+    }
+
+    final pin = pinOverride ?? _drawerPin;
+
     try {
       final response = await http
           .post(
             Uri.parse('$kDefaultAgentUrl/open-cash-drawer'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'printer': printerName}),
+            body: jsonEncode({
+              'printer': target.trim(),
+              'pin': pin,
+            }),
           )
           .timeout(const Duration(seconds: 4));
-      return response.statusCode == 200;
+
+      final success = response.statusCode == 200;
+      if (success) {
+        debugPrint(
+            '⚡ [PrinterConfigService] Cash drawer kicked on $target (Pin ${pin == 1 ? 5 : 2})');
+      } else {
+        debugPrint(
+            '⚠️ [PrinterConfigService] Cash drawer kick returned status: ${response.statusCode}');
+      }
+      return success;
     } catch (e) {
       debugPrint('⚠️ [PrinterConfigService] Cash drawer error: $e');
       return false;
@@ -511,6 +551,27 @@ class PrinterConfigService extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     _autoPrintReceiptOnAccept = value;
     await _prefs?.setBool(_keyAutoReceiptAccept, value);
+    notifyListeners();
+  }
+
+  Future<void> setAutoKickDrawerOnPayment(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _autoKickDrawerOnPayment = value;
+    await _prefs?.setBool(_keyAutoKickDrawerPayment, value);
+    notifyListeners();
+  }
+
+  Future<void> setAutoKickDrawerOnRegister(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _autoKickDrawerOnRegister = value;
+    await _prefs?.setBool(_keyAutoKickDrawerRegister, value);
+    notifyListeners();
+  }
+
+  Future<void> setDrawerPin(int pin) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _drawerPin = pin;
+    await _prefs?.setInt(_keyDrawerPin, pin);
     notifyListeners();
   }
 }

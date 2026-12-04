@@ -1297,6 +1297,11 @@ class _PosScreenState extends State<PosScreen> {
       width += 172.0;
     }
 
+    // Cash Drawer button in POS mode
+    if (_viewMode == PosViewMode.pos && isSpecificBranchSelected) {
+      width += 128.0;
+    }
+
     // Printer settings button + trailing cushion
     width += 60.0;
 
@@ -1432,6 +1437,10 @@ class _PosScreenState extends State<PosScreen> {
         _buildRegisterButton(context),
         const SizedBox(width: 12),
       ],
+      if (_viewMode == PosViewMode.pos && isSpecificBranchSelected) ...[
+        _buildCashDrawerButton(context),
+        const SizedBox(width: 12),
+      ],
       Tooltip(
         message: 'Printer Settings',
         child: InkWell(
@@ -1558,6 +1567,222 @@ class _PosScreenState extends State<PosScreen> {
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCashDrawerButton(BuildContext context) {
+    final colors = context.appColors;
+    return Tooltip(
+      message: 'Open Cash Drawer (No Sale)',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => _showManualCashDrawerDialog(context),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: colors.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.point_of_sale_rounded,
+                    size: 16, color: colors.primary),
+                const SizedBox(width: 6),
+                Text(
+                  'Open Drawer',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: colors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showManualCashDrawerDialog(BuildContext context) async {
+    final colors = context.appColors;
+    final userScope = context.read<UserScopeService>();
+    final pos = context.read<PosService>();
+    final branchId = pos.activeBranchId ??
+        context.read<BranchFilterService>().selectedBranchId ??
+        '';
+
+    final reasons = [
+      'Making Change',
+      'Till Inspection / Audit',
+      'Cash Drop / Float Addition',
+      'Other',
+    ];
+    String selectedReason = reasons.first;
+    final notesController = TextEditingController();
+    bool isKicking = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: colors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: colors.border),
+          ),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.point_of_sale_rounded,
+                    color: colors.primary, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Open Cash Drawer (No Sale)',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: colors.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Select a reason for manually opening the till. This will be recorded in the audit log.',
+                  style: TextStyle(fontSize: 12, color: colors.textSecondary),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedReason,
+                  dropdownColor: colors.surfaceRaised,
+                  decoration: InputDecoration(
+                    labelText: 'Reason',
+                    labelStyle:
+                        TextStyle(color: colors.textSecondary, fontSize: 13),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                  ),
+                  items: reasons
+                      .map((r) => DropdownMenuItem(
+                          value: r,
+                          child: Text(r,
+                              style: TextStyle(
+                                  fontSize: 13, color: colors.textPrimary))))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setDialogState(() => selectedReason = val);
+                  },
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: notesController,
+                  style: TextStyle(color: colors.textPrimary, fontSize: 13),
+                  decoration: InputDecoration(
+                    labelText: 'Notes (Optional)',
+                    labelStyle:
+                        TextStyle(color: colors.textSecondary, fontSize: 13),
+                    hintText: 'e.g. exchanged QAR 100 for small notes',
+                    hintStyle:
+                        TextStyle(color: colors.textMuted, fontSize: 12),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isKicking ? null : () => Navigator.pop(dialogCtx),
+              child:
+                  Text('Cancel', style: TextStyle(color: colors.textSecondary)),
+            ),
+            ElevatedButton.icon(
+              onPressed: isKicking
+                  ? null
+                  : () async {
+                      setDialogState(() => isKicking = true);
+                      final finalReason = selectedReason == 'Other' &&
+                              notesController.text.trim().isNotEmpty
+                          ? notesController.text.trim()
+                          : (notesController.text.trim().isNotEmpty
+                              ? '$selectedReason - ${notesController.text.trim()}'
+                              : selectedReason);
+
+                      final config = PrinterConfigService.instance;
+                      final success = await config.kickCashDrawer();
+
+                      if (context.mounted) {
+                        unawaited(
+                          _registerService.logCashDrawerEvent(
+                            branchId: branchId,
+                            registerSessionId: _currentRegisterSession?.id,
+                            openedBy: userScope.userEmail.isNotEmpty
+                                ? userScope.userEmail
+                                : userScope.displayName,
+                            trigger: 'manual_no_sale',
+                            reason: finalReason,
+                          ),
+                        );
+                      }
+
+                      if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+
+                      if (context.mounted) {
+                        if (success) {
+                          _showPosMessage('Cash drawer opened.');
+                        } else {
+                          _showPosMessage(
+                            'Cash drawer command sent. If it did not pop open, check receipt printer cable and QoreHardware connection.',
+                            isError: true,
+                          );
+                        }
+                      }
+                    },
+              icon: isKicking
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.bolt_rounded, size: 16),
+              label: const Text('Open Drawer'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colors.primary,
+                foregroundColor: Colors.white,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart';
 import '../../constants.dart';
 import '../../Widgets/TimeUtils.dart';
 import 'pos_order_query_service.dart';
@@ -747,5 +748,36 @@ class PosRegisterService {
       return 'Network error. Please check your connection and try again.';
     }
     return message;
+  }
+
+  /// Records physical cash drawer kicks to Firestore for loss-prevention audits.
+  Future<void> logCashDrawerEvent({
+    required String branchId,
+    String? registerSessionId,
+    required String openedBy,
+    required String trigger, // 'cash_payment' | 'register_open' | 'register_close' | 'manual_no_sale' | 'test'
+    String? reason,
+    String? orderId,
+    double? amount,
+  }) async {
+    if (branchId.isEmpty) return;
+    try {
+      await _db.collection('cash_drawer_events').add({
+        'branchId': branchId,
+        if (registerSessionId != null && registerSessionId.isNotEmpty)
+          'registerSessionId': registerSessionId,
+        'openedBy': openedBy,
+        'trigger': trigger,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        if (orderId != null && orderId.trim().isNotEmpty)
+          'orderId': orderId.trim(),
+        if (amount != null) 'amount': amount,
+        'timestamp': FieldValue.serverTimestamp(),
+        'createdAt': TimeUtils.nowQatar(),
+      });
+    } catch (e) {
+      // Non-blocking telemetry
+      debugPrint('⚠️ [PosRegisterService] Failed to log cash drawer event: $e');
+    }
   }
 }

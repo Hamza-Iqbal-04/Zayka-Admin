@@ -21,6 +21,8 @@ import '../qr/qr_token_service.dart';
 import '../../Widgets/RiderAssignment.dart';
 import '../settings/rider_assignment_config_service.dart';
 import '../wallet/wallet_pos_payment_settlement.dart';
+import '../print/printer_config_service.dart';
+import 'pos_register_service.dart';
 
 class _AllocatedPaymentPart {
   final String method;
@@ -2802,6 +2804,27 @@ class PosService extends ChangeNotifier {
       targetOrderId: targetOrderId,
       newOrderIdToSubmit: newOrderIdToSubmit,
     );
+
+    // ── Cash Drawer Trigger: Kick open when cash is tendered ──
+    if (payment.includesCash) {
+      final config = PrinterConfigService.instance;
+      if (config.autoKickDrawerOnPayment) {
+        unawaited(config.kickCashDrawer());
+        unawaited(
+          PosRegisterService().logCashDrawerEvent(
+            branchId: primaryBranchId,
+            registerSessionId: registerSessionId,
+            openedBy: userScope.userEmail.isNotEmpty
+                ? userScope.userEmail
+                : userScope.displayName,
+            trigger: 'cash_payment',
+            orderId: confirmedOrderId,
+            amount: payment.totalCashAmount,
+            reason: 'Cash checkout tender',
+          ),
+        );
+      }
+    }
 
     return confirmedOrderId;
   }
