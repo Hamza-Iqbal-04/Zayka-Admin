@@ -3055,14 +3055,27 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       actions: [
-        if (_currentTabIsPosOrKds)
-          IconButton(
-            tooltip: 'Fullscreen Mode',
-            onPressed: () {
-              context.read<KioskModeProvider>().setFullscreen(true);
-            },
-            icon: Icon(Icons.fullscreen_rounded, color: primary),
-          ),
+        Consumer<KioskModeProvider>(
+          builder: (context, kioskMode, _) {
+            if (!kioskMode.isBrowserFullscreenSupported) {
+              return const SizedBox.shrink();
+            }
+            return IconButton(
+              tooltip: kioskMode.isBrowserFullscreen
+                  ? 'Exit Fullscreen'
+                  : 'Fullscreen (Hide Browser & Taskbar)',
+              onPressed: () {
+                kioskMode.toggleBrowserFullscreen();
+              },
+              icon: Icon(
+                kioskMode.isBrowserFullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                color: primary,
+              ),
+            );
+          },
+        ),
         AppNotificationBell(onNavigate: _handleAppNotificationNavigation),
         IconButton(
           tooltip: 'Branch',
@@ -3850,14 +3863,25 @@ class _HomeScreenState extends State<HomeScreen> {
               compact: compactLarge,
             ),
           ),
-        if (!isMobile && _currentTabIsPosOrKds)
-          _buildAppBarIconAction(
-            onPressed: () {
-              context.read<KioskModeProvider>().setFullscreen(true);
+        if (!isMobile)
+          Consumer<KioskModeProvider>(
+            builder: (context, kioskMode, _) {
+              if (!kioskMode.isBrowserFullscreenSupported) {
+                return const SizedBox.shrink();
+              }
+              return _buildAppBarIconAction(
+                onPressed: () {
+                  kioskMode.toggleBrowserFullscreen();
+                },
+                icon: kioskMode.isBrowserFullscreen
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.fullscreen_rounded,
+                tooltip: kioskMode.isBrowserFullscreen
+                    ? 'Exit Fullscreen'
+                    : 'Fullscreen (Hide Browser & Taskbar)',
+                context: context,
+              );
             },
-            icon: Icons.fullscreen_rounded,
-            tooltip: 'Fullscreen Mode',
-            context: context,
           ),
         if (!isMobile)
           AppNotificationBell(
@@ -4080,11 +4104,37 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Exit Fullscreen Kiosk',
-            icon: const Icon(Icons.fullscreen_exit_rounded, color: Colors.white70),
-            onPressed: () {
-              context.read<KioskModeProvider>().setFullscreen(false);
+          Consumer<KioskModeProvider>(
+            builder: (context, kioskMode, _) {
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (kioskMode.isBrowserFullscreenSupported)
+                    IconButton(
+                      tooltip: kioskMode.isBrowserFullscreen
+                          ? 'Exit Fullscreen'
+                          : 'Fullscreen (Hide Browser & Taskbar)',
+                      icon: Icon(
+                        kioskMode.isBrowserFullscreen
+                            ? Icons.fullscreen_exit_rounded
+                            : Icons.fullscreen_rounded,
+                        color: Colors.white70,
+                      ),
+                      onPressed: () {
+                        kioskMode.toggleBrowserFullscreen();
+                      },
+                    ),
+                  if (!kioskMode.isKioskUser)
+                    IconButton(
+                      tooltip: 'Exit Fullscreen Kiosk',
+                      icon: const Icon(Icons.close_fullscreen_rounded,
+                          color: Colors.white70),
+                      onPressed: () {
+                        kioskMode.exitAllFullscreen();
+                      },
+                    ),
+                ],
+              );
             },
           ),
         ],
@@ -4653,7 +4703,26 @@ class _HomeScreenState extends State<HomeScreen> {
       bool isDark, UserScopeService userScope, AuthService authService) {
     final bool compactLarge = ResponsiveHelper.isCompactWithinLarge(context);
     final bool canShowSettings = _canShowSidebarSettings();
+    final bool browserFsSupported = context.select<KioskModeProvider, bool>(
+      (k) => k.isBrowserFullscreenSupported,
+    );
     final utilityButtons = <Widget>[
+      if (browserFsSupported)
+        Consumer<KioskModeProvider>(
+          builder: (context, kioskMode, _) {
+            return _buildSidebarUtilityButton(
+              tooltip: kioskMode.isBrowserFullscreen
+                  ? 'Exit Fullscreen'
+                  : 'Fullscreen (Hide Chrome & Taskbar)',
+              icon: kioskMode.isBrowserFullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              onTap: () {
+                kioskMode.toggleBrowserFullscreen();
+              },
+            );
+          },
+        ),
       if (canShowSettings)
         _buildSidebarUtilityButton(
           tooltip: 'Settings',

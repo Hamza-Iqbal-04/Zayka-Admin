@@ -16,6 +16,13 @@ enum ThermalPaperSize {
   roll58,
 }
 
+class SerialPortInfo {
+  final String port;
+  final String label;
+
+  const SerialPortInfo({required this.port, required this.label});
+}
+
 class PrinterConfigService extends ChangeNotifier {
   static PrinterConfigService? _instance;
   static PrinterConfigService get instance =>
@@ -40,6 +47,12 @@ class PrinterConfigService extends ChangeNotifier {
       'printer_config_auto_kick_drawer_register';
   static const String _keyDrawerPin =
       'printer_config_drawer_pin';
+  static const String _keyVfdEnabled = 'printer_config_vfd_enabled';
+  static const String _keyVfdPort = 'printer_config_vfd_port';
+  static const String _keyVfdBaudRate = 'printer_config_vfd_baud_rate';
+  static const String _keyVfdProtocol = 'printer_config_vfd_protocol';
+  static const String _keyVfdWelcome1 = 'printer_config_vfd_welcome_1';
+  static const String _keyVfdWelcome2 = 'printer_config_vfd_welcome_2';
 
   SharedPreferences? _prefs;
   bool _isLoaded = false;
@@ -58,6 +71,17 @@ class PrinterConfigService extends ChangeNotifier {
   bool _autoKickDrawerOnPayment = true;
   bool _autoKickDrawerOnRegister = true;
   int _drawerPin = 0; // 0 = Pin 2 (Standard ESC/POS), 1 = Pin 5
+  bool _vfdEnabled = false;
+  String? _vfdPort;
+  int _vfdBaudRate = 9600;
+  String _vfdProtocol = 'escpos'; // 'escpos' | 'cd5220'
+  String _vfdWelcomeLine1 = 'WELCOME';
+  String _vfdWelcomeLine2 = 'NEXT CUSTOMER PLEASE';
+  List<SerialPortInfo> _serialPorts = [];
+  bool _isLoadingSerialPorts = false;
+  Timer? _vfdDebounceTimer;
+  Timer? _vfdWelcomeResetTimer;
+  bool _isShowingPostPaymentHold = false;
 
   List<Printer> _printers = [];
   bool _isLoadingPrinters = false;
@@ -93,6 +117,14 @@ class PrinterConfigService extends ChangeNotifier {
   bool get autoKickDrawerOnPayment => _autoKickDrawerOnPayment;
   bool get autoKickDrawerOnRegister => _autoKickDrawerOnRegister;
   int get drawerPin => _drawerPin;
+  bool get vfdEnabled => _vfdEnabled;
+  String? get vfdPort => _vfdPort;
+  int get vfdBaudRate => _vfdBaudRate;
+  String get vfdProtocol => _vfdProtocol;
+  String get vfdWelcomeLine1 => _vfdWelcomeLine1;
+  String get vfdWelcomeLine2 => _vfdWelcomeLine2;
+  List<SerialPortInfo> get serialPorts => List.unmodifiable(_serialPorts);
+  bool get isLoadingSerialPorts => _isLoadingSerialPorts;
 
   PdfPageFormat get pdfPageFormat {
     switch (_paperSize) {
@@ -195,6 +227,14 @@ class PrinterConfigService extends ChangeNotifier {
       _autoKickDrawerOnRegister =
           _prefs?.getBool(_keyAutoKickDrawerRegister) ?? true;
       _drawerPin = _prefs?.getInt(_keyDrawerPin) ?? 0;
+      _vfdEnabled = _prefs?.getBool(_keyVfdEnabled) ?? false;
+      _vfdPort = _prefs?.getString(_keyVfdPort);
+      _vfdBaudRate = _prefs?.getInt(_keyVfdBaudRate) ?? 9600;
+      _vfdProtocol = _prefs?.getString(_keyVfdProtocol) ?? 'escpos';
+      _vfdWelcomeLine1 =
+          _prefs?.getString(_keyVfdWelcome1) ?? 'WELCOME';
+      _vfdWelcomeLine2 =
+          _prefs?.getString(_keyVfdWelcome2) ?? 'NEXT CUSTOMER PLEASE';
 
       _isLoaded = true;
       notifyListeners();
@@ -214,6 +254,8 @@ class PrinterConfigService extends ChangeNotifier {
   @override
   void dispose() {
     _agentHealthTimer?.cancel();
+    _vfdDebounceTimer?.cancel();
+    _vfdWelcomeResetTimer?.cancel();
     super.dispose();
   }
 
@@ -229,6 +271,7 @@ class PrinterConfigService extends ChangeNotifier {
           _isAgentConnected = true;
           notifyListeners();
           unawaited(refreshAgentPrinters());
+          unawaited(refreshSerialPorts());
         }
         return true;
       }
@@ -574,5 +617,194 @@ class PrinterConfigService extends ChangeNotifier {
     _drawerPin = pin;
     await _prefs?.setInt(_keyDrawerPin, pin);
     notifyListeners();
+  }
+
+  // ── 2-Line VFD Customer Pole Display ────────────────────────────────────
+
+  Future<void> setVfdEnabled(bool value) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _vfdEnabled = value;
+    await _prefs?.setBool(_keyVfdEnabled, value);
+    notifyListeners();
+    if (value) {
+      unawaited(showCustomerDisplayWelcome());
+    }
+  }
+
+  Future<void> setVfdPort(String? port) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    final clean = port?.trim().toUpperCase();
+    _vfdPort = (clean != null && clean.isNotEmpty) ? clean : null;
+    if (_vfdPort != null) {
+      await _prefs?.setString(_keyVfdPort, _vfdPort!);
+    } else {
+      await _prefs?.remove(_keyVfdPort);
+    }
+    notifyListeners();
+  }
+
+  Future<void> setVfdBaudRate(int baudRate) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _vfdBaudRate = baudRate;
+    await _prefs?.setInt(_keyVfdBaudRate, baudRate);
+    notifyListeners();
+  }
+
+  Future<void> setVfdProtocol(String protocol) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _vfdProtocol = protocol == 'cd5220' ? 'cd5220' : 'escpos';
+    await _prefs?.setString(_keyVfdProtocol, _vfdProtocol);
+    notifyListeners();
+  }
+
+  Future<void> setVfdWelcomeLines(String line1, String line2) async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _vfdWelcomeLine1 = line1.trim();
+    _vfdWelcomeLine2 = line2.trim();
+    await _prefs?.setString(_keyVfdWelcome1, _vfdWelcomeLine1);
+    await _prefs?.setString(_keyVfdWelcome2, _vfdWelcomeLine2);
+    notifyListeners();
+  }
+
+  Future<List<SerialPortInfo>> refreshSerialPorts() async {
+    if (_isLoadingSerialPorts) return _serialPorts;
+    _isLoadingSerialPorts = true;
+    notifyListeners();
+    try {
+      final response = await http
+          .get(Uri.parse('$kDefaultAgentUrl/serial-ports'))
+          .timeout(const Duration(seconds: 4));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final rawPorts = data['ports'] as List<dynamic>? ?? const [];
+        final parsed = <SerialPortInfo>[];
+        for (final item in rawPorts) {
+          if (item is Map) {
+            final port = (item['port'] ?? '').toString().trim().toUpperCase();
+            final label = (item['label'] ?? port).toString().trim();
+            if (port.isNotEmpty) {
+              parsed.add(SerialPortInfo(port: port, label: label));
+            }
+          }
+        }
+        _serialPorts = parsed;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Serial ports scan failed: $e');
+    } finally {
+      _isLoadingSerialPorts = false;
+      notifyListeners();
+    }
+    return _serialPorts;
+  }
+
+  /// Formats a 20-column line with left and right-aligned segments
+  /// e.g. `formatDisplayRow('TOTAL:', 'QAR 45.00')` -> `'TOTAL:     QAR 45.00'`
+  static String formatDisplayRow(String left, String right, {int width = 20}) {
+    final cleanLeft = _toAscii(left).trimRight();
+    final cleanRight = _toAscii(right).trim();
+    if (cleanRight.isEmpty) {
+      return cleanLeft.length >= width
+          ? cleanLeft.substring(0, width)
+          : cleanLeft.padRight(width);
+    }
+    if (cleanRight.length >= width) {
+      return cleanRight.substring(0, width);
+    }
+    final maxLeft = width - cleanRight.length - 1;
+    final clippedLeft = maxLeft <= 0
+        ? ''
+        : (cleanLeft.length > maxLeft
+            ? cleanLeft.substring(0, maxLeft)
+            : cleanLeft);
+    final spaces = width - clippedLeft.length - cleanRight.length;
+    return '$clippedLeft${' ' * (spaces > 0 ? spaces : 0)}$cleanRight';
+  }
+
+  static String _toAscii(String input) {
+    final buf = StringBuffer();
+    for (final r in input.runes) {
+      if (r >= 0x20 && r <= 0x7E) {
+        buf.writeCharCode(r);
+      } else {
+        buf.write(' ');
+      }
+    }
+    return buf.toString();
+  }
+
+  /// Sends 2 lines to the configured VFD display (debounced for fast POS taps).
+  void scheduleCustomerDisplayUpdate({
+    required String line1,
+    required String line2,
+    Duration? resetToWelcomeAfter,
+  }) {
+    if (!_vfdEnabled || _vfdPort == null || !_isAgentConnected) return;
+
+    _vfdWelcomeResetTimer?.cancel();
+    _vfdDebounceTimer?.cancel();
+    _isShowingPostPaymentHold = resetToWelcomeAfter != null;
+    _vfdDebounceTimer = Timer(const Duration(milliseconds: 60), () {
+      unawaited(sendCustomerDisplay(line1: line1, line2: line2));
+      if (resetToWelcomeAfter != null) {
+        _vfdWelcomeResetTimer = Timer(resetToWelcomeAfter, () {
+          _isShowingPostPaymentHold = false;
+          unawaited(showCustomerDisplayWelcome());
+        });
+      }
+    });
+  }
+
+  void showCustomerDisplayWelcomeIfIdle() {
+    if (_isShowingPostPaymentHold) return;
+    if (!_vfdEnabled || _vfdPort == null || !_isAgentConnected) return;
+    _vfdDebounceTimer?.cancel();
+    unawaited(showCustomerDisplayWelcome());
+  }
+
+  Future<bool> showCustomerDisplayWelcome() {
+    _isShowingPostPaymentHold = false;
+    return sendCustomerDisplay(
+      line1: _vfdWelcomeLine1.isEmpty ? 'WELCOME' : _vfdWelcomeLine1,
+      line2: _vfdWelcomeLine2,
+    );
+  }
+
+  Future<bool> testCustomerDisplay() {
+    return sendCustomerDisplay(
+      line1: formatDisplayRow('QORE POS DISPLAY', 'OK'),
+      line2: formatDisplayRow('TOTAL:', 'QAR 99.50'),
+      force: true,
+    );
+  }
+
+  Future<bool> sendCustomerDisplay({
+    required String line1,
+    required String line2,
+    bool force = false,
+  }) async {
+    if (!force && !_vfdEnabled) return false;
+    final port = _vfdPort?.trim();
+    if (port == null || port.isEmpty) return false;
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$kDefaultAgentUrl/customer-display'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'port': port,
+              'baudRate': _vfdBaudRate,
+              'protocol': _vfdProtocol,
+              'line1': _toAscii(line1),
+              'line2': _toAscii(line2),
+            }),
+          )
+          .timeout(const Duration(seconds: 3));
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('⚠️ [PrinterConfigService] Customer display write error: $e');
+      return false;
+    }
   }
 }

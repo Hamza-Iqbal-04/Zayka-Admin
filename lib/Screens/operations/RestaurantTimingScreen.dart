@@ -607,16 +607,24 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     if (_isLoading) {
       return const SizedBox.shrink();
     }
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final colors = context.appColors;
 
     return Semantics(
       label: 'Kitchen Operations. Estimated time is $_preparationTime minutes. '
           'Use slider to adjust between $_minEstimatedTime and $_maxEstimatedTime minutes.',
       child: Card(
+        color: colors.surface,
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        elevation: 2,
+        elevation: isDark ? 0 : 2,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: Colors.orange.shade200, width: 1),
+          side: BorderSide(
+            color: isDark
+                ? Colors.orange.withValues(alpha: 0.45)
+                : Colors.orange.shade200,
+            width: 1,
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -628,11 +636,16 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.orange.shade50,
+                      color: isDark
+                          ? Colors.orange.withValues(alpha: 0.16)
+                          : Colors.orange.shade50,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Icon(Icons.restaurant,
-                        color: Colors.orange.shade700, size: 20),
+                        color: isDark
+                            ? Colors.orange.shade300
+                            : Colors.orange.shade700,
+                        size: 20),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -641,16 +654,17 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                       children: [
                         Text(
                           '${context.industryStrings.business} Operations',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 16,
-                            color: Colors.black87,
+                            color: colors.textPrimary,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        const Text(
+                        Text(
                           'Adjust estimated time during busy hours',
-                          style: TextStyle(fontSize: 12, color: Colors.grey),
+                          style: TextStyle(
+                              fontSize: 12, color: colors.textSecondary),
                         ),
                       ],
                     ),
@@ -669,15 +683,15 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
               const SizedBox(height: 20),
               Row(
                 children: [
-                  const Icon(Icons.timer_outlined,
-                      size: 18, color: Colors.grey),
+                  Icon(Icons.timer_outlined,
+                      size: 18, color: colors.textSecondary),
                   const SizedBox(width: 8),
-                  const Text(
+                  Text(
                     'Estimated Time:',
                     style: TextStyle(
                       fontWeight: FontWeight.w500,
                       fontSize: 14,
-                      color: Colors.black87,
+                      color: colors.textPrimary,
                     ),
                   ),
                   const Spacer(),
@@ -687,7 +701,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: Icon(Icons.edit,
-                          size: 14, color: Colors.orange.shade600),
+                          size: 14,
+                          color: isDark
+                              ? Colors.orange.shade300
+                              : Colors.orange.shade600),
                     ),
                   // Tappable badge for direct input
                   Semantics(
@@ -703,13 +720,23 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                         decoration: BoxDecoration(
                           // Red tint for high values (warning zone)
                           color: _preparationTime >= _warningThreshold
-                              ? Colors.red.shade100
-                              : Colors.orange.shade100,
+                              ? (isDark
+                                  ? Colors.red.withValues(alpha: 0.2)
+                                  : Colors.red.shade100)
+                              : (isDark
+                                  ? Colors.orange.withValues(alpha: 0.2)
+                                  : Colors.orange.shade100),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
                             color: _preparationTime >= _warningThreshold
-                                ? Colors.red.shade300
-                                : Colors.orange.shade300,
+                                ? (isDark
+                                    ? Colors.red.shade400
+                                        .withValues(alpha: 0.5)
+                                    : Colors.red.shade300)
+                                : (isDark
+                                    ? Colors.orange.shade400
+                                        .withValues(alpha: 0.5)
+                                    : Colors.orange.shade300),
                             width: 1,
                           ),
                         ),
@@ -722,8 +749,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                                 fontWeight: FontWeight.bold,
                                 fontSize: 14,
                                 color: _preparationTime >= _warningThreshold
-                                    ? Colors.red.shade800
-                                    : Colors.orange.shade800,
+                                    ? (isDark
+                                        ? Colors.red.shade200
+                                        : Colors.red.shade800)
+                                    : (isDark
+                                        ? Colors.orange.shade200
+                                        : Colors.orange.shade800),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -731,8 +762,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                               Icons.edit_outlined,
                               size: 12,
                               color: _preparationTime >= _warningThreshold
-                                  ? Colors.red.shade600
-                                  : Colors.orange.shade600,
+                                  ? (isDark
+                                      ? Colors.red.shade300
+                                      : Colors.red.shade600)
+                                  : (isDark
+                                      ? Colors.orange.shade300
+                                      : Colors.orange.shade600),
                             ),
                           ],
                         ),
@@ -749,8 +784,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                       ? Colors.red.shade400
                       : Colors.orange,
                   inactiveTrackColor: _preparationTime >= _warningThreshold
-                      ? Colors.red.shade100
-                      : Colors.orange.shade100,
+                      ? (isDark
+                          ? Colors.red.withValues(alpha: 0.25)
+                          : Colors.red.shade100)
+                      : (isDark
+                          ? Colors.orange.withValues(alpha: 0.25)
+                          : Colors.orange.shade100),
                   thumbColor: _preparationTime >= _warningThreshold
                       ? Colors.red.shade700
                       : Colors.orange.shade700,
@@ -798,10 +837,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   children: [
                     Text('$_minEstimatedTime min',
                         style: TextStyle(
-                            fontSize: 11, color: Colors.grey.shade600)),
+                            fontSize: 11, color: colors.textMuted)),
                     Text('$_maxEstimatedTime min',
                         style: TextStyle(
-                            fontSize: 11, color: Colors.grey.shade600)),
+                            fontSize: 11, color: colors.textMuted)),
                   ],
                 ),
               ),
@@ -812,13 +851,12 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Row(
                     children: [
-                      Icon(Icons.history,
-                          size: 14, color: Colors.grey.shade500),
+                      Icon(Icons.history, size: 14, color: colors.textMuted),
                       const SizedBox(width: 6),
                       Text(
                         'Last updated: ${_formatLastUpdated(_estimatedTimeLastUpdatedAt!)}',
                         style: TextStyle(
-                            fontSize: 11, color: Colors.grey.shade600),
+                            fontSize: 11, color: colors.textMuted),
                       ),
                     ],
                   ),
@@ -826,19 +864,29 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
+                  color: isDark
+                      ? colors.info.withValues(alpha: 0.14)
+                      : Colors.blue.shade50,
+                  border: Border.all(
+                    color: isDark
+                        ? colors.info.withValues(alpha: 0.35)
+                        : Colors.blue.shade100,
+                  ),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
                   children: [
                     Icon(Icons.info_outline,
-                        size: 16, color: Colors.blue.shade700),
+                        size: 16,
+                        color: isDark ? colors.info : Colors.blue.shade700),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'This affects delivery time estimates shown to customers',
                         style: TextStyle(
-                            fontSize: 11, color: Colors.blue.shade700),
+                          fontSize: 11,
+                          color: isDark ? colors.info : Colors.blue.shade700,
+                        ),
                       ),
                     ),
                   ],
@@ -927,7 +975,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
               const SizedBox(height: 12),
               Text(
                 'Enter a value between $_minEstimatedTime and $_maxEstimatedTime minutes.',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.appColors.textSecondary,
+                ),
               ),
             ],
           ),
@@ -1167,6 +1218,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
     final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Column(
       children: [
@@ -1179,16 +1231,24 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
           if (_hasUnsavedChanges)
             Container(
               width: double.infinity,
-              color: Colors.orange.shade50,
+              color: isDark
+                  ? Colors.orange.withValues(alpha: 0.16)
+                  : Colors.orange.shade50,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Row(
                 children: [
-                  Icon(Icons.edit_note, size: 18, color: Colors.orange[700]),
+                  Icon(Icons.edit_note,
+                      size: 18,
+                      color:
+                          isDark ? Colors.orange.shade300 : Colors.orange[700]),
                   const SizedBox(width: 8),
                   Text(
                     'You have unsaved changes',
                     style: TextStyle(
-                        color: Colors.orange[700], fontWeight: FontWeight.w500),
+                        color: isDark
+                            ? Colors.orange.shade300
+                            : Colors.orange[700],
+                        fontWeight: FontWeight.w500),
                   ),
                 ],
               ),
@@ -1235,21 +1295,21 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                 onPressed:
                     _isSaving || !_hasUnsavedChanges ? null : _saveTimings,
                 icon: _isSaving
-                    ? const SizedBox(
+                    ? SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: Colors.white,
+                          color: colors.onPrimary,
                         ),
                       )
                     : const Icon(Icons.save_outlined),
                 label: Text(_isSaving ? 'Saving...' : 'Save Timing Changes'),
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF8AB4F8),
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: Colors.grey.shade300,
-                  disabledForegroundColor: Colors.grey.shade600,
+                  backgroundColor: colors.primary,
+                  foregroundColor: colors.onPrimary,
+                  disabledBackgroundColor: colors.surfaceSubtle,
+                  disabledForegroundColor: colors.textMuted,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -1303,60 +1363,58 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
 
   Widget _buildBranchHeader(
       UserScopeService userScope, BranchFilterService branchFilter) {
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: Colors.white,
-        border: Border(bottom: BorderSide(color: Colors.grey.shade200)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.02),
-            offset: const Offset(0, 2),
-            blurRadius: 4,
-          ),
-        ],
+        color: colors.surface,
+        border: Border(bottom: BorderSide(color: colors.border)),
+        boxShadow: colors.panelShadow(blur: 4, y: 2),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'MANAGING BRANCH',
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.bold,
-              color: Colors.grey,
+              color: colors.textMuted,
               letterSpacing: 1.1,
             ),
           ),
           const SizedBox(height: 8),
           InkWell(
             onTap: _changeBranch,
+            borderRadius: BorderRadius.circular(12),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.deepPurple.shade50,
+                color: colors.primary.withValues(alpha: isDark ? 0.14 : 0.08),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.deepPurple.shade100),
+                border: Border.all(
+                  color: colors.primary.withValues(alpha: isDark ? 0.35 : 0.22),
+                ),
               ),
               child: Row(
                 children: [
-                  Icon(Icons.store,
-                      color: Colors.deepPurple.shade700, size: 20),
+                  Icon(Icons.store, color: colors.primary, size: 20),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       branchFilter
                           .getBranchName(_selectedBranchId ?? 'Select Branch'),
                       style: TextStyle(
-                        color: Colors.deepPurple.shade900,
+                        color: colors.textPrimary,
                         fontWeight: FontWeight.bold,
                         fontSize: 16,
                       ),
                     ),
                   ),
-                  Icon(Icons.swap_horiz,
-                      color: Colors.deepPurple.shade700, size: 20),
+                  Icon(Icons.swap_horiz, color: colors.primary, size: 20),
                 ],
               ),
             ),
@@ -1367,21 +1425,23 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   }
 
   Widget _buildBulkActions() {
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Container(
       width: double.infinity,
-      color: Colors.deepPurple.shade50,
+      color: colors.primary.withValues(alpha: isDark ? 0.12 : 0.08),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const Text("Quick Actions",
+          Text("Quick Actions",
               style: TextStyle(
-                  color: Color(0xFF8AB4F8), fontWeight: FontWeight.bold)),
+                  color: colors.primary, fontWeight: FontWeight.bold)),
           TextButton.icon(
             icon: const Icon(Icons.copy_all, size: 18),
             label: const Text("Apply Monday to All"),
-            style:
-                TextButton.styleFrom(foregroundColor: const Color(0xFF8AB4F8)),
+            style: TextButton.styleFrom(foregroundColor: colors.primary),
             onPressed: _copyMondayToAll,
           ),
         ],
@@ -1394,15 +1454,18 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
     final bool isOpen = dayData['isOpen'] ?? false;
     final List slots = dayData['slots'] ?? [];
     final String? validationError = _validateSlots(day);
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Card(
+      color: colors.surface,
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      elevation: 2,
+      elevation: isDark ? 0 : 2,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: validationError != null
             ? const BorderSide(color: Colors.orange, width: 2)
-            : BorderSide.none,
+            : BorderSide(color: colors.border),
       ),
       child: Theme(
         data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
@@ -1415,7 +1478,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                 day.toUpperCase(),
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  color: isOpen ? Colors.black87 : Colors.grey,
+                  color: isOpen ? colors.textPrimary : colors.textMuted,
                   fontSize: 15,
                 ),
               ),
@@ -1424,12 +1487,19 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: Icon(Icons.warning_amber,
-                      size: 18, color: Colors.orange[700]),
+                      size: 18,
+                      color: isDark
+                          ? Colors.orange.shade300
+                          : Colors.orange[700]),
                 ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: isOpen ? Colors.green.shade100 : Colors.grey.shade200,
+                  color: isOpen
+                      ? (isDark
+                          ? colors.success.withValues(alpha: 0.18)
+                          : Colors.green.shade100)
+                      : colors.surfaceSubtle,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -1437,8 +1507,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.bold,
-                    color:
-                        isOpen ? Colors.green.shade800 : Colors.grey.shade600,
+                    color: isOpen
+                        ? (isDark ? colors.success : Colors.green.shade800)
+                        : colors.textMuted,
                   ),
                 ),
               ),
@@ -1492,17 +1563,25 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(8),
-                      color: Colors.orange.shade50,
+                      color: isDark
+                          ? Colors.orange.withValues(alpha: 0.16)
+                          : Colors.orange.shade50,
                       child: Row(
                         children: [
                           Icon(Icons.warning,
-                              size: 16, color: Colors.orange[700]),
+                              size: 16,
+                              color: isDark
+                                  ? Colors.orange.shade300
+                                  : Colors.orange[700]),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               validationError,
                               style: TextStyle(
-                                  color: Colors.orange[700], fontSize: 12),
+                                  color: isDark
+                                      ? Colors.orange.shade300
+                                      : Colors.orange[700],
+                                  fontSize: 12),
                             ),
                           ),
                         ],
@@ -1545,6 +1624,9 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
   }
 
   Widget _buildSlotRow(String day, int index, Map slot, int totalSlots) {
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: InkWell(
@@ -1553,16 +1635,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
         child: Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: Colors.grey.shade200),
+            color: colors.surfaceRaised,
+            border: Border.all(color: colors.border),
             borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.02),
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
+            boxShadow: colors.panelShadow(blur: 4, y: 2),
           ),
           child: Row(
             children: [
@@ -1570,14 +1646,14 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                 width: 28,
                 height: 28,
                 decoration: BoxDecoration(
-                  color: Colors.deepPurple.shade50,
+                  color: colors.primary.withValues(alpha: isDark ? 0.16 : 0.1),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Center(
                   child: Text(
                     '${index + 1}',
-                    style: const TextStyle(
-                      color: Color(0xFF8AB4F8),
+                    style: TextStyle(
+                      color: colors.primary,
                       fontWeight: FontWeight.bold,
                       fontSize: 13,
                     ),
@@ -1591,10 +1667,10 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                   children: [
                     Text(
                       '${_formatTimeForDisplay(context, slot['open'] ?? '09:00')} - ${_formatTimeForDisplay(context, slot['close'] ?? '22:00')}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 15,
-                        color: Colors.black87,
+                        color: colors.textPrimary,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -1602,7 +1678,7 @@ class _RestaurantTimingScreenState extends State<RestaurantTimingScreen> {
                       'Staff: ${slot['staffCount'] ?? 4} / Required: ${slot['requiredStaff'] ?? 4}',
                       style: TextStyle(
                         fontSize: 12,
-                        color: Colors.grey.shade600,
+                        color: colors.textSecondary,
                       ),
                     ),
                   ],

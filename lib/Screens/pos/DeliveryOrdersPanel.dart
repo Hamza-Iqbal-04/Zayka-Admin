@@ -330,6 +330,8 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   List<AggregatorConfig> _aggregatorConfigs = const [];
   bool _isGridView = false;
   final Set<String> _failedAssets = {};
+  final ScrollController _gridScrollController = ScrollController();
+  final ScrollController _listScrollController = ScrollController();
 
   @override
   void initState() {
@@ -365,6 +367,8 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
   void dispose() {
     _aggregatorConfigSubscription?.cancel();
     _tabController.dispose();
+    _gridScrollController.dispose();
+    _listScrollController.dispose();
     super.dispose();
   }
 
@@ -993,61 +997,79 @@ class _DeliveryOrdersPanelState extends State<DeliveryOrdersPanel>
               builder: (context, gridConstraints) {
                 final cols = gridConstraints.maxWidth < 680 ? 2 : 3;
                 final ratio = gridConstraints.maxWidth < 680 ? 1.08 : 1.15;
-                return GridView.builder(
-                  padding: EdgeInsets.all(cols == 2 ? 12 : 16),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: cols,
-                    crossAxisSpacing: 10,
-                    mainAxisSpacing: 10,
-                    childAspectRatio: ratio,
-                  ),
-                  itemCount: orders.length,
-                  itemBuilder: (context, index) {
-                    final doc = orders[index];
-                    final data = doc.data();
-                    final isSelected = _selectedOrderId == doc.id;
+                return Scrollbar(
+                  controller: _gridScrollController,
+                  thumbVisibility: true,
+                  interactive: true,
+                  thickness: 10,
+                  radius: const Radius.circular(8),
+                  child: GridView.builder(
+                    controller: _gridScrollController,
+                    primary: false,
+                    padding: EdgeInsets.all(cols == 2 ? 12 : 16),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: cols,
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 10,
+                      childAspectRatio: ratio,
+                    ),
+                    itemCount: orders.length,
+                    itemBuilder: (context, index) {
+                      final doc = orders[index];
+                      final data = doc.data();
+                      final isSelected = _selectedOrderId == doc.id;
 
-                    return InkWell(
-                      onTap: () => setState(() {
-                        _selectedOrderId = doc.id;
-                        _selectedOrderDoc = doc;
-                      }),
-                      child: _DeliveryOrderGridCard(
-                        orderId: doc.id,
-                        data: data,
-                        aggregatorConfigs: _aggregatorConfigs,
-                        isSelected: isSelected,
-                      ),
-                    );
-                  },
+                      return InkWell(
+                        onTap: () => setState(() {
+                          _selectedOrderId = doc.id;
+                          _selectedOrderDoc = doc;
+                        }),
+                        child: _DeliveryOrderGridCard(
+                          orderId: doc.id,
+                          data: data,
+                          aggregatorConfigs: _aggregatorConfigs,
+                          isSelected: isSelected,
+                        ),
+                      );
+                    },
+                  ),
                 );
               },
             ),
           );
         } else {
           listContent = Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: orders.length,
-              itemBuilder: (context, index) {
-                final doc = orders[index];
-                final data = doc.data();
-                final isSelected = _selectedOrderId == doc.id;
+            child: Scrollbar(
+              controller: _listScrollController,
+              thumbVisibility: true,
+              interactive: true,
+              thickness: 10,
+              radius: const Radius.circular(8),
+              child: ListView.builder(
+                controller: _listScrollController,
+                primary: false,
+                padding: const EdgeInsets.all(16),
+                itemCount: orders.length,
+                itemBuilder: (context, index) {
+                  final doc = orders[index];
+                  final data = doc.data();
+                  final isSelected = _selectedOrderId == doc.id;
 
-                return InkWell(
-                  onTap: () => setState(() {
-                    _selectedOrderId = doc.id;
-                    _selectedOrderDoc = doc;
-                  }),
-                  child: _DeliveryOrderCard(
-                    orderId: doc.id,
-                    data: data,
-                    branchIds: effectiveBranchIds,
-                    aggregatorConfigs: _aggregatorConfigs,
-                    isSelected: isSelected,
-                  ),
-                );
-              },
+                  return InkWell(
+                    onTap: () => setState(() {
+                      _selectedOrderId = doc.id;
+                      _selectedOrderDoc = doc;
+                    }),
+                    child: _DeliveryOrderCard(
+                      orderId: doc.id,
+                      data: data,
+                      branchIds: effectiveBranchIds,
+                      aggregatorConfigs: _aggregatorConfigs,
+                      isSelected: isSelected,
+                    ),
+                  );
+                },
+              ),
             ),
           );
         }
@@ -1703,6 +1725,9 @@ class _OrderDetailViewState extends State<_OrderDetailView> {
                 child: Scrollbar(
                   controller: _scrollController,
                   thumbVisibility: true,
+                  interactive: true,
+                  thickness: 10,
+                  radius: const Radius.circular(8),
                   child: SingleChildScrollView(
                     controller: _scrollController,
                     padding: const EdgeInsets.all(24),

@@ -82,9 +82,13 @@ class PosCartPanel extends StatefulWidget {
 
 class _PosCartPanelState extends State<PosCartPanel> {
   bool _isProcessingDeletion = false;
+  final ScrollController _cartScrollController = ScrollController();
+  final ScrollController _emptyCartScrollController = ScrollController();
 
   @override
   void dispose() {
+    _cartScrollController.dispose();
+    _emptyCartScrollController.dispose();
     _CartQuantityFlushRegistry.clearScope('default');
     super.dispose();
   }
@@ -110,54 +114,72 @@ class _PosCartPanelState extends State<PosCartPanel> {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     if (!hasItems) {
-                      return SingleChildScrollView(
-                        child: ConstrainedBox(
-                          constraints:
-                              BoxConstraints(minHeight: constraints.maxHeight),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _buildOrderTypeSelector(context, pos),
-                                  const Divider(height: 1),
-                                  _buildCustomerInfo(context, pos),
-                                  const Divider(height: 1),
-                                ],
-                              ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 32),
-                                child: _buildEmptyCart(),
-                              ),
-                              const SizedBox(height: 8),
-                            ],
+                      return Scrollbar(
+                        controller: _emptyCartScrollController,
+                        thumbVisibility: true,
+                        interactive: true,
+                        thickness: 10,
+                        radius: const Radius.circular(8),
+                        child: SingleChildScrollView(
+                          controller: _emptyCartScrollController,
+                          primary: false,
+                          child: ConstrainedBox(
+                            constraints:
+                                BoxConstraints(minHeight: constraints.maxHeight),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _buildOrderTypeSelector(context, pos),
+                                    const Divider(height: 1),
+                                    _buildCustomerInfo(context, pos),
+                                    const Divider(height: 1),
+                                  ],
+                                ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 32),
+                                  child: _buildEmptyCart(),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                            ),
                           ),
                         ),
                       );
                     }
 
-                    return ListView(
-                      padding: EdgeInsets.zero,
-                      children: [
-                        // ── Order Type Selector ──
-                        _buildOrderTypeSelector(context, pos),
-                        const Divider(height: 1),
+                    return Scrollbar(
+                      controller: _cartScrollController,
+                      thumbVisibility: true,
+                      interactive: true,
+                      thickness: 10,
+                      radius: const Radius.circular(8),
+                      child: ListView(
+                        controller: _cartScrollController,
+                        primary: false,
+                        padding: EdgeInsets.zero,
+                        children: [
+                          // ── Order Type Selector ──
+                          _buildOrderTypeSelector(context, pos),
+                          const Divider(height: 1),
 
-                        // ── Table / Customer Info + Clear Cart ──
-                        _buildCustomerInfo(context, pos),
-                        const Divider(height: 1),
+                          // ── Table / Customer Info + Clear Cart ──
+                          _buildCustomerInfo(context, pos),
+                          const Divider(height: 1),
 
-                        // ── Cart Header with item count ──
-                        _buildCartHeader(context, pos),
+                          // ── Cart Header with item count ──
+                          _buildCartHeader(context, pos),
 
-                        // ── Cart Items (Partitioned) ──
-                        ..._buildPartitionedCartItemWidgets(context, pos),
+                          // ── Cart Items (Partitioned) ──
+                          ..._buildPartitionedCartItemWidgets(context, pos),
 
-                        // ── Order Summary ──
-                        _buildOrderSummary(pos),
-                      ],
+                          // ── Order Summary ──
+                          _buildOrderSummary(pos),
+                        ],
+                      ),
                     );
                   },
                 ),

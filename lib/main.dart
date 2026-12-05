@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'core/app_scroll_behavior.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
@@ -640,6 +641,7 @@ class MyApp extends StatelessWidget {
         final lightColors = AppThemeColors.light(primary);
         final darkColors = AppThemeColors.dark(primary);
         return MaterialApp(
+          scrollBehavior: const AppScrollBehavior(),
           themeMode: themeService.isDarkMode ? ThemeMode.dark : ThemeMode.light,
           navigatorKey: navigatorKey,
           scaffoldMessengerKey: reportExportMessengerKey,
@@ -709,6 +711,11 @@ class MyApp extends StatelessWidget {
             drawerTheme: DrawerThemeData(
               backgroundColor: lightColors.surface,
               surfaceTintColor: Colors.transparent,
+            ),
+            scrollbarTheme: const ScrollbarThemeData(
+              minThumbLength: 48,
+              radius: Radius.circular(8),
+              interactive: true,
             ),
             dialogTheme: DialogThemeData(
               backgroundColor: lightColors.surface,
@@ -870,6 +877,11 @@ class MyApp extends StatelessWidget {
             drawerTheme: DrawerThemeData(
               backgroundColor: darkColors.surface,
               surfaceTintColor: Colors.transparent,
+            ),
+            scrollbarTheme: const ScrollbarThemeData(
+              minThumbLength: 48,
+              radius: Radius.circular(8),
+              interactive: true,
             ),
             dialogTheme: DialogThemeData(
               backgroundColor: darkColors.surface,

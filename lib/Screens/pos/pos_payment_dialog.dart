@@ -21,6 +21,7 @@ import '../../services/wallet/wallet_service.dart';
 import '../../services/wallet/wallet_pos_payment_settlement.dart';
 import '../../theme/app_theme_tokens.dart';
 import '../../utils/app_logger.dart';
+import '../../core/app_scroll_behavior.dart';
 import 'itemized_split_bill_dialog.dart';
 
 enum _BillPaymentMode { fullBill, splitBill }
@@ -124,6 +125,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
   List<_BillShare> _shares = [];
   int _selectedShareIndex = 0;
   List<TextEditingController> _guestNameControllers = [];
+  final ScrollController _paymentInfoScrollController = ScrollController();
 
   AppThemeColors get _colors => context.appColors;
 
@@ -209,6 +211,7 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
     _walletNameController.dispose();
     _walletRedeemController.dispose();
     _walletCashTenderController.dispose();
+    _paymentInfoScrollController.dispose();
     _walletLookupDebounce?.cancel();
     // C3 & E2 FIX: Ensure wallet holds are released with retries and logging
     if (!_isSuccess &&
@@ -937,51 +940,63 @@ class _PosPaymentDialogState extends State<PosPaymentDialog> {
           _buildHeader(),
           const SizedBox(height: 24),
           Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildDetailedInvoiceCard(),
-                  const SizedBox(height: 20),
-                  if (widget.existingTableTotal > 0) ...[
-                    _buildExistingOrderBreakdown(),
-                    const SizedBox(height: 16),
-                  ],
-                  _buildTotalDueCard(),
-                  const SizedBox(height: 20),
-                  _buildPaymentModeToggle(),
-                  const SizedBox(height: 20),
-                  if (_isSplitBill) ...[
-                    _buildSplitControls(),
-                    const SizedBox(height: 16),
-                    _buildSplitProgressCard(),
-                    const SizedBox(height: 16),
-                    _buildSharesList(),
-                    const SizedBox(height: 20),
-                  ],
-                  if (!_isSplitBill || !_allSharesCollected) ...[
-                    Text(
-                      _isSplitBill && _selectedUnpaidShareIndex >= 0
-                          ? '${_shares[_selectedUnpaidShareIndex].label} Payment Method'
-                          : 'Payment Method',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _textMuted,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildPaymentMethodSelector(),
-                    const SizedBox(height: 16),
-                    if (_isWalletMethod) ...[
-                      _buildWalletCard(),
-                      const SizedBox(height: 16),
+            child: ScrollConfiguration(
+              behavior: const PosTouchScrollBehavior(),
+              child: Scrollbar(
+                controller: _paymentInfoScrollController,
+                thumbVisibility: true,
+                interactive: true,
+                thickness: 10,
+                radius: const Radius.circular(8),
+                child: SingleChildScrollView(
+                  controller: _paymentInfoScrollController,
+                  primary: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildDetailedInvoiceCard(),
+                      const SizedBox(height: 20),
+                      if (widget.existingTableTotal > 0) ...[
+                        _buildExistingOrderBreakdown(),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildTotalDueCard(),
+                      const SizedBox(height: 20),
+                      _buildPaymentModeToggle(),
+                      const SizedBox(height: 20),
+                      if (_isSplitBill) ...[
+                        _buildSplitControls(),
+                        const SizedBox(height: 16),
+                        _buildSplitProgressCard(),
+                        const SizedBox(height: 16),
+                        _buildSharesList(),
+                        const SizedBox(height: 20),
+                      ],
+                      if (!_isSplitBill || !_allSharesCollected) ...[
+                        Text(
+                          _isSplitBill && _selectedUnpaidShareIndex >= 0
+                              ? '${_shares[_selectedUnpaidShareIndex].label} Payment Method'
+                              : 'Payment Method',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _textMuted,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        _buildPaymentMethodSelector(),
+                        const SizedBox(height: 16),
+                        if (_isWalletMethod) ...[
+                          _buildWalletCard(),
+                          const SizedBox(height: 16),
+                        ],
+                        _buildCurrentCollectionCard(),
+                      ] else
+                        _buildSplitReadyCard(),
                     ],
-                    _buildCurrentCollectionCard(),
-                  ] else
-                    _buildSplitReadyCard(),
-                ],
+                  ),
+                ),
               ),
             ),
           ),

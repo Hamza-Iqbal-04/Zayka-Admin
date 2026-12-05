@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 const int kAgentPort = 18888;
-const String kAgentVersion = '2.0.0';
+const String kAgentVersion = '2.1.0';
 const String kServiceName = 'QoreHardware';
 
 void _log(String line) {
@@ -157,6 +158,54 @@ void _handleRequest(HttpRequest request) async {
       // ESC p m t1 t2: Kick drawer pin 0 (Pin 2) or pin 1 (Pin 5) with 50ms pulse
       final success = await _sendRawBytesToPrinter(printerName, Uint8List.fromList([0x1B, 0x70, pinByte, 0x19, 0xFA]));
       _sendJson(response, {'status': success ? 'ok' : 'error'});
+      return;
+    }
+
+    if (request.method == 'GET' && path == '/serial-ports') {
+      final ports = await _getWindowsSerialPorts();
+      _sendJson(response, {
+        'status': 'ok',
+        'ports': ports,
+      });
+      return;
+    }
+
+    if (request.method == 'POST' && path == '/customer-display') {
+      final body = await utf8.decodeStream(request);
+      final jsonMap = jsonDecode(body) as Map<String, dynamic>;
+      final port = (jsonMap['port'] as String? ?? '').trim().toUpperCase();
+      final baudRate = (jsonMap['baudRate'] as num?)?.toInt() ?? 9600;
+      final protocol = (jsonMap['protocol'] as String? ?? 'escpos').trim().toLowerCase();
+      final line1 = (jsonMap['line1'] as String? ?? '');
+      final line2 = (jsonMap['line2'] as String? ?? '');
+
+      if (!RegExp(r'^COM\d{1,3}$').hasMatch(port)) {
+        _sendJson(
+          response,
+          {'status': 'error', 'message': 'Invalid COM port "$port"'},
+          status: HttpStatus.badRequest,
+        );
+        return;
+      }
+
+      final payload = _encodeVfdDisplayPayload(
+        line1: line1,
+        line2: line2,
+        protocol: protocol,
+      );
+      final ok = _sendBytesToSerialPort(
+        port: port,
+        baudRate: baudRate,
+        bytes: payload,
+      );
+      _sendJson(
+        response,
+        {
+          'status': ok ? 'ok' : 'error',
+          if (!ok) 'message': 'Failed to write to $port',
+        },
+        status: ok ? HttpStatus.ok : HttpStatus.internalServerError,
+      );
       return;
     }
 
@@ -541,3 +590,295 @@ if ($success) {
     exit 1
 }
 ''';
+
+// ── 2-Line VFD Customer Pole Display (Windows COM/Serial) ──────────────────
+
+Future<List<Map<String, String>>> _getWindowsSerialPorts() async {
+  final results = <Map<String, String>>[];
+  if (!Platform.isWindows) return results;
+
+  try {
+    const ps = r'''
+$names = @{}
+try {
+  Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\((COM\d+)\)' } | ForEach-Object {
+    if ($_.Name -match '\((COM\d+)\)') {
+      $names[$matches[1].ToUpper()] = $_.Name
+    }
+  }
+} catch {}
+$ports = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object -Unique
+$out = @()
+foreach ($p in $ports) {
+  $u = $p.ToUpper()
+  $label = if ($names.ContainsKey($u)) { $names[$u] } else { $u }
+  $out += @{ port = $u; label = $label }
+}
+if ($out.Count -eq 0) { '[]' } else { $out | ConvertTo-Json -Compress }
+''';
+    final res = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      ps,
+    ]);
+    if (res.exitCode == 0) {
+      final rawText = (res.stdout as String).trim();
+      if (rawText.isNotEmpty) {
+        final decoded = jsonDecode(rawText);
+        final list = decoded is List ? decoded : [decoded];
+        for (final item in list) {
+          if (item is Map) {
+            final port = (item['port'] ?? '').toString().trim().toUpperCase();
+            final label = (item['label'] ?? port).toString().trim();
+            if (port.isNotEmpty) {
+              results.add({'port': port, 'label': label});
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {
+    _log('Error querying serial ports: $e');
+  }
+
+  return results;
+}
+
+List<int> _sanitizeVfdLine(String text, {int width = 20}) {
+  final codes = <int>[];
+  for (final rune in text.runes) {
+    if (codes.length >= width) break;
+    if (rune >= 0x20 && rune <= 0x7E) {
+      codes.add(rune);
+    } else if (rune == 0x09) {
+      codes.add(0x20);
+    } else {
+      codes.add(0x20);
+    }
+  }
+  while (codes.length < width) {
+    codes.add(0x20);
+  }
+  return codes;
+}
+
+Uint8List _encodeVfdDisplayPayload({
+  required String line1,
+  required String line2,
+  required String protocol,
+}) {
+  final l1 = _sanitizeVfdLine(line1, width: 20);
+  final l2 = _sanitizeVfdLine(line2, width: 20);
+
+  if (protocol == 'cd5220') {
+    return Uint8List.fromList([
+      0x1B, 0x51, 0x41, ...l1, 0x0D,
+      0x1B, 0x51, 0x42, ...l2, 0x0D,
+    ]);
+  }
+
+  // Standard ESC/POS 20x2 VFD: Clear & Home (0x0C) + 40 ASCII chars
+  return Uint8List.fromList([0x0C, ...l1, ...l2]);
+}
+
+final class _Dcb extends Struct {
+  @Uint32()
+  external int dcbLength;
+  @Uint32()
+  external int baudRate;
+  @Uint32()
+  external int flags;
+  @Uint16()
+  external int wReserved;
+  @Uint16()
+  external int xonLim;
+  @Uint16()
+  external int xoffLim;
+  @Uint8()
+  external int byteSize;
+  @Uint8()
+  external int parity;
+  @Uint8()
+  external int stopBits;
+  @Int8()
+  external int xonChar;
+  @Int8()
+  external int xoffChar;
+  @Int8()
+  external int errorChar;
+  @Int8()
+  external int eofChar;
+  @Int8()
+  external int evtChar;
+  @Uint16()
+  external int wReserved1;
+}
+
+final class _CommTimeouts extends Struct {
+  @Uint32()
+  external int readIntervalTimeout;
+  @Uint32()
+  external int readTotalTimeoutMultiplier;
+  @Uint32()
+  external int readTotalTimeoutConstant;
+  @Uint32()
+  external int writeTotalTimeoutMultiplier;
+  @Uint32()
+  external int writeTotalTimeoutConstant;
+}
+
+typedef _GetProcessHeapNative = IntPtr Function();
+typedef _GetProcessHeapDart = int Function();
+
+typedef _HeapAllocNative = Pointer<Void> Function(
+    IntPtr hHeap, Uint32 dwFlags, IntPtr dwBytes);
+typedef _HeapAllocDart = Pointer<Void> Function(
+    int hHeap, int dwFlags, int dwBytes);
+
+typedef _HeapFreeNative = Int32 Function(
+    IntPtr hHeap, Uint32 dwFlags, Pointer<Void> lpMem);
+typedef _HeapFreeDart = int Function(
+    int hHeap, int dwFlags, Pointer<Void> lpMem);
+
+typedef _CreateFileWNative = IntPtr Function(
+  Pointer<Uint16> lpFileName,
+  Uint32 dwDesiredAccess,
+  Uint32 dwShareMode,
+  Pointer<Void> lpSecurityAttributes,
+  Uint32 dwCreationDisposition,
+  Uint32 dwFlagsAndAttributes,
+  IntPtr hTemplateFile,
+);
+typedef _CreateFileWDart = int Function(
+  Pointer<Uint16> lpFileName,
+  int dwDesiredAccess,
+  int dwShareMode,
+  Pointer<Void> lpSecurityAttributes,
+  int dwCreationDisposition,
+  int dwFlagsAndAttributes,
+  int hTemplateFile,
+);
+
+typedef _GetCommStateNative = Int32 Function(IntPtr hFile, Pointer<_Dcb> lpDcb);
+typedef _GetCommStateDart = int Function(int hFile, Pointer<_Dcb> lpDcb);
+
+typedef _SetCommStateNative = Int32 Function(IntPtr hFile, Pointer<_Dcb> lpDcb);
+typedef _SetCommStateDart = int Function(int hFile, Pointer<_Dcb> lpDcb);
+
+typedef _SetCommTimeoutsNative = Int32 Function(
+    IntPtr hFile, Pointer<_CommTimeouts> lpCommTimeouts);
+typedef _SetCommTimeoutsDart = int Function(
+    int hFile, Pointer<_CommTimeouts> lpCommTimeouts);
+
+typedef _WriteFileNative = Int32 Function(
+  IntPtr hFile,
+  Pointer<Uint8> lpBuffer,
+  Uint32 nNumberOfBytesToWrite,
+  Pointer<Uint32> lpNumberOfBytesWritten,
+  Pointer<Void> lpOverlapped,
+);
+typedef _WriteFileDart = int Function(
+  int hFile,
+  Pointer<Uint8> lpBuffer,
+  int nNumberOfBytesToWrite,
+  Pointer<Uint32> lpNumberOfBytesWritten,
+  Pointer<Void> lpOverlapped,
+);
+
+typedef _CloseHandleNative = Int32 Function(IntPtr hObject);
+typedef _CloseHandleDart = int Function(int hObject);
+
+bool _sendBytesToSerialPort({
+  required String port,
+  required int baudRate,
+  required Uint8List bytes,
+}) {
+  if (!Platform.isWindows) return false;
+  try {
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final getProcessHeap = kernel32
+        .lookupFunction<_GetProcessHeapNative, _GetProcessHeapDart>('GetProcessHeap');
+    final heapAlloc =
+        kernel32.lookupFunction<_HeapAllocNative, _HeapAllocDart>('HeapAlloc');
+    final heapFree =
+        kernel32.lookupFunction<_HeapFreeNative, _HeapFreeDart>('HeapFree');
+    final createFileW = kernel32
+        .lookupFunction<_CreateFileWNative, _CreateFileWDart>('CreateFileW');
+    final getCommState = kernel32
+        .lookupFunction<_GetCommStateNative, _GetCommStateDart>('GetCommState');
+    final setCommState = kernel32
+        .lookupFunction<_SetCommStateNative, _SetCommStateDart>('SetCommState');
+    final setCommTimeouts =
+        kernel32.lookupFunction<_SetCommTimeoutsNative, _SetCommTimeoutsDart>(
+            'SetCommTimeouts');
+    final writeFile =
+        kernel32.lookupFunction<_WriteFileNative, _WriteFileDart>('WriteFile');
+    final closeHandle = kernel32
+        .lookupFunction<_CloseHandleNative, _CloseHandleDart>('CloseHandle');
+
+    final heap = getProcessHeap();
+    final pathStr = r'\\.\' + port;
+    final pathUnits = pathStr.codeUnits;
+    final pathPtr = heapAlloc(heap, 8, (pathUnits.length + 1) * 2).cast<Uint16>();
+    final dcbPtr = heapAlloc(heap, 8, sizeOf<_Dcb>()).cast<_Dcb>();
+    final timeoutsPtr =
+        heapAlloc(heap, 8, sizeOf<_CommTimeouts>()).cast<_CommTimeouts>();
+    final bufPtr = heapAlloc(heap, 8, bytes.length).cast<Uint8>();
+    final writtenPtr = heapAlloc(heap, 8, 4).cast<Uint32>();
+
+    int handle = -1;
+    try {
+      for (int i = 0; i < pathUnits.length; i++) {
+        pathPtr[i] = pathUnits[i];
+      }
+      pathPtr[pathUnits.length] = 0;
+
+      // GENERIC_READ | GENERIC_WRITE = 0xC0000000, OPEN_EXISTING = 3
+      handle = createFileW(pathPtr, 0xC0000000, 0, nullptr, 3, 0, 0);
+      if (handle == -1 || handle == 0) {
+        _log('Serial open failed for $port (handle=$handle)');
+        return false;
+      }
+
+      dcbPtr.ref.dcbLength = sizeOf<_Dcb>();
+      if (getCommState(handle, dcbPtr) == 0) {
+        _log('GetCommState failed for $port');
+        return false;
+      }
+      dcbPtr.ref.baudRate = baudRate;
+      dcbPtr.ref.byteSize = 8;
+      dcbPtr.ref.parity = 0; // NOPARITY
+      dcbPtr.ref.stopBits = 0; // ONESTOPBIT
+      dcbPtr.ref.flags = (dcbPtr.ref.flags | 0x0001) & ~0x0002; // fBinary=1, fParity=0
+      if (setCommState(handle, dcbPtr) == 0) {
+        _log('SetCommState failed for $port');
+        return false;
+      }
+
+      timeoutsPtr.ref
+        ..readIntervalTimeout = 50
+        ..readTotalTimeoutMultiplier = 10
+        ..readTotalTimeoutConstant = 50
+        ..writeTotalTimeoutMultiplier = 10
+        ..writeTotalTimeoutConstant = 500;
+      setCommTimeouts(handle, timeoutsPtr);
+
+      bufPtr.asTypedList(bytes.length).setAll(0, bytes);
+      final ok = writeFile(handle, bufPtr, bytes.length, writtenPtr, nullptr) != 0;
+      return ok && writtenPtr.value == bytes.length;
+    } finally {
+      if (handle != -1 && handle != 0) {
+        closeHandle(handle);
+      }
+      heapFree(heap, 0, pathPtr.cast());
+      heapFree(heap, 0, dcbPtr.cast());
+      heapFree(heap, 0, timeoutsPtr.cast());
+      heapFree(heap, 0, bufPtr.cast());
+      heapFree(heap, 0, writtenPtr.cast());
+    }
+  } catch (e) {
+    _log('Serial write exception for $port: $e');
+    return false;
+  }
+}

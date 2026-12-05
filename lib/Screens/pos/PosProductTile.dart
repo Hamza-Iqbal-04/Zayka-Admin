@@ -19,6 +19,7 @@ class PosProductTile extends StatelessWidget {
   final Color? chinColor;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final bool touchOptimized;
 
   const PosProductTile({
     super.key,
@@ -33,6 +34,7 @@ class PosProductTile extends StatelessWidget {
     this.chinColor,
     required this.onTap,
     this.onLongPress,
+    this.touchOptimized = true,
   });
 
   @override
@@ -85,39 +87,34 @@ class PosProductTile extends StatelessWidget {
           dense: dense,
         );
 
-        return Tooltip(
-          message: !isAvailable && unavailableReason != null
-              ? unavailableReason!
-              : (isAvailable && onLongPress != null
-                  ? 'Hold for bulk order'
-                  : ''),
-          waitDuration: const Duration(seconds: 1),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: (isAvailable || !disableTapWhenUnavailable) ? onTap : null,
-              onLongPress: isAvailable ? onLongPress : null,
-              borderRadius: BorderRadius.circular(radius),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                decoration: BoxDecoration(
-                  color: isAvailable
-                      ? innerBg
-                      : innerBg.withValues(alpha: isDark ? 0.55 : 0.68),
-                  borderRadius: BorderRadius.circular(radius),
-                  border: Border.all(color: glassBorder),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          textHorizontalPadding,
-                          textTopPadding,
-                          textHorizontalPadding,
-                          textBottomPadding,
-                        ),
+        final tile = Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: (isAvailable || !disableTapWhenUnavailable) ? onTap : null,
+            onLongPress: isAvailable ? onLongPress : null,
+            hoverColor: touchOptimized ? Colors.transparent : null,
+            focusColor: touchOptimized ? Colors.transparent : null,
+            borderRadius: BorderRadius.circular(radius),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              decoration: BoxDecoration(
+                color: isAvailable
+                    ? innerBg
+                    : innerBg.withValues(alpha: isDark ? 0.55 : 0.68),
+                borderRadius: BorderRadius.circular(radius),
+                border: Border.all(color: glassBorder),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        textHorizontalPadding,
+                        textTopPadding,
+                        textHorizontalPadding,
+                        textBottomPadding,
+                      ),
                         child: Center(
                           child: Text(
                             name,
@@ -214,7 +211,20 @@ class PosProductTile extends StatelessWidget {
                 ),
               ),
             ),
-          ),
+          );
+
+        final tooltipMsg = !isAvailable && unavailableReason != null
+            ? unavailableReason!
+            : (!touchOptimized && isAvailable && onLongPress != null
+                ? 'Hold for bulk order'
+                : '');
+        if (tooltipMsg.isEmpty) {
+          return tile;
+        }
+        return Tooltip(
+          message: tooltipMsg,
+          waitDuration: const Duration(seconds: 1),
+          child: tile,
         );
       },
     );

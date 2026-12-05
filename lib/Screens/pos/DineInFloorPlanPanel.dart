@@ -109,6 +109,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
   Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>?
       _cachedOrdersStream;
   String _ordersStreamBranchKey = '';
+  final ScrollController _floorGridScrollController = ScrollController();
 
   @override
   void dispose() {
@@ -116,6 +117,7 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
     _reservationHoldTimer?.cancel();
     _streamHealthTimer?.cancel();
     _refreshingFloorTimer?.cancel();
+    _floorGridScrollController.dispose();
     super.dispose();
   }
 
@@ -763,16 +765,26 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                       )
                                     else
                                       Expanded(
-                                        child: GridView.builder(
-                                        gridDelegate:
-                                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                                          maxCrossAxisExtent: 180,
-                                          crossAxisSpacing: 20,
-                                          mainAxisSpacing: 20,
-                                          childAspectRatio: 1.0,
-                                        ),
-                                        itemCount: filtered.length,
-                                        itemBuilder: (context, index) {
+                                        child: Scrollbar(
+                                          controller:
+                                              _floorGridScrollController,
+                                          thumbVisibility: true,
+                                          interactive: true,
+                                          thickness: 10,
+                                          radius: const Radius.circular(8),
+                                          child: GridView.builder(
+                                            controller:
+                                                _floorGridScrollController,
+                                            primary: false,
+                                            gridDelegate:
+                                                const SliverGridDelegateWithMaxCrossAxisExtent(
+                                              maxCrossAxisExtent: 180,
+                                              crossAxisSpacing: 20,
+                                              mainAxisSpacing: 20,
+                                              childAspectRatio: 1.0,
+                                            ),
+                                            itemCount: filtered.length,
+                                            itemBuilder: (context, index) {
                                           final entry = filtered[index];
                                           final tableData =
                                               _asStringMap(entry.value);
@@ -853,7 +865,8 @@ class _DineInFloorPlanPanelState extends State<DineInFloorPlanPanel>
                                           );
                                         },
                                       ),
-                                    ),
+                                        ),
+                                      ),
                                   ],
                                 );
                               },

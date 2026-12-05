@@ -6,8 +6,8 @@
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../../core/app_scroll_behavior.dart';
 import 'package:provider/provider.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -36,34 +36,12 @@ import '../../../../services/integrations/rafeeq_delivery_service.dart';
 import '../../../../services/aggregators/aggregator_service.dart';
 import '../../../../Widgets/PrintingService.dart';
 import '../../services/print/printer_config_service.dart';
-import '../../utils/responsive_helper.dart';
 import '../../utils/industry_context_extension.dart';
 import '../../utils/app_logger.dart';
 import '../core/ConnectionUtils.dart';
 
 // KDS Tab definition
 enum _KdsTab { all, toCook, ready, scheduled, recall }
-
-/// Custom scroll behavior enabling seamless touch, stylus, mouse, and trackpad
-/// dragging across all touchscreens, tablets, and POS monitors.
-class _KdsScrollBehavior extends MaterialScrollBehavior {
-  const _KdsScrollBehavior();
-
-  @override
-  Set<PointerDeviceKind> get dragDevices => {
-        PointerDeviceKind.touch,
-        PointerDeviceKind.mouse,
-        PointerDeviceKind.stylus,
-        PointerDeviceKind.trackpad,
-      };
-
-  @override
-  ScrollPhysics getScrollPhysics(BuildContext context) {
-    return const BouncingScrollPhysics(
-      parent: AlwaysScrollableScrollPhysics(),
-    );
-  }
-}
 
 const String _kdsRejectPendingAction = '__kds_reject_pending__';
 const String _kdsCancelOrderAction = '__kds_cancel_order__';
@@ -1718,7 +1696,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
         }
 
         return ScrollConfiguration(
-          behavior: const _KdsScrollBehavior(),
+          behavior: const PosTouchScrollBehavior(),
           child: SingleChildScrollView(
             physics: const BouncingScrollPhysics(
               parent: AlwaysScrollableScrollPhysics(),
@@ -1914,7 +1892,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             child: docs.isEmpty
                 ? Center(child: Icon(icon, size: 48, color: colors.textMuted))
                 : ScrollConfiguration(
-                    behavior: const _KdsScrollBehavior(),
+                    behavior: const PosTouchScrollBehavior(),
                     child: ListView.builder(
                       physics: const BouncingScrollPhysics(
                         parent: AlwaysScrollableScrollPhysics(),
@@ -2028,7 +2006,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
             }
 
             return ScrollConfiguration(
-              behavior: const _KdsScrollBehavior(),
+              behavior: const PosTouchScrollBehavior(),
               child: SingleChildScrollView(
                 physics: const BouncingScrollPhysics(
                   parent: AlwaysScrollableScrollPhysics(),
@@ -2526,7 +2504,7 @@ class _KitchenDisplayScreenState extends State<KitchenDisplayScreen>
           color: Colors.transparent,
           child: InkWell(
             onTap: () {
-              kioskMode.setFullscreen(false);
+              kioskMode.exitAllFullscreen();
             },
             borderRadius: BorderRadius.circular(6),
             child: Padding(

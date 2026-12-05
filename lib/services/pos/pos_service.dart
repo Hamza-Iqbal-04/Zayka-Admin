@@ -954,6 +954,7 @@ class PosService extends ChangeNotifier {
     if (existingIndex != -1) {
       final newQty = _cartItems[existingIndex].quantity + item.quantity;
       _cartItems[existingIndex].quantity = newQty.clamp(1, maxQuantityPerItem);
+      _syncCustomerDisplay(focusItem: _cartItems[existingIndex]);
     } else {
       // Guard: max cart items
       if (_cartItems.length >= maxCartItems) {
@@ -961,6 +962,7 @@ class PosService extends ChangeNotifier {
         return;
       }
       _cartItems.add(item);
+      _syncCustomerDisplay(focusItem: item);
     }
     notifyListeners();
   }
@@ -968,12 +970,14 @@ class PosService extends ChangeNotifier {
   void removeItem(int index) {
     if (index >= 0 && index < _cartItems.length) {
       _cartItems.removeAt(index);
+      _syncCustomerDisplay();
       notifyListeners();
     }
   }
 
   void removeItemById(String productId) {
     _cartItems.removeWhere((i) => i.productId == productId);
+    _syncCustomerDisplay();
     notifyListeners();
   }
 
@@ -981,8 +985,10 @@ class PosService extends ChangeNotifier {
     if (index >= 0 && index < _cartItems.length) {
       if (newQuantity <= 0) {
         _cartItems.removeAt(index);
+        _syncCustomerDisplay();
       } else {
         _cartItems[index].quantity = newQuantity.clamp(1, maxQuantityPerItem);
+        _syncCustomerDisplay(focusItem: _cartItems[index]);
       }
       notifyListeners();
     }
@@ -998,6 +1004,7 @@ class PosService extends ChangeNotifier {
   void updateItemDiscount(int index, double discount) {
     if (index >= 0 && index < _cartItems.length) {
       _cartItems[index].discountPercent = discount.clamp(0, 100);
+      _syncCustomerDisplay(focusItem: _cartItems[index]);
       notifyListeners();
     }
   }
@@ -1010,6 +1017,7 @@ class PosService extends ChangeNotifier {
       _existingOrderId = null;
       _ongoingOrders = [];
     }
+    PrinterConfigService.instance.showCustomerDisplayWelcomeIfIdle();
     notifyListeners();
   }
 
@@ -1035,6 +1043,7 @@ class PosService extends ChangeNotifier {
     _seatingHoldExpiresAt = null;
     _selectedReservationId = null;
     _disposeSubscription();
+    PrinterConfigService.instance.showCustomerDisplayWelcomeIfIdle();
     notifyListeners();
   }
 
@@ -1197,7 +1206,26 @@ class PosService extends ChangeNotifier {
 
   void setOrderDiscount(double discount) {
     _orderDiscount = discount.clamp(0, 100);
+    _syncCustomerDisplay();
     notifyListeners();
+  }
+
+  void _syncCustomerDisplay({PosCartItem? focusItem}) {
+    final config = PrinterConfigService.instance;
+    if (!config.vfdEnabled) return;
+    if (_cartItems.isEmpty) {
+      config.showCustomerDisplayWelcomeIfIdle();
+      return;
+    }
+    final cur = AppConstants.currencySymbol;
+    final line1 = focusItem != null
+        ? '${focusItem.quantity}x ${focusItem.name}'
+        : 'ITEMS: $itemCount';
+    final line2 = PrinterConfigService.formatDisplayRow(
+      'TOTAL:',
+      '$cur ${total.toStringAsFixed(2)}',
+    );
+    config.scheduleCustomerDisplayUpdate(line1: line1, line2: line2);
   }
 
   void setOrderNotes(String notes) {
@@ -3002,6 +3030,34 @@ class PosService extends ChangeNotifier {
             amount: payment.totalCashAmount,
             reason: 'Cash checkout tender',
           ),
+        );
+      }
+    }
+
+    // ── 2-Line VFD Customer Display: Show Paid / Change Due ──
+    final vfdConfig = PrinterConfigService.instance;
+    if (vfdConfig.vfdEnabled) {
+      final cur = AppConstants.currencySymbol;
+      if (payment.change > 0.005) {
+        vfdConfig.scheduleCustomerDisplayUpdate(
+          line1: PrinterConfigService.formatDisplayRow(
+            'PAID:',
+            '$cur ${payment.amount.toStringAsFixed(2)}',
+          ),
+          line2: PrinterConfigService.formatDisplayRow(
+            'CHANGE:',
+            '$cur ${payment.change.toStringAsFixed(2)}',
+          ),
+          resetToWelcomeAfter: const Duration(seconds: 6),
+        );
+      } else {
+        vfdConfig.scheduleCustomerDisplayUpdate(
+          line1: 'THANK YOU!',
+          line2: PrinterConfigService.formatDisplayRow(
+            'PAID:',
+            '$cur ${payment.appliedAmount.toStringAsFixed(2)}',
+          ),
+          resetToWelcomeAfter: const Duration(seconds: 6),
         );
       }
     }

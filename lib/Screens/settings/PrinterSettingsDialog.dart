@@ -30,15 +30,32 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
   bool _testingReceipt = false;
   bool _testingKitchen = false;
   bool _testingCashDrawer = false;
+  bool _testingVfd = false;
   bool _checkingAgent = false;
+  late final TextEditingController _vfdWelcome1Controller;
+  late final TextEditingController _vfdWelcome2Controller;
 
   @override
   void initState() {
     super.initState();
+    final cfg = context.read<PrinterConfigService>();
+    _vfdWelcome1Controller =
+        TextEditingController(text: cfg.vfdWelcomeLine1);
+    _vfdWelcome2Controller =
+        TextEditingController(text: cfg.vfdWelcomeLine2);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<PrinterConfigService>().refreshPrinters();
-      context.read<PrinterConfigService>().checkAgentHealth();
+      final svc = context.read<PrinterConfigService>();
+      svc.refreshPrinters();
+      svc.checkAgentHealth();
+      svc.refreshSerialPorts();
     });
+  }
+
+  @override
+  void dispose() {
+    _vfdWelcome1Controller.dispose();
+    _vfdWelcome2Controller.dispose();
+    super.dispose();
   }
 
   @override
@@ -135,6 +152,11 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
 
                     // Cash Drawer (Till) Section
                     _buildCashDrawerSection(context, colors, printerService),
+
+                    const SizedBox(height: 20),
+
+                    // 2-Line VFD Customer Pole Display Section
+                    _buildVfdDisplaySection(context, colors, printerService),
 
                     const SizedBox(height: 20),
 
@@ -1431,6 +1453,299 @@ class _PrinterSettingsDialogState extends State<PrinterSettingsDialog> {
                 onChanged: (val) {
                   if (val != null) printerService.setDrawerPin(val);
                 },
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVfdDisplaySection(
+    BuildContext context,
+    AppThemeColors colors,
+    PrinterConfigService printerService,
+  ) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final selectedPort = printerService.vfdPort;
+    final ports = printerService.serialPorts;
+    final hasSelectedPortInList =
+        selectedPort != null && ports.any((p) => p.port == selectedPort);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.03)
+            : Colors.black.withValues(alpha: 0.02),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark
+              ? Colors.white10
+              : Colors.black.withValues(alpha: 0.06),
+        ),
+      ),
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF06B6D4).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.desktop_windows_rounded,
+                    color: Color(0xFF06B6D4), size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Customer Pole Display (2-Line VFD)',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '20x2 USB/Serial VFD showing live items, total, and change due',
+                      style:
+                          TextStyle(fontSize: 12, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              ElevatedButton.icon(
+                icon: _testingVfd
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.bolt_rounded, size: 16),
+                label: const Text('Test Display',
+                    style:
+                        TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0891B2),
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: (_testingVfd || selectedPort == null)
+                    ? null
+                    : () async {
+                        setState(() => _testingVfd = true);
+                        try {
+                          final ok = await printerService.testCustomerDisplay();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  ok
+                                      ? '✅ Sent test message to $selectedPort! Check the rear display.'
+                                      : '⚠️ Could not write to $selectedPort. Verify COM port, baud rate, and QoreHardware v2.1+.',
+                                ),
+                                backgroundColor:
+                                    ok ? Colors.green[700] : Colors.red[700],
+                                duration: const Duration(seconds: 3),
+                              ),
+                            );
+                          }
+                        } finally {
+                          if (mounted) setState(() => _testingVfd = false);
+                        }
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: printerService.vfdEnabled,
+            activeThumbColor: colors.primary,
+            title: Text(
+              'Enable 2-Line VFD Customer Display',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.textPrimary,
+              ),
+            ),
+            subtitle: Text(
+              'Automatically updates rear customer screen as items are added and paid',
+              style: TextStyle(fontSize: 11, color: colors.textSecondary),
+            ),
+            onChanged: (val) => printerService.setVfdEnabled(val),
+          ),
+          const Divider(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'COM / Serial Port',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      ports.isEmpty
+                          ? 'Click refresh to scan Windows COM ports via QoreHardware'
+                          : '${ports.length} serial port(s) detected',
+                      style:
+                          TextStyle(fontSize: 11, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh COM Ports',
+                icon: printerService.isLoadingSerialPorts
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 18),
+                onPressed: () => printerService.refreshSerialPorts(),
+              ),
+              const SizedBox(width: 8),
+              DropdownButton<String?>(
+                value: selectedPort,
+                hint: const Text('Select COM port'),
+                dropdownColor: colors.surfaceRaised,
+                underline: const SizedBox(),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('None'),
+                  ),
+                  if (selectedPort != null && !hasSelectedPortInList)
+                    DropdownMenuItem<String?>(
+                      value: selectedPort,
+                      child: Text(selectedPort),
+                    ),
+                  ...ports.map(
+                    (p) => DropdownMenuItem<String?>(
+                      value: p.port,
+                      child: Text(
+                        p.label.length > 32
+                            ? '${p.label.substring(0, 29)}...'
+                            : p.label,
+                      ),
+                    ),
+                  ),
+                ],
+                onChanged: (val) => printerService.setVfdPort(val),
+              ),
+            ],
+          ),
+          const Divider(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Baud Rate & Protocol',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '9600 baud + ESC/POS works on most Epson, Posiflex, and Bixolon VFDs',
+                      style:
+                          TextStyle(fontSize: 11, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              DropdownButton<int>(
+                value: printerService.vfdBaudRate,
+                dropdownColor: colors.surfaceRaised,
+                underline: const SizedBox(),
+                items: const [
+                  DropdownMenuItem(value: 9600, child: Text('9600')),
+                  DropdownMenuItem(value: 19200, child: Text('19200')),
+                  DropdownMenuItem(value: 38400, child: Text('38400')),
+                ],
+                onChanged: (val) {
+                  if (val != null) printerService.setVfdBaudRate(val);
+                },
+              ),
+              const SizedBox(width: 12),
+              DropdownButton<String>(
+                value: printerService.vfdProtocol,
+                dropdownColor: colors.surfaceRaised,
+                underline: const SizedBox(),
+                items: const [
+                  DropdownMenuItem(value: 'escpos', child: Text('ESC/POS')),
+                  DropdownMenuItem(value: 'cd5220', child: Text('CD5220')),
+                ],
+                onChanged: (val) {
+                  if (val != null) printerService.setVfdProtocol(val);
+                },
+              ),
+            ],
+          ),
+          const Divider(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _vfdWelcome1Controller,
+                  maxLength: 20,
+                  style: TextStyle(fontSize: 12.5, color: colors.textPrimary),
+                  decoration: InputDecoration(
+                    labelText: 'Idle Line 1 (20 chars)',
+                    counterText: '',
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onChanged: (_) => printerService.setVfdWelcomeLines(
+                    _vfdWelcome1Controller.text,
+                    _vfdWelcome2Controller.text,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _vfdWelcome2Controller,
+                  maxLength: 20,
+                  style: TextStyle(fontSize: 12.5, color: colors.textPrimary),
+                  decoration: InputDecoration(
+                    labelText: 'Idle Line 2 (20 chars)',
+                    counterText: '',
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  onChanged: (_) => printerService.setVfdWelcomeLines(
+                    _vfdWelcome1Controller.text,
+                    _vfdWelcome2Controller.text,
+                  ),
+                ),
               ),
             ],
           ),

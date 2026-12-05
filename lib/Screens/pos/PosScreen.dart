@@ -5,9 +5,9 @@
 import 'dart:async';
 import 'dart:collection';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../core/app_scroll_behavior.dart';
 import '../../main.dart';
 import '../../constants.dart';
 import '../../theme/app_theme_tokens.dart';
@@ -425,23 +425,26 @@ class _PosScreenState extends State<PosScreen> {
     _scheduleKitchenCancellationWatcher(watcherBranchId);
     _scheduleStockStatusWatcher(watcherBranchId);
 
-    return Scaffold(
-      backgroundColor: colors.pageBackground,
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildPosHeader(context),
-          if (!firestoreOfflinePersistenceAvailable)
-            _buildOfflinePersistenceWarning(context),
-          Expanded(
-            child: _buildBranchCheckWrapper(
-              context,
-              userScope,
-              branchFilter,
-              (activeBranchId) => _buildCurrentView(context, activeBranchId),
+    return ScrollConfiguration(
+      behavior: const PosTouchScrollBehavior(),
+      child: Scaffold(
+        backgroundColor: colors.pageBackground,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildPosHeader(context),
+            if (!firestoreOfflinePersistenceAvailable)
+              _buildOfflinePersistenceWarning(context),
+            Expanded(
+              child: _buildBranchCheckWrapper(
+                context,
+                userScope,
+                branchFilter,
+                (activeBranchId) => _buildCurrentView(context, activeBranchId),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1380,6 +1383,10 @@ class _PosScreenState extends State<PosScreen> {
 
             final rightChildren = <Widget>[
               if (kioskMode.isKioskModeActive) ...[
+                if (kioskMode.isBrowserFullscreenSupported) ...[
+                  _buildPosBrowserFullscreenButton(colors, kioskMode),
+                  const SizedBox(width: 8),
+                ],
                 if (!kioskMode.isKioskUser) ...[
                   _buildPosKioskExitButton(colors, kioskMode),
                   const SizedBox(width: 8),
@@ -1552,40 +1559,30 @@ class _PosScreenState extends State<PosScreen> {
               ),
             ];
 
-            final topRow = ScrollConfiguration(
-              behavior: ScrollConfiguration.of(context).copyWith(
-                dragDevices: {
-                  PointerDeviceKind.touch,
-                  PointerDeviceKind.mouse,
-                  PointerDeviceKind.trackpad,
-                  PointerDeviceKind.stylus,
-                },
-              ),
-              child: SingleChildScrollView(
-                controller: _posHeaderScrollController,
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Row(
+            final topRow = SingleChildScrollView(
+              controller: _posHeaderScrollController,
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: leftChildren,
+                    ),
+                    Padding(
+                      padding: EdgeInsets.only(left: compactHeader ? 10 : 16),
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
-                        children: leftChildren,
+                        children: rightChildren,
                       ),
-                      Padding(
-                        padding: EdgeInsets.only(left: compactHeader ? 10 : 16),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: rightChildren,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             );
@@ -2627,24 +2624,32 @@ class _PosScreenState extends State<PosScreen> {
     List<QueryDocumentSnapshot<Map<String, dynamic>>> categories, {
     bool compact = false,
   }) {
-    return ListView.separated(
-      key: const PageStorageKey('pos-category-sidebar-scroll'),
+    return Scrollbar(
       controller: _categoryScrollController,
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      itemCount: categories.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 2),
-      itemBuilder: (context, index) {
-        final cat = categories[index];
-        final name = _categoryNameFromDoc(cat);
-        final color = _getCategoryColor(name);
-        return _buildCategoryItem(
-          cat.id,
-          name,
-          Icons.restaurant_menu,
-          color,
-          compact: compact,
-        );
-      },
+      thumbVisibility: true,
+      interactive: true,
+      thickness: 8,
+      radius: const Radius.circular(8),
+      child: ListView.separated(
+        key: const PageStorageKey('pos-category-sidebar-scroll'),
+        controller: _categoryScrollController,
+        primary: false,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        itemCount: categories.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 2),
+        itemBuilder: (context, index) {
+          final cat = categories[index];
+          final name = _categoryNameFromDoc(cat);
+          final color = _getCategoryColor(name);
+          return _buildCategoryItem(
+            cat.id,
+            name,
+            Icons.restaurant_menu,
+            color,
+            compact: compact,
+          );
+        },
+      ),
     );
   }
 
@@ -2856,20 +2861,27 @@ class _PosScreenState extends State<PosScreen> {
                     ? 1.34
                     : 1.42;
 
-            return GridView.builder(
-              key: PageStorageKey<String>(
-                'pos-product-grid-${activeBranchId}_${_selectedCategoryId ?? 'all'}',
-              ),
+            return Scrollbar(
               controller: _productScrollController,
-              padding: EdgeInsets.all(width < 560 ? 10 : 12),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: crossAxisCount,
-                crossAxisSpacing: spacing,
-                mainAxisSpacing: spacing,
-                childAspectRatio: aspectRatio,
-              ),
-              itemCount: docs.length,
-              itemBuilder: (context, index) {
+              thumbVisibility: true,
+              interactive: true,
+              thickness: 10,
+              radius: const Radius.circular(8),
+              child: GridView.builder(
+                key: PageStorageKey<String>(
+                  'pos-product-grid-${activeBranchId}_${_selectedCategoryId ?? 'all'}',
+                ),
+                controller: _productScrollController,
+                primary: false,
+                padding: EdgeInsets.all(width < 560 ? 10 : 12),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: crossAxisCount,
+                  crossAxisSpacing: spacing,
+                  mainAxisSpacing: spacing,
+                  childAspectRatio: aspectRatio,
+                ),
+                itemCount: docs.length,
+                itemBuilder: (context, index) {
                 final doc = docs[index];
                 final raw = doc.data();
                 final data = raw is Map<String, dynamic>
@@ -3086,6 +3098,7 @@ class _PosScreenState extends State<PosScreen> {
                   },
                 );
               },
+              ),
             );
           },
         );
@@ -3797,6 +3810,41 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
+  Widget _buildPosBrowserFullscreenButton(
+      AppThemeColors colors, KioskModeProvider kioskMode) {
+    final isBrowserFs = kioskMode.isBrowserFullscreen;
+    return Tooltip(
+      message: isBrowserFs
+          ? 'Exit Browser Fullscreen'
+          : 'Fullscreen (Hide Browser & Taskbar)',
+      child: Container(
+        height: 38,
+        width: 38,
+        decoration: BoxDecoration(
+          color: colors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colors.border),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              kioskMode.toggleBrowserFullscreen();
+            },
+            borderRadius: BorderRadius.circular(10),
+            child: Icon(
+              isBrowserFs
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              color: colors.textPrimary,
+              size: 20,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPosKioskExitButton(AppThemeColors colors, KioskModeProvider kioskMode) {
     return Tooltip(
       message: 'Exit Fullscreen',
@@ -3812,7 +3860,7 @@ class _PosScreenState extends State<PosScreen> {
           color: Colors.transparent,
           child: InkWell(
             onTap: () {
-              kioskMode.setFullscreen(false);
+              kioskMode.exitAllFullscreen();
             },
             borderRadius: BorderRadius.circular(10),
             child: Icon(

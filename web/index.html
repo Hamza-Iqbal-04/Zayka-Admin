@@ -49,7 +49,19 @@
       width: 100%; height: 100%;
       margin: 0; padding: 0;
       overflow: hidden;
+      overscroll-behavior: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
       background: var(--splash-bg, #F6F7FB);
+    }
+    flt-glass-pane {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    input, textarea {
+      user-select: text;
+      -webkit-user-select: text;
     }
     @media (prefers-color-scheme: dark) {
       html, body { background: var(--splash-bg, #202124); }
