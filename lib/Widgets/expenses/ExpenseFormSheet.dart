@@ -11,9 +11,9 @@ import '../../services/inventory/inventory_service.dart';
 import '../../main.dart'; // UserScopeService
 import 'package:intl/intl.dart';
 import '../../services/upload/document_upload_service.dart';
-import '../../services/core/dashboard_theme_service.dart';
 import '../../constants.dart';
 import 'PurchasedIngredientPicker.dart';
+import '../../theme/app_theme_tokens.dart';
 
 class ExpenseFormSheet extends StatefulWidget {
   final ExpenseModel? expenseToEdit;
@@ -31,6 +31,17 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
   late TextEditingController _vendorController;
   late TextEditingController _vendorContactController;
   late TextEditingController _descriptionController;
+  late TextEditingController _taxInvoiceNumberController;
+
+  static const List<String> _paymentMethodOptions = [
+    'Cash',
+    'Bank Transfer',
+    'Company Card',
+    'Cheque',
+    'Petty Cash',
+    'Online / UPI',
+  ];
+  String _paymentMethod = 'Cash';
 
   ExpenseCategory _category = ExpenseCategory.other;
   ExpenseFrequency _frequency = ExpenseFrequency.oneTime;
@@ -49,6 +60,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
   void initState() {
     super.initState();
     final e = widget.expenseToEdit;
+    final extra = e?.extraFields ?? {};
     _titleController = TextEditingController(text: e?.title ?? '');
     _amountController =
         TextEditingController(text: e != null ? e.amount.toString() : '');
@@ -56,6 +68,13 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     _vendorContactController =
         TextEditingController(text: e?.vendorContact ?? '');
     _descriptionController = TextEditingController(text: e?.description ?? '');
+    _taxInvoiceNumberController = TextEditingController(
+      text: extra['taxInvoiceNumber']?.toString() ?? '',
+    );
+    _paymentMethod = extra['paymentMethod']?.toString() ?? 'Cash';
+    if (!_paymentMethodOptions.contains(_paymentMethod)) {
+      _paymentMethod = 'Cash';
+    }
 
     if (e != null) {
       _category = e.category;
@@ -115,6 +134,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     _vendorController.dispose();
     _vendorContactController.dispose();
     _descriptionController.dispose();
+    _taxInvoiceNumberController.dispose();
     super.dispose();
   }
 
@@ -212,49 +232,71 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           attachments: _attachments.map((a) => a.toMap()).toList(),
           isRecurring: _frequency != ExpenseFrequency.oneTime,
           purchasedIngredients: _purchasedIngredients,
+          extraFields: {
+            'paymentMethod': _paymentMethod,
+            'taxInvoiceNumber': _taxInvoiceNumberController.text.trim(),
+          },
         );
 
         if (_purchasedIngredients.isNotEmpty) {
           final shouldProceed = await showDialog<bool>(
             context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Row(
-                children: [
-                  Icon(Icons.inventory_2_outlined, color: Color(0xFF8AB4F8)),
-                  SizedBox(width: 8),
-                  Text('Update Inventory Stock?'),
-                ],
-              ),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Saving this expense will directly add the following purchased ingredients to inventory stock:',
-                  ),
-                  const SizedBox(height: 12),
-                  ..._purchasedIngredients.map(
-                    (item) => Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: Text(
-                        '• ${item.ingredientName}: +${item.quantity.toStringAsFixed(item.quantity.truncateToDouble() == item.quantity ? 0 : 2)} ${item.unit}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+            builder: (ctx) {
+              final colors = ctx.appColors;
+              return AlertDialog(
+                backgroundColor: colors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: colors.border),
+                ),
+                title: Row(
+                  children: [
+                    Icon(Icons.inventory_2_outlined, color: colors.primary),
+                    const SizedBox(width: 8),
+                    Text('Update Inventory Stock?',
+                        style: TextStyle(color: colors.textPrimary)),
+                  ],
+                ),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Saving this expense will directly add the following purchased ingredients to inventory stock:',
+                      style: TextStyle(color: colors.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    ..._purchasedIngredients.map(
+                      (item) => Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          '• ${item.ingredientName}: +${item.quantity.toStringAsFixed(item.quantity.truncateToDouble() == item.quantity ? 0 : 2)} ${item.unit}',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: colors.textPrimary,
+                          ),
+                        ),
                       ),
                     ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text('Cancel',
+                        style: TextStyle(color: colors.textMuted)),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colors.primary,
+                      foregroundColor: colors.buttonText,
+                    ),
+                    child: const Text('Confirm & Save'),
                   ),
                 ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Confirm & Save'),
-                ),
-              ],
-            ),
+              );
+            },
           );
           if (shouldProceed != true) {
             setState(() => _isLoading = false);
@@ -301,6 +343,11 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
           branchIds: selectedBranchIds,
           isRecurring: _frequency != ExpenseFrequency.oneTime,
           purchasedIngredients: _purchasedIngredients,
+          extraFields: {
+            ...oldExpense.extraFields,
+            'paymentMethod': _paymentMethod,
+            'taxInvoiceNumber': _taxInvoiceNumberController.text.trim(),
+          },
         );
         await service.updateExpense(oldExpense.id, updated);
       }
@@ -357,17 +404,22 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
             branchIds.contains(_selectedBranchIds.first)
         ? _selectedBranchIds.first
         : null;
+    final colors = context.appColors;
     final branchItems = SafeDropdown.uniqueItems(
       branchIds.map(
         (branchId) => DropdownMenuItem<String>(
           value: branchId,
-          child: Text(branchFilter.getBranchName(branchId)),
+          child: Text(
+            branchFilter.getBranchName(branchId),
+            style: TextStyle(color: colors.textPrimary),
+          ),
         ),
       ),
     );
 
     return DropdownButtonFormField<String>(
       value: SafeDropdown.value(selectedValue, branchItems),
+      dropdownColor: colors.surface,
       decoration: const InputDecoration(labelText: 'Branch *'),
       items: branchItems,
       validator: (value) =>
@@ -495,8 +547,6 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     final userScope = context.watch<UserScopeService>();
     final branchFilter = context.watch<BranchFilterService>();
 
-    final themeService = context.watch<DashboardThemeService>();
-    final isDark = themeService.isDarkMode;
     final theme = Theme.of(context);
     final editPolicy = widget.expenseToEdit == null
         ? null
@@ -505,13 +555,13 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
     final readOnlyAll =
         editPolicy != null && !editPolicy.canEditNotesAndAttachments;
 
+    final colors = context.appColors;
+
     return PopScope(
         canPop: !_isLoading,
         child: Drawer(
           width: 500,
-          backgroundColor: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF303134)
-              : Colors.white,
+          backgroundColor: colors.surface,
           shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.horizontal(left: Radius.circular(20))),
           child: SafeArea(
@@ -525,26 +575,24 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                       Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                            color: isDark
-                                ? const Color(0xFF8AB4F8).withOpacity(0.1)
-                                : Colors.deepPurple.shade50,
+                            color: colors.primary.withOpacity(0.1),
                             borderRadius: BorderRadius.circular(8)),
-                        child: const Icon(Icons.receipt_long,
-                            color: Color(0xFF8AB4F8)),
+                        child: Icon(Icons.receipt_long,
+                            color: colors.primary),
                       ),
                       const SizedBox(width: 12),
                       Text(
                         widget.expenseToEdit == null
                             ? 'New Expense'
                             : (readOnlyAll ? 'Expense Details' : 'Edit Expense'),
-                        style: const TextStyle(
+                        style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.bold,
-                            color: Color(0xFF8AB4F8)),
+                            color: colors.textPrimary),
                       ),
                       const Spacer(),
                       IconButton(
-                          icon: const Icon(Icons.close),
+                          icon: Icon(Icons.close, color: colors.textMuted),
                           onPressed:
                               _isLoading ? null : () => Navigator.pop(context)),
                     ],
@@ -636,12 +684,15 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                 child:
                                     DropdownButtonFormField<ExpenseFrequency>(
                                   value: _frequency,
+                                  dropdownColor: colors.surface,
                                   decoration: const InputDecoration(
                                       labelText: 'Frequency'),
                                   items: ExpenseFrequency.values
                                       .map((f) => DropdownMenuItem(
                                           value: f,
-                                          child: Text(_capitalize(f.name))))
+                                          child: Text(_capitalize(f.name),
+                                              style: TextStyle(
+                                                  color: colors.textPrimary))))
                                       .toList(),
                                   onChanged: coreLocked || readOnlyAll
                                       ? null
@@ -657,12 +708,15 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                               Expanded(
                                 child: DropdownButtonFormField<ExpenseCategory>(
                                   value: _category,
+                                  dropdownColor: colors.surface,
                                   decoration: const InputDecoration(
                                       labelText: 'Category'),
                                   items: ExpenseCategory.values
                                       .map((c) => DropdownMenuItem(
                                           value: c,
-                                          child: Text(_capitalize(c.name))))
+                                          child: Text(_capitalize(c.name),
+                                              style: TextStyle(
+                                                  color: colors.textPrimary))))
                                       .toList(),
                                   onChanged: coreLocked || readOnlyAll
                                       ? null
@@ -683,8 +737,7 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                         DateFormat('MMM dd, yyyy')
                                             .format(_startDate),
                                         style: TextStyle(
-                                            color: theme
-                                                .textTheme.bodyLarge?.color)),
+                                            color: colors.textPrimary)),
                                   ),
                                 ),
                               ),
@@ -694,12 +747,15 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                           if (widget.expenseToEdit != null) ...[
                             DropdownButtonFormField<ExpenseStatus>(
                               value: _status,
+                              dropdownColor: colors.surface,
                               decoration:
                                   const InputDecoration(labelText: 'Status'),
                               items: ExpenseStatus.values
                                   .map((s) => DropdownMenuItem(
                                       value: s,
-                                      child: Text(_capitalize(s.name))))
+                                      child: Text(_capitalize(s.name),
+                                          style: TextStyle(
+                                              color: colors.textPrimary))))
                                   .toList(),
                               onChanged: coreLocked || readOnlyAll
                                   ? null
@@ -732,6 +788,50 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                                     hintText: 'e.g. +974 5555 0000',
                                     prefixIcon:
                                         Icon(Icons.phone_outlined, size: 18),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: DropdownButtonFormField<String>(
+                                  value: _paymentMethod,
+                                  dropdownColor: colors.surface,
+                                  decoration: InputDecoration(
+                                    labelText: 'Payment Method',
+                                    prefixIcon: Icon(Icons.payment_outlined,
+                                        size: 18, color: colors.primary),
+                                  ),
+                                  items: _paymentMethodOptions
+                                      .map((m) => DropdownMenuItem(
+                                            value: m,
+                                            child: Text(m,
+                                                style: TextStyle(
+                                                    color: colors.textPrimary)),
+                                          ))
+                                      .toList(),
+                                  onChanged: coreLocked || readOnlyAll
+                                      ? null
+                                      : (v) {
+                                          if (v != null) {
+                                            setState(() => _paymentMethod = v);
+                                          }
+                                        },
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: TextFormField(
+                                  controller: _taxInvoiceNumberController,
+                                  enabled: !coreLocked && !readOnlyAll,
+                                  decoration: InputDecoration(
+                                    labelText: 'Tax Invoice / Bill #',
+                                    hintText: 'e.g. INV-2024-001',
+                                    prefixIcon: Icon(Icons.tag,
+                                        size: 18, color: colors.primary),
                                   ),
                                 ),
                               ),
@@ -807,7 +907,10 @@ class _ExpenseFormSheetState extends State<ExpenseFormSheet> {
                     child: ElevatedButton(
                       onPressed: _isLoading ? null : _save,
                       style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 16)),
+                        backgroundColor: colors.primary,
+                        foregroundColor: colors.buttonText,
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                      ),
                       child: _isLoading
                           ? const SizedBox(
                               width: 20,

@@ -1,20 +1,15 @@
 "use strict";
 
-const { defineSecret } = require("firebase-functions/params");
 const { HttpsError } = require("firebase-functions/v2/https");
 const axios = require("axios");
 const crypto = require("crypto");
 const { logger } = require("firebase-functions/v2");
 
-const MYFATOORAH_API_KEY_SECRET = defineSecret("MYFATOORAH_API_KEY");
-const MYFATOORAH_BASE_URL_SECRET = defineSecret("MYFATOORAH_BASE_URL");
-const MYFATOORAH_WEBHOOK_SECRET_SECRET = defineSecret("MYFATOORAH_WEBHOOK_SECRET");
+const MYFATOORAH_API_KEY_SECRET = { name: "MYFATOORAH_API_KEY", value: () => process.env.MYFATOORAH_API_KEY || "" };
+const MYFATOORAH_BASE_URL_SECRET = { name: "MYFATOORAH_BASE_URL", value: () => process.env.MYFATOORAH_BASE_URL || "" };
+const MYFATOORAH_WEBHOOK_SECRET_SECRET = { name: "MYFATOORAH_WEBHOOK_SECRET", value: () => process.env.MYFATOORAH_WEBHOOK_SECRET || "" };
 
-const MYFATOORAH_SECRET_OPTIONS = [
-    MYFATOORAH_API_KEY_SECRET,
-    MYFATOORAH_BASE_URL_SECRET,
-    MYFATOORAH_WEBHOOK_SECRET_SECRET,
-];
+const MYFATOORAH_SECRET_OPTIONS = [];
 
 async function myFatoorahRequest(path, payload) {
     const apiKey = process.env.MYFATOORAH_API_KEY || MYFATOORAH_API_KEY_SECRET.value();

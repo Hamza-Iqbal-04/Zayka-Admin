@@ -76,7 +76,7 @@ class _KioskManagerExitDialogState extends State<KioskManagerExitDialog> {
       // 1. Quick Manager PIN authorization (avoids typing full email password in lobby)
       final settings = await CustomerKioskService.instance.getSettings();
       final validPin = settings.managerPin.isNotEmpty ? settings.managerPin : '1234';
-      if (password == validPin || password == '0000') {
+      if (password == validPin) {
         if (!mounted) return;
         Navigator.of(context).pop(true); // success
         return;

@@ -48,18 +48,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   DateTimeRange _dateRange = DateTimeRange(
-    start: DateTime(
-      TimeUtils.nowQatar().subtract(const Duration(days: 7)).year,
-      TimeUtils.nowQatar().subtract(const Duration(days: 7)).month,
-      TimeUtils.nowQatar().subtract(const Duration(days: 7)).day,
+    start: TimeUtils.startOfRestaurantDay(
+      TimeUtils.nowQatar().subtract(const Duration(days: 7)),
     ),
-    end: DateTime(
-      TimeUtils.nowQatar().year,
-      TimeUtils.nowQatar().month,
-      TimeUtils.nowQatar().day,
-      23,
-      59,
-      59,
+    end: TimeUtils.endOfRestaurantDay(
+      TimeUtils.nowQatar(),
     ),
   );
   String _selectedOrderType = 'all';
@@ -2660,9 +2653,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     if (newRange != null) {
                       setState(() {
                         _dateRange = DateTimeRange(
-                          start: newRange.start,
-                          end: DateTime(newRange.end.year, newRange.end.month,
-                              newRange.end.day, 23, 59, 59),
+                          start: TimeUtils.startOfRestaurantDay(newRange.start),
+                          end: TimeUtils.endOfRestaurantDay(newRange.end),
                         );
                       });
                     }
@@ -2711,10 +2703,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   onTap: () {
                     setState(() {
                       final now = TimeUtils.nowQatar();
-                      final startDt = now.subtract(const Duration(days: 7));
                       _dateRange = DateTimeRange(
-                        start: DateTime(startDt.year, startDt.month, startDt.day),
-                        end: DateTime(now.year, now.month, now.day, 23, 59, 59),
+                        start: TimeUtils.startOfRestaurantDay(
+                            now.subtract(const Duration(days: 7))),
+                        end: TimeUtils.endOfRestaurantDay(now),
                       );
                     });
                   },
@@ -2756,8 +2748,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       onPressed: () {
         setState(() {
           _dateRange = DateTimeRange(
-            start: DateTime(presetStart.year, presetStart.month, presetStart.day),
-            end: DateTime(now.year, now.month, now.day, 23, 59, 59),
+            start: TimeUtils.startOfRestaurantDay(presetStart),
+            end: TimeUtils.endOfRestaurantDay(now),
           );
         });
       },
